@@ -74,7 +74,7 @@ internal object BiliMediaSources {
                     source.episodeId?.let { putLong("episodeId", it) }
                     source.seasonId?.let { putLong("seasonId", it) }
                 }).build())
-            .build()
+            .build().withPlaybackTimeline(source.playbackTimeline())
         return item to headers
     }
 
@@ -90,7 +90,7 @@ internal object BiliMediaSources {
         val factory = factory(context, headers)
         if (source.video.isNotEmpty() || source.progressive.size <= 1) return factory.createMediaSource(item)
         return ConcatenatingMediaSource(*source.progressive.mapIndexed { index, url ->
-            factory.createMediaSource(item.buildUpon().setUri(url).setMediaId("${source.downloadId}-$index").build())
+            factory.createMediaSource(item.buildUpon().setUri(url).setMediaId("${source.downloadId}-$index").build().withPlaybackTimeline(source.playbackTimeline(), index))
         }.toTypedArray())
     }
 }

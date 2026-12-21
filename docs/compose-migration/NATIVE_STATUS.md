@@ -80,6 +80,15 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/bubble` | `lib/pages/bubble/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/fansMedal` | `lib/pages/fans_medal/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 
+## Native WebDAV route aliases
+
+The original WebDAV page is opened directly from `lib/pages/setting/view.dart:121` and `lib/pages/setting/view.dart:140`, outside the 71 named source routes in baseline.json. The following native aliases map that source page to WebDavScreen through AppRoute/MainActivity wiring. Source presence does not prove original behavior parity or CI validation.
+
+| Native alias | Canonical route | Original page | Native entrypoint candidate | Written source | Parity / CI |
+|---|---|---|---|---|---|
+| `/webdavSetting` | `/webdav` | `lib/pages/webdav/view.dart:13` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt` | present; parity unverified | unverified / unverified |
+| `/webdav` | `/webdav` | `lib/pages/webdav/view.dart:13` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt` | present; parity unverified | unverified / unverified |
+
 ## Current browse gap
 
 No named production BrowseDataSource implementation was found. BrowseDataSource.kt exposes an Unavailable implementation whose load operation throws, and the module README explicitly records missing real adapters and mutations. BrowseScreen, parsers, view models and their tests are written UI/state work; these routes remain incomplete until real adapters and app wiring are implemented and verified.
@@ -104,7 +113,7 @@ Written tool state sources: `android/feature/tools/src/main/kotlin/com/example/p
 | Test source | Methods written | Execution |
 |---|---|---|
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuRuleFilterTest.kt` | 4 | GitHub Actions pending; never run locally |
-| `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt` | 16 | GitHub Actions pending; never run locally |
+| `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt` | 19 | GitHub Actions pending; never run locally |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaControlUrlTest.kt` | 3 | GitHub Actions pending; never run locally |
 
 The Flutter root ignores `test*`; `android/feature/tools/.gitignore` explicitly restores `src/test/**`. Other native modules' test ignore status must also be checked before CI publication.

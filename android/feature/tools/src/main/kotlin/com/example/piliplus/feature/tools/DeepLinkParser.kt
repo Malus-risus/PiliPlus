@@ -7,11 +7,12 @@ import kotlin.math.max
 
 data class DeepLinkTarget(val route: String, val arguments: Map<String, String> = emptyMap())
 
-/** Pure JVM parser. Opening a link and resolving b23 redirects belong to the Android UI. */
+/** Pure JVM parser. Opening links and resolving short-link redirects belong to the Android UI. */
 object DeepLinkParser {
     private val bv = Regex("(?i)^bv1[0-9a-z]{9}$")
     private val av = Regex("(?i)^av([0-9]+)$")
     private val digits = Regex("^[0-9]+$")
+    private val shortLinkHosts = setOf("b23.tv", "www.b23.tv", "bili2233.cn", "www.bili2233.cn")
 
     fun parse(input: String): DeepLinkTarget? = try { parseInternal(input) } catch (_: Exception) { null }
 
@@ -27,7 +28,10 @@ object DeepLinkParser {
         av.matchEntire(raw)?.groupValues?.get(1)?.let { return video(null, it, emptyMap()) }
         val normalized = when {
             raw.startsWith("//") -> "https:$raw"
-            !raw.contains("://") && (raw.substringBefore('/').endsWith("bilibili.com") || raw.startsWith("b23.tv/")) -> "https://$raw"
+            !raw.contains("://") && (
+                raw.substringBefore('/').endsWith("bilibili.com") ||
+                    raw.substringBefore('/').lowercase() in shortLinkHosts
+            ) -> "https://$raw"
             else -> raw
         }
         val uri = URI(normalized.replace(" ", "%20"))
@@ -38,7 +42,7 @@ object DeepLinkParser {
         val scheme = uri.scheme?.lowercase()
         if (scheme == "bilibili") return app(host, path, query)
         if (scheme !in setOf("http", "https")) return null
-        if (host in setOf("b23.tv", "www.b23.tv")) return DeepLinkTarget("/webview", mapOf("url" to normalized, "resolveShortLink" to "true"))
+        if (host in shortLinkHosts) return DeepLinkTarget("/webview", mapOf("url" to normalized, "resolveShortLink" to "true"))
         if (host != "bilibili.com" && !host.endsWith(".bilibili.com")) return null
         if (host == "live.bilibili.com") return path.firstOrNull()?.numeric()?.let { DeepLinkTarget("/liveRoom", mapOf("roomId" to it)) }
         if (host == "space.bilibili.com") return path.firstOrNull()?.numeric()?.let { DeepLinkTarget("/member", mapOf("mid" to it)) }
@@ -97,7 +101,7 @@ object DeepLinkParser {
         } else null
         "m.bilibili.com" -> query["topic_id"]?.numeric()?.let { DeepLinkTarget("/dynTopic", mapOf("id" to it)) }
         "rank" -> DeepLinkTarget("/rank", query)
-        "livearea" -> DeepLinkTarget("/live", query)
+        "livearea" -> DeepLinkTarget("/unavailable", mapOf("reason" to "直播目录尚未完成迁移"))
         else -> null
     }
 

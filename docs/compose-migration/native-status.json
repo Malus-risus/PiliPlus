@@ -927,6 +927,46 @@
       "evidence": []
     }
   ],
+  "native_route_aliases": [
+    {
+      "route": "/webdavSetting",
+      "canonical_route": "/webdav",
+      "mapping_scope": "Native alias for a directly opened source page; outside the named source route baseline.",
+      "original_sources": [
+        "lib/pages/webdav/view.dart:13"
+      ],
+      "source_navigation_sources": [
+        "lib/pages/setting/view.dart:121",
+        "lib/pages/setting/view.dart:140"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/webdav",
+      "canonical_route": "/webdav",
+      "mapping_scope": "Native alias for a directly opened source page; outside the named source route baseline.",
+      "original_sources": [
+        "lib/pages/webdav/view.dart:13"
+      ],
+      "source_navigation_sources": [
+        "lib/pages/setting/view.dart:121",
+        "lib/pages/setting/view.dart:140"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    }
+  ],
   "tools_tests": [
     {
       "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuRuleFilterTest.kt",
@@ -935,7 +975,7 @@
     },
     {
       "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt",
-      "test_methods_written": 16,
+      "test_methods_written": 19,
       "execution_status": "not_run_locally; GitHub Actions pending"
     },
     {

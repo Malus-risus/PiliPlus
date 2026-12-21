@@ -9,6 +9,7 @@ All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests
 | [50792621804](https://github.com/Malus-risus/PiliPlus/actions/runs/50792621804) | `9f65cb6a8` | Failed before compilation: `sdkmanager: command not found`. |
 | [50795706264](https://github.com/Malus-risus/PiliPlus/actions/runs/50795706264) | `91889eb0b` | Failed before compilation: `platforms;android-37` is not published. |
 | [50798855346](https://github.com/Malus-risus/PiliPlus/actions/runs/50798855346) | `f88b1e2ab` | SDK setup succeeded and several library Kotlin compile tasks ran. Failed at `:app:processDebugResources`: the unused legacy `Ucrop.CropTheme` references absent `Theme.AppCompat.Light.NoActionBar`. No APK or emulator result. |
+| [50802477837](https://github.com/Malus-risus/PiliPlus/actions/runs/50802477837) | `525368c73` | All 10 Debug Kotlin compile tasks completed; 85 JVM tests passed (11 suites, zero failures/errors/skips). Failed at player lint: PlatformScheduler requires RECEIVE_BOOT_COMPLETED. App lint, Release/R8, APK assembly and emulator results remain unverified. |
 
 The push and pull-request triggers share a concurrency group. Cancelled duplicate push runs are not successful verification runs. The active pull-request run must finish on the current commit before its result can be claimed.
 

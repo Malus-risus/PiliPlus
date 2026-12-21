@@ -12,6 +12,7 @@ TOOLS = "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tool
 BROWSE = "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt"
 PLAYER = "android/feature/player/src/main/java/com/example/piliplus/feature/player/"
 SETTINGS = "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt"
+WEBDAV = "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt"
 
 # Explicitly register named production BrowseDataSource implementations here.
 # Typed constructor parameters and the anonymous Unavailable default are not adapters.
@@ -29,6 +30,7 @@ def native_source(route: str) -> str:
         "/webview": TOOLS + "BrowserScreen.kt", "/dlna": TOOLS + "DlnaScreen.kt",
         "/sponsorBlock": TOOLS + "SponsorBlockScreen.kt", "/logs": TOOLS + "ToolsScreen.kt",
         "/danmakuBlock": TOOLS + "ToolsScreen.kt", "/liveDmBlockPage": TOOLS + "ToolsScreen.kt",
+        "/webdavSetting": WEBDAV, "/webdav": WEBDAV,
     }
     if route in exact:
         return exact[route]
@@ -61,12 +63,29 @@ def main() -> None:
                         "implementation_status": "ui_only_adapter_missing" if candidate == BROWSE and not adapters else "source_present_parity_unverified" if exists else "missing",
                         "still_flutter_entrypoint": bool(re.search(r"\b(?:FlutterActivity|FlutterFragmentActivity|AudioServiceActivity)\b|io\.flutter\.", text)),
                         "original_behavior_parity": "unverified", "ci_validation": "unverified", "evidence": []})
+    native_route_aliases = []
+    for route in ("/webdavSetting", "/webdav"):
+        candidate = native_source(route)
+        path = ROOT / candidate
+        exists = path.is_file()
+        text = path.read_text(encoding="utf-8") if exists else ""
+        native_route_aliases.append({
+            "route": route, "canonical_route": "/webdav",
+            "mapping_scope": "Native alias for a directly opened source page; outside the named source route baseline.",
+            "original_sources": ["lib/pages/webdav/view.dart:13"],
+            "source_navigation_sources": ["lib/pages/setting/view.dart:121", "lib/pages/setting/view.dart:140"],
+            "native_entrypoint_candidate": candidate, "source_exists": exists,
+            "implementation_status": "source_present_parity_unverified" if exists else "missing",
+            "still_flutter_entrypoint": bool(re.search(r"\b(?:FlutterActivity|FlutterFragmentActivity|AudioServiceActivity)\b|io\.flutter\.", text)),
+            "original_behavior_parity": "unverified", "ci_validation": "unverified", "evidence": [],
+        })
     tests = written_tests(ROOT / "android/feature/tools/src/test")
     instrumentation_tests = written_tests(ROOT / "android/app/src/androidTest")
     tool_state_sources = [TOOLS + name for name in ("DlnaViewModel.kt", "SponsorBlockViewModel.kt", "DanmakuRulesViewModel.kt", "ToolLogsViewModel.kt") if (ROOT / (TOOLS + name)).is_file()]
     data = {"schema_version": 2, "source_commit": baseline["source_commit"],
             "evidence_scope": "File existence and manually selected entrypoint candidates only. No compile or runtime evidence.",
-            "routes": records, "tools_tests": tests, "app_instrumentation_tests": instrumentation_tests,
+            "routes": records, "native_route_aliases": native_route_aliases,
+            "tools_tests": tests, "app_instrumentation_tests": instrumentation_tests,
             "tools_state_sources_present": tool_state_sources, "browse_adapter_candidates": adapters}
     (HERE / "native-status.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     lines = ["# Native source mapping and verification status", "",
@@ -76,6 +95,13 @@ def main() -> None:
     for row in records:
         state = "missing" if not row["source_exists"] else "still Flutter" if row["still_flutter_entrypoint"] else "UI only; adapter missing" if row["implementation_status"] == "ui_only_adapter_missing" else "present; parity unverified"
         lines.append(f"| `{row['route']}` | `{', '.join(row['original_sources'])}` | `{row['native_entrypoint_candidate']}` | {state} | unverified / unverified |")
+    lines += ["", "## Native WebDAV route aliases", "",
+              f"The original WebDAV page is opened directly from `lib/pages/setting/view.dart:121` and `lib/pages/setting/view.dart:140`, outside the {len(records)} named source routes in baseline.json. The following native aliases map that source page to WebDavScreen through AppRoute/MainActivity wiring. Source presence does not prove original behavior parity or CI validation.", "",
+              "| Native alias | Canonical route | Original page | Native entrypoint candidate | Written source | Parity / CI |",
+              "|---|---|---|---|---|---|"]
+    for row in native_route_aliases:
+        state = "missing" if not row["source_exists"] else "still Flutter" if row["still_flutter_entrypoint"] else "present; parity unverified"
+        lines.append(f"| `{row['route']}` | `{row['canonical_route']}` | `{', '.join(row['original_sources'])}` | `{row['native_entrypoint_candidate']}` | {state} | unverified / unverified |")
     lines += ["", "## Current browse gap", "",
               ("Adapter candidates are present: " + ", ".join(adapters) + ". Their presence still requires app wiring, behavior and contract verification." if adapters else "No named production BrowseDataSource implementation was found. BrowseDataSource.kt exposes an Unavailable implementation whose load operation throws, and the module README explicitly records missing real adapters and mutations. BrowseScreen, parsers, view models and their tests are written UI/state work; these routes remain incomplete until real adapters and app wiring are implemented and verified."), "",
               "## Tools source and pending validation", "",
@@ -101,6 +127,7 @@ def main() -> None:
               "Every public HTTP-layer method in baseline.json retains source location and observed endpoint references. Confirm request signing, identity, pagination, mutations and failure behavior through relevant tests and in-app flows before updating validation evidence.", ""]
     (HERE / "NATIVE_STATUS.md").write_text("\n".join(lines), encoding="utf-8")
     print(json.dumps({"routes_mapped": len(records), "missing_entrypoint_candidates": sum(not row["source_exists"] for row in records),
+                      "native_route_aliases_mapped": len(native_route_aliases),
                       "tools_test_methods_written": sum(test["test_methods_written"] for test in tests),
                       "app_instrumentation_test_methods_written": sum(test["test_methods_written"] for test in instrumentation_tests),
                       "verification": "unverified"}))

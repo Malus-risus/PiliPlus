@@ -19,7 +19,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
-import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
@@ -56,8 +55,8 @@ internal fun PlayerSurface(
     val view = LocalView.current
     val owner by PlaybackTransport.owners.collectAsState()
     val ownsPlayback = ownershipToken == null || owner == ownershipToken
-    var position by remember(player) { mutableLongStateOf(player.currentPosition.coerceAtLeast(0)) }
-    var duration by remember(player) { mutableLongStateOf(0) }
+    var position by remember(player) { mutableStateOf(player.currentPlaybackPositionMs()) }
+    var duration by remember(player) { mutableLongStateOf(player.completePlaybackDurationMs()) }
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var buffering by remember(player) { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
     var controls by remember { mutableStateOf(true) }
@@ -66,6 +65,7 @@ internal fun PlayerSurface(
     var dragging by remember { mutableStateOf(false) }
     var dragPosition by remember { mutableLongStateOf(0) }
     val currentFullscreen by rememberUpdatedState(fullscreen)
+    val currentOnPosition by rememberUpdatedState(onPosition)
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val activity = context.activity()
     val previousBrightness = remember(activity) { PlaybackTransport.baselineBrightness
@@ -92,16 +92,16 @@ internal fun PlayerSurface(
     }
     LaunchedEffect(player) {
         while (true) {
-            position = player.currentPosition.coerceAtLeast(0)
-            duration = player.duration.takeIf { it != C.TIME_UNSET }?.coerceAtLeast(0) ?: 0
-            onPosition(position)
+            position = player.currentPlaybackPositionMs()
+            duration = player.completePlaybackDurationMs()
+            position?.let { currentOnPosition(it) }
             delay(100)
         }
     }
     LaunchedEffect(controls, playing) { if (controls && playing) { delay(5000); controls = false } }
     LaunchedEffect(gestureMessage) { if (gestureMessage.isNotEmpty()) { delay(1000); gestureMessage = "" } }
     Box(modifier.background(Color.Black)
-        .pointerInput(player, preferences.longPressSpeed) {
+        .pointerInput(player, live, preferences.longPressSpeed) {
             var previousSpeed = player.playbackParameters.speed
             var fast = false
             detectTapGestures(onPress = { previousSpeed = player.playbackParameters.speed; tryAwaitRelease(); if (fast) { player.setPlaybackSpeed(previousSpeed); fast = false } },
@@ -109,20 +109,35 @@ internal fun PlayerSurface(
                 onTap = { controls = !controls }, onDoubleTap = { offset ->
                 if (!live) {
                     val change = if (offset.x < size.width / 2) -10_000 else 10_000
-                    player.seekTo((player.currentPosition + change).coerceIn(0, player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE))
-                    gestureMessage = if (change > 0) "快进 10 秒" else "后退 10 秒"
+                    val current = player.currentPlaybackPositionMs()
+                    if (current == null) gestureMessage = "进度暂不可用"
+                    else {
+                        val target = (current + change).coerceIn(0, player.completePlaybackDurationMs().takeIf { it > 0 } ?: Long.MAX_VALUE)
+                        gestureMessage = if (player.seekPlaybackPosition(target)) {
+                            if (change > 0) "快进 10 秒" else "后退 10 秒"
+                        } else "暂时无法定位到指定时间"
+                    }
                 } else if (player.isPlaying) player.pause() else player.play()
             })
         }
         .pointerInput(player, live) {
-            var target = 0.0
-            detectHorizontalDragGestures(onDragStart = { target = player.currentPosition.toDouble() }, onDragEnd = {
-                if (!live) player.seekTo(target.toLong().coerceAtLeast(0))
-            }) { change, amount ->
+            var target: Double? = null
+            var seekDuration = 0L
+            detectHorizontalDragGestures(onDragStart = {
+                seekDuration = player.completePlaybackDurationMs()
+                target = if (!live && seekDuration > 0) player.currentPlaybackPositionMs()?.toDouble() else null
+                if (!live && target == null) gestureMessage = "进度或时长暂不可用"
+            }, onDragEnd = {
+                target?.let { if (!player.seekPlaybackPosition(it.toLong().coerceAtLeast(0))) gestureMessage = "暂时无法定位到指定时间" }
+                target = null
+            }, onDragCancel = { target = null }) { change, amount ->
                 if (!live) {
                     change.consume()
-                    target = (target + amount / size.width * (player.duration.takeIf { it > 0 } ?: 600_000)).coerceIn(0.0, (player.duration.takeIf { it > 0 } ?: Long.MAX_VALUE).toDouble())
-                    gestureMessage = "跳转 ${formatPlaybackTime(target.toLong())}"
+                    target?.let { current ->
+                        val next = (current + amount / size.width.coerceAtLeast(1) * seekDuration).coerceIn(0.0, seekDuration.toDouble())
+                        target = next
+                        gestureMessage = "跳转 ${formatPlaybackTime(next.toLong())}"
+                    }
                 }
             }
         }
@@ -147,8 +162,8 @@ internal fun PlayerSurface(
             }
         }) {
         if (video) ContentFrame(player = player, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Fit)
-        DanmakuOverlay(danmaku, position, showDanmaku && !pip, blockedWords, Modifier.matchParentSize(), preferences)
-        val cue = subtitles.lastOrNull { position in it.startMs until it.endMs }
+        position?.let { DanmakuOverlay(danmaku, it, showDanmaku && !pip, blockedWords, Modifier.matchParentSize(), preferences) }
+        val cue = position?.let { current -> subtitles.lastOrNull { current in it.startMs until it.endMs } }
         cue?.let { Text(it.text, color = Color.White, style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (controls) 88.dp else 24.dp).background(Color.Black.copy(alpha = 0.7f)).padding(6.dp)) }
         if (buffering) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
@@ -160,12 +175,18 @@ internal fun PlayerSurface(
         }
         if (gestureMessage.isNotBlank()) Text(gestureMessage, color = Color.White, modifier = Modifier.align(Alignment.Center).background(Color.Black.copy(alpha = 0.7f)).padding(12.dp))
         if (controls && !pip) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 8.dp)) {
-            if (!live) Slider(value = (if (dragging) dragPosition else position).toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
-                onValueChange = { dragging = true; dragPosition = it.toLong() }, onValueChangeFinished = { player.seekTo(dragPosition); dragging = false },
-                valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = duration > 0, modifier = Modifier.height(28.dp))
+            if (!live) Slider(value = (if (dragging) dragPosition else position ?: 0).toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),
+                onValueChange = { dragging = true; dragPosition = it.toLong() }, onValueChangeFinished = {
+                    if (!player.seekPlaybackPosition(dragPosition)) gestureMessage = "暂时无法定位到指定时间"
+                    dragging = false
+                }, valueRange = 0f..duration.coerceAtLeast(1).toFloat(),
+                enabled = position != null && duration > 0 && player.currentMediaItem?.playbackTimeline(duration)?.seekPosition(duration) != null,
+                modifier = Modifier.height(28.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { if (playing) player.pause() else player.play() }) { Text(if (playing) "暂停" else "播放", color = Color.White) }
-                Text(if (live) "直播" else "${formatPlaybackTime(position)} / ${formatPlaybackTime(duration)}", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                val positionText = position?.let(::formatPlaybackTime) ?: "进度暂不可用"
+                val durationText = duration.takeIf { it > 0 }?.let(::formatPlaybackTime) ?: "未知"
+                Text(if (live) "直播" else "$positionText / $durationText", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                 if (!live) Box {
                     TextButton(onClick = { speedMenu = true }) { Text("${player.playbackParameters.speed}×", color = Color.White) }
                     DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {

@@ -1,6 +1,8 @@
 package com.example.piliplus.core.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -14,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,6 +87,8 @@ class SettingsRepository(
     private val store = context.applicationContext.piliSettings
     private val settingKey = stringPreferencesKey("setting_json")
     private val videoKey = stringPreferencesKey("video_json")
+    private val webDavPasswordKey = stringPreferencesKey("webdav_password_aes_v1")
+    private val webDavEncryption = WebDavCredentialEncryption()
     private val _preferences = MutableStateFlow(AppPreferences())
     val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
     private val _ready = MutableStateFlow(false)
@@ -91,6 +96,8 @@ class SettingsRepository(
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
     private val _storageError = MutableStateFlow<String?>(null)
     val storageError: StateFlow<String?> = _storageError.asStateFlow()
+    private val _webDavCredentialError = MutableStateFlow<String?>(null)
+    val webDavCredentialError: StateFlow<String?> = _webDavCredentialError.asStateFlow()
 
     init {
         scope.launch {
@@ -105,10 +112,15 @@ class SettingsRepository(
                 }.collect { data ->
                     try {
                         _preferences.value = AppPreferences(
-                            parse(data[settingKey]), parse(data[videoKey], PreferenceBox.VIDEO),
+                            readSetting(data), parse(data[videoKey], PreferenceBox.VIDEO),
                         )
+                        try { migrateWebDavPassword(data) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { _webDavCredentialError.value = "无法保护 WebDAV 密码，请重新保存配置" }
                         _storageError.value = null
-                    } catch (_: IllegalArgumentException) {
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
                         _storageError.value = "读取设置失败，请导入有效的设置备份恢复"
                     }
                     _ready.value = true
@@ -126,8 +138,13 @@ class SettingsRepository(
         require(key.isNotBlank() && key.length <= 128)
         validateValue(key, value)
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
-        store.edit { prefs ->
-            prefs[target] = JsonObject(parse(prefs[target], box).toMutableMap().apply { put(key, value) }).toString()
+        withContext(Dispatchers.IO) {
+            store.edit { prefs ->
+                val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
+                val updated = JsonObject(source.toMutableMap().apply { put(key, value) })
+                if (box == PreferenceBox.SETTING) writeSetting(prefs, updated, preservePassword = true)
+                else prefs[target] = updated.toString()
+            }
         }
     }
 
@@ -136,24 +153,96 @@ class SettingsRepository(
 
     suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
+        withContext(Dispatchers.IO) {
+            store.edit { prefs ->
+                val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
+                val updated = JsonObject(source.toMutableMap().apply { remove(key) })
+                if (box == PreferenceBox.SETTING) {
+                    writeSetting(prefs, updated, preservePassword = key != "webdavPassword")
+                } else prefs[target] = updated.toString()
+            }
+        }
+    }
+
+    internal suspend fun setWebDavConfig(config: WebDavConfig) = withContext(Dispatchers.IO) {
         store.edit { prefs ->
-            prefs[target] = JsonObject(parse(prefs[target], box).toMutableMap().apply { remove(key) }).toString()
+            val updated = JsonObject(parse(prefs[settingKey]).toMutableMap().apply {
+                put("webdavUri", JsonPrimitive(config.uri))
+                put("webdavUsername", JsonPrimitive(config.username))
+                put("webdavPassword", JsonPrimitive(config.password))
+                put("webdavDirectory", JsonPrimitive(config.directory))
+            })
+            writeSetting(prefs, updated, preservePassword = false)
+        }
+    }
+
+    internal suspend fun readSnapshot(): AppPreferences = withContext(Dispatchers.IO) {
+        val prefs = store.data.first()
+        AppPreferences(readSetting(prefs, strictCredentials = true), parse(prefs[videoKey], PreferenceBox.VIDEO))
+    }
+
+    /** The remote payload was validated before this edit; preserve the latest local connection atomically. */
+    internal suspend fun importWebDavSettings(imported: AppPreferences, includeConnection: Boolean) = withContext(Dispatchers.IO) {
+        store.edit { prefs ->
+            val current = AppPreferences(readSetting(prefs, strictCredentials = true))
+            val restored = WebDavBackupPolicy.forRestore(imported, current, includeConnection)
+            writeSetting(prefs, restored.setting, preservePassword = false)
+            prefs[videoKey] = restored.video.toString()
         }
     }
 
     /** Validation completes before either box changes; both keys use one transaction. */
     suspend fun importJson(text: String) {
         val imported = withContext(Dispatchers.Default) { SettingsJsonCodec.decode(text) }
-        store.edit {
-            it[settingKey] = imported.setting.toString()
-            it[videoKey] = imported.video.toString()
+        withContext(Dispatchers.IO) {
+            store.edit {
+                writeSetting(it, imported.setting, preservePassword = false)
+                it[videoKey] = imported.video.toString()
+            }
         }
     }
 
     fun exportJson(): String = SettingsJsonCodec.encode(preferences.value)
 
     suspend fun resetAll() {
-        store.edit { it.remove(settingKey); it.remove(videoKey) }
+        store.edit { it.remove(settingKey); it.remove(videoKey); it.remove(webDavPasswordKey) }
+    }
+
+    private fun readSetting(prefs: Preferences, strictCredentials: Boolean = false): JsonObject {
+        val setting = parse(prefs[settingKey])
+        val read = readWebDavPassword(setting, prefs[webDavPasswordKey], webDavEncryption::decrypt)
+        _webDavCredentialError.value = read.error
+        if (strictCredentials) check(read.error == null) { read.error.orEmpty() }
+        return read.setting
+    }
+
+    private fun settingForEdit(prefs: Preferences): JsonObject {
+        val setting = parse(prefs[settingKey])
+        return if (prefs[webDavPasswordKey] != null) JsonObject(setting - "webdavPassword") else setting
+    }
+
+    private suspend fun migrateWebDavPassword(prefs: Preferences) {
+        if (!parse(prefs[settingKey]).containsKey("webdavPassword")) return
+        store.edit { current ->
+            val setting = parse(current[settingKey])
+            if (!setting.containsKey("webdavPassword")) return@edit
+            if (current[webDavPasswordKey] == null) {
+                current[webDavPasswordKey] = webDavEncryption.encrypt(passwordValue(setting.getValue("webdavPassword")))
+            }
+            current[settingKey] = JsonObject(setting - "webdavPassword").toString()
+        }
+    }
+
+    private fun writeSetting(prefs: MutablePreferences, setting: JsonObject, preservePassword: Boolean) {
+        val password = setting["webdavPassword"]
+        if (password != null) prefs[webDavPasswordKey] = webDavEncryption.encrypt(passwordValue(password))
+        else if (!preservePassword) prefs.remove(webDavPasswordKey)
+        prefs[settingKey] = JsonObject(setting - "webdavPassword").toString()
+    }
+
+    private fun passwordValue(value: JsonElement): String {
+        require(value is JsonPrimitive && value.isString) { "WebDAV 密码必须是文本" }
+        return value.content
     }
 
     private fun parse(text: String?, box: PreferenceBox = PreferenceBox.SETTING): JsonObject {

@@ -88,19 +88,22 @@ class PiliPlaybackService : MediaSessionService() {
                 val current = session?.player ?: continue
                 if (PlaybackTransport.stopAtMs > 0 && System.currentTimeMillis() >= PlaybackTransport.stopAtMs) { current.pause(); PlaybackTransport.stopAtMs = 0 }
                 val item = current.currentMediaItem ?: continue
-                if (item.mediaId != startedMediaId) {
-                    startedMediaId = item.mediaId; startedAt = System.currentTimeMillis() / 1000; ticks = 0
-                }
                 val metadata = item.mediaMetadata
                 val extras = metadata.extras ?: continue
                 val bvid = extras.getString("bvid").orEmpty()
                 val cid = extras.getLong("cid")
                 if (bvid.isBlank() || cid <= 0) continue
-                val position = PlaybackPosition(bvid, cid, current.currentPosition.coerceAtLeast(0), extras.getLong("durationMs"), metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
+                val playbackId = "$bvid-$cid"
+                if (playbackId != startedMediaId) {
+                    startedMediaId = playbackId; startedAt = System.currentTimeMillis() / 1000; ticks = 0
+                }
+                val progress = item.progressForPersistence(current.currentPosition, current.duration) ?: continue
+                val playingAtSnapshot = current.isPlaying
+                val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
                 getSharedPreferences("playback-progress", Context.MODE_PRIVATE).edit().putLong("$bvid-$cid", position.positionMs).apply()
                 try {
                     withContext(Dispatchers.IO) { PlaybackTransport.progressStore?.write(position) }
-                    if (++ticks % 6 == 0 && current.isPlaying) PlaybackTransport.repository?.heartbeat(
+                    if (++ticks % 6 == 0 && playingAtSnapshot) PlaybackTransport.repository?.heartbeat(
                         bvid, cid, position.positionMs / 1000, startedAt,
                         epId = extras.getLong("episodeId").takeIf { it > 0 },
                         seasonId = extras.getLong("seasonId").takeIf { it > 0 },

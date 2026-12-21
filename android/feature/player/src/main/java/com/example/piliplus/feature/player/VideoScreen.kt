@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -61,7 +62,7 @@ fun VideoScreen(
     val ui by model.state.collectAsStateWithLifecycle()
     val detail = ui.detail
     var source by remember(bvid, episodeId) { mutableStateOf<PlaybackSource?>(null) }
-    var selectedCid by remember(bvid, episodeId, cid, page) { mutableLongStateOf(cid ?: 0) }
+    var selectedCid by rememberSaveable(bvid, episodeId, cid, page) { mutableStateOf(cid ?: 0L) }
     var quality by remember(bvid, episodeId) { mutableIntStateOf(preferences.videoQuality) }
     var reload by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
@@ -108,9 +109,11 @@ fun VideoScreen(
             val player = controller
             val current = source
             if (player != null && current != null && PlaybackTransport.ownerToken == ownershipToken) {
-                val value = PlaybackPosition(current.bvid, current.cid, player.currentPosition.coerceAtLeast(0), current.durationMs, current.title, current.cover)
-                progressPreferences.edit().putLong("${current.bvid}-${current.cid}", value.positionMs).apply()
-                progressStore?.let { store -> finalProgressScope.launch { store.write(value) } }
+                current.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
+                    val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
+                    progressPreferences.edit().putLong("${current.bvid}-${current.cid}", value.positionMs).apply()
+                    progressStore?.let { store -> finalProgressScope.launch { store.write(value) } }
+                }
             }
             if (!background && context.activity()?.isInPictureInPictureMode != true && PlaybackTransport.ownerToken == ownershipToken) player?.pause()
             player?.release()
@@ -127,7 +130,7 @@ fun VideoScreen(
         onDispose { lifecycle.removeObserver(observer); player?.removeListener(listener) }
     }
     LaunchedEffect(bvid, episodeId, selectedCid, quality, reload, page, startMs) {
-        model.load(bvid, episodeId, selectedCid, quality, force = reload > 0, page = page, startMs = startMs)
+        model.load(bvid, episodeId, selectedCid, quality, force = reload > 0, page = page, startMs = startMs, initialCid = cid)
     }
     LaunchedEffect(preferences.videoQuality) { quality = preferences.videoQuality }
     LaunchedEffect(preferences.backgroundPlay) { background = preferences.backgroundPlay }
@@ -136,16 +139,19 @@ fun VideoScreen(
         controller?.setPlaybackSpeed(preferences.speed)
         controller?.repeatMode = if (preferences.repeatMode == 2) Player.REPEAT_MODE_ONE else if (preferences.repeatMode == 3) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
     }
-    LaunchedEffect(controller, ui.source, quality, preferences.audioQuality, preferences.preferredCodecs, reload) {
+    LaunchedEffect(controller, ui.source, selectedCid, quality, preferences.audioQuality, preferences.preferredCodecs, reload) {
         val player = controller ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
+        if (selectedCid > 0 && media.cid != selectedCid) return@LaunchedEffect
         loading = true; error = null
         try {
             val previous = source
-            val previousPosition = if (previous?.cid == media.cid) player.currentPosition.coerceAtLeast(0) else null
+            val previousPosition = previous?.takeIf { it.cid == media.cid && it.bvid == media.bvid }?.globalPositionMs(player.currentMediaItemIndex, player.currentPosition)
             if (previous != null && player.currentMediaItem?.mediaId?.startsWith(previous.downloadId) == true) {
-                val old = PlaybackPosition(previous.bvid, previous.cid, player.currentPosition.coerceAtLeast(0), previous.durationMs, previous.title, previous.cover)
-                progressPreferences.edit().putLong("${old.bvid}-${old.cid}", old.positionMs).apply(); progressStore?.write(old)
+                previous.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
+                    val old = PlaybackPosition(previous.bvid, previous.cid, progress.positionMs, progress.durationMs, previous.title, previous.cover)
+                    progressPreferences.edit().putLong("${old.bvid}-${old.cid}", old.positionMs).apply(); progressStore?.write(old)
+                }
             }
             val (item, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, preferences.audioQuality, preferences.preferredCodecs) }
             PlaybackTransport.ownerToken = ownershipToken
@@ -154,13 +160,24 @@ fun VideoScreen(
             val key = "${media.bvid}-${media.cid}"
             val localPosition = if (progressStore != null) progressStore.read(media.bvid, media.cid) else if (progressPreferences.contains(key)) progressPreferences.getLong(key, 0) else null
             val resume = model.resolveStartPosition(previousPosition, localPosition, media)
-            if (media.video.isEmpty() && media.progressive.size > 1) player.setMediaItems(media.progressive.mapIndexed { i, url -> item.buildUpon().setUri(url).setMediaId("${media.downloadId}-$i").build() })
-            else player.setMediaItem(item)
-            if (media.progressive.size <= 1 || media.video.isNotEmpty()) player.seekTo(resume)
+            val multipleParts = media.video.isEmpty() && media.progressive.size > 1
+            val seekPosition = media.seekPosition(resume)
+            if (multipleParts) {
+                check(player.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS)) { "播放器不支持设置分段列表" }
+                val items = media.progressive.mapIndexed { i, url -> item.buildUpon().setUri(url).setMediaId("${media.downloadId}-$i").build().withPlaybackTimeline(media.playbackTimeline(), i) }
+                player.setMediaItems(items, seekPosition?.mediaItemIndex ?: 0, seekPosition?.positionMs ?: 0L)
+            } else {
+                check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置播放流" }
+                player.setMediaItem(item, seekPosition?.positionMs ?: 0L)
+            }
+            val warning = if (seekPosition == null) {
+                "缺少分段时长，无法定位到指定时间，将从首段加载"
+            } else null
             player.setPlaybackSpeed(preferences.speed); player.repeatMode = if (preferences.repeatMode == 2) Player.REPEAT_MODE_ONE else if (preferences.repeatMode == 3) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
-            player.prepare(); player.play()
             source = media
-            model.onPlaybackStarted()
+            model.onMediaConfigured(media.cid, positionAccepted = seekPosition != null)
+            player.prepare(); player.play()
+            warning?.let { text -> scope.launch { snackbar.showSnackbar(text) } }
         } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "播放流加载失败" }
         finally { loading = false }
     }

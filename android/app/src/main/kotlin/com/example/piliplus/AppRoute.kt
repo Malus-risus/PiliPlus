@@ -19,6 +19,7 @@ fun canonicalRoute(source: String): String = when (source.trimStart('/').substri
     "audio", "musicDetail" -> "audio"
     "setting", "settings", "colorSetting", "fontSetting", "displayModeSetting",
     "playSpeedSet", "barSetting", "settingsSearch" -> "settings"
+    "webdavSetting", "webdav" -> "webdav"
     "loginPage", "account", "login" -> "account"
     "mine", "profile" -> "profile"
     "dmBlock", "danmakuBlock" -> "danmakuBlock"

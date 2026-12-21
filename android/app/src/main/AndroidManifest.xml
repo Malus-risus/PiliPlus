@@ -62,6 +62,9 @@
                 <data android:host="live.bilibili.com" />
                 <data android:host="t.bilibili.com" />
                 <data android:host="b23.tv" />
+                <data android:host="www.b23.tv" />
+                <data android:host="bili2233.cn" />
+                <data android:host="www.bili2233.cn" />
             </intent-filter>
         </activity>
     </application>

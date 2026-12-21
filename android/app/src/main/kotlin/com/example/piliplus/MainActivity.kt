@@ -71,6 +71,7 @@ import com.example.piliplus.feature.player.LiveRoomScreen
 import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.VideoScreen
 import com.example.piliplus.feature.settings.SettingsScreen
+import com.example.piliplus.feature.settings.WebDavScreen
 import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ToolsScreen
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -298,6 +299,7 @@ private fun AppDestination(
             onAccount = { navigate("account", emptyMap()) },
             onOpenTool = { navigate(it, emptyMap()) },
         )
+        "webdav" -> WebDavScreen(graph.settings, onBack)
         "account" -> AccountScreen(graph.sessions, graph.repository, onBack)
         "download" -> DownloadScreen(graph.repository, onBack)
         "video" -> {

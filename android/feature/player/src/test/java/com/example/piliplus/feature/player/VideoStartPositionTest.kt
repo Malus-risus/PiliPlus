@@ -11,6 +11,11 @@ class VideoStartPositionTest {
         {"cid":101,"pages":[{"page":3,"cid":303},{"page":1,"cid":101},{"page":2,"cid":202}]}
     """).jsonObject
 
+    private fun entryPosition(startMs: Long?) = VideoStartPosition().apply {
+        capture(startMs)
+        bindTarget(202)
+    }
+
     @Test fun explicitCidWinsOverAConflictingPartNumber() {
         assertEquals(999L, selectVideoCid(metadata, cid = 999, page = 2))
         assertEquals(202L, selectVideoCid(metadata, cid = -1, page = 2))
@@ -33,39 +38,52 @@ class VideoStartPositionTest {
     }
 
     @Test fun explicitStartSurvivesRetryThenDoesNotResetQualityOrPartChanges() {
-        val position = VideoStartPosition()
-        position.capture(1250)
-        assertEquals(1250L, position.resolve(5500, 6000, 7000, 20000))
+        val position = entryPosition(1250)
+        assertEquals(1250L, position.resolve(202, 5500, 6000, 7000, 20000))
         // A failed playback attempt has not consumed the link, and another load cannot replace it.
         position.capture(9000)
-        assertEquals(1250L, position.resolve(null, 6000, 7000, 20000))
+        assertEquals(1250L, position.resolve(202, null, 6000, 7000, 20000))
 
-        position.consume()
+        position.consumeIfConfigured(202, positionAccepted = true)
         position.capture(1250)
-        assertEquals(7500L, position.resolve(7500, 6000, 7000, 20000))
-        assertEquals(4000L, position.resolve(null, 4000, 7000, 20000))
+        assertEquals(7500L, position.resolve(202, 7500, 6000, 7000, 20000))
+        assertEquals(4000L, position.resolve(303, null, 4000, 7000, 20000))
     }
 
     @Test fun explicitZeroIsHonoredAndNegativeStartFallsBackToHistory() {
-        val zero = VideoStartPosition().apply { capture(0) }
-        assertEquals(0L, zero.resolve(null, 6000, 7000, 20000))
-        val negative = VideoStartPosition().apply { capture(-1) }
-        assertEquals(6000L, negative.resolve(null, 6000, 7000, 20000))
+        val zero = entryPosition(0)
+        assertEquals(0L, zero.resolve(202, null, 6000, 7000, 20000))
+        val negative = entryPosition(-1)
+        assertEquals(6000L, negative.resolve(202, null, 6000, 7000, 20000))
     }
 
     @Test fun omittedStartPreservesCurrentLocalThenServerResumeOrder() {
-        val position = VideoStartPosition().apply { capture(null) }
-        assertEquals(5000L, position.resolve(5000, 6000, 7000, 20000))
-        assertEquals(6000L, position.resolve(null, 6000, 7000, 20000))
-        assertEquals(7000L, position.resolve(null, null, 7000, 20000))
-        assertEquals(0L, position.resolve(null, 19000, 7000, 20000))
+        val position = entryPosition(null)
+        assertEquals(5000L, position.resolve(202, 5000, 6000, 7000, 20000))
+        assertEquals(6000L, position.resolve(202, null, 6000, 7000, 20000))
+        assertEquals(7000L, position.resolve(202, null, null, 7000, 20000))
+        assertEquals(0L, position.resolve(202, null, 19000, 7000, 20000))
     }
 
     @Test fun explicitStartNearEndIsKeptAndOutOfRangeStartIsClamped() {
-        val nearEnd = VideoStartPosition().apply { capture(19000) }
-        assertEquals(19000L, nearEnd.resolve(null, 5000, 7000, 20000))
-        val beyondEnd = VideoStartPosition().apply { capture(Long.MAX_VALUE) }
-        assertEquals(19999L, beyondEnd.resolve(null, 5000, 7000, 20000))
-        assertEquals(Long.MAX_VALUE, beyondEnd.resolve(null, 5000, 7000, 0))
+        val nearEnd = entryPosition(19000)
+        assertEquals(19000L, nearEnd.resolve(202, null, 5000, 7000, 20000))
+        val beyondEnd = entryPosition(Long.MAX_VALUE)
+        assertEquals(19999L, beyondEnd.resolve(202, null, 5000, 7000, 20000))
+        assertEquals(Long.MAX_VALUE, beyondEnd.resolve(202, null, 5000, 7000, 0))
+    }
+
+    @Test fun failedInitialMediaThenManualPartAndRetryNeverReuseAnotherCidsStart() {
+        val position = entryPosition(1250)
+        assertEquals(1250L, position.resolve(202, null, 6000, 7000, 20000))
+        // Media construction failed before configuration; the original target remains pending.
+        position.bindTarget(303)
+        assertEquals(4000L, position.resolve(303, null, 4000, 7000, 20000))
+        position.consumeIfConfigured(303, positionAccepted = true)
+        position.capture(9000)
+        assertEquals(4000L, position.resolve(303, null, 4000, 7000, 20000))
+        assertEquals(1250L, position.resolve(202, null, 6000, 7000, 20000))
+        position.consumeIfConfigured(202, positionAccepted = true)
+        assertEquals(6000L, position.resolve(202, null, 6000, 7000, 20000))
     }
 }

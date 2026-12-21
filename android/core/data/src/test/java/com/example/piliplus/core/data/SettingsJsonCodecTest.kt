@@ -1,6 +1,7 @@
 package com.example.piliplus.core.data
 
 import java.io.ByteArrayInputStream
+import java.nio.charset.CharacterCodingException
 
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
@@ -56,5 +57,21 @@ class SettingsJsonCodecTest {
         assertThrows(IllegalArgumentException::class.java) {
             JsonBackup.readText(ByteArrayInputStream(bytes), maxBytes = bytes.size - 1)
         }
+    }
+    @Test fun backupReaderRejectsMalformedUtf8InsteadOfReplacingBytesInsideJson() {
+        val prefix = "{\"setting\":{\"unknown\":\"".toByteArray(Charsets.UTF_8)
+        val suffix = "\"},\"video\":{}}".toByteArray(Charsets.UTF_8)
+        val malformed = prefix + byteArrayOf(0xFF.toByte()) + suffix
+        val error = assertThrows(IllegalArgumentException::class.java) {
+            JsonBackup.readText(ByteArrayInputStream(malformed), maxBytes = malformed.size)
+        }
+        assertTrue(error.cause is CharacterCodingException)
+        val truncated = byteArrayOf(0xE2.toByte(), 0x82.toByte())
+        assertThrows(IllegalArgumentException::class.java) {
+            JsonBackup.readText(ByteArrayInputStream(truncated), maxBytes = truncated.size)
+        }
+        val valid = "{\"setting\":{\"unknown\":\"\uFFFD\"},\"video\":{}}"
+        val loaded = JsonBackup.readText(ByteArrayInputStream(valid.toByteArray(Charsets.UTF_8)))
+        assertEquals("\uFFFD", SettingsJsonCodec.decode(loaded).string("unknown"))
     }
 }

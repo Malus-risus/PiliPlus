@@ -33,17 +33,23 @@ platforms;android-37.2 and the SDK minor level is configured explicitly.
 Gradle 9.8.1 stays within Kotlin 2.5's
 documented fully supported range.
 
+The WebDAV settings page connects to a dedicated client for directory checks,
+settings backup and restore. It uses the source phone/tablet filenames and
+stores the local password with Android Keystore encryption. Backup and restore
+retain the local connection by default; including connection credentials is an
+explicit option. Server and device behavior still require verification.
+
 Remaining work includes real browse data and mutations; complete account
 authentication; all source route behavior; all persisted settings' consumers;
-source download import; WebDAV settings and synchronization; AV and season-only links;
-start timestamps across multi-segment progressive streams;
+source download import; AV and season-only links;
 DRM/PUGV; advanced danmaku; player-integrated casting and SponsorBlock; and
 device verification of playback, background sessions, PiP and downloads.
 Existing video action and PGC request parameters still need behavior review.
-Repeated App query values are now signed and transmitted as ordered entries;
-their regression tests still await Actions. BV page and initial timestamp
-arguments are connected for DASH and single-segment streams, pending playback
-verification. Source mapping reports retain the remaining gaps.
+Repeated App query values are signed and transmitted as ordered entries;
+all 21 network tests passed in Actions run 50802477837. BV page and initial
+timestamp arguments are connected for DASH and progressive streams, including
+segment index conversion. Those latest player changes still await Actions and
+device playback verification. Source mapping reports retain the remaining gaps.
 
 See CI_STATUS.md for actual workflow outcomes. See BASELINE.md, baseline.json,
 NATIVE_STATUS.md and native-status.json for

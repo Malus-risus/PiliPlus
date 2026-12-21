@@ -50,6 +50,7 @@ internal data class PlaybackSource(
     val progressive: List<String> = emptyList(), val qualityNames: Map<Int, String> = emptyMap(),
     val subtitles: List<SubtitleTrack> = emptyList(), val serverPositionMs: Long = 0,
     val seasonId: Long? = null,
+    val progressiveDurationsMs: List<Long> = emptyList(),
 ) {
     val downloadId: String get() = "${bvid.ifBlank { "ep$episodeId" }}-$cid"
     companion object {
@@ -60,12 +61,17 @@ internal data class PlaybackSource(
             val qualityLabels = data["accept_description"] as? JsonArray
             val qualities = qualityCodes?.mapIndexedNotNull { i, e -> (e as? JsonPrimitive)?.intOrNull?.let { it to ((qualityLabels?.getOrNull(i) as? JsonPrimitive)?.contentOrNull ?: it.toString()) } }?.toMap().orEmpty()
             val subtitles = info.obj("subtitle").objects("subtitles").map { SubtitleTrack(it.text("lan_doc", it.text("lan")), it.text("lan"), https(it.text("subtitle_url"))) }.filter { it.url.isNotBlank() }
+            val progressiveParts = data.objects("durl").filter { it.text("url").isNotBlank() }
+            val progressiveDurations = progressiveParts.map { it.number("length").coerceAtLeast(0) }
+            val declaredDuration = data.number("timelength").takeIf { it > 0 } ?: (dash.decimal("duration") * 1000).toLong()
+            val duration = PlaybackTimeline(progressiveParts.size.coerceAtLeast(1), progressiveDurations, declaredDuration).durationMs
             return PlaybackSource(
                 bvid = bvid, cid = cid, episodeId = episodeId, seasonId = seasonId, title = title, cover = cover,
-                durationMs = if (data.number("timelength") > 0) data.number("timelength") else (dash.decimal("duration") * 1000).toLong(),
+                durationMs = duration,
                 video = dash.objects("video").map(DashTrack::parse).filter { it.url.isNotBlank() },
                 audio = (dash.objects("audio") + dash.obj("dolby").objects("audio") + listOfNotNull(dash.obj("flac")["audio"] as? JsonObject)).map(DashTrack::parse).filter { it.url.isNotBlank() },
-                progressive = data.objects("durl").map { https(it.text("url")) }.filter(String::isNotBlank),
+                progressive = progressiveParts.map { https(it.text("url")) },
+                progressiveDurationsMs = progressiveDurations,
                 qualityNames = qualities, subtitles = subtitles,
                 serverPositionMs = if (info.number("last_play_cid") == cid) info.number("last_play_time") else 0,
             )
