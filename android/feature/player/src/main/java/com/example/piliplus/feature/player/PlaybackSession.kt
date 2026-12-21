@@ -86,6 +86,7 @@ class PiliPlaybackService : MediaSessionService() {
                 delay(5000)
                 val current = session?.player ?: continue
                 if (PlaybackTransport.stopAtMs > 0 && System.currentTimeMillis() >= PlaybackTransport.stopAtMs) { current.pause(); PlaybackTransport.stopAtMs = 0 }
+                if (PlaybackTransport.offlineOnly) continue
                 val item = current.currentMediaItem ?: continue
                 val metadata = item.mediaMetadata
                 val extras = metadata.extras ?: continue

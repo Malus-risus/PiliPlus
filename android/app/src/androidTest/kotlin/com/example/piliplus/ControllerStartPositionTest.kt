@@ -5,6 +5,17 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
+import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DownloadManager
+import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.scheduler.Requirements
+import com.example.piliplus.feature.player.OfflineDownloads
+import com.example.piliplus.feature.player.OfflinePlayerScreen
+import com.example.piliplus.feature.player.PlaybackPosition
+import kotlinx.coroutines.runBlocking
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -96,6 +107,177 @@ class ControllerStartPositionTest {
                 wav.delete()
             }
         }
+        // Offline playback leaves the process transport in offline mode, so check the fresh session first.
+        verifyOfflineProgressUsesCidAndIsOnlySavedOnExit()
+    }
+
+    private fun verifyOfflineProgressUsesCidAndIsOnlySavedOnExit() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val context = instrumentation.targetContext
+        val application = context.applicationContext as PiliPlusApplication
+        val wav = File.createTempFile("offline-progress-", ".wav", context.cacheDir)
+        val downloadId = wav.nameWithoutExtension
+        val cid = System.currentTimeMillis()
+        val cidKey = cid.toString()
+        val mixedKey = "$OFFLINE_BVID-$cid"
+        val preferences = context.getSharedPreferences("playback-progress", android.content.Context.MODE_PRIVATE)
+        val showPlayer = mutableStateOf(true)
+        val downloaded = CountDownLatch(1)
+        val downloadListener = object : DownloadManager.Listener {
+            override fun onDownloadChanged(downloadManager: DownloadManager, download: Download, finalException: Exception?) {
+                if (download.request.id == downloadId &&
+                    (download.state == Download.STATE_COMPLETED || download.state == Download.STATE_FAILED)) {
+                    downloaded.countDown()
+                }
+            }
+        }
+        var manager: DownloadManager? = null
+        var previousRequirements: Requirements? = null
+        var downloadsWerePaused = true
+        var graph: AppGraph? = null
+        var controllerFuture: Future<MediaController>? = null
+        var controller: MediaController? = null
+        try {
+            compose.waitUntil(TIMEOUT_SECONDS * 1000) { application.graph.value != null }
+            val currentGraph = checkNotNull(application.graph.value)
+            graph = currentGraph
+            val activity = compose.activity
+            writeSilentWav(wav)
+            instrumentation.runOnMainSync {
+                val downloads = OfflineDownloads.manager(context)
+                manager = downloads
+                previousRequirements = downloads.requirements
+                downloadsWerePaused = downloads.downloadsPaused
+                downloads.addListener(downloadListener)
+                downloads.setRequirements(Requirements(0))
+                downloads.resumeDownloads()
+                downloads.addDownload(DownloadRequest.Builder(downloadId, Uri.fromFile(wav))
+                    .setMimeType("audio/wav")
+                    .setData(
+                        """{"title":"offline progress","baseTitle":"offline progress","bvid":"$OFFLINE_BVID","cid":$cid,"group":"$downloadId","parts":1,"durationMs":$OFFLINE_DECLARED_DURATION_MS}"""
+                            .toByteArray(Charsets.UTF_8),
+                    ).build())
+            }
+            assertTrue("Local WAV download did not finish", downloaded.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            assertEquals(Download.STATE_COMPLETED, checkNotNull(checkNotNull(manager).downloadIndex.getDownload(downloadId)).state)
+            assertTrue("Could not delete the downloaded source WAV", wav.delete())
+            preferences.edit().putLong(cidKey, START_POSITION_MS).putLong(mixedKey, OFFLINE_MIXED_POSITION_MS).commit()
+            runBlocking {
+                currentGraph.progress.write(PlaybackPosition(OFFLINE_BVID, cid, OFFLINE_ROOM_POSITION_MS,
+                    OFFLINE_DECLARED_DURATION_MS, "offline progress", ""))
+            }
+            instrumentation.runOnMainSync {
+                activity.setContent {
+                    MaterialTheme {
+                        if (showPlayer.value) OfflinePlayerScreen(downloadId, progressStore = currentGraph.progress)
+                    }
+                }
+                controllerFuture = MediaController.Builder(context,
+                    SessionToken(context, ComponentName(context, PiliPlaybackService::class.java)))
+                    .setApplicationLooper(Looper.getMainLooper()).buildAsync()
+            }
+            val player = checkNotNull(controllerFuture).get(TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            controller = player
+            awaitOfflinePlaybackState(player, Player.STATE_READY)
+            var pausedPosition = 0L
+            instrumentation.runOnMainSync {
+                assertEquals(downloadId, player.currentMediaItem?.mediaId)
+                pausedPosition = player.currentPosition
+                assertTrue("CID progress was not restored: $pausedPosition ms",
+                    abs(pausedPosition - START_POSITION_MS) <= POSITION_TOLERANCE_MS)
+            }
+
+            preferences.edit().remove(cidKey).commit()
+            // Cross two 5 s service ticks with a mounted, paused offline player.
+            Thread.sleep(11_000)
+            assertFalse("The offline service recreated cleared CID progress", preferences.contains(cidKey))
+            assertEquals(OFFLINE_MIXED_POSITION_MS, preferences.getLong(mixedKey, -1))
+            assertEquals(OFFLINE_ROOM_POSITION_MS, runBlocking { currentGraph.progress.read(OFFLINE_BVID, cid) } ?: -1)
+
+            instrumentation.runOnMainSync { showPlayer.value = false }
+            compose.waitUntil(TIMEOUT_SECONDS * 1000) { preferences.contains(cidKey) }
+            val exitedPosition = preferences.getLong(cidKey, -1)
+            assertTrue("Exiting the offline screen did not save its paused position",
+                abs(exitedPosition - pausedPosition) <= POSITION_TOLERANCE_MS)
+
+            instrumentation.runOnMainSync { showPlayer.value = true }
+            awaitOfflinePlaybackState(player, Player.STATE_READY)
+            instrumentation.runOnMainSync {
+                player.seekTo(19_900)
+                player.play()
+            }
+            awaitOfflinePlaybackState(player, Player.STATE_ENDED)
+            assertEquals("Completion must wait for the screen's exit save", exitedPosition, preferences.getLong(cidKey, -1))
+            instrumentation.runOnMainSync { showPlayer.value = false }
+            compose.waitUntil(TIMEOUT_SECONDS * 1000) {
+                preferences.getLong(cidKey, -1) == OFFLINE_DECLARED_DURATION_MS
+            }
+            // Declared duration deliberately differs from the WAV's 20 s decoder duration.
+            assertEquals(OFFLINE_DECLARED_DURATION_MS, preferences.getLong(cidKey, -1))
+            assertEquals(OFFLINE_MIXED_POSITION_MS, preferences.getLong(mixedKey, -1))
+            assertEquals(OFFLINE_ROOM_POSITION_MS, runBlocking { currentGraph.progress.read(OFFLINE_BVID, cid) } ?: -1)
+
+            instrumentation.runOnMainSync { showPlayer.value = true }
+            awaitOfflinePlaybackState(player, Player.STATE_READY)
+            instrumentation.runOnMainSync {
+                assertTrue("Completed CID progress did not restart at zero: ${player.currentPosition} ms",
+                    player.currentPosition <= POSITION_TOLERANCE_MS)
+            }
+            assertEquals(OFFLINE_DECLARED_DURATION_MS, preferences.getLong(cidKey, -1))
+        } finally {
+            try {
+                instrumentation.runOnMainSync { showPlayer.value = false }
+                compose.waitForIdle()
+            } finally {
+                try {
+                    instrumentation.runOnMainSync {
+                        try {
+                            controller?.clearMediaItems()
+                        } finally {
+                            controllerFuture?.let { MediaController.releaseFuture(it) }
+                            context.stopService(Intent(context, PiliPlaybackService::class.java))
+                            manager?.let { downloads ->
+                                downloads.removeListener(downloadListener)
+                                downloads.removeDownload(downloadId)
+                                previousRequirements?.let(downloads::setRequirements)
+                                if (downloadsWerePaused) downloads.pauseDownloads() else downloads.resumeDownloads()
+                            }
+                        }
+                    }
+                } finally {
+                    graph?.let { runBlocking { it.history.delete(OFFLINE_BVID, cid) } }
+                    preferences.edit().remove(cidKey).remove(mixedKey).commit()
+                    wav.delete()
+                }
+            }
+        }
+    }
+
+    private fun awaitOfflinePlaybackState(controller: MediaController, state: Int) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val reached = CountDownLatch(1)
+        val listener = object : Player.Listener {
+            fun checkState() {
+                if (controller.playerError != null) reached.countDown()
+                else if (controller.playbackState == state &&
+                    (state != Player.STATE_READY || controller.playWhenReady)) {
+                    if (state == Player.STATE_READY) controller.pause()
+                    reached.countDown()
+                }
+            }
+            override fun onEvents(player: Player, events: Player.Events) = checkState()
+        }
+        instrumentation.runOnMainSync { controller.addListener(listener); listener.checkState() }
+        try {
+            assertTrue("Offline player did not reach state $state", reached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                assertNull("Offline cache playback failed", controller.playerError)
+                assertEquals(state, controller.playbackState)
+                if (state == Player.STATE_READY) assertFalse(controller.playWhenReady)
+            }
+        } finally {
+            instrumentation.runOnMainSync { controller.removeListener(listener) }
+        }
     }
 
     private fun writeSilentWav(file: File) {
@@ -123,6 +305,10 @@ class ControllerStartPositionTest {
 
     private companion object {
         const val TIMEOUT_SECONDS = 20L
+        const val OFFLINE_BVID = "BV1offlineFixture"
+        const val OFFLINE_DECLARED_DURATION_MS = 22_000L
+        const val OFFLINE_ROOM_POSITION_MS = 8_000L
+        const val OFFLINE_MIXED_POSITION_MS = 1_500L
         const val START_POSITION_MS = 12_000L
         const val POSITION_TOLERANCE_MS = 250L
     }

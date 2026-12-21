@@ -17,18 +17,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @UnstableApi
-private fun saveOfflineProgress(context: Context, player: MediaController, ownershipToken: String, progressStore: PlaybackProgressStore?): PlaybackPosition? {
+private fun saveOfflineProgress(context: Context, player: MediaController, ownershipToken: String): PlaybackPosition? {
     if (PlaybackTransport.ownerToken != ownershipToken) return null
     val item = player.currentMediaItem ?: return null
     val metadata = item.mediaMetadata
     val extras = metadata.extras ?: return null
     val bvid = extras.getString("bvid").orEmpty()
     val cid = extras.getLong("cid")
-    if (bvid.isBlank() || cid <= 0) return null
+    if (cid <= 0) return null
     val progress = item.progressForPersistence(player.currentPosition, player.duration) ?: return null
-    val value = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
-    context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE).edit().putLong("$bvid-$cid", value.positionMs).apply()
-    progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
+    val positionMs = if (player.playbackState == Player.STATE_ENDED && progress.durationMs > 0) progress.durationMs else progress.positionMs
+    val value = PlaybackPosition(bvid, cid, positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
+    OfflineDownloads.saveWatchProgress(context, cid, value.positionMs)
     return value
 }
 
@@ -38,7 +38,6 @@ private fun saveOfflineProgress(context: Context, player: MediaController, owner
 fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: Modifier = Modifier, progressStore: PlaybackProgressStore? = null) {
     val context = LocalContext.current
     val ownershipToken = remember { java.util.UUID.randomUUID().toString() }
-    val currentProgressStore by rememberUpdatedState(progressStore)
     val configuration = LocalConfiguration.current
     val pip = remember(configuration) { context.activity()?.isInPictureInPictureMode == true }
     var fullscreen by remember { mutableStateOf(false) }
@@ -49,7 +48,7 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
     var reload by remember { mutableIntStateOf(0) }
     LaunchedEffect(downloadId, reload, progressStore) {
         error = null
-        val previousProgress = controller?.let { saveOfflineProgress(context, it, ownershipToken, currentProgressStore) }
+        val previousProgress = controller?.let { saveOfflineProgress(context, it, ownershipToken) }
         if (PlaybackTransport.ownerToken == ownershipToken) controller?.pause()
         controller?.release(); controller = null
         var pendingController: MediaController? = null
@@ -58,13 +57,10 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
             val entry = requireNotNull(OfflineDownloads.entries.value.firstOrNull { it.id == downloadId }) { "未找到下载记录" }
             require(entry.complete) { "视频尚未下载完成" }
             val items = OfflineDownloads.playlist(entry)
-            val savedPosition = previousProgress?.takeIf { it.bvid == entry.bvid && it.cid == entry.cid }?.positionMs
-                ?: if (entry.bvid.isBlank() || entry.cid <= 0) null
-                    else if (progressStore != null) PlaybackProgressSaves.read(progressStore, entry.bvid, entry.cid)
+            val savedPosition = previousProgress?.takeIf { it.cid == entry.cid }?.positionMs
+                ?: if (entry.cid <= 0) null
                     else withContext(Dispatchers.IO) {
-                        val preferences = context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
-                        val key = "${entry.bvid}-${entry.cid}"
-                        if (preferences.contains(key)) preferences.getLong(key, 0) else null
+                        OfflineDownloads.watchProgress(context, entry.cid)
                     }
             val initial = offlineStartPosition(offlinePlaybackTimeline(entry.partCount, entry.progressiveDurationsMs, entry.durationMs),
                 savedPosition, items.indexOfFirst { it.mediaId == downloadId }.coerceAtLeast(0))
@@ -90,7 +86,7 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
     }
     DisposableEffect(Unit) {
         onDispose {
-            controller?.let { saveOfflineProgress(context, it, ownershipToken, currentProgressStore) }
+            controller?.let { saveOfflineProgress(context, it, ownershipToken) }
             if (PlaybackTransport.ownerToken == ownershipToken) controller?.pause()
             controller?.release()
         }

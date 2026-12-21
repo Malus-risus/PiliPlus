@@ -183,6 +183,9 @@ internal class DownloadViewModel private constructor(
                     withContext(Dispatchers.IO) {
                         (group.parts + currentParts).distinctBy(OfflineDownload::id).forEach { OfflineDownloads.remove(context, it.id) }
                     }
+                    if (group.first.cid > 0) {
+                        OfflineDownloads.clearWatchProgress(context, group.first.cid)
+                    }
                     removed += group.id
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -228,16 +231,15 @@ internal class DownloadViewModel private constructor(
     }
 
     fun refreshProgress() {
-        val store = progressStore?.bind() ?: return
         val groups = mutableState.value.groups
         progressJob?.cancel()
         progressJob = viewModelScope.launch {
             try {
                 val positions = withContext(Dispatchers.IO) {
-                    val byVideo = groups.map { it.first.bvid to it.first.cid }.distinct().associateWith { (bvid, cid) ->
-                        if (bvid.isBlank() || cid <= 0) null else store.read(bvid, cid)?.takeIf { it >= 0 }
+                    val byVideo = groups.map { it.first.cid }.distinct().associateWith { cid ->
+                        OfflineDownloads.watchProgress(context, cid)?.takeIf { it >= 0 }
                     }
-                    groups.mapNotNull { group -> byVideo[group.first.bvid to group.first.cid]?.let { group.id to it } }.toMap()
+                    groups.mapNotNull { group -> byVideo[group.first.cid]?.let { group.id to it } }.toMap()
                 }
                 mutableState.update { old -> old.copy(progress = positions.filterKeys { id -> old.groups.any { it.id == id } }) }
             } catch (cancelled: CancellationException) { throw cancelled }

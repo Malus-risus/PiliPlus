@@ -72,6 +72,23 @@ object OfflineDownloads {
     private val mutableEntries = MutableStateFlow<List<OfflineDownload>>(emptyList())
     val entries: StateFlow<List<OfflineDownload>> = mutableEntries
 
+    fun watchProgress(context: Context, cid: Long): Long? {
+        if (cid <= 0) return null
+        val preferences = context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+        val key = cid.toString()
+        return if (preferences.contains(key)) preferences.getLong(key, 0) else null
+    }
+
+    fun saveWatchProgress(context: Context, cid: Long, positionMs: Long) {
+        if (cid > 0) context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+            .edit().putLong(cid.toString(), positionMs).apply()
+    }
+
+    fun clearWatchProgress(context: Context, cid: Long) {
+        if (cid > 0) context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+            .edit().remove(cid.toString()).apply()
+    }
+
     @Synchronized
     fun cache(context: Context): SimpleCache = mediaCache ?: SimpleCache(
         File(context.applicationContext.filesDir, "offline-media"), NoOpCacheEvictor(), StandaloneDatabaseProvider(context.applicationContext),
