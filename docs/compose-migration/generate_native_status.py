@@ -13,6 +13,11 @@ BROWSE = "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/br
 PLAYER = "android/feature/player/src/main/java/com/example/piliplus/feature/player/"
 SETTINGS = "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt"
 
+# Explicitly register named production BrowseDataSource implementations here.
+# Typed constructor parameters and the anonymous Unavailable default are not adapters.
+# Registration records source candidates only; parity and CI remain unverified.
+BROWSE_ADAPTER_SOURCES: tuple[str, ...] = ()
+
 
 def native_source(route: str) -> str:
     exact = {
@@ -44,10 +49,7 @@ def written_tests(directory: Path) -> list[dict]:
 
 def main() -> None:
     baseline = json.loads((HERE / "baseline.json").read_text(encoding="utf-8"))
-    adapters = []
-    for path in sorted((ROOT / "android").rglob("*.kt")):
-        if "/src/main/" in path.as_posix() and re.search(r"\b(?:class|object)\s+\w+[^{}]{0,2000}:\s*BrowseDataSource\b", path.read_text(encoding="utf-8")):
-            adapters.append(path.relative_to(ROOT).as_posix())
+    adapters = [source for source in BROWSE_ADAPTER_SOURCES if (ROOT / source).is_file()]
     records = []
     for entry in baseline["routes"]:
         candidate = native_source(entry["route"])

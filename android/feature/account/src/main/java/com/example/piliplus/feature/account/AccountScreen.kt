@@ -60,6 +60,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.network.BiliRepository
 import com.google.zxing.BarcodeFormat
@@ -114,7 +115,7 @@ fun AccountScreen(
         if (uri != null) scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    context.contentResolver.openInputStream(uri)?.use { JsonBackup.readText(it) }
                         ?: error("无法读取所选文件")
                 }
             }.onSuccess { model.importAccounts(it) }.onFailure {
@@ -176,7 +177,7 @@ fun AccountScreen(
                 }
                 LoginMethod.COOKIE -> {
                     OutlinedTextField(value = cookie, onValueChange = { cookie = it }, label = { Text("Cookie") }, supportingText = { Text("粘贴包含 SESSDATA、bili_jct 和 DedeUserID 的 Cookie") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6)
-                    Button(onClick = { model.loginCookie(cookie); cookie = "" }, enabled = cookie.isNotBlank() && !state.loading) { Text("验证并登录") }
+                    Button(onClick = { model.loginCookie(cookie); cookie = "" }, enabled = ready && cookie.isNotBlank() && !state.loading) { Text("验证并登录") }
                 }
                 LoginMethod.WEB -> LoginWebView(sessions, onCookie = model::loginCookie)
             }
@@ -188,9 +189,19 @@ fun AccountScreen(
                 OutlinedButton(onClick = {
                     val id = roles[AccountRole.MAIN]?.id ?: return@OutlinedButton
                     scope.launch {
-                        if (model.logoutCurrent(id).await()) CookieManager.getInstance().removeAllCookies(null)
+                        if (model.logoutCurrent(id).await()) {
+                            if (method == LoginMethod.WEB) {
+                                method = LoginMethod.COOKIE
+                            } else {
+                                val manager = CookieManager.getInstance()
+                                manager.removeAllCookies {
+                                    sessions.webViewCookies().forEach { manager.setCookie("https://www.bilibili.com", it) }
+                                    manager.flush()
+                                }
+                            }
+                        }
                     }
-                }, modifier = Modifier.fillMaxWidth()) { Text("退出主账号登录") }
+                }, enabled = ready && !state.loading, modifier = Modifier.fillMaxWidth()) { Text("退出主账号登录") }
             }
         }
     }

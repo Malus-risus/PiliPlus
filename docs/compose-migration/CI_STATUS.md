@@ -1,0 +1,27 @@
+# GitHub Actions verification evidence
+
+All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests run in GitHub Actions. No local compilation or test execution is permitted for this migration. Local YAML/TOML/XML parsing, source review and Git diff checks are static evidence only.
+
+## Runs observed on 2026-12-21
+
+| Run | Head commit | Observed result |
+|---|---|---|
+| [50792621804](https://github.com/Malus-risus/PiliPlus/actions/runs/50792621804) | `9f65cb6a8` | Failed before compilation: `sdkmanager: command not found`. |
+| [50795706264](https://github.com/Malus-risus/PiliPlus/actions/runs/50795706264) | `91889eb0b` | Failed before compilation: `platforms;android-37` is not published. |
+| [50798855346](https://github.com/Malus-risus/PiliPlus/actions/runs/50798855346) | `f88b1e2ab` | SDK setup succeeded and several library Kotlin compile tasks ran. Failed at `:app:processDebugResources`: the unused legacy `Ucrop.CropTheme` references absent `Theme.AppCompat.Light.NoActionBar`. No APK or emulator result. |
+
+The push and pull-request triggers share a concurrency group. Cancelled duplicate push runs are not successful verification runs. The active pull-request run must finish on the current commit before its result can be claimed.
+
+## SDK and dependency requirements
+
+The Google SDK [repository schema 3](https://dl.google.com/android/repository/repository2-3.xml) publishes `platforms;android-37.2` (stable channel, revision 2, no codename), `build-tools;37.0.0`, and Google APIs x86_64 system images for API 26 and 37.2. The older unqualified `platforms;android-37` string is absent. The workflow now installs the actual packages.
+
+AGP 9.5.3 `CommonExtension` source declares `compileSdkMinor` separately from `compileSdkExtension`. All Android modules compile against major API 37 and minor API 2; the application targets major API 37 and supports API 26 onward. SDK extensions and preview codenames are not used to approximate the missing platform.
+
+31 actual AndroidX AARs were downloaded and their `META-INF/com/android/build/gradle/aar-metadata.properties` inspected. Compose UI/Foundation/Animation/UI tests 1.13.1 require at least major 37, minor 1, extension 0 and AGP 9.1.0. Core 1.20.0, Lifecycle Compose 2.11.1 and Material3 1.5.0 require major 37, minor 0. Activity 1.13.1 and Navigation3 1.2.2 require 36. None declares a preview codename. The available stable 37.2 platform satisfies these metadata requirements; this does not prove source compilation or runtime behavior.
+
+The fixed android-emulator-runner commit preserves the API level as a string when constructing platform and system-image package paths, so the matrix uses `26` and `"37.2"`. Its actual runtime success remains pending the emulator jobs.
+
+## Acceptance boundary
+
+A successful workflow will establish compilation, the authored JVM and instrumentation assertions, lint, and APK assembly for that commit. It cannot prove real account access, all source routes and settings, authenticated mutations, playback under real network conditions, download migration, background/PiP behavior, or performance relative to Flutter. These remain separate acceptance requirements recorded in README.md and NATIVE_STATUS.md.

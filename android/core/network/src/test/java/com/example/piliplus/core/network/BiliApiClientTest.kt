@@ -95,6 +95,46 @@ class BiliApiClientTest {
         assertTrue(body.contains("message="))
     }
 
+    @Test fun appSignedGetTransmitsRepeatedValuesAndTheIndependentGoldenSignature() = runBlocking {
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        api().get("/signed", repeatedAppParameters(), appSigned = true)
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("GET /signed?$repeatedAppEncodedQuery HTTP/1.1", request.requestLine)
+        assertEquals(BiliApiClient.APP_USER_AGENT, request.headers["User-Agent"])
+    }
+
+    @Test fun appSignedPostTransmitsRepeatedFormValuesAndTheIndependentGoldenSignature() = runBlocking {
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        api().post(
+            "/signed", repeatedAppParameters(), appSigned = true,
+            query = linkedMapOf("scope" to listOf("b", "a"), "token" to "a+b"),
+        )
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("POST /signed?scope=b&scope=a&token=a%2Bb HTTP/1.1", request.requestLine)
+        assertEquals("application/x-www-form-urlencoded", request.headers["Content-Type"])
+        // Form spaces use + while the independent App signing canonical query uses %20.
+        assertEquals(repeatedAppEncodedQuery.replace("%20", "+"), request.body!!.utf8())
+    }
+
+    @Test fun unsignedQueriesAndFormsRetainRepeatedValuesWithoutEmptyIterableFields() = runBlocking {
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        val parameters = linkedMapOf(
+            "tag" to listOf("b", "a", "", "a+b"),
+            "empty" to emptyList<String>(), "missing" to null,
+        )
+        val api = api()
+        api.get("/plain", parameters)
+        api.post("/plain", parameters, query = mapOf("q" to listOf("b", "a")))
+        assertEquals(
+            "GET /plain?tag=b&tag=a&tag=&tag=a%2Bb HTTP/1.1",
+            server.takeRequest(5, TimeUnit.SECONDS)!!.requestLine,
+        )
+        val post = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("POST /plain?q=b&q=a HTTP/1.1", post.requestLine)
+        assertEquals("tag=b&tag=a&tag=&tag=a%2Bb", post.body!!.utf8())
+    }
+
     @Test fun accountSwitchCannotReassignDelayedResponseCookies() = runBlocking {
         for (directClient in listOf(false, true)) {
             server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{}}""")
@@ -179,11 +219,15 @@ class BiliApiClientTest {
         server.enqueue(response("""{"code":0,"data":{}}"""))
         val clock = AtomicLong(1702204169)
         val api = api(clock = clock::get)
-        api.get("/x/wbi/first", mapOf("keyword" to "空 格"))
+        api.get("/x/wbi/first", mapOf("foo" to 114, "bar" to 514, "baz" to 1919810))
         api.get("/x/wbi/second")
         assertEquals(3, server.requestCount)
         server.takeRequest()
-        assertTrue(server.takeRequest().requestLine.contains("w_rid="))
+        assertEquals(
+            "GET /x/wbi/first?foo=114&bar=514&baz=1919810&wts=1702204169" +
+                "&w_rid=6149fdadf571698ca7e6a567265cd0ee HTTP/1.1",
+            server.takeRequest().requestLine,
+        )
         assertTrue(server.takeRequest().requestLine.contains("w_rid="))
         clock.addAndGet(6L * 60 * 60 + 1)
         server.enqueue(response(keys))
@@ -191,6 +235,19 @@ class BiliApiClientTest {
         api.get("/x/wbi/third")
         assertEquals(5, server.requestCount)
     }
+
+    private fun repeatedAppParameters(): Map<String, Any?> = linkedMapOf(
+        "z" to "last", "tag" to listOf("空 格 📺", "", "b", "a", "空 格 📺"),
+        "a&b" to listOf("x=y", "a+b"), "empty" to emptyList<String>(), "missing" to null,
+        "sign" to "stale", "ts" to 0, "appkey" to "stale",
+    )
+
+    // Independent MD5 of this literal canonical query (without sign) + the baseline public App secret.
+    private val repeatedAppEncodedQuery =
+        "a%26b=x%3Dy&a%26b=a%2Bb&appkey=dfca71928277209b" +
+            "&tag=%E7%A9%BA%20%E6%A0%BC%20%F0%9F%93%BA&tag=&tag=b&tag=a" +
+            "&tag=%E7%A9%BA%20%E6%A0%BC%20%F0%9F%93%BA&ts=1702204169&z=last" +
+            "&sign=459ddae04c86a4e3f05b1364e2c5fc8a"
 
     private class SnapshotSession(private val identity: String) : NetworkSession {
         val received = CopyOnWriteArrayList<Cookie>()

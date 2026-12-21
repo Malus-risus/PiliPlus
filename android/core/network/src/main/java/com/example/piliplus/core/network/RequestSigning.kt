@@ -35,27 +35,56 @@ object AppSigner {
     const val APP_KEY = "dfca71928277209b"
     const val APP_SECRET = "b5475a8825547a4fc26c7d518eaaa02e"
 
+    /** Map compatibility API; repeated keys require [signEntries] to avoid query flattening. */
     fun sign(
         parameters: Map<String, Any?>,
         timestampSeconds: Long,
         appKey: String = APP_KEY,
         appSecret: String = APP_SECRET,
-    ): Map<String, String> {
-        val values = stringify(parameters).toMutableMap().apply {
+    ): Map<String, String> = buildMap {
+        signEntries(parameters, timestampSeconds, appKey, appSecret).forEach { (key, value) ->
+            require(!containsKey(key)) {
+                "Repeated App parameters cannot be represented by a Map; use AppSigner.signEntries()"
+            }
+            put(key, value)
+        }
+    }
+
+    /** Sorts keys while retaining Dart Iterable<String> order and duplicates. Values remain unencoded. */
+    fun signEntries(
+        parameters: Map<String, Any?>,
+        timestampSeconds: Long,
+        appKey: String = APP_KEY,
+        appSecret: String = APP_SECRET,
+    ): List<Pair<String, String>> {
+        val values = parameters.toMutableMap().apply {
             remove("sign")
             this["appkey"] = appKey
             this["ts"] = timestampSeconds.toString()
         }
-        val canonical = values.toSortedMap().entries.joinToString("&") {
-            "${dartEncodeComponent(it.key)}=${dartEncodeComponent(it.value)}"
+        val entries = parameterEntries(values.toSortedMap())
+        val canonical = entries.joinToString("&") { (key, value) ->
+            "${dartEncodeComponent(key)}=${dartEncodeComponent(value)}"
         }
-        values["sign"] = md5(canonical + appSecret)
-        return values
+        return entries + ("sign" to md5(canonical + appSecret))
     }
 }
 
 internal fun stringify(parameters: Map<String, Any?>): Map<String, String> = buildMap {
     parameters.forEach { (key, value) -> if (value != null) put(key, value.toString()) }
+}
+
+/** Expands string iterables without sorting or collapsing repeated query and form fields. */
+internal fun parameterEntries(parameters: Map<String, Any?>): List<Pair<String, String>> = buildList {
+    parameters.forEach { (key, value) ->
+        if (value == null) return@forEach
+        val repeated = (value as? Iterable<*>)?.toList()
+        if (repeated != null && repeated.all { it is String }) {
+            repeated.forEach { add(key to (it as String)) }
+        } else {
+            add(key to value.toString())
+        }
+    }
 }
 
 /** Dart Uri.encodeComponent preserves !'()*~ and encodes spaces as %20, never +. */

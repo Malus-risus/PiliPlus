@@ -8,6 +8,7 @@ import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,14 +35,14 @@ class AccountViewModel(
     private var polling: Job? = null
 
     fun generateQr() {
-        polling?.cancel()
+        cancelPolling()
         _state.value = LoginUiState(message = "二维码登录暂不可用，请使用 Cookie 或网页登录。")
     }
 
     fun loginCookie(cookieHeader: String) {
-        polling?.cancel()
+        cancelPolling()
+        _state.value = LoginUiState(loading = true)
         polling = viewModelScope.launch {
-            _state.value = LoginUiState(loading = true)
             try {
                 val pending = sessions.newLoginSession()
                 pending.importCookieHeader(cookieHeader)
@@ -68,29 +69,43 @@ class AccountViewModel(
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { _state.value = _state.value.copy(error = error.message ?: "切换账号失败") }
     }
-    fun logout(accountId: String) = viewModelScope.launch {
-        try { sessions.logout(accountId) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (error: Exception) { _state.value = _state.value.copy(error = error.message ?: "退出账号失败") }
+    fun logout(accountId: String): Job {
+        if (sessions.accountFor(AccountRole.MAIN)?.id == accountId) cancelPolling()
+        return viewModelScope.launch {
+            try { sessions.logout(accountId) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { _state.value = _state.value.copy(error = error.message ?: "退出账号失败") }
+        }
     }
-    fun logoutCurrent(accountId: String) = viewModelScope.async {
-        try {
-            val remoteSucceeded = try {
-                repository.logout()
+    fun logoutCurrent(accountId: String): Deferred<Boolean> {
+        val pendingLogin = polling
+        cancelPolling()
+        _state.value = LoginUiState(loading = true)
+        return viewModelScope.async {
+            try {
+                pendingLogin?.join()
+                sessions.awaitReady()
+                val boundRepository = BiliRepository(BiliApiClient(
+                    session = sessions.sessionForAccount(accountId),
+                    client = repository.api.httpClient,
+                ))
+                val remoteSucceeded = try {
+                    boundRepository.logout()
+                    true
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                sessions.logout(accountId)
+                _state.value = LoginUiState(message = if (remoteSucceeded) "已退出账号" else "已移除本机账号，服务端退出请求未完成")
                 true
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                _state.value = LoginUiState(error = error.message ?: "退出账号失败")
                 false
             }
-            sessions.logout(accountId)
-            _state.value = LoginUiState(message = if (remoteSucceeded) "已退出账号" else "已移除本机账号，服务端退出请求未完成")
-            true
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            _state.value = _state.value.copy(error = error.message ?: "退出账号失败")
-            false
         }
     }
     fun importAccounts(text: String) = viewModelScope.launch {
@@ -98,7 +113,12 @@ class AccountViewModel(
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { _state.value = LoginUiState(error = error.message ?: "账号导入失败") }
     }
-    fun cancelPolling() { polling?.cancel(); polling = null }
+    fun cancelPolling() {
+        val pending = polling ?: return
+        polling = null
+        pending.cancel()
+        if (_state.value.loading) _state.value = _state.value.copy(loading = false)
+    }
     override fun onCleared() { cancelPolling() }
 }
 

@@ -9,80 +9,80 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | Source route | Original page | Native entrypoint candidate | Written source | Parity / CI |
 |---|---|---|---|---|
 | `/` | `lib/pages/main/view.dart:25` | `android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt` | present; parity unverified | unverified / unverified |
-| `/home` | `lib/pages/home/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/hot` | `lib/pages/hot/view.dart:18` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/home` | `lib/pages/home/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/hot` | `lib/pages/hot/view.dart:18` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/videoV` | `lib/pages/video/view.dart:90` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/VideoScreen.kt` | present; parity unverified | unverified / unverified |
 | `/webview` | `lib/pages/webview/view.dart:31` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/BrowserScreen.kt` | present; parity unverified | unverified / unverified |
 | `/setting` | `lib/pages/setting/view.dart:34` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/fav` | `lib/pages/fav/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/favDetail` | `lib/pages/fav_detail/view.dart:29` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/later` | `lib/pages/later/view.dart:20` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/history` | `lib/pages/history/view.dart:22` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/search` | `lib/pages/search/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/searchResult` | `lib/pages/search_result/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/dynamics` | `lib/pages/dynamics/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/dynamicDetail` | `lib/pages/dynamics_detail/view.dart:49` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/follow` | `lib/pages/follow/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/fan` | `lib/pages/fan/view.dart:13` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/fav` | `lib/pages/fav/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/favDetail` | `lib/pages/fav_detail/view.dart:29` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/later` | `lib/pages/later/view.dart:20` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/history` | `lib/pages/history/view.dart:22` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/search` | `lib/pages/search/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/searchResult` | `lib/pages/search_result/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/dynamics` | `lib/pages/dynamics/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/dynamicDetail` | `lib/pages/dynamics_detail/view.dart:49` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/follow` | `lib/pages/follow/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/fan` | `lib/pages/fan/view.dart:13` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/liveRoom` | `lib/pages/live_room/view.dart:68` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/LiveRoomScreen.kt` | present; parity unverified | unverified / unverified |
-| `/member` | `lib/pages/member/view.dart:55` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/memberSearch` | `lib/pages/member_search/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/blackListPage` | `lib/pages/blacklist/view.dart:37` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/member` | `lib/pages/member/view.dart:55` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/memberSearch` | `lib/pages/member_search/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/blackListPage` | `lib/pages/blacklist/view.dart:37` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/colorSetting` | `lib/pages/setting/pages/color_select.dart:33` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
 | `/fontSetting` | `lib/pages/setting/pages/font_setting.dart:19` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
 | `/displayModeSetting` | `lib/pages/setting/pages/display_mode.dart:15` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/articlePage` | `lib/pages/article/view.dart:50` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/articlePage` | `lib/pages/article/view.dart:50` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/playSpeedSet` | `lib/pages/setting/pages/play_speed_set.dart:16` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/favSearch` | `lib/pages/fav_search/view.dart:14` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/historySearch` | `lib/pages/history_search/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/laterSearch` | `lib/pages/later_search/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/followSearch` | `lib/pages/follow_search/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/whisper` | `lib/pages/whisper/view.dart:18` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/whisperDetail` | `lib/pages/whisper_detail/view.dart:38` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/replyMe` | `lib/pages/msg_feed_top/reply_me/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/atMe` | `lib/pages/msg_feed_top/at_me/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/likeMe` | `lib/pages/msg_feed_top/like_me/view.dart:25` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/sysMsg` | `lib/pages/msg_feed_top/sys_msg/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/favSearch` | `lib/pages/fav_search/view.dart:14` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/historySearch` | `lib/pages/history_search/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/laterSearch` | `lib/pages/later_search/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/followSearch` | `lib/pages/follow_search/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/whisper` | `lib/pages/whisper/view.dart:18` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/whisperDetail` | `lib/pages/whisper_detail/view.dart:38` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/replyMe` | `lib/pages/msg_feed_top/reply_me/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/atMe` | `lib/pages/msg_feed_top/at_me/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/likeMe` | `lib/pages/msg_feed_top/like_me/view.dart:25` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/sysMsg` | `lib/pages/msg_feed_top/sys_msg/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/loginPage` | `lib/pages/login/view.dart:25` | `android/feature/account/src/main/java/com/example/piliplus/feature/account/AccountScreen.kt` | present; parity unverified | unverified / unverified |
-| `/memberDynamics` | `lib/pages/member_dynamics/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/memberDynamics` | `lib/pages/member_dynamics/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/logs` | `lib/pages/setting/pages/logs.dart:24` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/subscription` | `lib/pages/subscription/view.dart:13` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/subDetail` | `lib/pages/subscription_detail/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/subscription` | `lib/pages/subscription/view.dart:13` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/subDetail` | `lib/pages/subscription_detail/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/danmakuBlock` | `lib/pages/danmaku_block/view.dart:21` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolsScreen.kt` | present; parity unverified | unverified / unverified |
 | `/sponsorBlock` | `lib/pages/sponsor_block/view.dart:25` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/SponsorBlockScreen.kt` | present; parity unverified | unverified / unverified |
-| `/createFav` | `lib/pages/fav_create/view.dart:24` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/editProfile` | `lib/pages/member_profile/view.dart:37` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/createFav` | `lib/pages/fav_create/view.dart:24` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/editProfile` | `lib/pages/member_profile/view.dart:37` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/settingsSearch` | `lib/pages/settings_search/view.dart:22` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/searchTrending` | `lib/pages/search_trending/view.dart:26` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/dynTopic` | `lib/pages/dynamics_topic/view.dart:40` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/articleList` | `lib/pages/article_list/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/searchTrending` | `lib/pages/search_trending/view.dart:26` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/dynTopic` | `lib/pages/dynamics_topic/view.dart:40` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/articleList` | `lib/pages/article_list/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/barSetting` | `lib/pages/setting/pages/bar_set.dart:10` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/upowerRank` | `lib/pages/member_upower_rank/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/spaceSetting` | `lib/pages/space_setting/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/dynTopicRcmd` | `lib/pages/dynamics_topic_rcmd/view.dart:13` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/matchInfo` | `lib/pages/match_info/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/msgLikeDetail` | `lib/pages/msg_feed_top/like_detail/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/upowerRank` | `lib/pages/member_upower_rank/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/spaceSetting` | `lib/pages/space_setting/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/dynTopicRcmd` | `lib/pages/dynamics_topic_rcmd/view.dart:13` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/matchInfo` | `lib/pages/match_info/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/msgLikeDetail` | `lib/pages/msg_feed_top/like_detail/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/liveDmBlockPage` | `lib/pages/live_dm_block/view.dart:16` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolsScreen.kt` | present; parity unverified | unverified / unverified |
-| `/createVote` | `lib/pages/dynamics_create_vote/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/createVote` | `lib/pages/dynamics_create_vote/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/musicDetail` | `lib/pages/music/view.dart:42` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/AudioScreen.kt` | present; parity unverified | unverified / unverified |
-| `/popularSeries` | `lib/pages/popular_series/view.dart:26` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/popularPrecious` | `lib/pages/popular_precious/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/popularSeries` | `lib/pages/popular_series/view.dart:26` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/popularPrecious` | `lib/pages/popular_precious/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/audio` | `lib/pages/audio/view.dart:58` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/AudioScreen.kt` | present; parity unverified | unverified / unverified |
-| `/mainReply` | `lib/pages/main_reply/view.dart:25` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/followed` | `lib/pages/follow_type/followed/view.dart:9` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/sameFollowing` | `lib/pages/follow_type/follow_same/view.dart:9` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/mainReply` | `lib/pages/main_reply/view.dart:25` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/followed` | `lib/pages/follow_type/followed/view.dart:9` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/sameFollowing` | `lib/pages/follow_type/follow_same/view.dart:9` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 | `/download` | `lib/pages/download/download/view.dart:28` | `android/feature/download/src/main/java/com/example/piliplus/feature/download/DownloadScreen.kt` | present; parity unverified | unverified / unverified |
 | `/dlna` | `lib/pages/dlna/view.dart:15` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DlnaScreen.kt` | present; parity unverified | unverified / unverified |
-| `/myReply` | `lib/pages/my_reply/view.dart:27` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/videoWeb` | `lib/pages/member_video_web/archive/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/ssWeb` | `lib/pages/member_video_web/season_series/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/memberGuard` | `lib/pages/member_guard/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/bubble` | `lib/pages/bubble/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
-| `/fansMedal` | `lib/pages/fans_medal/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified |
+| `/myReply` | `lib/pages/my_reply/view.dart:27` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/videoWeb` | `lib/pages/member_video_web/archive/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/ssWeb` | `lib/pages/member_video_web/season_series/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/memberGuard` | `lib/pages/member_guard/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/bubble` | `lib/pages/bubble/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
+| `/fansMedal` | `lib/pages/fans_medal/view.dart:21` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | UI only; adapter missing | unverified / unverified |
 
 ## Current browse gap
 
-Adapter candidates are present: android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseViewModel.kt. Their presence still requires app wiring, behavior and contract verification.
+No named production BrowseDataSource implementation was found. BrowseDataSource.kt exposes an Unavailable implementation whose load operation throws, and the module README explicitly records missing real adapters and mutations. BrowseScreen, parsers, view models and their tests are written UI/state work; these routes remain incomplete until real adapters and app wiring are implemented and verified.
 
 ## Tools source and pending validation
 

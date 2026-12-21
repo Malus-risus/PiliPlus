@@ -18,7 +18,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
@@ -130,6 +134,7 @@ class SessionRepository(
     private val mutex = Mutex()
     private val lock = Any()
     private var state = StoredSessions()
+    private var storageLoaded = false
     private val initialized = CompletableDeferred<Unit>()
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
@@ -147,7 +152,7 @@ class SessionRepository(
             try {
                 val encrypted = store.data.first()[encryptedKey]
                 val loaded = encrypted?.let { json.decodeFromString<StoredSessions>(encryption.decrypt(it)) } ?: StoredSessions()
-                synchronized(lock) { state = loaded; publish() }
+                synchronized(lock) { state = loaded; storageLoaded = true; publish() }
             } catch (cancelled: CancellationException) {
                 initialized.completeExceptionally(cancelled)
                 throw cancelled
@@ -182,6 +187,16 @@ class SessionRepository(
     /** Captures the account identity so response cookies cannot cross an account switch. */
     fun sessionFor(role: AccountRole): NetworkSession {
         val bound = synchronized(lock) { state.accounts.firstOrNull { it.id == state.roles[role] } }
+        return bindAccount(bound)
+    }
+
+    /** Account mutations such as logout must remain bound to their requested identity. */
+    fun sessionForAccount(accountId: String): NetworkSession {
+        val bound = synchronized(lock) { state.accounts.firstOrNull { it.id == accountId } }
+        return bindAccount(bound)
+    }
+
+    private fun bindAccount(bound: StoredAccount?): NetworkSession {
         if (bound == null || bound.needsLogin) return GuestSession
         val id = bound.id
         return object : NetworkSession {
@@ -222,7 +237,7 @@ class SessionRepository(
             cookies = login.snapshot().map(::encodeCookie),
             accessKey = accessKey, refresh = refresh,
         )
-        update { current ->
+        val committed = update(recoverUnreadStorage = true) { current ->
                 val isFirstAccount = current.accounts.isEmpty()
                 current.copy(
                     accounts = current.accounts.filterNot { it.mid == mid } + account,
@@ -231,7 +246,10 @@ class SessionRepository(
                 )
         }
         _storageError.value = null
-        return accounts.value.first { it.id == account.id }
+        return Account(
+            account.id, account.mid, account.name, account.avatarUrl,
+            AccountRole.entries.filterTo(mutableSetOf()) { committed.roles[it] == account.id },
+        )
     }
 
     suspend fun select(accountId: String?, role: AccountRole = AccountRole.MAIN) {
@@ -250,13 +268,14 @@ class SessionRepository(
         }
     }
 
-    suspend fun logout(accountId: String = currentAccount.value?.id.orEmpty()) {
+    suspend fun logout(accountId: String? = null) {
         initialized.await()
-        if (accountId.isBlank()) return
+        val targetId = accountId ?: synchronized(lock) { state.roles[AccountRole.MAIN] }
+        if (targetId.isNullOrBlank()) return
         update { current ->
                 current.copy(
-                    accounts = current.accounts.filterNot { it.id == accountId },
-                    roles = current.roles.mapValues { if (it.value == accountId) null else it.value },
+                    accounts = current.accounts.filterNot { it.id == targetId },
+                    roles = current.roles.mapValues { if (it.value == targetId) null else it.value },
                 )
         }
     }
@@ -285,8 +304,8 @@ class SessionRepository(
 
     suspend fun importAccounts(text: String) {
         initialized.await()
-        require(text.toByteArray().size <= 4 * 1024 * 1024) { "账号文件过大" }
-        val root = json.parseToJsonElement(text).jsonObject
+        require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "账号文件过大" }
+        val root = json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject
         val imported = root.map { (id, element) ->
             val source = element.jsonObject
             val cookieMap = source["cookies"]?.jsonObject ?: throw IllegalArgumentException("账号缺少 cookies")
@@ -298,7 +317,7 @@ class SessionRepository(
             val roleList = (source["type"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content.toIntOrNull()?.let(AccountRole.entries::getOrNull) }.orEmpty()
             StoredAccount(mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid", source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie), source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull, source["buvid"]?.jsonPrimitive?.contentOrNull ?: UUID.randomUUID().toString()) to roleList
         }
-        update { current ->
+        update(recoverUnreadStorage = imported.isNotEmpty()) { current ->
                 val accounts = (current.accounts + imported.map { it.first }).associateBy { it.id }.values.toList()
                 val roles = current.roles.toMutableMap()
                 imported.forEach { (account, types) -> types.forEach { roles[it] = account.id } }
@@ -327,14 +346,25 @@ class SessionRepository(
         _currentAccount.value = _roleAccounts.value[AccountRole.MAIN]
     }
 
-    private suspend fun update(transform: (StoredSessions) -> StoredSessions) {
-        mutex.withLock {
-            val next = transform(synchronized(lock) { state })
+    private suspend fun update(
+        recoverUnreadStorage: Boolean = false,
+        transform: (StoredSessions) -> StoredSessions,
+    ): StoredSessions = mutex.withLock {
+        currentCoroutineContext().ensureActive()
+        val (current, loaded) = synchronized(lock) { state to storageLoaded }
+        require(loaded || recoverUnreadStorage) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+        val next = transform(current)
+        if (loaded && next == current) return@withLock current
+        currentCoroutineContext().ensureActive()
+        // Finish a started commit even if its screen goes away; disk and public state agree.
+        withContext(Dispatchers.IO + NonCancellable) {
             val encrypted = encryption.encrypt(json.encodeToString(next))
             // Persist before publishing: failed writes never announce a successful login.
             store.edit { it[encryptedKey] = encrypted }
-            synchronized(lock) { state = next; publish() }
+            synchronized(lock) { state = next; storageLoaded = true; publish() }
+            _storageError.value = null
         }
+        next
     }
 }
 

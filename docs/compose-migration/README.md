@@ -35,14 +35,18 @@ documented fully supported range.
 
 Remaining work includes real browse data and mutations; complete account
 authentication; all source route behavior; all persisted settings' consumers;
-source download import; WebDAV settings and synchronization; AV, season-only, page-index and timestamp deep links;
+source download import; WebDAV settings and synchronization; AV and season-only links;
+start timestamps across multi-segment progressive streams;
 DRM/PUGV; advanced danmaku; player-integrated casting and SponsorBlock; and
 device verification of playback, background sessions, PiP and downloads.
 Existing video action and PGC request parameters still need behavior review.
-The App signature helper's repeated iterable query values are not equivalent
-to the source implementation. Source mapping reports retain these gaps.
+Repeated App query values are now signed and transmitted as ordered entries;
+their regression tests still await Actions. BV page and initial timestamp
+arguments are connected for DASH and single-segment streams, pending playback
+verification. Source mapping reports retain the remaining gaps.
 
-See BASELINE.md, baseline.json, NATIVE_STATUS.md and native-status.json for
+See CI_STATUS.md for actual workflow outcomes. See BASELINE.md, baseline.json,
+NATIVE_STATUS.md and native-status.json for
 the original route, setting, cache, README feature and HTTP-method inventories.
 Run the included Python generators only to update source inventories. Those
 scripts neither compile nor execute tests and must not be treated as validation.

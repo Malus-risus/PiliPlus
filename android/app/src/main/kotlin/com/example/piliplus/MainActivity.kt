@@ -310,6 +310,8 @@ private fun AppDestination(
                 bvid = bvid,
                 episodeId = episodeId,
                 cid = args["cid"]?.toLongOrNull(),
+                page = args["p"]?.toIntOrNull(),
+                startMs = args["startMs"]?.toLongOrNull(),
                 progressStore = graph.progress,
                 preferences = playerPreferences,
                 onBack = onBack,

@@ -5,6 +5,13 @@ account roles, Cookie login, official WebView login, selecting/removing accounts
 and importing/exporting the original Flutter account JSON shape. Credentials are
 stored in an encrypted DataStore payload using Android Keystore AES-GCM.
 
+Account files are read with a 4 MiB byte limit before their complete JSON text is
+allocated. An initial credential-read failure prevents ordinary account switching
+from overwriting the unread payload; a verified login or nonempty valid import
+can recover it. Started account commits finish persistence and public-state
+publication together on an IO dispatcher. Logout stops a pending login and binds
+the existing logout request to the requested account identity.
+
 QR login is **not implemented**. The UI disables it explicitly. The native
 network module has no `BiliLoginRepository`; the previous unresolved references
 must not be counted as a working login flow. Authentication coverage therefore

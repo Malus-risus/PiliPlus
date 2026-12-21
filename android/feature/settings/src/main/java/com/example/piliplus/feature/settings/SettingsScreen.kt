@@ -41,6 +41,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.SettingDescriptor
 import com.example.piliplus.core.data.SettingKind
@@ -97,7 +98,7 @@ fun SettingsScreen(
         if (uri != null) scope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    context.contentResolver.openInputStream(uri)?.use { JsonBackup.readText(it) }
                         ?: error("无法读取所选文件")
                 }
             }.onSuccess { model.importJson(it) }.onFailure {

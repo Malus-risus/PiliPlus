@@ -48,8 +48,10 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository) : 
     private var metadataKey = ""
     private var relatedKey = ""
     private var relatedRequest: Job? = null
+    private val initialPosition = VideoStartPosition()
 
-    fun load(bvid: String, episodeId: Long?, cid: Long, quality: Int, force: Boolean = false) {
+    fun load(bvid: String, episodeId: Long?, cid: Long, quality: Int, force: Boolean = false, page: Int? = null, startMs: Long? = null) {
+        initialPosition.capture(startMs)
         request?.cancel()
         request = viewModelScope.launch {
             mutableState.update { it.copy(loading = true, error = null) }
@@ -59,8 +61,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository) : 
                     ?: if (episodeId != null) repository.api.get("/pgc/view/web/season", mapOf("ep_id" to episodeId)) else repository.video(bvid)
                 metadataKey = key
                 val episode = metadata.objects("episodes").firstOrNull { it.number("id") == episodeId }
-                val selected = cid.takeIf { it > 0 } ?: metadata.number("cid").takeIf { it > 0 }
-                    ?: metadata.objects("pages").firstOrNull()?.number("cid") ?: episode?.number("cid") ?: 0
+                val selected = selectVideoCid(metadata, cid, page.takeIf { episodeId == null }, episode?.number("cid"))
                 require(selected > 0) { "视频信息缺少分P标识，无法请求播放流" }
                 val actualBvid = episode?.text("bvid")?.takeIf(String::isNotBlank) ?: bvid
                 val (playUrl, info) = coroutineScope {
@@ -79,6 +80,13 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository) : 
                 mutableState.update { it.copy(loading = false, error = error.message ?: "视频加载失败") }
             }
         }
+    }
+
+    fun resolveStartPosition(previousPositionMs: Long?, localPositionMs: Long?, media: PlaybackSource): Long =
+        initialPosition.resolve(previousPositionMs, localPositionMs, media.serverPositionMs, media.durationMs)
+
+    fun onPlaybackStarted() {
+        initialPosition.consume()
     }
 
     private fun loadRelated(bvid: String) {

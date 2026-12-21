@@ -4,21 +4,26 @@ import android.content.Context
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
@@ -27,11 +32,10 @@ private val Context.piliSettings by preferencesDataStore("pili_settings")
 /** The original Flutter backup shape is preserved, including unknown keys. */
 object SettingsJsonCodec {
     val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
-    private const val MAX_BYTES = 4 * 1024 * 1024
 
     fun decode(text: String): AppPreferences {
-        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "设置文件超过 4 MB" }
-        val document = json.parseToJsonElement(text) as? JsonObject
+        require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "设置文件超过 4 MB" }
+        val document = json.parseToJsonElement(text.removePrefix("\uFEFF")) as? JsonObject
             ?: throw IllegalArgumentException("设置文件必须为 JSON 对象")
         val setting = document["setting"] as? JsonObject
             ?: throw IllegalArgumentException("缺少 setting 设置对象")
@@ -39,7 +43,17 @@ object SettingsJsonCodec {
             ?: throw IllegalArgumentException("缺少 video 播放设置对象")
         validate(setting, 0)
         validate(video, 0)
-        return AppPreferences(setting, video)
+        return AppPreferences(migrateLegacySetting(setting), video)
+    }
+
+    internal fun migrateLegacySetting(setting: JsonObject): JsonObject {
+        val legacy = (setting["appFontWeight"] as? JsonPrimitive)?.intOrNull ?: return setting
+        return JsonObject(setting.toMutableMap().apply {
+            remove("appFontWeight")
+            if (!containsKey("appFontWeightV2")) {
+                put("appFontWeightV2", JsonPrimitive(legacy.takeIf { it in 0..8 } ?: 3))
+            }
+        })
     }
 
     fun encode(preferences: AppPreferences): String = json.encodeToString(
@@ -81,10 +95,17 @@ class SettingsRepository(
     init {
         scope.launch {
             try {
-                store.data.collect { data ->
+                store.data.retryWhen { cause, attempt ->
+                    if (cause is CancellationException) throw cause
+                    if (cause !is IOException) return@retryWhen false
+                    _storageError.value = "无法访问本地设置存储，正在重试"
+                    _ready.value = true
+                    delay((attempt.coerceAtMost(4L) + 1L) * 1_000L)
+                    true
+                }.collect { data ->
                     try {
                         _preferences.value = AppPreferences(
-                            parse(data[settingKey]), parse(data[videoKey]),
+                            parse(data[settingKey]), parse(data[videoKey], PreferenceBox.VIDEO),
                         )
                         _storageError.value = null
                     } catch (_: IllegalArgumentException) {
@@ -106,7 +127,7 @@ class SettingsRepository(
         validateValue(key, value)
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         store.edit { prefs ->
-            prefs[target] = JsonObject(parse(prefs[target]).toMutableMap().apply { put(key, value) }).toString()
+            prefs[target] = JsonObject(parse(prefs[target], box).toMutableMap().apply { put(key, value) }).toString()
         }
     }
 
@@ -116,13 +137,13 @@ class SettingsRepository(
     suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         store.edit { prefs ->
-            prefs[target] = JsonObject(parse(prefs[target]).toMutableMap().apply { remove(key) }).toString()
+            prefs[target] = JsonObject(parse(prefs[target], box).toMutableMap().apply { remove(key) }).toString()
         }
     }
 
     /** Validation completes before either box changes; both keys use one transaction. */
     suspend fun importJson(text: String) {
-        val imported = SettingsJsonCodec.decode(text)
+        val imported = withContext(Dispatchers.Default) { SettingsJsonCodec.decode(text) }
         store.edit {
             it[settingKey] = imported.setting.toString()
             it[videoKey] = imported.video.toString()
@@ -135,9 +156,11 @@ class SettingsRepository(
         store.edit { it.remove(settingKey); it.remove(videoKey) }
     }
 
-    private fun parse(text: String?): JsonObject = text?.let {
-        SettingsJsonCodec.json.parseToJsonElement(it).jsonObject
-    } ?: JsonObject(emptyMap())
+    private fun parse(text: String?, box: PreferenceBox = PreferenceBox.SETTING): JsonObject {
+        val document = text?.let { SettingsJsonCodec.json.parseToJsonElement(it).jsonObject }
+            ?: JsonObject(emptyMap())
+        return if (box == PreferenceBox.SETTING) SettingsJsonCodec.migrateLegacySetting(document) else document
+    }
 
     private fun validateValue(key: String, value: JsonElement) {
         val primitive = value as? JsonPrimitive ?: return

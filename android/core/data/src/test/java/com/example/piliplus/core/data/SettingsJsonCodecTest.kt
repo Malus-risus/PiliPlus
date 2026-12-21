@@ -1,8 +1,13 @@
 package com.example.piliplus.core.data
 
+import java.io.ByteArrayInputStream
+
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsJsonCodecTest {
@@ -23,5 +28,33 @@ class SettingsJsonCodecTest {
         assertEquals(ThemeMode.SYSTEM, loaded.themeMode)
         assertEquals(1f, loaded.textScale)
         assertEquals(4f, loaded.playbackSpeed)
+    }
+    @Test fun acceptsUtf8BomInASettingsBackup() {
+        val loaded = SettingsJsonCodec.decode("\uFEFF" + """{"setting":{"themeMode":1},"video":{}}""")
+        assertEquals(ThemeMode.DARK, loaded.themeMode)
+    }
+    @Test fun restoresLegacyFontWeightAndAllowsTheCurrentSettingToOverrideIt() {
+        val legacy = SettingsJsonCodec.decode("""{"setting":{"appFontWeight":6},"video":{}}""")
+        val normal = SettingsJsonCodec.decode("""{"setting":{"appFontWeight":-1},"video":{}}""")
+        val updated = SettingsJsonCodec.decode("""{"setting":{"appFontWeight":6,"appFontWeightV2":1},"video":{}}""")
+        assertEquals(6, legacy.fontWeight)
+        assertEquals(3, normal.fontWeight)
+        assertEquals(1, updated.fontWeight)
+        assertNull(legacy.setting["appFontWeight"])
+        val reset = legacy.copy(setting = JsonObject(legacy.setting - "appFontWeightV2"))
+        assertEquals(3, reset.fontWeight)
+    }
+    @Test fun backupReaderStopsBeforeConsumingAnOversizedFile() {
+        val input = ByteArrayInputStream(ByteArray(1_024) { 'x'.code.toByte() })
+        assertThrows(IllegalArgumentException::class.java) { JsonBackup.readText(input, maxBytes = 8) }
+        assertTrue(input.available() > 0)
+    }
+    @Test fun backupReaderCountsUtf8BytesAndKeepsTheText() {
+        val text = "初音"
+        val bytes = text.toByteArray(Charsets.UTF_8)
+        assertEquals(text, JsonBackup.readText(ByteArrayInputStream(bytes), maxBytes = bytes.size))
+        assertThrows(IllegalArgumentException::class.java) {
+            JsonBackup.readText(ByteArrayInputStream(bytes), maxBytes = bytes.size - 1)
+        }
     }
 }

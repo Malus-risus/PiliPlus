@@ -43,6 +43,8 @@ fun VideoScreen(
     onReplies: (Long) -> Unit = {},
     episodeId: Long? = null,
     cid: Long? = null,
+    page: Int? = null,
+    startMs: Long? = null,
     progressStore: PlaybackProgressStore? = null,
     blockedWords: List<String> = emptyList(),
     onAudio: (String, Long) -> Unit = { _, _ -> },
@@ -59,7 +61,7 @@ fun VideoScreen(
     val ui by model.state.collectAsStateWithLifecycle()
     val detail = ui.detail
     var source by remember(bvid, episodeId) { mutableStateOf<PlaybackSource?>(null) }
-    var selectedCid by remember(bvid, episodeId, cid) { mutableLongStateOf(cid ?: 0) }
+    var selectedCid by remember(bvid, episodeId, cid, page) { mutableLongStateOf(cid ?: 0) }
     var quality by remember(bvid, episodeId) { mutableIntStateOf(preferences.videoQuality) }
     var reload by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
@@ -124,7 +126,9 @@ fun VideoScreen(
         player?.addListener(listener)
         onDispose { lifecycle.removeObserver(observer); player?.removeListener(listener) }
     }
-    LaunchedEffect(bvid, episodeId, selectedCid, quality, reload) { model.load(bvid, episodeId, selectedCid, quality, force = reload > 0) }
+    LaunchedEffect(bvid, episodeId, selectedCid, quality, reload, page, startMs) {
+        model.load(bvid, episodeId, selectedCid, quality, force = reload > 0, page = page, startMs = startMs)
+    }
     LaunchedEffect(preferences.videoQuality) { quality = preferences.videoQuality }
     LaunchedEffect(preferences.backgroundPlay) { background = preferences.backgroundPlay }
     LaunchedEffect(preferences.showDanmaku) { showDanmaku = preferences.showDanmaku }
@@ -149,13 +153,14 @@ fun VideoScreen(
             PlaybackTransport.stopAtMs = 0
             val key = "${media.bvid}-${media.cid}"
             val localPosition = if (progressStore != null) progressStore.read(media.bvid, media.cid) else if (progressPreferences.contains(key)) progressPreferences.getLong(key, 0) else null
-            val resume = previousPosition ?: localPosition ?: media.serverPositionMs
+            val resume = model.resolveStartPosition(previousPosition, localPosition, media)
             if (media.video.isEmpty() && media.progressive.size > 1) player.setMediaItems(media.progressive.mapIndexed { i, url -> item.buildUpon().setUri(url).setMediaId("${media.downloadId}-$i").build() })
             else player.setMediaItem(item)
-            if (media.progressive.size <= 1 || media.video.isNotEmpty()) player.seekTo(resume.takeIf { media.durationMs <= 0 || it < media.durationMs - 3000 } ?: 0)
+            if (media.progressive.size <= 1 || media.video.isNotEmpty()) player.seekTo(resume)
             player.setPlaybackSpeed(preferences.speed); player.repeatMode = if (preferences.repeatMode == 2) Player.REPEAT_MODE_ONE else if (preferences.repeatMode == 3) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
             player.prepare(); player.play()
             source = media
+            model.onPlaybackStarted()
         } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "播放流加载失败" }
         finally { loading = false }
     }
@@ -246,7 +251,7 @@ fun VideoScreen(
                 val pages = detail?.objects("pages").orEmpty()
                 if (pages.size > 1) item { Text("分P", style = MaterialTheme.typography.titleMedium) }
                 items(pages, key = { "page-${it.number("cid")}" }) { page ->
-                    if (pages.size > 1) OutlinedButton(onClick = { selectedCid = page.number("cid") }, modifier = Modifier.fillMaxWidth()) { Text("P${page.number("page")} ${page.text("part")}${if (selectedCid == page.number("cid")) " · 正在播放" else ""}") }
+                    if (pages.size > 1) OutlinedButton(onClick = { selectedCid = page.number("cid") }, modifier = Modifier.fillMaxWidth()) { Text("P${page.number("page")} ${page.text("part")}${if ((source?.cid ?: selectedCid) == page.number("cid")) " · 正在播放" else ""}") }
                 }
                 if (related.isNotEmpty()) item { Text("相关推荐", style = MaterialTheme.typography.titleMedium) }
                 items(related, key = { "related-${it.text("bvid")}" }) { item ->

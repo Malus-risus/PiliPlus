@@ -113,7 +113,7 @@ class BiliApiClient(
         val fields = withCsrf(parameters, bound, endpoint)
         val values = signed(fields, endpoint, bound, wbi, appSigned)
         val form = FormBody.Builder().apply { values.forEach { (key, value) -> add(key, value) } }.build()
-        val url = addQuery(endpoint, stringify(query))
+        val url = addQuery(endpoint, parameterEntries(query))
         return executeJson(requestBuilder(url, bound, headers, appSigned).post(form).build())
     }
 
@@ -147,7 +147,7 @@ class BiliApiClient(
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart(fieldName, fileName, bytes.toRequestBody(mimeType.toMediaType()))
         stringify(withCsrf(parameters, bound, endpoint)).forEach { (key, value) -> body.addFormDataPart(key, value) }
-        return unwrap(executeJson(requestBuilder(addQuery(endpoint, stringify(query)), bound, emptyMap()).post(body.build()).build()))
+        return unwrap(executeJson(requestBuilder(addQuery(endpoint, parameterEntries(query)), bound, emptyMap()).post(body.build()).build()))
     }
 
     suspend fun raw(
@@ -157,7 +157,7 @@ class BiliApiClient(
     ): ByteArray {
         val endpoint = resolve(if (url.startsWith("//")) "https:$url" else url)
         val bound = session.bind(endpoint.toString())
-        val request = requestBuilder(addQuery(endpoint, stringify(parameters)), bound, headers).get().build()
+        val request = requestBuilder(addQuery(endpoint, parameterEntries(parameters)), bound, headers).get().build()
         val response = httpClient.newCall(request).awaitBytes()
         if (!response.successful) throw ApiException(response.code, "HTTP ${response.code}")
         return response.bytes
@@ -198,14 +198,14 @@ class BiliApiClient(
         bound: NetworkSession,
         wbi: Boolean,
         appSigned: Boolean,
-    ): Map<String, String> = when {
+    ): List<Pair<String, String>> = when {
         appSigned -> {
             val values = parameters.toMutableMap()
             if (!values.containsKey("access_key")) bound.accessKeyFor(endpoint.toString())?.let { values["access_key"] = it }
-            AppSigner.sign(values, clock())
+            AppSigner.signEntries(values, clock())
         }
-        wbi || "/wbi/" in endpoint.encodedPath -> WbiSigner.sign(parameters, mixinKey(), clock())
-        else -> stringify(parameters)
+        wbi || "/wbi/" in endpoint.encodedPath -> WbiSigner.sign(parameters, mixinKey(), clock()).toList()
+        else -> parameterEntries(parameters)
     }
 
     private fun withCsrf(parameters: Map<String, Any?>, bound: NetworkSession, endpoint: HttpUrl): Map<String, Any?> =
@@ -220,7 +220,7 @@ class BiliApiClient(
         path.toHttpUrl()
     } else baseUrl.toHttpUrl().resolve(path) ?: throw IllegalArgumentException("Invalid endpoint: $path")
 
-    private fun addQuery(url: HttpUrl, values: Map<String, String>): HttpUrl = url.newBuilder().apply {
+    private fun addQuery(url: HttpUrl, values: List<Pair<String, String>>): HttpUrl = url.newBuilder().apply {
         values.forEach { (key, value) -> addQueryParameter(key, value) }
     }.build()
 

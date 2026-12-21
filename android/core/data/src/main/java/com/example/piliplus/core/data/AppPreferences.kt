@@ -42,7 +42,10 @@ data class AppPreferences(
     val customColor: Long get() = long("customColor", 0)
     val pureBlack: Boolean get() = bool("isPureBlackTheme")
     val textScale: Float get() = double("textScale", 1.0).coerceIn(0.6, 2.5).toFloat()
-    val fontWeight: Int get() = int("appFontWeightV2", 3)
+    val fontWeight: Int get() {
+        val legacy = int("appFontWeight", 3).let { if (it == -1) 3 else it }
+        return int("appFontWeightV2", legacy).takeIf { it in 0..8 } ?: 3
+    }
     val autoPlay: Boolean get() = bool("autoPlayEnable")
     val backgroundPlay: Boolean get() = bool("enableBackgroundPlay", true)
     val continuePlayInBackground: Boolean get() = bool("continuePlayInBackground")
