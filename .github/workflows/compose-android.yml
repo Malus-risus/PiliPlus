@@ -59,7 +59,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: "platform-tools platforms;android-37 build-tools;36.0.0"
+          packages: "platform-tools platforms;android-37.2 build-tools;37.0.0"
           log-accepted-android-sdk-licenses: false
       - name: Compile, test and lint native modules
         run: gradle --no-daemon -p android --stacktrace testDebugUnitTest lintDebug :app:assembleDebug :app:assembleRelease
@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [26, 37]
+        api: [26, "37.2"]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -113,7 +113,7 @@ jobs:
       - name: Set up Android SDK and emulator
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
-          packages: "platform-tools emulator platforms;android-37 build-tools;36.0.0"
+          packages: "platform-tools emulator platforms;android-37.2 build-tools;37.0.0"
           log-accepted-android-sdk-licenses: false
       - name: Enable KVM
         run: |

@@ -27,7 +27,10 @@ The debug package does not share the installed Flutter application's storage.
 Dependency baseline, verified against official metadata on 2026-12-21:
 Compose BOM 2026.12.00, Kotlin 2.5.0, AGP 9.5.3, Gradle 9.8.1, Navigation3
 1.2.2, Lifecycle 2.11.1 and Media3 1.11.1. The Android minimum is API 26;
-compile and target SDK are API 37. Gradle 9.8.1 stays within Kotlin 2.5's
+compile SDK is API 37.2 and target SDK is API 37. Compose UI requires at least
+API 37.1, verified from its AAR metadata. The platform package is
+platforms;android-37.2 and the SDK minor level is configured explicitly.
+Gradle 9.8.1 stays within Kotlin 2.5's
 documented fully supported range.
 
 Remaining work includes real browse data and mutations; complete account

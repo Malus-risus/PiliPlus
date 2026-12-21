@@ -5,7 +5,8 @@ plugins {
 
 android {
     namespace = "com.example.piliplus.core.network"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 2
     defaultConfig { minSdk = 26 }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

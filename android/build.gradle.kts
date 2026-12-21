@@ -10,6 +10,7 @@ subprojects {
     pluginManager.withPlugin("com.android.library") {
         extensions.configure<com.android.build.api.dsl.LibraryExtension> {
             compileSdk = 37
+            compileSdkMinor = 2
             defaultConfig.minSdk = 26
             compileOptions {
                 sourceCompatibility = JavaVersion.VERSION_17

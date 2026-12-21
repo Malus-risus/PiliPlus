@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.example.piliplus"
     compileSdk = 37
+    compileSdkMinor = 2
     defaultConfig {
         applicationId = "com.example.piliplus"
         minSdk = 26

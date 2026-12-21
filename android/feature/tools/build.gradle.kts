@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.example.piliplus.feature.tools"
     compileSdk = 37
+    compileSdkMinor = 2
     defaultConfig { minSdk = 26 }
     buildFeatures { compose = true }
     compileOptions {
