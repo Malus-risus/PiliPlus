@@ -1,0 +1,108 @@
+#!/usr/bin/env python3
+"""Describe written native sources separately from unproven feature parity."""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+TOOLS = "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/"
+BROWSE = "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt"
+PLAYER = "android/feature/player/src/main/java/com/example/piliplus/feature/player/"
+SETTINGS = "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt"
+
+
+def native_source(route: str) -> str:
+    exact = {
+        "/": "android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt",
+        "/loginPage": "android/feature/account/src/main/java/com/example/piliplus/feature/account/AccountScreen.kt",
+        "/videoV": PLAYER + "VideoScreen.kt", "/liveRoom": PLAYER + "LiveRoomScreen.kt",
+        "/audio": PLAYER + "AudioScreen.kt", "/musicDetail": PLAYER + "AudioScreen.kt",
+        "/download": "android/feature/download/src/main/java/com/example/piliplus/feature/download/DownloadScreen.kt",
+        "/webview": TOOLS + "BrowserScreen.kt", "/dlna": TOOLS + "DlnaScreen.kt",
+        "/sponsorBlock": TOOLS + "SponsorBlockScreen.kt", "/logs": TOOLS + "ToolsScreen.kt",
+        "/danmakuBlock": TOOLS + "ToolsScreen.kt", "/liveDmBlockPage": TOOLS + "ToolsScreen.kt",
+    }
+    if route in exact:
+        return exact[route]
+    if route in {"/setting", "/settingsSearch", "/colorSetting", "/fontSetting", "/displayModeSetting", "/playSpeedSet", "/barSetting"}:
+        return SETTINGS
+    return BROWSE
+
+
+def written_tests(directory: Path) -> list[dict]:
+    tests = []
+    for path in sorted(directory.rglob("*.kt")):
+        text = path.read_text(encoding="utf-8")
+        tests.append({"source": path.relative_to(ROOT).as_posix(),
+                      "test_methods_written": len(re.findall(r"@Test\b", text)),
+                      "execution_status": "not_run_locally; GitHub Actions pending"})
+    return tests
+
+
+def main() -> None:
+    baseline = json.loads((HERE / "baseline.json").read_text(encoding="utf-8"))
+    adapters = []
+    for path in sorted((ROOT / "android").rglob("*.kt")):
+        if "/src/main/" in path.as_posix() and re.search(r"\b(?:class|object)\s+\w+[^{}]{0,2000}:\s*BrowseDataSource\b", path.read_text(encoding="utf-8")):
+            adapters.append(path.relative_to(ROOT).as_posix())
+    records = []
+    for entry in baseline["routes"]:
+        candidate = native_source(entry["route"])
+        path = ROOT / candidate
+        exists = path.is_file()
+        text = path.read_text(encoding="utf-8") if exists else ""
+        records.append({"route": entry["route"], "original_sources": entry["page_sources"],
+                        "native_entrypoint_candidate": candidate, "source_exists": exists,
+                        "implementation_status": "ui_only_adapter_missing" if candidate == BROWSE and not adapters else "source_present_parity_unverified" if exists else "missing",
+                        "still_flutter_entrypoint": bool(re.search(r"\b(?:FlutterActivity|FlutterFragmentActivity|AudioServiceActivity)\b|io\.flutter\.", text)),
+                        "original_behavior_parity": "unverified", "ci_validation": "unverified", "evidence": []})
+    tests = written_tests(ROOT / "android/feature/tools/src/test")
+    instrumentation_tests = written_tests(ROOT / "android/app/src/androidTest")
+    tool_state_sources = [TOOLS + name for name in ("DlnaViewModel.kt", "SponsorBlockViewModel.kt", "DanmakuRulesViewModel.kt", "ToolLogsViewModel.kt") if (ROOT / (TOOLS + name)).is_file()]
+    data = {"schema_version": 2, "source_commit": baseline["source_commit"],
+            "evidence_scope": "File existence and manually selected entrypoint candidates only. No compile or runtime evidence.",
+            "routes": records, "tools_tests": tests, "app_instrumentation_tests": instrumentation_tests,
+            "tools_state_sources_present": tool_state_sources, "browse_adapter_candidates": adapters}
+    (HERE / "native-status.json").write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    lines = ["# Native source mapping and verification status", "",
+             "This map separates source work from verified parity. A shared native entrypoint can be a candidate for several source routes; its presence does not prove those routes' original behavior. All parity and GitHub Actions validation fields remain **unverified**.", "",
+             "Run `python docs/compose-migration/generate_native_status.py` after source edits. This script inspects files and counts written test methods; it does not compile or execute Kotlin.", "",
+             "## Route mapping", "", "| Source route | Original page | Native entrypoint candidate | Written source | Parity / CI |", "|---|---|---|---|---|"]
+    for row in records:
+        state = "missing" if not row["source_exists"] else "still Flutter" if row["still_flutter_entrypoint"] else "UI only; adapter missing" if row["implementation_status"] == "ui_only_adapter_missing" else "present; parity unverified"
+        lines.append(f"| `{row['route']}` | `{', '.join(row['original_sources'])}` | `{row['native_entrypoint_candidate']}` | {state} | unverified / unverified |")
+    lines += ["", "## Current browse gap", "",
+              ("Adapter candidates are present: " + ", ".join(adapters) + ". Their presence still requires app wiring, behavior and contract verification." if adapters else "No named production BrowseDataSource implementation was found. BrowseDataSource.kt exposes an Unavailable implementation whose load operation throws, and the module README explicitly records missing real adapters and mutations. BrowseScreen, parsers, view models and their tests are written UI/state work; these routes remain incomplete until real adapters and app wiring are implemented and verified."), "",
+              "## Tools source and pending validation", "",
+              "| Source feature | Written native sources | Verification still needed |", "|---|---|---|",
+              "| WebView, deep links | BrowserScreen.kt, DeepLinkParser.kt | Initial/redirected links, native back behavior, account cookie sync, trusted website functionality, Android WebView lifecycle. Original note-page JS hooks still require dedicated migration and behavior checks. |",
+              "| DLNA | DlnaClient.kt, DlnaScreen.kt, DlnaViewModel.kt | Runtime local-network permission, real device discovery, HTTP device descriptions, SetAVTransportURI/Play/Pause/Stop/Seek. A unit test of URL resolution cannot prove casting works. |",
+              "| SponsorBlock | SponsorBlockClient.kt, SponsorBlockScreen.kt, SponsorBlockViewModel.kt | Actual server contracts, voting/submission/port-video behavior and player skip/mute integration. Source client/UI alone does not prove playback integration. |",
+              "| Video danmaku rules | DanmakuRules.kt, ToolsScreen.kt, DanmakuRulesViewModel.kt | Authenticated cloud CRUD, persistence, live player consumption and renderer filtering. |",
+              "| Live danmaku rules | LiveDanmakuCloudClient.kt, ToolsScreen.kt, DanmakuRulesViewModel.kt | WBI callback wiring, original keyword/UID endpoints, per-room inputs, player rules update. |",
+              "| Logs | ToolLog.kt, ToolsScreen.kt, ToolLogsViewModel.kt | Persist/restart, filtering/copy/share/clear and integration with the rest of the app's diagnostics. |", "",
+              "The native tool module has no Flutter or data-module dependency. The app must inject `cookieHeader`, `webViewCookies` and `wbiQuery = { api.signWbi(it) }`. The app manifest must allow LAN HTTP for DLNA and declare runtime local-network permission for applicable Android versions.", "",
+              "Written tool state sources: " + (", ".join(f"`{path}`" for path in tool_state_sources) or "none") + ". The ViewModel move keeps network and persisted rule/log operations out of composables. Screens subscribe with collectAsStateWithLifecycle and dispatch user actions; local-network permission and Android WebView control remain UI responsibilities. This is source work pending CI, not architecture or behavior verification.", "",
+              "## Written JVM tests", "", "| Test source | Methods written | Execution |", "|---|---|---|"]
+    lines += [f"| `{test['source']}` | {test['test_methods_written']} | GitHub Actions pending; never run locally |" for test in tests]
+    lines += ["", "The Flutter root ignores `test*`; `android/feature/tools/.gitignore` explicitly restores `src/test/**`. Other native modules' test ignore status must also be checked before CI publication.", "",
+              "## Written app instrumentation tests", "",
+              "RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom tabs, Profile → Settings → Back, and retention of the selected Dynamics tab across ActivityScenario.recreate(). The assertions use navigation semantics and the settings editor; they do not require network results. These are written tests, with no local or CI execution evidence yet.", "",
+              "| Test source | Methods written | Execution |", "|---|---|---|"]
+    lines += [f"| `{test['source']}` | {test['test_methods_written']} | GitHub Actions emulator pending; never run locally |" for test in instrumentation_tests]
+    lines += ["", "Required UI contract: `root-navigation` appears on the root page, `nav-home`/`nav-dynamics`/`nav-profile` tag the original three selectable NavigationBarItems, and `profile-settings` tags the Profile settings action. Opening settings removes the root navigation; returning restores the selected Profile tab. Messages and favorites remain Profile actions rather than additional bottom tabs.", "",
+              "## Settings and HTTP acceptance", "",
+              "The original baseline contains 249 SettingBoxKey declarations and five VideoBoxKey declarations. Catalogue/editor coverage, persistence and native feature consumption are independent requirements. Preserve distinct boxes and the `sliderDuration` symbol whose stored key is `sliderOffset`.", "",
+              "Every public HTTP-layer method in baseline.json retains source location and observed endpoint references. Confirm request signing, identity, pagination, mutations and failure behavior through relevant tests and in-app flows before updating validation evidence.", ""]
+    (HERE / "NATIVE_STATUS.md").write_text("\n".join(lines), encoding="utf-8")
+    print(json.dumps({"routes_mapped": len(records), "missing_entrypoint_candidates": sum(not row["source_exists"] for row in records),
+                      "tools_test_methods_written": sum(test["test_methods_written"] for test in tests),
+                      "app_instrumentation_test_methods_written": sum(test["test_methods_written"] for test in instrumentation_tests),
+                      "verification": "unverified"}))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,157 @@
+package com.example.piliplus.core.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+
+private val Context.piliSettings by preferencesDataStore("pili_settings")
+
+/** The original Flutter backup shape is preserved, including unknown keys. */
+object SettingsJsonCodec {
+    val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
+    private const val MAX_BYTES = 4 * 1024 * 1024
+
+    fun decode(text: String): AppPreferences {
+        require(text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "设置文件超过 4 MB" }
+        val document = json.parseToJsonElement(text) as? JsonObject
+            ?: throw IllegalArgumentException("设置文件必须为 JSON 对象")
+        val setting = document["setting"] as? JsonObject
+            ?: throw IllegalArgumentException("缺少 setting 设置对象")
+        val video = document["video"] as? JsonObject
+            ?: throw IllegalArgumentException("缺少 video 播放设置对象")
+        validate(setting, 0)
+        validate(video, 0)
+        return AppPreferences(setting, video)
+    }
+
+    fun encode(preferences: AppPreferences): String = json.encodeToString(
+        JsonObject.serializer(),
+        buildJsonObject {
+            put("setting", preferences.setting)
+            put("video", preferences.video)
+        },
+    )
+
+    private fun validate(element: JsonElement, depth: Int) {
+        require(depth <= 32) { "设置 JSON 嵌套层数过多" }
+        when (element) {
+            is JsonObject -> element.forEach { (key, value) ->
+                require(key.isNotBlank() && key.length <= 128) { "设置键名无效" }
+                validate(value, depth + 1)
+            }
+            is JsonArray -> element.forEach { validate(it, depth + 1) }
+            is JsonPrimitive -> Unit
+        }
+    }
+}
+
+class SettingsRepository(
+    context: Context,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) {
+    private val store = context.applicationContext.piliSettings
+    private val settingKey = stringPreferencesKey("setting_json")
+    private val videoKey = stringPreferencesKey("video_json")
+    private val _preferences = MutableStateFlow(AppPreferences())
+    val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
+    private val _ready = MutableStateFlow(false)
+    /** Initial storage read finished; storageError distinguishes failure from success. */
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+    private val _storageError = MutableStateFlow<String?>(null)
+    val storageError: StateFlow<String?> = _storageError.asStateFlow()
+
+    init {
+        scope.launch {
+            try {
+                store.data.collect { data ->
+                    try {
+                        _preferences.value = AppPreferences(
+                            parse(data[settingKey]), parse(data[videoKey]),
+                        )
+                        _storageError.value = null
+                    } catch (_: IllegalArgumentException) {
+                        _storageError.value = "读取设置失败，请导入有效的设置备份恢复"
+                    }
+                    _ready.value = true
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _storageError.value = "无法访问本地设置存储"
+                _ready.value = true
+            }
+        }
+    }
+
+    suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) {
+        require(key.isNotBlank() && key.length <= 128)
+        validateValue(key, value)
+        val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
+        store.edit { prefs ->
+            prefs[target] = JsonObject(parse(prefs[target]).toMutableMap().apply { put(key, value) }).toString()
+        }
+    }
+
+    suspend fun setBoolean(key: String, value: Boolean, box: PreferenceBox = PreferenceBox.SETTING) =
+        set(key, JsonPrimitive(value), box)
+
+    suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
+        val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
+        store.edit { prefs ->
+            prefs[target] = JsonObject(parse(prefs[target]).toMutableMap().apply { remove(key) }).toString()
+        }
+    }
+
+    /** Validation completes before either box changes; both keys use one transaction. */
+    suspend fun importJson(text: String) {
+        val imported = SettingsJsonCodec.decode(text)
+        store.edit {
+            it[settingKey] = imported.setting.toString()
+            it[videoKey] = imported.video.toString()
+        }
+    }
+
+    fun exportJson(): String = SettingsJsonCodec.encode(preferences.value)
+
+    suspend fun resetAll() {
+        store.edit { it.remove(settingKey); it.remove(videoKey) }
+    }
+
+    private fun parse(text: String?): JsonObject = text?.let {
+        SettingsJsonCodec.json.parseToJsonElement(it).jsonObject
+    } ?: JsonObject(emptyMap())
+
+    private fun validateValue(key: String, value: JsonElement) {
+        val primitive = value as? JsonPrimitive ?: return
+        val number = primitive.content.toDoubleOrNull()
+        if (number != null) {
+            require(number.isFinite()) { "设置值必须是有限数字" }
+            when (key) {
+                "themeMode" -> require(number in 0.0..2.0 && number % 1.0 == 0.0) { "主题模式应为 0、1 或 2" }
+                "playRepeat" -> require(number in 0.0..4.0 && number % 1.0 == 0.0) { "播放顺序应为 0 至 4" }
+                "textScale", "uiScale" -> require(number in 0.6..2.5) { "缩放比例应为 0.6 至 2.5" }
+                "playSpeedDefault", "longPressSpeedDefault" -> require(number in 0.25..4.0) { "倍速应为 0.25 至 4" }
+                "danmakuOpacity", "danmakuShowArea", "subtitleBgOpaticy" -> require(number in 0.0..1.0) { "比例应为 0 至 1" }
+                "bufferSize", "bufferSec", "liveBufferSize", "liveBufferSec", "maxCacheSize" -> require(number >= 0) { "设置值不可为负数" }
+            }
+        }
+    }
+}

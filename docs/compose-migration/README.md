@@ -1,0 +1,45 @@
+# Android Compose migration
+
+The native Android migration lives in the existing android/ build on
+compose/native-android. The original lib/ Flutter implementation remains the
+feature baseline at revision 72422c23d816e7d0b227f43f8917b04a1e2c2dd2.
+
+This is a work in progress. The written source and route mappings do not prove
+functional parity. In particular, BrowseDataSource.Unavailable is still used:
+recommendations, search, dynamics, collections, messages, comments and other
+browse pages cannot load their real content. QR login is explicitly disabled.
+No full migration or performance improvement has been verified.
+
+The Android build uses native Compose Material 3, Navigation 3, screen
+ViewModels with lifecycle-aware state, Media3 playback, DataStore preferences
+and encrypted account storage, and Room for local history. The original three
+bottom tabs (home, dynamics, profile) have independent saved navigation stacks.
+Settings and account storage load before choosing the initial tab and theme.
+
+All compilation, unit tests, lint, APK builds and instrumentation tests run in
+GitHub Actions. Do not run Gradle or Flutter builds on the local machine. The
+Compose Android workflow runs on migration branch pushes and pull requests;
+the Build workflow is a manual entry point to the same native workflow.
+Verification artifacts include a separate installable debug APK
+(com.example.piliplus.compose), an unsigned optimized release APK and reports.
+The debug package does not share the installed Flutter application's storage.
+
+Dependency baseline, verified against official metadata on 2026-12-21:
+Compose BOM 2026.12.00, Kotlin 2.5.0, AGP 9.5.3, Gradle 9.8.1, Navigation3
+1.2.2, Lifecycle 2.11.1 and Media3 1.11.1. The Android minimum is API 26;
+compile and target SDK are API 37. Gradle 9.8.1 stays within Kotlin 2.5's
+documented fully supported range.
+
+Remaining work includes real browse data and mutations; complete account
+authentication; all source route behavior; all persisted settings' consumers;
+source download import; WebDAV settings and synchronization; AV, season-only, page-index and timestamp deep links;
+DRM/PUGV; advanced danmaku; player-integrated casting and SponsorBlock; and
+device verification of playback, background sessions, PiP and downloads.
+Existing video action and PGC request parameters still need behavior review.
+The App signature helper's repeated iterable query values are not equivalent
+to the source implementation. Source mapping reports retain these gaps.
+
+See BASELINE.md, baseline.json, NATIVE_STATUS.md and native-status.json for
+the original route, setting, cache, README feature and HTTP-method inventories.
+Run the included Python generators only to update source inventories. Those
+scripts neither compile nor execute tests and must not be treated as validation.

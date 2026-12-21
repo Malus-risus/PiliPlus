@@ -1,0 +1,3 @@
+# The Flutter root's test* pattern must not discard native JVM tests.
+!src/test/
+!src/test/**

@@ -1,0 +1,603 @@
+package com.example.piliplus.feature.browse
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
+import com.example.piliplus.core.network.BiliApiClient
+
+/**
+ * Public integration point. The unimplemented data adapter is explicit.
+ * api is retained for the agreed app contract; no unauthenticated fallback is created here.
+ */
+@Suppress("UNUSED_PARAMETER")
+@Composable
+fun BrowseScreen(
+    route: String,
+    args: Map<String, String>,
+    navigate: (String, Map<String, String>) -> Unit,
+    api: BiliApiClient,
+    currentMid: Long? = null,
+    modifier: Modifier = Modifier,
+    dataSource: BrowseDataSource = BrowseDataSource.Unavailable,
+    showTopBar: Boolean = true,
+) {
+    val normalized = BrowseRoutes.normalize(route)
+    val factory = remember(normalized, args, currentMid, dataSource) {
+        BrowseViewModel.Factory(dataSource, normalized, args, currentMid)
+    }
+    val vm: BrowseViewModel = viewModel(
+        key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
+            ":" + System.identityHashCode(dataSource),
+        factory = factory,
+    )
+    val state by vm.state.collectAsStateWithLifecycle()
+    val navigation by vm.navigation.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    var prompt by remember { mutableStateOf<ActionPrompt?>(null) }
+    var votes by rememberSaveable(args["id"]) { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(state.notice) {
+        state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
+    }
+    LaunchedEffect(navigation) {
+        navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
+    }
+    Scaffold(
+        modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = if (showTopBar) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        if (normalized == "dynamicEditor") {
+            DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
+        } else {
+            Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                BrowseControls(normalized, args, state, vm, navigate, showTopBar) { prompt = it }
+                if (state.loading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    state.header?.let { header ->
+                        item(key = "header") {
+                            BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                        }
+                    }
+                    state.error?.let { error ->
+                        item(key = "error") {
+                            OutlinedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(error, color = MaterialTheme.colorScheme.error)
+                                    OutlinedButton(onClick = {
+                                        if (state.items.isEmpty()) vm.refresh() else vm.loadMore()
+                                    }) { Text("重试") }
+                                }
+                            }
+                        }
+                    }
+                    if (state.items.isEmpty() && !state.loading && state.error == null) {
+                        item(key = "empty") {
+                            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("暂无内容", style = MaterialTheme.typography.titleMedium)
+                                TextButton(onClick = { vm.refresh() }) { Text("刷新") }
+                            }
+                        }
+                    }
+                    itemsIndexed(state.items, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { _, item ->
+                        if (normalized == "vote" && item.kind == BrowseKind.Vote) {
+                            OutlinedCard(Modifier.fillMaxWidth().clickable {
+                                val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
+                                votes = if (item.id in votes) votes - item.id
+                                    else if (votes.size < limit) votes + item.id else votes
+                            }) {
+                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = item.id in votes, onCheckedChange = null)
+                                    Column { Text(item.title); Text(item.subtitle, style = MaterialTheme.typography.bodySmall) }
+                                }
+                            }
+                        } else {
+                            val displayItem = if (normalized == "topicSearch" && args["returnTo"] == "dynamicEditor" && item.kind == BrowseKind.Topic) {
+                                item.copy(destination = "dynamicEditor", arguments = args + mapOf(
+                                    "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
+                                ))
+                            } else item
+                            BrowseCard(displayItem, normalized, currentMid, vm, navigate) { prompt = it }
+                        }
+                    }
+                    if (state.loadingMore) {
+                        item(key = "loadingMore") {
+                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
+                                CircularProgressIndicator(Modifier.size(28.dp))
+                            }
+                        }
+                    } else if (state.hasMore && !state.loading && state.error == null) {
+                        item(key = "more") {
+                            OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
+                        }
+                    } else if (state.items.isNotEmpty() && state.error == null) {
+                        item(key = "end") {
+                            Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                when (normalized) {
+                    "reply", "replyDetail" -> TextComposer("写评论", state.busy, "sendReply" in vm.capabilities) { text ->
+                        vm.perform("sendReply", values = mapOf("message" to text))
+                    }
+                    "whisperDetail" -> TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
+                        vm.perform("sendMessage", values = mapOf("message" to text))
+                    }
+                    "vote" -> Button(
+                        onClick = { vm.perform("vote", values = mapOf("votes" to votes.joinToString(","))) },
+                        enabled = votes.isNotEmpty() && "vote" in vm.capabilities && !state.busy,
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    ) { Text("提交投票") }
+                }
+            }
+        }
+    }
+    prompt?.let {
+        ActionDialog(it, vm.capabilities, state.busy, onDismiss = { prompt = null }) { values ->
+            vm.perform(it.action, it.item, it.values + values)
+            prompt = null
+        }
+    }
+}
+
+private data class ActionPrompt(
+    val action: String,
+    val title: String,
+    val item: BrowseItem? = null,
+    val fields: List<Pair<String, String>> = emptyList(),
+    val values: Map<String, String> = emptyMap(),
+)
+
+@Composable
+private fun BrowseControls(
+    route: String,
+    args: Map<String, String>,
+    state: BrowseState,
+    vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit,
+    showTopBar: Boolean,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    val links = when (route) {
+        "home", "hot", "rank", "pgc", "popularWeekly", "popularPrecious" -> listOf(
+            "home" to "推荐", "hot" to "热门", "rank" to "排行", "pgc" to "番剧",
+            "popularWeekly" to "每周必看", "popularPrecious" to "入站必刷",
+        )
+        "favorite", "favoriteFolder", "later", "history", "subscription" -> listOf(
+            "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
+        )
+        "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
+            "member" to "主页", "memberVideos" to "投稿", "memberDynamics" to "动态",
+            "following" to "关注", "fans" to "粉丝", "followGroups" to "分组", "blacklist" to "黑名单",
+        )
+        "message", "whisper", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
+        "dynamic", "topic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
+        else -> emptyList()
+    }
+    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(links) { (target, label) ->
+            FilterChip(selected = target == route, onClick = { navigate(target, args.filterKeys { it == "mid" }) }, label = { Text(label) })
+        }
+    }
+    val searchable = route in setOf("search", "favoriteFolder", "later", "history", "memberVideos", "following", "topicSearch")
+    if (searchable) {
+        var query by rememberSaveable(route, args["keyword"]) { mutableStateOf(args["keyword"].orEmpty()) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                query, { query = it }, Modifier.weight(1f),
+                label = { Text(if (route == "search") "搜索视频、番剧、用户" else "关键词") },
+                singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { vm.filters(mapOf("keyword" to query.trim())) }),
+            )
+            TextButton(onClick = { vm.filters(mapOf("keyword" to query.trim())) }) { Text("搜索") }
+        }
+    }
+    when (route) {
+        "search" -> {
+            FilterRow(state.filters["type"] ?: "all", listOf(
+                "all" to "综合", "video" to "视频", "media_bangumi" to "番剧",
+                "media_ft" to "影视", "live_room" to "直播", "bili_user" to "用户", "article" to "专栏",
+            )) { vm.filters(mapOf("type" to it)) }
+            if ((state.filters["type"] ?: "all") in setOf("all", "video")) {
+                FilterRow(state.filters["order"] ?: "totalrank", listOf(
+                    "totalrank" to "综合排序", "click" to "最多播放", "pubdate" to "最新发布", "dm" to "最多弹幕",
+                )) { vm.filters(mapOf("order" to it)) }
+                FilterRow(state.filters["duration"] ?: "0", listOf(
+                    "0" to "全部时长", "1" to "10分钟以下", "2" to "10–30分钟", "3" to "30–60分钟", "4" to "60分钟以上",
+                )) { vm.filters(mapOf("duration" to it)) }
+            }
+        }
+        "dynamic" -> FilterRow(state.filters["type"] ?: "all", listOf("all" to "全部", "video" to "视频")) { vm.filters(mapOf("type" to it)) }
+        "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
+            "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
+        )) { vm.filters(mapOf("type" to it)) }
+        "rank" -> FilterRow(state.filters["rid"] ?: "0", listOf(
+            "0" to "全站", "1" to "动画", "3" to "音乐", "4" to "游戏", "36" to "知识", "188" to "科技",
+        )) { vm.filters(mapOf("rid" to it)) }
+        "pgc" -> FilterRow(state.filters["season_type"] ?: "1", listOf("1" to "番剧", "4" to "国创")) {
+            vm.filters(mapOf("season_type" to it))
+        }
+        "favoriteFolder" -> FilterRow(state.filters["order"] ?: "mtime", listOf(
+            "mtime" to "最近收藏", "pubtime" to "最新投稿", "view" to "最多播放",
+        )) { vm.filters(mapOf("order" to it)) }
+        "later" -> FilterRow(state.filters["viewed"] ?: "0", listOf("0" to "全部", "1" to "未看", "2" to "已看")) { vm.filters(mapOf("viewed" to it)) }
+        "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
+            "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
+        )) { vm.filters(mapOf("type" to it)) }
+        "reply" -> FilterRow(state.filters["sort"] ?: "1", listOf("1" to "按热度", "0" to "按时间")) { vm.filters(mapOf("sort" to it)) }
+        "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (showTopBar) {
+            Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        when (route) {
+            "favorite" -> TextButton(onClick = {
+                prompt(ActionPrompt("createFolder", "新建收藏夹", fields = listOf("title" to "名称", "intro" to "简介")))
+            }, enabled = "createFolder" in vm.capabilities) { Text("新建") }
+            "followGroups" -> TextButton(onClick = {
+                prompt(ActionPrompt("createGroup", "新建关注分组", fields = listOf("name" to "分组名")))
+            }, enabled = "createGroup" in vm.capabilities) { Text("新建") }
+            "history" -> TextButton(onClick = {
+                prompt(ActionPrompt("clearHistory", "清空观看历史？"))
+            }, enabled = "clearHistory" in vm.capabilities) { Text("清空") }
+            "later" -> TextButton(onClick = {
+                prompt(ActionPrompt("clearLater", "移除已看内容？", values = mapOf("clean_type" to "2")))
+            }, enabled = "clearLater" in vm.capabilities) { Text("清理已看") }
+        }
+        TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
+    }
+}
+
+@Composable
+private fun FilterRow(selected: String, options: List<Pair<String, String>>, onSelect: (String) -> Unit) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(options) { (value, label) ->
+            FilterChip(selected = value == selected, onClick = { onSelect(value) }, label = { Text(label) })
+        }
+    }
+}
+
+@Composable
+private fun BrowseCard(
+    item: BrowseItem,
+    route: String,
+    currentMid: Long?,
+    vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    val clickable = if (item.destination != null) Modifier.clickable { navigate(item.destination, item.arguments) } else Modifier
+    OutlinedCard(Modifier.fillMaxWidth().then(clickable)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.cover.isNotBlank()) {
+                    val avatar = item.kind in setOf(BrowseKind.Member, BrowseKind.Dynamic, BrowseKind.Reply, BrowseKind.Message)
+                    AsyncImage(
+                        model = item.cover, contentDescription = item.title,
+                        modifier = if (avatar) Modifier.size(48.dp).clip(CircleShape) else Modifier.width(116.dp).height(74.dp),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (item.content.isNotBlank()) {
+                SelectionContainer {
+                    Text(item.content, maxLines = if (route in setOf("article", "dynamicDetail", "replyDetail")) Int.MAX_VALUE else 8,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (item.pictures.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(item.pictures) { url ->
+                        AsyncImage(model = url, contentDescription = "内容图片", modifier = Modifier.width(180.dp).height(150.dp),
+                            contentScale = ContentScale.Fit)
+                    }
+                }
+            }
+            CardActions(item, route, currentMid, vm, navigate, prompt)
+        }
+    }
+}
+
+@Composable
+private fun CardActions(
+    entry: BrowseItem,
+    route: String,
+    currentMid: Long?,
+    vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (entry.kind) {
+            BrowseKind.Video -> {
+                item {
+                    AssistChip(onClick = { vm.perform("addLater", entry) }, enabled = "addLater" in vm.capabilities, label = { Text("稍后看") })
+                }
+                when (route) {
+                    "later" -> item {
+                        AssistChip(onClick = { prompt(ActionPrompt("removeLater", "从稍后再看移除？", entry)) },
+                            enabled = "removeLater" in vm.capabilities, label = { Text("移除") })
+                    }
+                    "history" -> item {
+                        AssistChip(onClick = { prompt(ActionPrompt("removeHistory", "删除这条观看历史？", entry)) },
+                            enabled = "removeHistory" in vm.capabilities, label = { Text("删除记录") })
+                    }
+                    "favoriteFolder" -> item {
+                        AssistChip(onClick = { prompt(ActionPrompt("removeFavorite", "从此收藏夹移除？", entry)) },
+                            enabled = "removeFavorite" in vm.capabilities, label = { Text("移除收藏") })
+                    }
+                }
+            }
+            BrowseKind.Dynamic -> {
+                val ownerMid = entry.raw.textAt("modules", "module_author", "mid")
+                val commentId = entry.raw.textAt("basic", "comment_id_str")
+                val commentType = entry.raw.textAt("basic", "comment_type")
+                val liked = entry.raw.obj("modules").obj("module_stat").obj("like").flag("status") == true
+                item {
+                    AssistChip(onClick = { vm.perform("likeDynamic", entry, mapOf("up" to if (liked) "0" else "1")) },
+                        enabled = "likeDynamic" in vm.capabilities, label = { Text(if (liked) "取消赞" else "点赞") })
+                }
+                if (commentId.isNotBlank() && commentType.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("reply", mapOf("oid" to commentId, "type" to commentType)) }, label = { Text("评论") })
+                }
+                if (ownerMid.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("member", mapOf("mid" to ownerMid)) }, label = { Text("UP 主") })
+                }
+                val bvid = entry.raw.textAt("modules", "module_dynamic", "major", "archive", "bvid")
+                if (bvid.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("video", mapOf("bvid" to bvid)) }, label = { Text("播放视频") })
+                }
+                val voteId = entry.raw.textAt("modules", "module_dynamic", "additional", "vote", "vote_id")
+                if (voteId.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("vote", mapOf("id" to voteId, "dynamicId" to entry.id)) }, label = { Text("投票") })
+                }
+                item {
+                    AssistChip(onClick = { navigate("dynamicEditor", mapOf("repostId" to entry.id)) }, label = { Text("转发") })
+                }
+                if (currentMid?.toString() == ownerMid) {
+                    item {
+                        AssistChip(onClick = { navigate("dynamicEditor", mapOf("id" to entry.id, "text" to entry.content)) }, label = { Text("编辑") })
+                    }
+                    item {
+                        AssistChip(onClick = { prompt(ActionPrompt("deleteDynamic", "删除这条动态？", entry)) },
+                            enabled = "deleteDynamic" in vm.capabilities, label = { Text("删除") })
+                    }
+                }
+            }
+            BrowseKind.Member -> {
+                if (entry.id != currentMid?.toString()) {
+                    item {
+                        AssistChip(onClick = { vm.perform("follow", entry) }, enabled = "follow" in vm.capabilities, label = { Text("关注") })
+                    }
+                    item {
+                        AssistChip(onClick = { prompt(ActionPrompt("unfollow", "取消关注此用户？", entry)) },
+                            enabled = "unfollow" in vm.capabilities, label = { Text("取消关注") })
+                    }
+                    item {
+                        AssistChip(onClick = { prompt(ActionPrompt(if (route == "blacklist") "unblock" else "block",
+                            if (route == "blacklist") "解除屏蔽？" else "屏蔽此用户？", entry)) },
+                            enabled = (if (route == "blacklist") "unblock" else "block") in vm.capabilities,
+                            label = { Text(if (route == "blacklist") "解除屏蔽" else "屏蔽") })
+                    }
+                    item {
+                        AssistChip(onClick = { navigate("whisperDetail", mapOf("talkerId" to entry.id, "name" to entry.title)) }, label = { Text("私信") })
+                    }
+                }
+            }
+            BrowseKind.Reply -> {
+                item {
+                    AssistChip(onClick = { vm.perform("likeReply", entry) }, enabled = "likeReply" in vm.capabilities, label = { Text("点赞") })
+                }
+                item {
+                    AssistChip(onClick = { prompt(ActionPrompt("sendReply", "回复 " + entry.title, entry,
+                        fields = listOf("message" to "内容"), values = mapOf("parent" to entry.id,
+                            "root" to entry.arguments.getOrDefault("root", entry.id)))) },
+                        enabled = "sendReply" in vm.capabilities, label = { Text("回复") })
+                }
+                val memberMid = entry.raw.textAt("member", "mid")
+                if (memberMid.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("member", mapOf("mid" to memberMid)) }, label = { Text("用户主页") })
+                }
+                if (memberMid == currentMid?.toString()) item {
+                    AssistChip(onClick = { prompt(ActionPrompt("deleteReply", "删除这条评论？", entry)) },
+                        enabled = "deleteReply" in vm.capabilities, label = { Text("删除") })
+                }
+            }
+            BrowseKind.Folder -> {
+                if (route == "favorite") item {
+                    AssistChip(onClick = { prompt(ActionPrompt("deleteFolder", "删除此收藏夹？", entry)) },
+                        enabled = "deleteFolder" in vm.capabilities, label = { Text("删除") })
+                }
+            }
+            BrowseKind.Message -> {
+                if (route == "whisper") item {
+                    AssistChip(onClick = { prompt(ActionPrompt("deleteSession", "删除此会话？", entry)) },
+                        enabled = "deleteSession" in vm.capabilities, label = { Text("删除会话") })
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun TextComposer(label: String, busy: Boolean, available: Boolean, onSend: (String) -> Unit) {
+    var text by rememberSaveable(label) { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(text, { text = it }, Modifier.weight(1f), label = { Text(label) }, maxLines = 4)
+        TextButton(onClick = { onSend(text.trim()) }, enabled = text.isNotBlank() && available && !busy) { Text("发送") }
+    }
+}
+
+@Composable
+private fun ActionDialog(
+    prompt: ActionPrompt,
+    capabilities: Set<String>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (Map<String, String>) -> Unit,
+) {
+    var values by remember(prompt) { mutableStateOf(prompt.values) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(prompt.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (prompt.fields.isEmpty()) Text("确认后将更新此内容。")
+                prompt.fields.forEach { (key, label) ->
+                    OutlinedTextField(values[key].orEmpty(), { values = values + (key to it) },
+                        label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSubmit(values) },
+                enabled = prompt.action in capabilities && !busy &&
+                    prompt.fields.all { values[it.first]?.isNotBlank() == true || it.first == "intro" },
+            ) { Text("确认") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun DynamicEditor(
+    args: Map<String, String>, state: BrowseState, vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit, prompt: (ActionPrompt) -> Unit, showTopBar: Boolean, modifier: Modifier,
+) {
+    var text by rememberSaveable(args["id"]) { mutableStateOf(args["text"].orEmpty()) }
+    var title by rememberSaveable(args["id"]) { mutableStateOf(args["title"].orEmpty()) }
+    var topicId by rememberSaveable(args["topicId"]) { mutableStateOf(args["topicId"].orEmpty()) }
+    var topicName by rememberSaveable(args["topicName"]) { mutableStateOf(args["topicName"].orEmpty()) }
+    var voteId by rememberSaveable(args["voteId"]) { mutableStateOf(args["voteId"].orEmpty()) }
+    var privatePost by rememberSaveable { mutableStateOf(false) }
+    var closeComments by rememberSaveable { mutableStateOf(false) }
+    fun draft() = args + mapOf(
+        "text" to text, "title" to title, "topicId" to topicId, "topicName" to topicName, "voteId" to voteId,
+    )
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (showTopBar) item { Text(if (args["id"].isNullOrBlank()) "发布动态" else "编辑动态", style = MaterialTheme.typography.headlineSmall) }
+        if (!args["repostId"].isNullOrBlank()) item {
+            Text("正在转发一条动态", style = MaterialTheme.typography.bodySmall)
+        }
+        item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题（可选）") }, singleLine = true) }
+        item { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("分享你的想法") }, minLines = 6, maxLines = 15) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AssistChip(
+                    onClick = { navigate("topicSearch", draft() + mapOf("returnTo" to "dynamicEditor")) },
+                    label = { Text(if (topicName.isBlank()) "添加话题" else "#" + topicName) },
+                )
+                if (topicId.isNotBlank()) TextButton(onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (voteId.isBlank()) {
+                    AssistChip(
+                        onClick = {
+                            prompt(ActionPrompt("createVote", "创建投票",
+                                fields = listOf("title" to "投票标题", "options" to "选项（每行一个）"),
+                                values = draft()))
+                        },
+                        enabled = "createVote" in vm.capabilities,
+                        label = { Text("添加投票") },
+                    )
+                } else {
+                    AssistChip(onClick = { navigate("vote", mapOf("id" to voteId)) }, label = { Text("已附加投票") })
+                    TextButton(onClick = { voteId = "" }) { Text("移除投票") }
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(privatePost, { privatePost = it }); Text("仅自己可见")
+                Spacer(Modifier.width(12.dp))
+                Checkbox(closeComments, { closeComments = it }); Text("关闭评论")
+            }
+        }
+        item {
+            Button(
+                onClick = {
+                    vm.perform("publishDynamic", values = mapOf(
+                        "text" to text.trim(), "title" to title.trim(), "topicId" to topicId,
+                        "topicName" to topicName, "voteId" to voteId,
+                        "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
+                    ))
+                },
+                enabled = text.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (state.busy) "正在发布" else "发布") }
+        }
+        if ("publishDynamic" !in vm.capabilities) item {
+            Text("发布功能暂不可用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

@@ -1,0 +1,122 @@
+package com.example.piliplus.feature.player
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
+import com.example.piliplus.core.network.BiliRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
+
+/** Wire fields mirror lib/grpc/bilibili/community/service/dm/v1.pb.dart. Unknown fields are skipped. */
+internal object DanmakuCodec {
+    private class Reader(private val bytes: ByteArray) {
+        var position = 0
+        val finished get() = position >= bytes.size
+        fun varint(): Long {
+            var result = 0L
+            for (shift in 0..63 step 7) {
+                require(position < bytes.size) { "截断的弹幕数据" }
+                val next = bytes[position++].toInt() and 0xff
+                result = result or ((next and 0x7f).toLong() shl shift)
+                if (next and 0x80 == 0) return result
+            }
+            error("弹幕字段超过64位")
+        }
+        fun bytes(): ByteArray {
+            val count = varint()
+            require(count in 0..(bytes.size - position).toLong()) { "弹幕字段长度错误" }
+            return bytes.copyOfRange(position, position + count.toInt()).also { position += count.toInt() }
+        }
+        fun skip(wire: Int) {
+            when (wire) { 0 -> varint(); 1 -> position += 8; 2 -> bytes(); 5 -> position += 4; else -> error("不支持的protobuf字段") }
+            require(position <= bytes.size) { "截断的弹幕字段" }
+        }
+    }
+    fun protobuf(bytes: ByteArray): List<Danmaku> {
+        val reply = Reader(bytes)
+        val entries = ArrayList<Danmaku>()
+        while (!reply.finished) {
+            val tag = reply.varint().toInt()
+            if (tag ushr 3 != 1 || tag and 7 != 2) { reply.skip(tag and 7); continue }
+            val element = Reader(reply.bytes())
+            var id = 0L; var progress = 0L; var mode = 1; var size = 25; var color = 0xffffff; var content = ""
+            while (!element.finished) {
+                val field = element.varint().toInt()
+                when {
+                    field == 8 -> id = element.varint()
+                    field == 16 -> progress = element.varint()
+                    field == 24 -> mode = element.varint().toInt()
+                    field == 32 -> size = element.varint().toInt()
+                    field == 40 -> color = element.varint().toInt()
+                    field == 58 -> content = element.bytes().decodeToString()
+                    else -> element.skip(field and 7)
+                }
+            }
+            if (content.isNotBlank() && mode in listOf(1, 4, 5, 6)) entries += Danmaku(id, progress, mode, color, content, size)
+            require(entries.size <= 100_000) { "弹幕分段过大" }
+        }
+        return entries.sortedBy(Danmaku::timeMs)
+    }
+    fun xml(bytes: ByteArray): List<Danmaku> {
+        val parser = XmlPullParserFactory.newInstance().newPullParser().apply { setInput(StringReader(bytes.decodeToString())) }
+        val entries = ArrayList<Danmaku>()
+        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
+            if (parser.eventType == XmlPullParser.START_TAG && parser.name == "d") {
+                val fields = parser.getAttributeValue(null, "p").orEmpty().split(',')
+                val text = parser.nextText()
+                val mode = fields.getOrNull(1)?.toIntOrNull() ?: 1
+                if (text.isNotBlank() && mode in listOf(1, 4, 5, 6)) entries += Danmaku(
+                    fields.getOrNull(7)?.toLongOrNull() ?: entries.size.toLong(),
+                    ((fields.firstOrNull()?.toDoubleOrNull() ?: 0.0) * 1000).toLong(), mode,
+                    fields.getOrNull(3)?.toIntOrNull() ?: 0xffffff, text, fields.getOrNull(2)?.toIntOrNull() ?: 25,
+                )
+            }
+            parser.next()
+            require(entries.size <= 100_000) { "弹幕文件过大" }
+        }
+        return entries.sortedBy(Danmaku::timeMs)
+    }
+}
+
+internal suspend fun loadDanmaku(repository: BiliRepository, cid: Long, segment: Long): List<Danmaku> = withContext(Dispatchers.IO) {
+    try {
+        DanmakuCodec.protobuf(repository.api.raw("https://api.bilibili.com/x/v2/dm/web/seg.so", mapOf("type" to 1, "oid" to cid, "segment_index" to segment)))
+    } catch (error: Exception) {
+        if (error is kotlinx.coroutines.CancellationException) throw error
+        DanmakuCodec.xml(repository.api.raw("https://comment.bilibili.com/$cid.xml"))
+    }
+}
+
+@Composable
+internal fun DanmakuOverlay(entries: List<Danmaku>, positionMs: Long, enabled: Boolean, blockedWords: List<String>, modifier: Modifier = Modifier, preferences: PlayerPreferences = PlayerPreferences()) {
+    if (!enabled) return
+    val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD } }
+    val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; style = android.graphics.Paint.Style.STROKE; strokeWidth = 3f; typeface = android.graphics.Typeface.DEFAULT_BOLD } }
+    Canvas(modifier.alpha(preferences.danmakuOpacity.coerceIn(0f, 1f))) {
+        val rowHeight = 27 * density * preferences.danmakuFontScale.coerceIn(0.5f, 2f)
+        val lanes = (size.height * preferences.danmakuArea.coerceIn(0.1f, 1f) / rowHeight).toInt().coerceAtLeast(1)
+        val duration = preferences.danmakuDurationMs.coerceIn(1000, 30_000)
+        val drawn = LongArray(lanes) { Long.MIN_VALUE }
+        entries.asSequence().filter { positionMs - it.timeMs in 0..duration && blockedWords.none { word -> word.isNotBlank() && it.text.contains(word, true) } }
+            .take(120).forEach { item ->
+                val elapsed = (positionMs - item.timeMs).toFloat() / duration
+                val lane = ((item.id xor item.timeMs).and(Long.MAX_VALUE) % lanes).toInt()
+                if (drawn[lane] != Long.MIN_VALUE && item.timeMs - drawn[lane] < 900) return@forEach
+                drawn[lane] = item.timeMs
+                paint.textSize = (item.fontSize.coerceIn(16, 36) * density * 0.8f * preferences.danmakuFontScale.coerceIn(0.5f, 2f))
+                shadow.textSize = paint.textSize
+                paint.color = item.color or (0xff shl 24)
+                val width = paint.measureText(item.text)
+                val x = when (item.mode) { 4, 5 -> (size.width - width) / 2; 6 -> -width + (size.width + width) * elapsed; else -> size.width - (size.width + width) * elapsed }
+                val y = if (item.mode == 4) size.height - (lane + 1) * rowHeight else (lane + 1) * rowHeight
+                drawIntoCanvas { canvas -> canvas.nativeCanvas.drawText(item.text, x, y, shadow); canvas.nativeCanvas.drawText(item.text, x, y, paint) }
+            }
+    }
+}

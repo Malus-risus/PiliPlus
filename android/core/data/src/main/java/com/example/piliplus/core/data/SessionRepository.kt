@@ -1,0 +1,410 @@
+package com.example.piliplus.core.data
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.piliplus.core.network.NetworkSession
+import java.security.KeyStore
+import java.util.UUID
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+private val Context.piliSessions by preferencesDataStore("pili_sessions")
+
+@Serializable
+enum class AccountRole(val title: String) {
+    MAIN("主账号"), HEARTBEAT("记录观看"), RECOMMEND("推荐"), VIDEO("视频取流"),
+}
+
+/** UI-facing account data contains no cookies, refresh tokens or access keys. */
+data class Account(
+    val id: String,
+    val mid: Long,
+    val name: String,
+    val avatarUrl: String = "",
+    val roles: Set<AccountRole> = emptySet(),
+    val needsLogin: Boolean = false,
+)
+
+@Serializable
+private data class StoredAccount(
+    val mid: Long,
+    val name: String,
+    val avatarUrl: String = "",
+    val cookies: List<String>,
+    val accessKey: String? = null,
+    val refresh: String? = null,
+    val buvid: String = UUID.randomUUID().toString().uppercase(),
+    val needsLogin: Boolean = false,
+) {
+    val id: String get() = mid.toString()
+}
+
+@Serializable
+private data class StoredSessions(
+    val accounts: List<StoredAccount> = emptyList(),
+    val roles: Map<AccountRole, String?> = AccountRole.entries.associateWith { null },
+)
+
+/** A separate ephemeral jar is mandatory when adding a second account. */
+class LoginSession internal constructor() : NetworkSession {
+    private val lock = Any()
+    private var cookies: List<Cookie> = emptyList()
+    override val csrf: String? get() = synchronized(lock) { cookies.firstOrNull { it.name == "bili_jct" }?.value }
+    override val accessKey: String? = null
+    override fun cookieHeader(url: String): String? = synchronized(lock) { headerFor(cookies, url) }
+    override fun onCookies(url: String, cookies: List<Cookie>) {
+        if (!trustedBiliUrl(url)) return
+        synchronized(lock) { this.cookies = mergeCookies(this.cookies, cookies.filter(::trustedCookie)) }
+    }
+
+    fun importCookieHeader(header: String) {
+        require(header.length <= 65536) { "Cookie 内容过长" }
+        val parsed = header.split(';').mapNotNull { piece ->
+            val separator = piece.indexOf('=')
+            if (separator <= 0) return@mapNotNull null
+            val name = piece.substring(0, separator).trim()
+            val value = piece.substring(separator + 1).trim()
+            if (name.isBlank() || value.isBlank()) return@mapNotNull null
+            runCatching { Cookie.Builder().name(name).value(value).domain("bilibili.com").path("/").secure().build() }.getOrNull()
+        }
+        require(parsed.any { it.name == "SESSDATA" }) { "Cookie 中缺少 SESSDATA" }
+        synchronized(lock) { cookies = mergeCookies(cookies, parsed) }
+    }
+
+    fun acceptRedirect(url: String) {
+        val parsed = url.toHttpUrlOrNull() ?: return
+        if (!trustedBiliUrl(url)) return
+        val names = listOf("SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5")
+        val values = names.mapNotNull { name -> parsed.queryParameter(name)?.let { "$name=$it" } }
+        if (values.any { it.startsWith("SESSDATA=") }) importCookieHeader(values.joinToString("; "))
+    }
+
+    internal fun snapshot(): List<Cookie> = synchronized(lock) { cookies.toList() }
+    fun hasSession(): Boolean = synchronized(lock) { cookies.any { it.name == "SESSDATA" && it.value.isNotBlank() } }
+}
+
+/** Encrypted persistence plus independent role assignments from Flutter Accounts. */
+class SessionRepository(
+    context: Context,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+) : NetworkSession {
+    private val store = context.applicationContext.piliSessions
+    private val encryptedKey = stringPreferencesKey("encrypted_accounts_v1")
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val encryption = AccountEncryption()
+    private val mutex = Mutex()
+    private val lock = Any()
+    private var state = StoredSessions()
+    private val initialized = CompletableDeferred<Unit>()
+    private val _ready = MutableStateFlow(false)
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+    private val _accounts = MutableStateFlow<List<Account>>(emptyList())
+    val accounts: StateFlow<List<Account>> = _accounts.asStateFlow()
+    private val _currentAccount = MutableStateFlow<Account?>(null)
+    val currentAccount: StateFlow<Account?> = _currentAccount.asStateFlow()
+    private val _roleAccounts = MutableStateFlow<Map<AccountRole, Account?>>(AccountRole.entries.associateWith { null })
+    val roleAccounts: StateFlow<Map<AccountRole, Account?>> = _roleAccounts.asStateFlow()
+    private val _storageError = MutableStateFlow<String?>(null)
+    val storageError: StateFlow<String?> = _storageError.asStateFlow()
+
+    init {
+        scope.launch {
+            try {
+                val encrypted = store.data.first()[encryptedKey]
+                val loaded = encrypted?.let { json.decodeFromString<StoredSessions>(encryption.decrypt(it)) } ?: StoredSessions()
+                synchronized(lock) { state = loaded; publish() }
+            } catch (cancelled: CancellationException) {
+                initialized.completeExceptionally(cancelled)
+                throw cancelled
+            } catch (_: Exception) {
+                // Retain the encrypted file: an invalidated key must not erase accounts.
+                _storageError.value = "无法读取账号凭据，请重新登录或导入账号备份"
+            } finally {
+                if (!initialized.isCompleted) {
+                    _ready.value = true
+                    initialized.complete(Unit)
+                }
+            }
+        }
+    }
+
+    suspend fun awaitReady() = initialized.await()
+    fun accountFor(role: AccountRole): Account? = roleAccounts.value[role]
+    fun newLoginSession(): LoginSession = LoginSession()
+
+    override val csrf: String? get() = csrfFor("https://api.bilibili.com/")
+    override val accessKey: String? get() = accessKeyFor("https://api.bilibili.com/")
+    override fun cookieHeader(url: String): String? = sessionFor(roleForUrl(url)).cookieHeader(url)
+    override fun bind(url: String): NetworkSession = sessionFor(roleForUrl(url))
+    override fun csrfFor(url: String): String? = if (trustedBiliUrl(url)) sessionFor(roleForUrl(url)).csrf else null
+    override fun accessKeyFor(url: String): String? = if (trustedBiliUrl(url)) sessionFor(roleForUrl(url)).accessKey else null
+
+    override fun onCookies(url: String, cookies: List<Cookie>) {
+        sessionFor(roleForUrl(url)).onCookies(url, cookies)
+    }
+    override fun onAuthenticationExpired() { markExpired(AccountRole.MAIN) }
+
+    /** Captures the account identity so response cookies cannot cross an account switch. */
+    fun sessionFor(role: AccountRole): NetworkSession {
+        val bound = synchronized(lock) { state.accounts.firstOrNull { it.id == state.roles[role] } }
+        if (bound == null || bound.needsLogin) return GuestSession
+        val id = bound.id
+        return object : NetworkSession {
+            private val cookies = bound.cookies.mapNotNull(::restoreCookie)
+            override val csrf: String? = cookies.firstOrNull { it.name == "bili_jct" }?.value
+            override val accessKey: String? = bound.accessKey
+            override fun csrfFor(url: String): String? = csrf.takeIf { trustedBiliUrl(url) }
+            override fun accessKeyFor(url: String): String? = accessKey.takeIf { trustedBiliUrl(url) }
+            override fun cookieHeader(url: String): String? = headerFor(cookies, url)
+            override fun onCookies(url: String, cookies: List<Cookie>) {
+                if (!trustedBiliUrl(url)) return
+                scope.launch {
+                    initialized.await()
+                    try { update { current ->
+                            current.copy(accounts = current.accounts.map { account ->
+                                if (account.id != id) account else account.copy(
+                                    cookies = mergeCookies(account.cookies.mapNotNull(::restoreCookie), cookies.filter(::trustedCookie)).map(::encodeCookie),
+                                )
+                            })
+                    } } catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { _storageError.value = "无法保存账号会话更新" }
+                }
+            }
+            override fun onAuthenticationExpired() { markExpired(id) }
+        }
+    }
+
+    suspend fun completeLogin(login: LoginSession, profile: JsonObject, accessKey: String? = null, refresh: String? = null): Account {
+        initialized.await()
+        val mid = (profile["mid"] as? JsonPrimitive)?.longOrNull
+            ?: login.snapshot().firstOrNull { it.name == "DedeUserID" }?.value?.toLongOrNull()
+            ?: throw IllegalArgumentException("登录响应中缺少用户 ID")
+        require(mid > 0 && login.hasSession()) { "登录会话无效" }
+        val account = StoredAccount(
+            mid = mid,
+            name = (profile["uname"] as? JsonPrimitive)?.contentOrNull ?: "用户 $mid",
+            avatarUrl = (profile["face"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
+            cookies = login.snapshot().map(::encodeCookie),
+            accessKey = accessKey, refresh = refresh,
+        )
+        update { current ->
+                val isFirstAccount = current.accounts.isEmpty()
+                current.copy(
+                    accounts = current.accounts.filterNot { it.mid == mid } + account,
+                    roles = if (isFirstAccount) AccountRole.entries.associateWith { account.id }
+                    else current.roles + (AccountRole.MAIN to account.id),
+                )
+        }
+        _storageError.value = null
+        return accounts.value.first { it.id == account.id }
+    }
+
+    suspend fun select(accountId: String?, role: AccountRole = AccountRole.MAIN) {
+        initialized.await()
+        update { current ->
+                require(accountId == null || current.accounts.any { it.id == accountId }) { "账号不存在" }
+                current.copy(roles = current.roles + (role to accountId))
+        }
+    }
+
+    suspend fun selectAll(accountId: String?) {
+        initialized.await()
+        update { current ->
+                require(accountId == null || current.accounts.any { it.id == accountId })
+                current.copy(roles = AccountRole.entries.associateWith { accountId })
+        }
+    }
+
+    suspend fun logout(accountId: String = currentAccount.value?.id.orEmpty()) {
+        initialized.await()
+        if (accountId.isBlank()) return
+        update { current ->
+                current.copy(
+                    accounts = current.accounts.filterNot { it.id == accountId },
+                    roles = current.roles.mapValues { if (it.value == accountId) null else it.value },
+                )
+        }
+    }
+
+    fun webViewCookies(role: AccountRole = AccountRole.MAIN): List<String> = synchronized(lock) {
+        state.accounts.firstOrNull { it.id == state.roles[role] }?.cookies.orEmpty()
+            .mapNotNull(::restoreCookie).map(Cookie::toString)
+    }
+
+    /** Explicit account backup uses the existing Flutter account JSON shape. */
+    fun exportAccounts(): String = synchronized(lock) {
+        buildJsonObject {
+            state.accounts.forEach { account ->
+                put(account.id, buildJsonObject {
+                    put("cookies", JsonObject(account.cookies.mapNotNull(::restoreCookie).associate { it.name to JsonPrimitive(it.value) }))
+                    account.accessKey?.let { put("accessKey", it) }
+                    account.refresh?.let { put("refresh", it) }
+                    put("buvid", account.buvid)
+                    put("type", JsonArray(AccountRole.entries.filter { state.roles[it] == account.id }.map { JsonPrimitive(it.ordinal) }))
+                    put("name", account.name)
+                    put("face", account.avatarUrl)
+                })
+            }
+        }.toString()
+    }
+
+    suspend fun importAccounts(text: String) {
+        initialized.await()
+        require(text.toByteArray().size <= 4 * 1024 * 1024) { "账号文件过大" }
+        val root = json.parseToJsonElement(text).jsonObject
+        val imported = root.map { (id, element) ->
+            val source = element.jsonObject
+            val cookieMap = source["cookies"]?.jsonObject ?: throw IllegalArgumentException("账号缺少 cookies")
+            val cookies = cookieMap.map { (name, value) ->
+                Cookie.Builder().name(name).value(value.jsonPrimitive.content).domain("bilibili.com").path("/").secure().build()
+            }
+            val mid = cookies.firstOrNull { it.name == "DedeUserID" }?.value?.toLongOrNull() ?: id.toLongOrNull()
+            require(mid != null && mid > 0 && cookies.any { it.name == "SESSDATA" }) { "账号凭据无效" }
+            val roleList = (source["type"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content.toIntOrNull()?.let(AccountRole.entries::getOrNull) }.orEmpty()
+            StoredAccount(mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid", source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie), source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull, source["buvid"]?.jsonPrimitive?.contentOrNull ?: UUID.randomUUID().toString()) to roleList
+        }
+        update { current ->
+                val accounts = (current.accounts + imported.map { it.first }).associateBy { it.id }.values.toList()
+                val roles = current.roles.toMutableMap()
+                imported.forEach { (account, types) -> types.forEach { roles[it] = account.id } }
+                StoredSessions(accounts, roles)
+        }
+        _storageError.value = null
+    }
+
+    private fun markExpired(role: AccountRole) { synchronized(lock) { state.roles[role] }?.let(::markExpired) }
+    private fun markExpired(id: String) {
+        scope.launch {
+            initialized.await()
+            try { update { current -> current.copy(accounts = current.accounts.map { if (it.id == id) it.copy(needsLogin = true) else it }) } }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { _storageError.value = "无法保存账号登录状态" }
+        }
+    }
+
+    private fun publish() {
+        val publicAccounts = state.accounts.map { account ->
+            Account(account.id, account.mid, account.name, account.avatarUrl,
+                AccountRole.entries.filterTo(mutableSetOf()) { state.roles[it] == account.id }, account.needsLogin)
+        }
+        _accounts.value = publicAccounts
+        _roleAccounts.value = AccountRole.entries.associateWith { role -> publicAccounts.firstOrNull { it.id == state.roles[role] } }
+        _currentAccount.value = _roleAccounts.value[AccountRole.MAIN]
+    }
+
+    private suspend fun update(transform: (StoredSessions) -> StoredSessions) {
+        mutex.withLock {
+            val next = transform(synchronized(lock) { state })
+            val encrypted = encryption.encrypt(json.encodeToString(next))
+            // Persist before publishing: failed writes never announce a successful login.
+            store.edit { it[encryptedKey] = encrypted }
+            synchronized(lock) { state = next; publish() }
+        }
+    }
+}
+
+private object GuestSession : NetworkSession {
+    override val csrf: String? = null
+    override val accessKey: String? = null
+    override fun cookieHeader(url: String): String? = null
+    override fun onCookies(url: String, cookies: List<Cookie>) = Unit
+}
+
+private fun trustedBiliUrl(url: String): Boolean = url.toHttpUrlOrNull()?.let {
+    it.isHttps && (it.host == "bilibili.com" || it.host.endsWith(".bilibili.com"))
+} == true
+
+private fun trustedCookie(cookie: Cookie): Boolean = cookie.domain == "bilibili.com" || cookie.domain.endsWith(".bilibili.com")
+
+private fun headerFor(cookies: List<Cookie>, url: String): String? {
+    val parsed = url.toHttpUrlOrNull() ?: return null
+    if (!trustedBiliUrl(url)) return null
+    return cookies.filter { it.expiresAt > System.currentTimeMillis() && it.matches(parsed) }
+        .sortedByDescending { it.path.length }.joinToString("; ") { "${it.name}=${it.value}" }.ifBlank { null }
+}
+
+private fun mergeCookies(existing: List<Cookie>, received: List<Cookie>): List<Cookie> =
+    (existing + received).associateBy { "${it.name}|${it.domain}|${it.path}" }.values
+        .filter { it.expiresAt > System.currentTimeMillis() }
+
+private fun restoreCookie(value: String): Cookie? {
+    if (value.startsWith("{")) return runCatching {
+        val data = Json.parseToJsonElement(value).jsonObject
+        val builder = Cookie.Builder().name(data.getValue("name").jsonPrimitive.content)
+            .value(data.getValue("value").jsonPrimitive.content).path(data.getValue("path").jsonPrimitive.content)
+        val domain = data.getValue("domain").jsonPrimitive.content
+        if (data.getValue("hostOnly").jsonPrimitive.booleanOrNull == true) builder.hostOnlyDomain(domain) else builder.domain(domain)
+        if (data.getValue("secure").jsonPrimitive.booleanOrNull == true) builder.secure()
+        if (data.getValue("httpOnly").jsonPrimitive.booleanOrNull == true) builder.httpOnly()
+        if (data.getValue("persistent").jsonPrimitive.booleanOrNull == true) builder.expiresAt(data.getValue("expiresAt").jsonPrimitive.longOrNull ?: 0)
+        builder.build().takeIf(::trustedCookie)
+    }.getOrNull()
+    val domain = Regex("(?:^|;\\s*)domain=([^;]+)", RegexOption.IGNORE_CASE).find(value)?.groupValues?.get(1)?.trim()?.trimStart('.') ?: "bilibili.com"
+    return "https://$domain/".toHttpUrlOrNull()?.let { Cookie.parse(it, value) }?.takeIf(::trustedCookie)
+}
+
+private fun encodeCookie(cookie: Cookie): String = buildJsonObject {
+    put("name", cookie.name); put("value", cookie.value); put("domain", cookie.domain); put("path", cookie.path)
+    put("secure", cookie.secure); put("httpOnly", cookie.httpOnly); put("hostOnly", cookie.hostOnly)
+    put("persistent", cookie.persistent); put("expiresAt", cookie.expiresAt)
+}.toString()
+
+/** Accounts are encrypted at rest using a non-exportable Android Keystore key. */
+private class AccountEncryption {
+    private val alias = "piliplus.accounts.aes.v1"
+    private fun key(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        }.generateKey()
+    }
+    fun encrypt(plaintext: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+    }
+    fun decrypt(encrypted: String): String {
+        val bytes = Base64.decode(encrypted, Base64.NO_WRAP)
+        require(bytes.size > 12)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12)))
+        return cipher.doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
+    }
+}
