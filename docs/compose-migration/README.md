@@ -48,8 +48,10 @@ Existing video action and PGC request parameters still need behavior review.
 Repeated App query values are signed and transmitted as ordered entries;
 all 21 network tests passed in Actions run 50802477837. BV page and initial
 timestamp arguments are connected for DASH and progressive streams, including
-segment index conversion. Those latest player changes still await Actions and
-device playback verification. Source mapping reports retain the remaining gaps.
+segment index conversion. Actions run 50821082805 passed all 110 JVM tests,
+including 16 start/timeline cases and 12 WebDAV cases; app theme lint failed.
+Real MediaController transport, WebDAV servers and device playback remain
+unverified. Source mapping reports retain the remaining gaps.
 
 See CI_STATUS.md for actual workflow outcomes. See BASELINE.md, baseline.json,
 NATIVE_STATUS.md and native-status.json for
