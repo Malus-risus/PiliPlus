@@ -14,7 +14,7 @@ class LocalHistoryRepository(
 ) {
     private val dao = database.historyDao()
     private val local = database.localDataDao()
-    private fun accountId(): String {
+    fun playbackAccountId(): String {
         val roles = sessions.roleAccounts.value
         return roles[AccountRole.HEARTBEAT]?.id ?: roles[AccountRole.MAIN]?.id ?: "guest"
     }
@@ -25,15 +25,16 @@ class LocalHistoryRepository(
         .distinctUntilChanged().flatMapLatest(dao::history)
     val searches: Flow<List<SearchHistory>> = dao.searchHistory()
 
-    suspend fun progress(bvid: String, cid: Long): PlaybackProgress? = dao.progress(accountId(), bvid, cid)
+    suspend fun progress(bvid: String, cid: Long, accountId: String = playbackAccountId()): PlaybackProgress? =
+        dao.progress(accountId, bvid, cid)
 
-    suspend fun saveProgress(bvid: String, cid: Long, positionMs: Long, durationMs: Long, title: String, cover: String) {
+    suspend fun saveProgress(bvid: String, cid: Long, positionMs: Long, durationMs: Long, title: String, cover: String, accountId: String = playbackAccountId()) {
         if (bvid.isBlank() || cid <= 0 || positionMs < 0 || durationMs < 0) return
-        dao.save(WatchHistory(accountId(), bvid, cid, title, cover, positionMs, durationMs, System.currentTimeMillis()))
+        dao.save(WatchHistory(accountId, bvid, cid, title, cover, positionMs, durationMs, System.currentTimeMillis()))
     }
 
-    suspend fun delete(bvid: String, cid: Long) = dao.delete(accountId(), bvid, cid)
-    suspend fun clear() = dao.clear(accountId())
+    suspend fun delete(bvid: String, cid: Long) = dao.delete(playbackAccountId(), bvid, cid)
+    suspend fun clear() = dao.clear(playbackAccountId())
     suspend fun addSearch(term: String) {
         if (settings.preferences.value.recordSearchHistory && term.isNotBlank()) {
             dao.saveSearch(SearchHistory(term.trim().take(256), System.currentTimeMillis()))

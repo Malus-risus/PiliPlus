@@ -69,16 +69,16 @@ class ProgressivePositionTest {
     @Test fun missingLengthsKeepExplicitStartPendingUntilAReliableSeekIsConfigured() {
         val entry = VideoStartPosition().apply { capture(12500); bindTarget(202) }
         val incomplete = source(emptyList())
-        val requested = entry.resolve(202, null, 5000, 7000, 20000)
+        val requested = entry.resolve(202, null, 7000, 20000)
         val seek = incomplete.seekPosition(requested)
         assertNull(seek)
         entry.consumeIfConfigured(202, positionAccepted = seek != null)
-        assertEquals(12500L, entry.resolve(202, null, 5000, 7000, 20000))
+        assertEquals(12500L, entry.resolve(202, null, 7000, 20000))
 
-        val completeSeek = source().seekPosition(entry.resolve(202, null, 5000, 7000, 20000))
+        val completeSeek = source().seekPosition(entry.resolve(202, null, 7000, 20000))
         assertEquals(PlaybackSeekPosition(1, 2500), completeSeek)
         entry.consumeIfConfigured(202, positionAccepted = completeSeek != null)
-        assertEquals(5000L, entry.resolve(202, null, 5000, 7000, 20000))
+        assertEquals(7000L, entry.resolve(202, null, 7000, 20000))
     }
 
     @Test fun filteredUrlsKeepTheirOwnLengthsInServerOrder() {

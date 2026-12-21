@@ -16,6 +16,37 @@ class DeepLinkParserTest {
         assertEquals("170001", DeepLinkParser.parse("AV170001")!!.arguments["aid"])
         assertEquals("BV17x411w7KC", DeepLinkParser.parse("bv17x411w7KC")!!.arguments["bvid"])
     }
+    @Test fun audioLinksPreserveAuIdentityAndAcceptCaseInsensitivePrefixes() {
+        val expected = DeepLinkTarget("/audio", mapOf("oid" to "123456", "itemType" to "3"))
+        listOf("au", "AU", "aU", "Au").forEach { prefix ->
+            val url = "https://www.bilibili.com/audio/${prefix}123456"
+            assertEquals(url, expected, DeepLinkParser.parse(url))
+        }
+        assertEquals(expected, DeepLinkParser.parseSharedText("分享音频 https://www.bilibili.com/audio/AU123456。"))
+        assertEquals("9223372036854775807", DeepLinkParser.parse("https://www.bilibili.com/audio/au9223372036854775807")!!.arguments["oid"])
+    }
+    @Test fun audioLinksRejectInvalidOrMissingAuIdentifiers() {
+        listOf("au0", "au-1", "au9223372036854775808", "123456", "-1", "au", "av123456", "au123x").forEach { id ->
+            val url = "https://www.bilibili.com/audio/$id"
+            assertNull(url, DeepLinkParser.parse(url))
+        }
+        assertNull(DeepLinkParser.parse("https://www.bilibili.com/audio"))
+    }
+    @Test fun musicSharesPreserveIndependentMaDetailsAndMusicId() {
+        val expected = DeepLinkTarget("/musicDetail", mapOf("musicId" to "MA001234"))
+        listOf("pc/music-detail", "h5-music-detail", "h5/music-detail").forEach { path ->
+            val url = "https://music.bilibili.com/$path?music_id=MA001234"
+            assertEquals(url, expected, DeepLinkParser.parse(url))
+        }
+    }
+    @Test fun musicSharesRejectMissingMusicIdAndUntrustedHosts() {
+        listOf(
+            "https://music.bilibili.com/pc/music-detail",
+            "https://music.bilibili.com/pc/music-detail?music_id=au123456",
+            "https://music.bilibili.com/pc/music-detail?music_id=ma123456",
+            "https://music.bilibili.com.evil.test/pc/music-detail?music_id=MA123456",
+        ).forEach { assertNull(it, DeepLinkParser.parse(it)) }
+    }
     @Test fun appDanmakuAnchorUsesThreeSecondLead() {
         val args = DeepLinkParser.parse("bilibili://video/170001?cid=42&dm_progress=123000&comment_root_id=7&comment_secondary_id=8")!!.arguments
         assertEquals("120000", args["startMs"])

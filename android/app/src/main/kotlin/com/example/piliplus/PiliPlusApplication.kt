@@ -53,11 +53,18 @@ class AppGraph(context: Application, scope: CoroutineScope) {
     val api = BiliApiClient(sessions)
     val repository = BiliRepository(api)
     val progress = object : PlaybackProgressStore {
-        override suspend fun read(bvid: String, cid: Long): Long? =
-            history.progress(bvid, cid)?.positionMs
-        override suspend fun write(progress: PlaybackPosition) {
-            history.saveProgress(progress.bvid, progress.cid, progress.positionMs,
-                progress.durationMs, progress.title, progress.cover)
+        override fun bind(): PlaybackProgressStore {
+            val accountId = history.playbackAccountId()
+            return object : PlaybackProgressStore {
+                override suspend fun read(bvid: String, cid: Long): Long? =
+                    history.progress(bvid, cid, accountId)?.positionMs
+                override suspend fun write(progress: PlaybackPosition) {
+                    history.saveProgress(progress.bvid, progress.cid, progress.positionMs,
+                        progress.durationMs, progress.title, progress.cover, accountId)
+                }
+            }
         }
+        override suspend fun read(bvid: String, cid: Long): Long? = bind().read(bvid, cid)
+        override suspend fun write(progress: PlaybackPosition) = bind().write(progress)
     }
 }

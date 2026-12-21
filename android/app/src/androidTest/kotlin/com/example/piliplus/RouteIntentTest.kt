@@ -32,6 +32,39 @@ class RouteIntentTest {
     }
 
     @Test
+    fun sharedAuLinkKeepsAudioIdentityWithoutAVideoId() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "分享音频 https://www.bilibili.com/audio/AU123456。")
+            },
+        )
+
+        assertEquals("audio", route.name)
+        assertEquals(mapOf("oid" to "123456", "itemType" to "3"), route.arguments)
+    }
+
+    @Test
+    fun musicShareKeepsItsIndependentDetailsRoute() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://music.bilibili.com/h5/music-detail?music_id=MA001234")),
+        )
+
+        assertEquals("musicDetail", route.name)
+        assertEquals(mapOf("musicId" to "MA001234"), route.arguments)
+    }
+
+    @Test
+    fun piliPlusVideoAudioKeepsItsVideoAndPartIdentifiers() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_VIEW, Uri.parse("piliplus://audio?bvid=BV17x411w7KC&cid=42")),
+        )
+
+        assertEquals("audio", route.name)
+        assertEquals(mapOf("bvid" to "BV17x411w7KC", "cid" to "42"), route.arguments)
+    }
+
+    @Test
     fun sharedVideoUsesClipDataWhenTextExtraIsMissing() {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"

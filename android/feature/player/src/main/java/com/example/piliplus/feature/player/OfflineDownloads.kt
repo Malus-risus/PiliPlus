@@ -3,6 +3,7 @@ package com.example.piliplus.feature.player
 import android.app.Notification
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -32,6 +33,21 @@ import kotlinx.serialization.json.*
 import java.io.File
 import java.util.concurrent.Executors
 
+internal fun offlinePlaybackTimeline(partCount: Int, partDurationsMs: List<Long>, durationMs: Long): PlaybackTimeline {
+    val reliable = partCount == 1 || (0 until partCount).all { (partDurationsMs.getOrNull(it) ?: 0) > 0 }
+    // Legacy multi-part requests lack segment lengths, so even part zero must not overwrite global progress.
+    return PlaybackTimeline(partCount, partDurationsMs, if (reliable) durationMs else 0)
+}
+
+internal fun offlineStartPosition(timeline: PlaybackTimeline, savedPositionMs: Long?, selectedPartIndex: Int): PlaybackSeekPosition {
+    if (savedPositionMs != null) {
+        val duration = timeline.durationMs
+        val resume = if (duration > 0 && savedPositionMs >= duration - 400) 0L else clampStartPosition(savedPositionMs, duration)
+        timeline.seekPosition(resume)?.let { return it }
+    }
+    return PlaybackSeekPosition(selectedPartIndex.coerceIn(0, timeline.partCount - 1), 0)
+}
+
 @UnstableApi
 data class OfflineDownload(
     val id: String, val title: String, val bvid: String, val cid: Long,
@@ -39,6 +55,8 @@ data class OfflineDownload(
     val failureReason: Int, val uri: Uri, val mimeType: String?,
     val groupId: String = id, val partIndex: Int = 0, val partCount: Int = 1,
     val groupTitle: String = title,
+    val cover: String = "", val durationMs: Long = 0,
+    val progressiveDurationsMs: List<Long> = emptyList(),
 ) {
     val complete: Boolean get() = state == Download.STATE_COMPLETED
     val failed: Boolean get() = state == Download.STATE_FAILED
@@ -99,7 +117,9 @@ object OfflineDownloads {
                 values += OfflineDownload(download.request.id, metadata.text("title", download.request.id), metadata.text("bvid"), metadata.number("cid"),
                     download.state, download.percentDownloaded, download.bytesDownloaded, download.contentLength, download.failureReason, download.request.uri, download.request.mimeType,
                     metadata.text("group", download.request.id), metadata.number("part").toInt(), metadata.number("parts", 1).toInt().coerceAtLeast(1),
-                    metadata.text("baseTitle", metadata.text("title", download.request.id)))
+                    metadata.text("baseTitle", metadata.text("title", download.request.id)),
+                    metadata.text("cover"), metadata.number("durationMs"),
+                    (metadata["progressiveDurationsMs"] as? JsonArray)?.map { (it as? JsonPrimitive)?.longOrNull ?: 0 }.orEmpty())
             }
         }
         mutableEntries.value = values
@@ -130,6 +150,7 @@ object OfflineDownloads {
                 put("quality", quality); put("group", source.downloadId); put("part", index)
                 put("audioQuality", audioQuality)
                 put("preferredCodecs", JsonArray(preferredCodecs.map { JsonPrimitive(it) }))
+                put("progressiveDurationsMs", JsonArray(if (source.video.isEmpty()) source.progressiveDurationsMs.map { JsonPrimitive(it) } else emptyList()))
                 source.episodeId?.let { put("episodeId", it) }
                 source.seasonId?.let { put("seasonId", it) }
             }
@@ -180,8 +201,14 @@ object OfflineDownloads {
         return DefaultMediaSourceFactory(dataSource)
     }
 
-    fun item(download: OfflineDownload): MediaItem = MediaItem.Builder().setMediaId(download.id).setUri(download.uri)
-        .setMimeType(download.mimeType).setMediaMetadata(MediaMetadata.Builder().setTitle(download.title).build()).build()
+    fun item(download: OfflineDownload): MediaItem {
+        val extras = Bundle().apply {
+            putString("bvid", download.bvid); putLong("cid", download.cid); putString("cover", download.cover)
+        }
+        return MediaItem.Builder().setMediaId(download.id).setUri(download.uri).setMimeType(download.mimeType)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(download.groupTitle).setExtras(extras).build()).build()
+            .withPlaybackTimeline(offlinePlaybackTimeline(download.partCount, download.progressiveDurationsMs, download.durationMs), download.partIndex)
+    }
 
     fun playlist(download: OfflineDownload): List<MediaItem> {
         val parts = entries.value.filter { it.groupId == download.groupId }.sortedBy(OfflineDownload::partIndex)

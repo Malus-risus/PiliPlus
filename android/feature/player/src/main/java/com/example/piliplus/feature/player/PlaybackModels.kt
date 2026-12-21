@@ -12,6 +12,7 @@ internal fun https(url: String): String = when { url.startsWith("//") -> "https:
 data class PlaybackPosition(val bvid: String, val cid: Long, val positionMs: Long, val durationMs: Long, val title: String, val cover: String)
 
 interface PlaybackProgressStore {
+    fun bind(): PlaybackProgressStore = this
     suspend fun read(bvid: String, cid: Long): Long?
     suspend fun write(progress: PlaybackPosition)
 }

@@ -1,0 +1,250 @@
+package com.example.piliplus.feature.player
+
+import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class VideoPlaybackViewModelTest {
+    private lateinit var server: MockWebServer
+    private lateinit var model: VideoPlaybackViewModel
+    private val requests = CopyOnWriteArrayList<String>()
+    private var metadata = """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"AV video","pages":[{"page":1,"cid":42},{"page":2,"cid":84}]}"""
+    private var videoStream = """{"timelength":40000,"durl":[{"length":40000,"url":"https://media.invalid/video.mp4"}]}"""
+    private var streamFailure = false
+
+    @Before fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val target = request.requestLine.substringAfter(' ').substringBefore(' ')
+                requests += target
+                if (streamFailure && server.url(target).encodedPath == BiliEndpoints.ugcUrl) return MockResponse.Builder()
+                    .addHeader("Content-Type", "application/json").body("""{"code":-404,"message":"Unavailable"}""").build()
+                val data = when (server.url(target).encodedPath) {
+                    "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
+                    BiliEndpoints.videoIntro -> metadata
+                    BiliEndpoints.pgcInfo -> """{"title":"PGC","season_id":9,"episodes":[{"id":123,"cid":42,"title":"1"}]}"""
+                    BiliEndpoints.ugcUrl -> videoStream
+                    BiliEndpoints.ogvUrl -> """{"video_info":{"timelength":40000,"durl":[{"length":40000,"url":"https://media.invalid/episode.mp4"}]}}"""
+                    BiliEndpoints.playInfo -> "{}"
+                    "/x/web-interface/archive/related" -> """{"items":[]}"""
+                    else -> return MockResponse.Builder().code(404).body("Unexpected request").build()
+                }
+                return MockResponse.Builder().addHeader("Content-Type", "application/json")
+                    .body("""{"code":0,"data":$data}""").build()
+            }
+        }
+        server.start()
+        model = VideoPlaybackViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())))
+    }
+
+    @After fun tearDown() {
+        model.viewModelScope.cancel()
+        server.close()
+        Dispatchers.resetMain()
+    }
+
+    @Test fun avReferenceResolvesPartAndStreamUsingTheReturnedBvId() = runBlocking {
+        model.load("", null, 0, 80, page = 2, startMs = 12_500, aid = 170001)
+
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.error)
+        val source = requireNotNull(state.source)
+        assertEquals("BV17x411w7KC", source.bvid)
+        assertEquals(84L, source.cid)
+        assertEquals(12_500L, model.resolveStartPosition(null, source))
+        val urls = requests.map(server::url)
+        val intro = urls.first { it.encodedPath == BiliEndpoints.videoIntro }
+        assertEquals("170001", intro.queryParameter("aid"))
+        assertNull(intro.queryParameter("bvid"))
+        val stream = urls.first { it.encodedPath == BiliEndpoints.ugcUrl }
+        assertEquals("BV17x411w7KC", stream.queryParameter("bvid"))
+        assertEquals("84", stream.queryParameter("cid"))
+    }
+
+    @Test fun bvReferenceKeepsItsExistingQueryWhenAidIsAlsoPresent() = runBlocking {
+        model.load("BV17x411w7KC", null, 0, 80, aid = 170001)
+
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.error)
+        assertEquals("BV17x411w7KC", requireNotNull(state.source).bvid)
+        val intro = requests.map(server::url).first { it.encodedPath == BiliEndpoints.videoIntro }
+        assertEquals("BV17x411w7KC", intro.queryParameter("bvid"))
+        assertNull(intro.queryParameter("aid"))
+    }
+
+    @Test fun missingIdentifiersFailBeforeMakingNetworkRequests() = runBlocking {
+        model = VideoPlaybackViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())), initialAutoPlay = true)
+        model.load("", null, 0, 80)
+
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.source)
+        assertEquals("视频链接缺少有效编号", state.error)
+        assertTrue(requests.isEmpty())
+        assertTrue(model.playbackIntent.shouldPlay(VideoPlaybackConfiguration("BV17x411w7KC-42", 80, 30251, listOf("AVC")), null, false))
+    }
+
+    @Test fun failedPlayUrlRequestClearsEntryAutoplay() = runBlocking {
+        streamFailure = true
+        model = VideoPlaybackViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())), initialAutoPlay = true)
+        model.load("BV17x411w7KC", null, 0, 80)
+
+        withTimeout(10_000) { model.state.first { !it.loading } }
+        assertFalse(model.playbackIntent.shouldPlay(VideoPlaybackConfiguration("BV17x411w7KC-42", 80, 30251, listOf("AVC")), null, false))
+    }
+
+    @Test fun missingDashAndDurlClearEntryAutoplay() = runBlocking {
+        videoStream = "{}"
+        model = VideoPlaybackViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())), initialAutoPlay = true)
+        model.load("BV17x411w7KC", null, 0, 80)
+
+        withTimeout(10_000) { model.state.first { !it.loading } }
+        assertFalse(model.playbackIntent.shouldPlay(VideoPlaybackConfiguration("BV17x411w7KC-42", 80, 30251, listOf("AVC")), null, false))
+    }
+
+    @Test fun presentDashWithoutVideosDoesNotClearEntryAutoplay() = runBlocking {
+        videoStream = """{"dash":{}}"""
+        model = VideoPlaybackViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())), initialAutoPlay = true)
+        model.load("BV17x411w7KC", null, 0, 80)
+
+        withTimeout(10_000) { model.state.first { !it.loading } }
+        assertTrue(model.playbackIntent.shouldPlay(VideoPlaybackConfiguration("BV17x411w7KC-42", 80, 30251, listOf("AVC")), null, false))
+    }
+
+    @Test fun unresolvedAvMetadataNeverRequestsAStreamWithAnEmptyBvId() = runBlocking {
+        metadata = """{"aid":170001,"cid":42,"title":"Missing BV","pages":[{"page":1,"cid":42}]}"""
+        model.load("", null, 0, 80, aid = 170001)
+
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.source)
+        assertEquals("视频信息缺少 BV 编号，无法请求播放流", state.error)
+        assertTrue(requests.map(server::url).none { it.encodedPath == BiliEndpoints.ugcUrl })
+    }
+
+    @Test fun episodeReferenceCanLoadItsPgcStreamWithoutABvId() = runBlocking {
+        model.load("", 123, 0, 80)
+
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.error)
+        val source = requireNotNull(state.source)
+        assertEquals("", source.bvid)
+        assertEquals(123L, source.episodeId)
+        assertEquals(42L, source.cid)
+        val urls = requests.map(server::url)
+        val stream = urls.first { it.encodedPath == BiliEndpoints.ogvUrl }
+        assertEquals("123", stream.queryParameter("ep_id"))
+        assertEquals("42", stream.queryParameter("cid"))
+        assertTrue(urls.none { it.encodedPath == BiliEndpoints.ugcUrl })
+    }
+}
+
+class VideoPlaybackIntentTest {
+    private val first = VideoPlaybackConfiguration("BV17x411w7KC-42", 80, 30251, listOf("AVC"))
+    private val next = first.copy(mediaId = "BV17x411w7KC-84")
+
+    @Test fun firstEntryCapturesTheSettingInsteadOfInheritingAnotherSession() {
+        assertFalse(VideoPlaybackIntent(false).shouldPlay(first, first.mediaId, true))
+        assertTrue(VideoPlaybackIntent(true).shouldPlay(first, null, false))
+    }
+
+    @Test fun neverPlayedEntryDoesNotStartWhenChangingPart() {
+        val intent = VideoPlaybackIntent(false)
+        intent.onConfigured(first, false)
+        assertFalse(intent.shouldPlay(next, first.mediaId, false))
+    }
+
+    @Test fun manualPlayRemainsLatchedAfterPauseAndPartChange() {
+        val intent = VideoPlaybackIntent(false)
+        intent.onConfigured(first, false)
+        intent.onPlayWhenReadyChanged(true)
+        intent.onPlayWhenReadyChanged(false)
+        assertTrue(intent.shouldPlay(next, first.mediaId, false))
+    }
+
+    @Test fun initialAutoPlayRemainsLatchedAfterPauseAndPartChange() {
+        val intent = VideoPlaybackIntent(true)
+        intent.onConfigured(first, true)
+        intent.onPlayWhenReadyChanged(false)
+        assertTrue(intent.shouldPlay(next, first.mediaId, false))
+    }
+
+    @Test fun unchangedMediaKeepsItsCurrentPauseState() {
+        val intent = VideoPlaybackIntent(true)
+        intent.onConfigured(first, true)
+        intent.onPlayWhenReadyChanged(false)
+        assertFalse(intent.shouldPlay(first, "${first.mediaId}-2", false))
+        assertTrue(intent.shouldPlay(first, first.mediaId, true))
+    }
+
+    @Test fun everyExplicitStreamOptionRestartsAndLatchesTheEntry() {
+        listOf(first.copy(videoQuality = 64), first.copy(audioQuality = 30280), first.copy(preferredCodecs = listOf("AV1"))).forEach { selected ->
+            val intent = VideoPlaybackIntent(false)
+            intent.onConfigured(first, false)
+            intent.onConfigurationRequested(selected)
+            assertTrue(intent.shouldPlay(selected, first.mediaId, false))
+            intent.onConfigured(selected, true)
+            intent.onPlayWhenReadyChanged(false)
+            assertTrue(intent.shouldPlay(next, selected.mediaId, false))
+        }
+    }
+
+    @Test fun detachedPauseIsRestoredEvenIfTheSharedPlayerIsNowPlaying() {
+        val intent = VideoPlaybackIntent(true)
+        intent.onConfigured(first, true)
+        intent.onPlayWhenReadyChanged(false)
+        intent.onDetached(false)
+        assertFalse(intent.shouldPlay(first, first.mediaId, true))
+    }
+
+    @Test fun detachedPlaybackIsRestoredAfterAnotherMediaReplacesTheSession() {
+        val intent = VideoPlaybackIntent(true)
+        intent.onConfigured(first, true)
+        intent.onDetached(true)
+        assertTrue(intent.shouldPlay(first, next.mediaId, false))
+        intent.onConfigured(first, true)
+        assertFalse(intent.shouldPlay(first, first.mediaId, false))
+    }
+
+    @Test fun unavailablePlayUrlClearsIntentUntilAnotherPlayRequest() {
+        val intent = VideoPlaybackIntent(true)
+        intent.onConfigured(first, true)
+        intent.onPlayUrlUnavailable()
+        assertFalse(intent.shouldPlay(first, first.mediaId, true))
+        assertFalse(intent.shouldPlay(next, first.mediaId, true))
+        intent.onPlayWhenReadyChanged(true)
+        assertTrue(intent.shouldPlay(first, first.mediaId, true))
+        assertTrue(intent.shouldPlay(next, first.mediaId, true))
+    }
+
+    @Test fun mediaIdentityRequiresTheWholeIdOrASegmentBoundary() {
+        assertTrue(isPlaybackMedia(first.mediaId, first.mediaId))
+        assertTrue(isPlaybackMedia("${first.mediaId}-0", first.mediaId))
+        assertFalse(isPlaybackMedia("${first.mediaId}0", first.mediaId))
+        assertFalse(isPlaybackMedia(next.mediaId, first.mediaId))
+        assertFalse(isPlaybackMedia(null, first.mediaId))
+    }
+}

@@ -55,7 +55,11 @@ class BiliRepository(val api: BiliApiClient) {
     suspend fun searchTrending(limit: Int = 30): JsonObject = api.get(BiliEndpoints.searchTrending, mapOf("limit" to limit))
     suspend fun searchDefault(): JsonObject = api.get(BiliEndpoints.searchDefault)
 
-    suspend fun video(bvid: String): JsonObject = api.get(BiliEndpoints.videoIntro, mapOf("bvid" to bvid))
+    suspend fun video(bvid: String, aid: Long? = null): JsonObject {
+        require(bvid.isNotBlank() || aid?.let { it > 0 } == true) { "视频链接缺少有效编号" }
+        val parameters = if (bvid.isNotBlank()) mapOf("bvid" to bvid) else mapOf("aid" to aid)
+        return api.get(BiliEndpoints.videoIntro, parameters)
+    }
     suspend fun pages(bvid: String): JsonObject = api.get(BiliEndpoints.ab2c, mapOf("bvid" to bvid))
     suspend fun related(bvid: String): PagedVideos = videos(api.get(BiliEndpoints.relatedList, mapOf("bvid" to bvid)), "items", false)
     suspend fun videoRelation(bvid: String): JsonObject = api.get(BiliEndpoints.videoRelation, mapOf("bvid" to bvid))

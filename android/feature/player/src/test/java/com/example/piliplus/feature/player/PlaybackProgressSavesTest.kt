@@ -1,0 +1,140 @@
+package com.example.piliplus.feature.player
+
+import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlaybackProgressSavesTest {
+    private fun position(value: Long) = PlaybackPosition("BV17x411w7KC", 42, value, 60_000, "Video", "")
+
+    private class FakeStore(
+        initial: Long? = null,
+        private val beforeWrite: suspend (PlaybackPosition) -> Unit = {},
+    ) : PlaybackProgressStore {
+        private var positionMs = initial
+        val writes = mutableListOf<Long>()
+        override suspend fun read(bvid: String, cid: Long): Long? = positionMs
+        override suspend fun write(progress: PlaybackPosition) {
+            beforeWrite(progress)
+            writes += progress.positionMs
+            positionMs = progress.positionMs
+        }
+    }
+
+    @Test fun immediateReadWaitsForTheSampledFinalSave() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = FakeStore(10_000) { started.complete(Unit); release.await() }
+        val saved = PlaybackProgressSaves.save(store, position(12_500))
+        started.await()
+        val restored = async(start = CoroutineStart.UNDISPATCHED) {
+            PlaybackProgressSaves.read(store, "BV17x411w7KC", 42)
+        }
+        try { assertFalse(restored.isCompleted) }
+        finally { release.complete(Unit) }
+        saved.await()
+        assertEquals(12_500L, restored.await())
+    }
+
+    @Test fun queuedSaveAndReadKeepTheirAccountAfterSwitch() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val currentAccount = AtomicReference("A")
+        val positions = ConcurrentHashMap(mapOf("A" to 10_000L, "B" to 40_000L))
+        val writes = CopyOnWriteArrayList<Pair<String, Long>>()
+        val store = object : PlaybackProgressStore {
+            override fun bind(): PlaybackProgressStore {
+                val accountId = currentAccount.get()
+                return object : PlaybackProgressStore {
+                    override suspend fun read(bvid: String, cid: Long): Long? = positions[accountId]
+                    override suspend fun write(progress: PlaybackPosition) {
+                        if (progress.positionMs == 11_000L) { started.complete(Unit); release.await() }
+                        writes += accountId to progress.positionMs
+                        positions[accountId] = progress.positionMs
+                    }
+                }
+            }
+            override suspend fun read(bvid: String, cid: Long): Long? = bind().read(bvid, cid)
+            override suspend fun write(progress: PlaybackPosition) = bind().write(progress)
+        }
+        val first = PlaybackProgressSaves.save(store, position(11_000))
+        started.await()
+        val finalSave = PlaybackProgressSaves.save(store, position(12_500))
+        val restoredA = async(start = CoroutineStart.UNDISPATCHED) {
+            PlaybackProgressSaves.read(store, "BV17x411w7KC", 42)
+        }
+        currentAccount.set("B")
+        val restoredB = async(start = CoroutineStart.UNDISPATCHED) {
+            PlaybackProgressSaves.read(store, "BV17x411w7KC", 42)
+        }
+        try {
+            assertFalse(finalSave.isCompleted)
+            assertFalse(restoredA.isCompleted)
+            assertFalse(restoredB.isCompleted)
+        } finally { release.complete(Unit) }
+        first.await(); finalSave.await()
+        assertEquals(listOf("A" to 11_000L, "A" to 12_500L), writes)
+        assertEquals(12_500L, restoredA.await())
+        assertEquals(40_000L, restoredB.await())
+    }
+
+    @Test fun laterBackwardSeekWinsInSamplingOrder() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = FakeStore { progress ->
+            if (progress.positionMs == 12_500L) { started.complete(Unit); release.await() }
+        }
+        val first = PlaybackProgressSaves.save(store, position(12_500))
+        started.await()
+        val second = PlaybackProgressSaves.save(store, position(2_500))
+        try { assertFalse(second.isCompleted) }
+        finally { release.complete(Unit) }
+        first.await(); second.await()
+        assertEquals(listOf(12_500L, 2_500L), store.writes)
+        assertEquals(2_500L, PlaybackProgressSaves.read(store, "BV17x411w7KC", 42))
+    }
+
+    @Test fun blockedStoreDoesNotBlockAnotherStore() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val blocked = FakeStore { started.complete(Unit); release.await() }
+        val first = PlaybackProgressSaves.save(blocked, position(12_500))
+        started.await()
+        try {
+            val other = FakeStore()
+            PlaybackProgressSaves.write(other, position(2_500))
+            assertEquals(2_500L, PlaybackProgressSaves.read(other, "BV17x411w7KC", 42))
+            assertFalse(first.isCompleted)
+        } finally { release.complete(Unit) }
+        first.await()
+    }
+
+    @Test fun failedSaveDoesNotPreventAnAlreadyQueuedRetry() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val store = FakeStore { progress ->
+            if (progress.positionMs == 12_500L) {
+                started.complete(Unit); release.await()
+                throw IOException("Failed save")
+            }
+        }
+        val failed = PlaybackProgressSaves.save(store, position(12_500))
+        started.await()
+        val retry = PlaybackProgressSaves.save(store, position(2_500))
+        try { assertFalse(retry.isCompleted) }
+        finally { release.complete(Unit) }
+        assertTrue(runCatching { failed.await() }.exceptionOrNull() is IOException)
+        retry.await()
+        assertEquals(listOf(2_500L), store.writes)
+        assertEquals(2_500L, PlaybackProgressSaves.read(store, "BV17x411w7KC", 42))
+    }
+}

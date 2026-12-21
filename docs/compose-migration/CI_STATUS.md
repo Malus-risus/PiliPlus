@@ -2,7 +2,7 @@
 
 All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests run in GitHub Actions. No local compilation or test execution is permitted for this migration. Local YAML/TOML/XML parsing, source review and Git diff checks are static evidence only.
 
-## Runs observed on 2026-12-21
+## Runs observed by 2026-12-22
 
 | Run | Head commit | Observed result |
 |---|---|---|
@@ -11,8 +11,28 @@ All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests
 | [50798855346](https://github.com/Malus-risus/PiliPlus/actions/runs/50798855346) | `f88b1e2ab` | SDK setup succeeded and several library Kotlin compile tasks ran. Failed at `:app:processDebugResources`: the unused legacy `Ucrop.CropTheme` references absent `Theme.AppCompat.Light.NoActionBar`. No APK or emulator result. |
 | [50802477837](https://github.com/Malus-risus/PiliPlus/actions/runs/50802477837) | `525368c73` | All 10 Debug Kotlin compile tasks completed; 85 JVM tests passed (11 suites, zero failures/errors/skips). Failed at player lint: PlatformScheduler requires RECEIVE_BOOT_COMPLETED. App lint, Release/R8, APK assembly and emulator results remain unverified. |
 | [50821082805](https://github.com/Malus-risus/PiliPlus/actions/runs/50821082805) | `0eed99d13` | All 110 JVM tests passed (13 suites, zero failures/errors/skips), including the new WebDAV and segmented playback cases. Debug and Release Kotlin tasks completed for all 10 modules. Nine library lint reports have no Error/Fatal; app lint failed with six NewApi errors in native and legacy Flutter startup theme resources. APK uploads and both emulator jobs were skipped. Full assembly and R8 acceptance remain unverified. |
+| [50835986618](https://github.com/Malus-risus/PiliPlus/actions/runs/50835986618) | `74e1011be` | Completed successfully. All 110 JVM tests passed (13 suites, zero failures/errors/skips). All 10 modules compiled Debug/Release Kotlin and have no Error/Fatal in lint. Debug/Release APK assembly and release R8 completed. API 26 and 37.2 each passed 13 device tests: 4 RootNavigation and 9 RouteIntent assertions. Both APKs and verification reports were downloaded and inspected. |
 
 The push and pull-request triggers share a concurrency group. Cancelled duplicate push runs are not successful verification runs. The active pull-request run must finish on the current commit before its result can be claimed.
+
+Duplicate push run 50835974255 was cancelled. The verified debug APK for
+74e1011be is 28,082,914 bytes (SHA256
+`f3df037b4a41669df77f693b962ba2903b43d4cfcf13103b9a9eb4e464764210`);
+the unsigned release APK is 3,430,199 bytes (SHA256
+`de1e48e8de2aecb452158d0b6ec15e6e9891dbcb72dff481353398eef924628e`).
+The workspace evidence records exact run, job, artifact and report paths.
+
+## Subsequent changes awaiting verification
+
+AV metadata/stream routing, offline progress, immediate account-bound progress
+queues, the audio initial-position setter, distinct AU/BGM notices and new
+deep-link/controller assertions were added after 74e1011be. That run does not
+cover these changes. They require a new commit's Actions results.
+
+The required outcome preserves the original functionality and UX while
+replacing Flutter with Kotlin/Compose. Placeholder pages and simplified
+navigation, settings, account and player layouts fail that requirement. No
+visual comparison or complete interaction parity has been verified.
 
 ## SDK and dependency requirements
 
@@ -22,8 +42,8 @@ AGP 9.5.3 `CommonExtension` source declares `compileSdkMinor` separately from `c
 
 31 actual AndroidX AARs were downloaded and their `META-INF/com/android/build/gradle/aar-metadata.properties` inspected. Compose UI/Foundation/Animation/UI tests 1.13.1 require at least major 37, minor 1, extension 0 and AGP 9.1.0. Core 1.20.0, Lifecycle Compose 2.11.1 and Material3 1.5.0 require major 37, minor 0. Activity 1.13.1 and Navigation3 1.2.2 require 36. None declares a preview codename. The available stable 37.2 platform satisfies these metadata requirements; this does not prove source compilation or runtime behavior.
 
-The fixed android-emulator-runner commit preserves the API level as a string when constructing platform and system-image package paths, so the matrix uses `26` and `"37.2"`. Its actual runtime success remains pending the emulator jobs.
+The fixed android-emulator-runner commit preserves the API level as a string when constructing platform and system-image package paths, so the matrix uses `26` and `"37.2"`. Both emulator jobs completed successfully in run 50835986618.
 
 ## Acceptance boundary
 
-A successful workflow will establish compilation, the authored JVM and instrumentation assertions, lint, and APK assembly for that commit. It cannot prove real account access, all source routes and settings, authenticated mutations, playback under real network conditions, download migration, background/PiP behavior, or performance relative to Flutter. These remain separate acceptance requirements recorded in README.md and NATIVE_STATUS.md.
+A successful workflow establishes compilation, the authored JVM and instrumentation assertions, lint, and APK assembly for that commit. It cannot prove unchanged UX, real account access, all source routes and settings, authenticated mutations, playback under real network conditions, download migration, background/PiP behavior, or performance relative to Flutter. These remain separate acceptance requirements recorded in README.md and NATIVE_STATUS.md.

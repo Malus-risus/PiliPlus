@@ -287,6 +287,7 @@ private fun AppDestination(
             danmakuFontScale = preferences.danmakuFontScale,
             danmakuDurationMs = (preferences.danmakuDurationSeconds.coerceIn(1.0, 30.0) * 1000).toLong(),
             repeatMode = preferences.playRepeat,
+            autoPlay = preferences.autoPlay,
         )
     }
     val args = route.arguments
@@ -301,16 +302,18 @@ private fun AppDestination(
         )
         "webdav" -> WebDavScreen(graph.settings, onBack)
         "account" -> AccountScreen(graph.sessions, graph.repository, onBack)
-        "download" -> DownloadScreen(graph.repository, onBack)
+        "download" -> DownloadScreen(graph.repository, onBack, progressStore = graph.progress)
         "video" -> {
             val bvid = args["bvid"].orEmpty()
-            val episodeId = args["epId"]?.toLongOrNull()
-            if (bvid.isBlank() && episodeId == null) {
+            val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
+            val episodeId = args["epId"]?.toLongOrNull()?.takeIf { it > 0 }
+            if (bvid.isBlank() && aid == null && episodeId == null) {
                 PageNotice("视频", "此视频链接缺少受支持的视频编号", onBack)
             } else VideoScreen(
                 repository = graph.repository,
                 bvid = bvid,
                 episodeId = episodeId,
+                aid = aid,
                 cid = args["cid"]?.toLongOrNull(),
                 page = args["p"]?.toIntOrNull(),
                 startMs = args["startMs"]?.toLongOrNull(),
@@ -320,7 +323,13 @@ private fun AppDestination(
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 onReplies = { navigate("reply", mapOf("oid" to it.toString(), "type" to "1")) },
-                onAudio = { videoId, cid -> navigate("audio", mapOf("bvid" to videoId, "cid" to cid.toString())) },
+                onAudio = { videoId, cid, startMs ->
+                    navigate("audio", buildMap {
+                        put("bvid", videoId)
+                        put("cid", cid.toString())
+                        startMs?.let { put("startMs", it.toString()) }
+                    })
+                },
             )
         }
         "live" -> {
@@ -334,12 +343,18 @@ private fun AppDestination(
         }
         "audio" -> {
             val bvid = args["bvid"].orEmpty()
-            if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
+            if (args["itemType"] == "3") {
+                val oid = args["oid"]?.toLongOrNull()?.takeIf { it > 0 }
+                val reason = if (oid != null) "AU 音频播放尚未完成迁移" else "此音频链接缺少有效的 AU 编号"
+                PageNotice("AU 音频", reason, onBack)
+            } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
             else AudioScreen(
                 graph.repository, bvid, onBack, cid = args["cid"]?.toLongOrNull(),
                 progressStore = graph.progress, preferences = playerPreferences,
+                startMs = args["startMs"]?.toLongOrNull(),
             )
         }
+        "musicDetail" -> PageNotice("音乐详情", "BGM 音乐详情尚未完成迁移", onBack)
         "tools", "webview", "dlna", "sponsorBlock", "danmakuBlock", "liveDmBlockPage", "logs" ->
             PageFrame(if (route.name == "tools") "工具" else toolTitle(route.name), onBack) {
                 ToolsScreen(

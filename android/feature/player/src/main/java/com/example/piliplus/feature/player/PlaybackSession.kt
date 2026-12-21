@@ -31,7 +31,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -102,7 +101,7 @@ class PiliPlaybackService : MediaSessionService() {
                 val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
                 getSharedPreferences("playback-progress", Context.MODE_PRIVATE).edit().putLong("$bvid-$cid", position.positionMs).apply()
                 try {
-                    withContext(Dispatchers.IO) { PlaybackTransport.progressStore?.write(position) }
+                    PlaybackTransport.progressStore?.let { PlaybackProgressSaves.write(it, position) }
                     if (++ticks % 6 == 0 && playingAtSnapshot) PlaybackTransport.repository?.heartbeat(
                         bvid, cid, position.positionMs / 1000, startedAt,
                         epId = extras.getLong("episodeId").takeIf { it > 0 },

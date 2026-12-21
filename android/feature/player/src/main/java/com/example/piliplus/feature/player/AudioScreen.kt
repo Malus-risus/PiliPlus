@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -39,6 +40,7 @@ fun AudioScreen(
     progressStore: PlaybackProgressStore? = null,
     preferences: PlayerPreferences = PlayerPreferences(),
     modifier: Modifier = Modifier,
+    startMs: Long? = null,
 ) {
     val context = LocalContext.current
     val ownershipToken = remember { java.util.UUID.randomUUID().toString() }
@@ -47,6 +49,9 @@ fun AudioScreen(
     val ui by model.state.collectAsStateWithLifecycle()
     val detail = ui.detail
     var selectedCid by remember(bvid, cid) { mutableLongStateOf(cid ?: 0) }
+    var pendingStartMs by rememberSaveable(bvid, cid, startMs) { mutableStateOf(startMs?.takeIf { it >= 0 }) }
+    var initialCid by rememberSaveable(bvid, cid, startMs) { mutableStateOf(cid?.takeIf { it > 0 }) }
+    var configuredMediaId by rememberSaveable(bvid, cid, startMs) { mutableStateOf<String?>(null) }
     var source by remember(bvid) { mutableStateOf<PlaybackSource?>(null) }
     var artwork by remember(bvid) { mutableStateOf<ImageBitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -75,7 +80,7 @@ fun AudioScreen(
         repeat = if (preferences.repeatMode == 2) Player.REPEAT_MODE_ONE else if (preferences.repeatMode == 3) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
         controller?.repeatMode = repeat
     }
-    LaunchedEffect(controller, ui.source, preferences.audioQuality, reload) {
+    LaunchedEffect(controller, ui.source, preferences.audioQuality, reload, startMs) {
         val player = controller ?: return@LaunchedEffect
         val metadata = detail ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
@@ -86,7 +91,7 @@ fun AudioScreen(
             if (old != null && player.currentMediaItem?.mediaId == old.downloadId) {
                 val progress = PlaybackPosition(old.bvid, old.cid, player.currentPosition.coerceAtLeast(0), old.durationMs, old.title, old.cover)
                 progressPreferences.edit().putLong("${old.bvid}-${old.cid}", progress.positionMs).apply()
-                progressStore?.write(progress)
+                progressStore?.let { PlaybackProgressSaves.write(it, progress) }
             }
             PlaybackTransport.ownerToken = ownershipToken
             PlaybackTransport.headers = repository.api.mediaHeaders(track.url, "https://www.bilibili.com/video/$bvid"); PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = repository; PlaybackTransport.progressStore = progressStore
@@ -94,12 +99,14 @@ fun AudioScreen(
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(media.title).setArtist(metadata.obj("owner").text("name"))
                     .setArtworkUri(media.cover.takeIf(String::isNotBlank)?.let(android.net.Uri::parse))
                     .setExtras(android.os.Bundle().apply { putString("bvid", bvid); putLong("cid", media.cid); putLong("durationMs", media.durationMs); putString("cover", media.cover) }).build()).build()
-            val previousPosition = player.currentPosition.coerceAtLeast(0).takeIf { player.currentMediaItem?.mediaId == media.downloadId }
-            val key = "$bvid-${media.cid}"
-            val saved = if (progressStore != null) progressStore.read(bvid, media.cid) else if (progressPreferences.contains(key)) progressPreferences.getLong(key, 0) else null
-            val resume = previousPosition ?: saved ?: media.serverPositionMs
+            if (initialCid == null) initialCid = media.cid
+            val previousPosition = player.currentPosition.takeIf { configuredMediaId == media.downloadId && player.currentMediaItem?.mediaId == media.downloadId }
+            val resume = pendingStartMs?.takeIf { initialCid == media.cid } ?: previousPosition ?: 0L
             player.setPlaybackSpeed(preferences.speed)
-            player.setMediaItem(item); player.seekTo(resume.coerceAtLeast(0).takeIf { media.durationMs <= 0 || it < media.durationMs - 3000 } ?: 0); player.prepare(); player.play()
+            check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置播放流" }
+            player.setMediaItem(item, clampStartPosition(resume, media.durationMs)); player.prepare(); player.play()
+            configuredMediaId = media.downloadId
+            if (initialCid == media.cid) pendingStartMs = null
             source = media
         } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message }
         finally { loading = false }

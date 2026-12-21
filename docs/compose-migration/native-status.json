@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "source_commit": "72422c23d816e7d0b227f43f8917b04a1e2c2dd2",
-  "evidence_scope": "File existence and manually selected entrypoint candidates only. No compile or runtime evidence.",
+  "evidence_scope": "File existence and manually selected entrypoint candidates only. No compile or runtime evidence. No screenshot or interaction equivalence evidence; source mapping does not establish feature or UX parity.",
   "routes": [
     {
       "route": "/",
@@ -13,6 +13,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -26,6 +27,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -39,6 +41,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -52,6 +55,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -65,6 +69,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -78,6 +83,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -91,6 +97,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -104,6 +111,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -117,6 +125,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -130,6 +139,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -143,6 +153,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -156,6 +167,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -169,6 +181,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -182,6 +195,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -195,6 +209,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -208,6 +223,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -221,6 +237,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -234,6 +251,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -247,6 +265,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -260,6 +279,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -273,6 +293,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -286,6 +307,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -299,6 +321,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -312,6 +335,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -325,6 +349,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -338,6 +363,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -351,6 +377,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -364,6 +391,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -377,6 +405,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -390,6 +419,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -403,6 +433,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -416,6 +447,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -429,6 +461,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -442,6 +475,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -455,6 +489,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -468,6 +503,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -481,6 +517,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -494,6 +531,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -507,6 +545,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -520,6 +559,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -533,6 +573,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -546,6 +587,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -559,6 +601,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -572,6 +615,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -585,6 +629,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -598,6 +643,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -611,6 +657,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -624,6 +671,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -637,6 +685,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -650,6 +699,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -663,6 +713,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -676,6 +727,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -689,6 +741,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -702,6 +755,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -715,6 +769,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -728,6 +783,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -736,11 +792,12 @@
       "original_sources": [
         "lib/pages/music/view.dart:42"
       ],
-      "native_entrypoint_candidate": "android/feature/player/src/main/java/com/example/piliplus/feature/player/AudioScreen.kt",
+      "native_entrypoint_candidate": "android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt",
       "source_exists": true,
-      "implementation_status": "source_present_parity_unverified",
+      "implementation_status": "notice_only_unimplemented",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -754,6 +811,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -767,6 +825,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -780,8 +839,10 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": []
+      "evidence": [],
+      "implementation_notes": "BV video audio source present; AU audio playback unimplemented; BGM music details remain unimplemented on the separate /musicDetail route."
     },
     {
       "route": "/mainReply",
@@ -793,6 +854,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -806,6 +868,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -819,6 +882,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -832,6 +896,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -845,6 +910,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -858,6 +924,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -871,6 +938,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -884,6 +952,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -897,6 +966,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -910,6 +980,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -923,6 +994,7 @@
       "implementation_status": "ui_only_adapter_missing",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     }
@@ -944,6 +1016,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     },
@@ -963,6 +1036,7 @@
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
       "ci_validation": "unverified",
       "evidence": []
     }
@@ -975,7 +1049,7 @@
     },
     {
       "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt",
-      "test_methods_written": 19,
+      "test_methods_written": 23,
       "execution_status": "not_run_locally; GitHub Actions pending"
     },
     {
@@ -986,13 +1060,18 @@
   ],
   "app_instrumentation_tests": [
     {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt",
+      "test_methods_written": 1,
+      "execution_status": "not_run_locally; GitHub Actions pending"
+    },
+    {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt",
-      "test_methods_written": 4,
+      "test_methods_written": 5,
       "execution_status": "not_run_locally; GitHub Actions pending"
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt",
-      "test_methods_written": 9,
+      "test_methods_written": 12,
       "execution_status": "not_run_locally; GitHub Actions pending"
     }
   ],

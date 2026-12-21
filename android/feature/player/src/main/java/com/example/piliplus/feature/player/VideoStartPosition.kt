@@ -12,6 +12,12 @@ internal fun selectVideoCid(metadata: JsonObject, cid: Long, page: Int?, episode
         ?: pages.firstOrNull()?.number("cid")?.takeIf { it > 0 } ?: episodeCid?.takeIf { it > 0 } ?: 0
 }
 
+/** A valid start remains unchanged, including the final seconds of media. */
+internal fun clampStartPosition(positionMs: Long, durationMs: Long): Long {
+    val position = positionMs.coerceAtLeast(0)
+    return if (durationMs > 0) position.coerceAtMost(durationMs - 1) else position
+}
+
 /** Retain an explicit start for its original CID until media and initial position are configured. */
 internal class VideoStartPosition {
     private var captured = false
@@ -28,12 +34,12 @@ internal class VideoStartPosition {
         if (targetCid == null && cid > 0) targetCid = cid
     }
 
-    fun resolve(cid: Long, previousPositionMs: Long?, localPositionMs: Long?, serverPositionMs: Long, durationMs: Long): Long {
+    fun resolve(cid: Long, previousPositionMs: Long?, serverPositionMs: Long, durationMs: Long): Long {
         pendingStartMs?.takeIf { cid == targetCid }?.let { requested ->
-            return if (durationMs > 0) requested.coerceAtMost(durationMs - 1) else requested
+            return clampStartPosition(requested, durationMs)
         }
-        val resume = previousPositionMs ?: localPositionMs ?: serverPositionMs
-        return resume.takeIf { durationMs <= 0 || it < durationMs - 3000 } ?: 0
+        val resume = previousPositionMs ?: serverPositionMs
+        return clampStartPosition(resume, durationMs)
     }
 
     fun consumeIfConfigured(cid: Long, positionAccepted: Boolean) {

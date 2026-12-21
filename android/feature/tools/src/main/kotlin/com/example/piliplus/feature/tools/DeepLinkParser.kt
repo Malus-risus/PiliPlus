@@ -11,6 +11,7 @@ data class DeepLinkTarget(val route: String, val arguments: Map<String, String> 
 object DeepLinkParser {
     private val bv = Regex("(?i)^bv1[0-9a-z]{9}$")
     private val av = Regex("(?i)^av([0-9]+)$")
+    private val au = Regex("(?i)^au([0-9]+)$")
     private val digits = Regex("^[0-9]+$")
     private val shortLinkHosts = setOf("b23.tv", "www.b23.tv", "bili2233.cn", "www.bili2233.cn")
 
@@ -48,6 +49,12 @@ object DeepLinkParser {
         if (host == "space.bilibili.com") return path.firstOrNull()?.numeric()?.let { DeepLinkTarget("/member", mapOf("mid" to it)) }
         if (host == "t.bilibili.com") return path.firstOrNull()?.numeric()?.let { dynamic(it, query) }
         if (host == "search.bilibili.com") return search(query)
+        if (host == "music.bilibili.com") {
+            if (path.lastOrNull() !in setOf("music-detail", "h5-music-detail")) return null
+            return query["music_id"]?.takeIf { it.startsWith("MA") }?.let {
+                DeepLinkTarget("/musicDetail", mapOf("musicId" to it))
+            }
+        }
         return when (path.firstOrNull()?.lowercase()) {
             "video" -> path.getOrNull(1)?.let { id ->
                 if (bv.matches(id)) video(id.replaceRange(0, 2, "BV"), null, query)
@@ -60,7 +67,8 @@ object DeepLinkParser {
             "medialist" -> path.lastOrNull()?.removePrefix("ml")?.numeric()?.let { DeepLinkTarget("/favDetail", mapOf("mediaId" to it)) }
             "space" -> path.getOrNull(1)?.numeric()?.let { DeepLinkTarget("/member", mapOf("mid" to it)) }
             "search" -> search(query)
-            "audio" -> path.lastOrNull()?.removePrefix("au")?.numeric()?.let { DeepLinkTarget("/audio", mapOf("oid" to it, "itemType" to "3")) }
+            "audio" -> path.getOrNull(1)?.let { au.matchEntire(it)?.groupValues?.get(1) }?.numeric()
+                ?.let { DeepLinkTarget("/audio", mapOf("oid" to it, "itemType" to "3")) }
             "h5" -> when (path.getOrNull(1)) {
                 "comment" -> comment(query)
                 "vote" -> query["vote_id"]?.numeric()?.let { DeepLinkTarget("/createVote", query + ("voteId" to it)) }
