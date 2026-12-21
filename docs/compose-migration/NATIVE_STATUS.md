@@ -89,13 +89,15 @@ Adapter candidates are present: android/feature/browse/src/main/kotlin/com/examp
 | Source feature | Written native sources | Verification still needed |
 |---|---|---|
 | WebView, deep links | BrowserScreen.kt, DeepLinkParser.kt | Initial/redirected links, native back behavior, account cookie sync, trusted website functionality, Android WebView lifecycle. Original note-page JS hooks still require dedicated migration and behavior checks. |
-| DLNA | DlnaClient.kt, DlnaScreen.kt | Runtime local-network permission, real device discovery, HTTP device descriptions, SetAVTransportURI/Play/Pause/Stop/Seek. A unit test of URL resolution cannot prove casting works. |
-| SponsorBlock | SponsorBlockClient.kt, SponsorBlockScreen.kt | Actual server contracts, voting/submission/port-video behavior and player skip/mute integration. Source client/UI alone does not prove playback integration. |
-| Video danmaku rules | DanmakuRules.kt, ToolsScreen.kt | Authenticated cloud CRUD, persistence, live player consumption and renderer filtering. |
-| Live danmaku rules | LiveDanmakuCloudClient.kt, ToolsScreen.kt | WBI callback wiring, original keyword/UID endpoints, per-room inputs, player rules update. |
-| Logs | ToolLog.kt, ToolsScreen.kt | Persist/restart, filtering/copy/share/clear and integration with the rest of the app's diagnostics. |
+| DLNA | DlnaClient.kt, DlnaScreen.kt, DlnaViewModel.kt | Runtime local-network permission, real device discovery, HTTP device descriptions, SetAVTransportURI/Play/Pause/Stop/Seek. A unit test of URL resolution cannot prove casting works. |
+| SponsorBlock | SponsorBlockClient.kt, SponsorBlockScreen.kt, SponsorBlockViewModel.kt | Actual server contracts, voting/submission/port-video behavior and player skip/mute integration. Source client/UI alone does not prove playback integration. |
+| Video danmaku rules | DanmakuRules.kt, ToolsScreen.kt, DanmakuRulesViewModel.kt | Authenticated cloud CRUD, persistence, live player consumption and renderer filtering. |
+| Live danmaku rules | LiveDanmakuCloudClient.kt, ToolsScreen.kt, DanmakuRulesViewModel.kt | WBI callback wiring, original keyword/UID endpoints, per-room inputs, player rules update. |
+| Logs | ToolLog.kt, ToolsScreen.kt, ToolLogsViewModel.kt | Persist/restart, filtering/copy/share/clear and integration with the rest of the app's diagnostics. |
 
 The native tool module has no Flutter or data-module dependency. The app must inject `cookieHeader`, `webViewCookies` and `wbiQuery = { api.signWbi(it) }`. The app manifest must allow LAN HTTP for DLNA and declare runtime local-network permission for applicable Android versions.
+
+Written tool state sources: `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DlnaViewModel.kt`, `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/SponsorBlockViewModel.kt`, `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesViewModel.kt`, `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolLogsViewModel.kt`. The ViewModel move keeps network and persisted rule/log operations out of composables. Screens subscribe with collectAsStateWithLifecycle and dispatch user actions; local-network permission and Android WebView control remain UI responsibilities. This is source work pending CI, not architecture or behavior verification.
 
 ## Written JVM tests
 
@@ -109,13 +111,14 @@ The Flutter root ignores `test*`; `android/feature/tools/.gitignore` explicitly 
 
 ## Written app instrumentation tests
 
-RootNavigationTest covers cold start, all five bottom tabs, Profile → Settings → Back, and retention of the selected Library tab across ActivityScenario.recreate(). The assertions use navigation semantics and the settings editor; they do not require network results. These are written tests, with no local or CI execution evidence yet.
+RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom tabs, Profile → Settings → Back, and retention of the selected Dynamics tab across ActivityScenario.recreate(). The assertions use navigation semantics and the settings editor; they do not require network results. These are written tests, with no local or CI execution evidence yet.
 
 | Test source | Methods written | Execution |
 |---|---|---|
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt` | 4 | GitHub Actions emulator pending; never run locally |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt` | 9 | GitHub Actions emulator pending; never run locally |
 
-Required UI contract: `root-navigation` appears on the root page, `nav-home`/`nav-dynamics`/`nav-messages`/`nav-library`/`nav-profile` tag the selectable NavigationBarItems, and `profile-settings` tags the Profile settings action. Opening settings removes the root navigation; returning restores the selected Profile tab.
+Required UI contract: `root-navigation` appears on the root page, `nav-home`/`nav-dynamics`/`nav-profile` tag the original three selectable NavigationBarItems, and `profile-settings` tags the Profile settings action. Opening settings removes the root navigation; returning restores the selected Profile tab. Messages and favorites remain Profile actions rather than additional bottom tabs.
 
 ## Settings and HTTP acceptance
 

@@ -949,7 +949,18 @@
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt",
       "test_methods_written": 4,
       "execution_status": "not_run_locally; GitHub Actions pending"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "not_run_locally; GitHub Actions pending"
     }
+  ],
+  "tools_state_sources_present": [
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DlnaViewModel.kt",
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/SponsorBlockViewModel.kt",
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesViewModel.kt",
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolLogsViewModel.kt"
   ],
   "browse_adapter_candidates": [
     "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseViewModel.kt"
