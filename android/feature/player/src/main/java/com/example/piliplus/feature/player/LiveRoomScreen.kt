@@ -2,14 +2,19 @@ package com.example.piliplus.feature.player
 
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -25,6 +30,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
+import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -35,98 +41,200 @@ import kotlinx.serialization.json.*
 @Composable
 fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit = {}, onUploader: (Long) -> Unit = {}, preferences: PlayerPreferences = PlayerPreferences(), modifier: Modifier = Modifier) {
     val context = LocalContext.current
-    val ownershipToken = remember { java.util.UUID.randomUUID().toString() }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val scope = rememberCoroutineScope()
-    val snackbar = remember { SnackbarHostState() }
-    var controller by remember { mutableStateOf<MediaController?>(null) }
+    val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
+    val saved by settings.state.collectAsStateWithLifecycle()
+    val settingsError by settings.error.collectAsStateWithLifecycle()
+    val resolvedPreferences = preferences.withSettings(saved, live = true)
+    val wifi = remember(context) { context.playerOnWifi() }
+    val defaultQuality = saved.int(if (wifi) "liveQuality" else "liveQualityCellular", if (wifi) 10000 else 400)
+    val preferredStream = (saved.value("liveStream") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
     val model: LivePlaybackViewModel = viewModel(key = "live-$roomId", factory = LivePlaybackViewModel.factory(repository))
     val ui by model.state.collectAsStateWithLifecycle()
-    val info = ui.info
-    val realRoomId = ui.roomId.takeIf { it > 0 } ?: roomId
-    var quality by remember(roomId) { mutableIntStateOf(10000) }
-    val available = ui.streams
-    var cdn by remember { mutableIntStateOf(0) }
+    val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
+    val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val backgroundPlayback = remember(model) { BackgroundPlayback() }
+    val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
+    var controller by remember(model) { mutableStateOf<MediaController?>(null) }
+    var configuredMediaId by remember(model) { mutableStateOf<String?>(null) }
+    var quality by rememberSaveable(roomId) { mutableIntStateOf(defaultQuality) }
+    var cdn by rememberSaveable(roomId) { mutableIntStateOf(0) }
     var reload by remember { mutableIntStateOf(0) }
+    var appliedReload by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
-    val loading = ui.loading
-    var background by remember { mutableStateOf(preferences.backgroundPlay) }
-    var showDanmaku by remember { mutableStateOf(preferences.showDanmaku) }
-    var menu by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    var position by remember { mutableLongStateOf(0) }
-    var chats by remember(roomId) { mutableStateOf<List<LiveChat>>(emptyList()) }
-    var danmaku by remember(roomId) { mutableStateOf<List<Danmaku>>(emptyList()) }
-    var status by remember(roomId) { mutableStateOf("连接弹幕中") }
-    val client = remember(repository, realRoomId, reload) { LiveDanmakuClient(repository, realRoomId, scope) }
+    var background by remember { mutableStateOf(resolvedPreferences.backgroundPlay) }
+    var showDanmaku by remember { mutableStateOf(resolvedPreferences.showDanmaku) }
+    var onlyAudio by rememberSaveable(roomId) { mutableStateOf(false) }
+    var qualityMenu by remember { mutableStateOf(false) }
+    var streamMenu by remember { mutableStateOf(false) }
+    var cdnMenu by remember { mutableStateOf(false) }
+    var danmakuSettings by remember { mutableStateOf(false) }
+    var composeMessage by remember { mutableStateOf(false) }
+    var showErrorDialog by remember { mutableStateOf(true) }
+    val available = ui.streams
+    val stream = available.getOrNull(cdn)
+    val realRoomId = ui.roomId.takeIf { it > 0 } ?: roomId
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val pip = context.activity()?.isInPictureInPictureMode == true
     var expanded by remember { mutableStateOf(false) }
-    val fullPlayer = landscape || pip || expanded
-    DisposableEffect(client) { onDispose { client.close() } }
-    LaunchedEffect(client, info != null) { if (info != null) try { client.connect() } catch (exception: Exception) { if (exception is CancellationException) throw exception; status = "弹幕连接失败：${exception.message.orEmpty()}" } }
-    LaunchedEffect(client) { client.status.collect { status = it } }
-    LaunchedEffect(client) { client.messages.collect { chat -> chats = (chats + chat).takeLast(200); danmaku = (danmaku + Danmaku(System.nanoTime(), position, 1, chat.color, chat.text)).takeLast(300) } }
-    LaunchedEffect(reload) { if (controller == null) try { controller = mediaController(context) } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message } }
-    DisposableEffect(Unit) { onDispose { if (!background && context.activity()?.isInPictureInPictureMode != true && PlaybackTransport.ownerToken == ownershipToken) controller?.pause(); controller?.release() } }
+    var landscapeExited by remember { mutableStateOf(false) }
+    val fullPlayer = pip || expanded || landscape && !landscapeExited
+    LaunchedEffect(landscape) { if (!landscape) landscapeExited = false }
+    val chatScroll = rememberLazyListState()
+
+    fun ownsPlayer(): Boolean = PlaybackTransport.ownerToken == ownershipToken && configuredMediaId != null &&
+        controller?.currentMediaItem?.mediaId == configuredMediaId
+
+    DisposableEffect(ownershipToken) {
+        PlaybackTransport.ownerToken = ownershipToken
+        onDispose {
+            if (!background && context.activity()?.isInPictureInPictureMode != true && ownsPlayer()) controller?.pause()
+            controller?.release()
+        }
+    }
+    LaunchedEffect(reload) {
+        if (controller != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
+        try {
+            val connected = mediaController(context)
+            if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message ?: "播放器连接失败" }
+    }
     DisposableEffect(controller, lifecycle, background, available) {
         val player = controller
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP && !background && context.activity()?.isInPictureInPictureMode != true && PlaybackTransport.ownerToken == ownershipToken) player?.pause() }
-        val listener = object : Player.Listener { override fun onPlayerError(exception: PlaybackException) { if (PlaybackTransport.ownerToken == ownershipToken) { error = "直播播放失败 ${exception.errorCodeName}"; if (cdn + 1 < available.size) cdn++ } } }
+        val observer = LifecycleEventObserver { _, event ->
+            val owner = ownsPlayer()
+            if (event == Lifecycle.Event.ON_STOP && backgroundPlayback.stop(player?.isPlaying == true, background, context.activity()?.isInPictureInPictureMode == true, owner)) player?.pause()
+            if (event == Lifecycle.Event.ON_START && backgroundPlayback.start(owner)) player?.play()
+        }
+        val listener = object : Player.Listener {
+            override fun onPlayerError(exception: PlaybackException) {
+                if (!ownsPlayer()) return
+                error = "直播播放失败 ${exception.errorCodeName}"
+                val current = available.getOrNull(cdn)
+                val next = available.indices.firstOrNull { it > cdn && available[it].key == current?.key }
+                if (next != null) cdn = next
+            }
+        }
         lifecycle.addObserver(observer); player?.addListener(listener)
         onDispose { lifecycle.removeObserver(observer); player?.removeListener(listener) }
     }
-    LaunchedEffect(roomId, quality, reload) {
-        error = null
-        model.load(roomId, quality, force = reload > 0)
+    LaunchedEffect(roomId, quality, reload, preferredStream, onlyAudio) {
+        error = null; showErrorDialog = true
+        model.load(roomId, quality, force = reload != appliedReload, preferredStream = preferredStream, onlyAudio = onlyAudio)
+        appliedReload = reload
     }
+    LaunchedEffect(defaultQuality) { quality = defaultQuality }
     LaunchedEffect(available) { cdn = 0 }
-    LaunchedEffect(preferences.backgroundPlay) { background = preferences.backgroundPlay }
-    LaunchedEffect(preferences.showDanmaku) { showDanmaku = preferences.showDanmaku }
-    LaunchedEffect(controller, available, cdn, info) {
+    LaunchedEffect(resolvedPreferences.backgroundPlay) { background = resolvedPreferences.backgroundPlay }
+    LaunchedEffect(resolvedPreferences.showDanmaku) { showDanmaku = resolvedPreferences.showDanmaku }
+    LaunchedEffect(controller, stream, ui.loading) {
         val player = controller ?: return@LaunchedEffect
-        val stream = available.getOrNull(cdn) ?: return@LaunchedEffect
+        val selected = stream ?: return@LaunchedEffect
+        if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
         error = null
         try {
-            PlaybackTransport.ownerToken = ownershipToken
-            PlaybackTransport.headers = repository.api.mediaHeaders(stream.uri, "https://live.bilibili.com/$realRoomId"); PlaybackTransport.offlineOnly = false
-            PlaybackTransport.repository = null; PlaybackTransport.progressStore = null; PlaybackTransport.stopAtMs = 0
-            val item = MediaItem.Builder().setMediaId("live-$realRoomId").setUri(stream.uri)
-                .setMimeType(if (stream.format == "flv") "video/x-flv" else MimeTypes.APPLICATION_M3U8)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(info?.obj("room_info")?.text("title") ?: "直播间 $realRoomId").build()).build()
-            player.setMediaItem(item); player.prepare(); player.play()
-        } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message }
+            PlaybackTransport.headers = repository.api.mediaHeaders(selected.uri, "https://live.bilibili.com/$realRoomId")
+            PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = null; PlaybackTransport.progressStore = null; PlaybackTransport.stopAtMs = 0
+            val item = MediaItem.Builder().setMediaId("live-$realRoomId").setUri(selected.uri)
+                .setMimeType(if (selected.format == "flv") "video/x-flv" else MimeTypes.APPLICATION_M3U8)
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(ui.title.ifBlank { "直播间 $realRoomId" }).build()).build()
+            check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置直播流" }
+            player.setPlaybackSpeed(1f); player.repeatMode = Player.REPEAT_MODE_OFF
+            player.setMediaItem(item); configuredMediaId = item.mediaId
+            player.prepare(); player.play()
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (failure: Exception) { error = failure.message ?: "直播播放失败" }
     }
-    BackHandler(expanded && !pip) { expanded = false; context.activity()?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-    Scaffold(modifier = modifier, snackbarHost = { SnackbarHost(snackbar) }, topBar = { if (!fullPlayer) TopAppBar(title = { Text("直播") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            controller?.let { player -> PlayerSurface(player, modifier = if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f), live = true, danmaku = danmaku, showDanmaku = showDanmaku,
-                onPosition = { position = it }, fullscreen = expanded, onFullscreen = { expanded = it }, error = error ?: ui.error, onRetry = { reload++ }, ownershipToken = ownershipToken,
-                onPip = { if (enterPlayerPip(context)) background = true else scope.launch { snackbar.showSnackbar("此设备无法进入画中画") } }, preferences = preferences) }
-            if (!fullPlayer) {
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                (error ?: ui.error)?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)); TextButton(onClick = { reload++ }) { Text("重新获取直播地址") } }
-                Text(info?.obj("room_info")?.text("title") ?: "直播间 $realRoomId", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 12.dp))
-                TextButton(onClick = { info?.obj("room_info")?.number("uid")?.let(onUploader) }) { Text(info?.obj("anchor_info")?.obj("base_info")?.text("uname") ?: "主播") }
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Box { TextButton(onClick = { menu = true }) { Text("清晰度 $quality") }; DropdownMenu(menu, { menu = false }) { available.flatMap(LiveStream::qualities).distinct().sortedDescending().forEach { qn -> DropdownMenuItem(text = { Text(when(qn) { 80 -> "流畅"; 150 -> "高清"; 400 -> "蓝光"; 10000 -> "原画"; 20000 -> "4K"; else -> qn.toString() }) }, onClick = { quality = qn; menu = false }) } } }
-                    FilterChip(showDanmaku, { showDanmaku = !showDanmaku }, label = { Text("弹幕") }); Spacer(Modifier.width(8.dp))
-                    FilterChip(background, { background = !background }, label = { Text("后台") })
+    LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
+    LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settings.clearError() } }
+    fun changeFullscreen(value: Boolean) { expanded = value; landscapeExited = !value && landscape }
+    BackHandler(fullPlayer && !pip) {
+        changeFullscreen(false)
+        fullscreenExitOrientation(resolvedPreferences.fullscreenMode)?.let { context.activity()?.requestedOrientation = it }
+    }
+
+    @Composable
+    fun streamControls() {
+        TextButton(onClick = { reload++ }) { Text("刷新") }
+        Box {
+            TextButton(onClick = { qualityMenu = true }, enabled = stream != null) { Text(ui.qualityNames[stream?.quality ?: quality] ?: liveQualityLabel(stream?.quality ?: quality)) }
+            DropdownMenu(qualityMenu, { qualityMenu = false }) {
+                stream?.qualities.orEmpty().forEach { qn ->
+                    DropdownMenuItem(text = { Text(ui.qualityNames[qn] ?: liveQualityLabel(qn)) }, onClick = { if (qn != stream?.quality) quality = qn; qualityMenu = false })
                 }
-                Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-                LazyColumn(Modifier.fillMaxWidth().weight(1f), reverseLayout = true, contentPadding = PaddingValues(12.dp)) { items(chats.asReversed()) { chat -> Text("${chat.name}：${chat.text}", modifier = Modifier.padding(vertical = 4.dp)) } }
-                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    OutlinedTextField(message, { message = it }, placeholder = { Text("发送直播弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton(enabled = message.isNotBlank(), onClick = { scope.launch { try {
-                        repository.api.post("https://api.live.bilibili.com/msg/send",
-                            mapOf("roomid" to realRoomId, "msg" to message, "color" to 16777215, "mode" to 1, "fontsize" to 25, "rnd" to System.currentTimeMillis() / 1000,
-                                "bubble" to 0, "room_type" to 0, "jumpfrom" to 0, "reply_mid" to 0, "reply_attr" to 0,
-                                "replay_dmid" to "", "reply_type" to 0, "reply_uname" to "", "statistics" to "{\"appId\":100,\"platform\":5}"),
-                            query = repository.api.signWbi(mapOf("web_location" to 444.8)))
-                        message = ""
-                    } catch (exception: Exception) { if (exception is CancellationException) throw exception; snackbar.showSnackbar(exception.message ?: "发送失败") } } }) { Text("发送") }
+            }
+        }
+        Box {
+            TextButton(onClick = { streamMenu = true }, enabled = available.isNotEmpty()) { Text("直播流") }
+            DropdownMenu(streamMenu, { streamMenu = false }) {
+                available.distinctBy(LiveStream::key).forEach { item ->
+                    DropdownMenuItem(text = { Text("${item.protocol} / ${item.format} / ${item.codec}") }, onClick = {
+                        cdn = available.indexOf(item); streamMenu = false
+                        settings.set("liveStream", JsonArray(listOf(item.protocol, item.format, item.codec).map(::JsonPrimitive)))
+                    })
+                }
+            }
+        }
+        Box {
+            TextButton(onClick = { cdnMenu = true }, enabled = stream != null) { Text("线路") }
+            DropdownMenu(cdnMenu, { cdnMenu = false }) {
+                available.withIndex().filter { it.value.key == stream?.key }.forEach { (index, item) ->
+                    DropdownMenuItem(text = { Text(android.net.Uri.parse(item.uri).host.orEmpty()) }, onClick = { cdn = index; cdnMenu = false })
+                }
+            }
+        }
+        FilterChip(showDanmaku, { showDanmaku = !showDanmaku; settings.set("enableShowLiveDanmaku", JsonPrimitive(showDanmaku)) }, label = { Text("弹幕") })
+        TextButton(onClick = { danmakuSettings = true }) { Text("弹幕设置") }
+        FilterChip(background, { background = !background; settings.set("continuePlayInBackground", JsonPrimitive(background)) }, label = { Text("后台") })
+        FilterChip(onlyAudio, { onlyAudio = !onlyAudio }, label = { Text("仅播放音频") })
+        if (fullPlayer) TextButton(onClick = { composeMessage = true }) { Text("发弹幕") }
+    }
+
+    Scaffold(modifier = modifier, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
+        if (!fullPlayer) TopAppBar(title = { Text("直播") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } })
+    }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            val player = controller
+            if (player != null && activeOwner == ownershipToken && ownsPlayer()) PlayerSurface(player,
+                modifier = if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                live = true, danmaku = ui.danmaku, showDanmaku = showDanmaku, onPosition = model::onPosition,
+                fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen, error = error ?: ui.error, onRetry = { reload++ }, ownershipToken = ownershipToken,
+                onPip = { if (enterPlayerPip(context)) background = true else scope.launch { snackbar.showSnackbar("此设备无法进入画中画") } },
+                preferences = resolvedPreferences.copy(danmakuWeight = 0), extraControls = { if (fullPlayer) streamControls() })
+            else Box((if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)).background(Color.Black), contentAlignment = Alignment.Center) {
+                val failure = error ?: ui.error
+                if (failure == null) CircularProgressIndicator(color = Color.White)
+                else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(failure, color = Color.White)
+                    TextButton(onClick = { reload++ }) { Text("重试", color = Color.White) }
+                }
+            }
+            if (!fullPlayer) {
+                if (ui.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                (error ?: ui.error)?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)); TextButton(onClick = { reload++ }) { Text("重新获取直播地址") } }
+                Text(ui.title.ifBlank { "直播间 $realRoomId" }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 12.dp))
+                val uid = ui.info?.obj("room_info")?.number("uid") ?: 0
+                TextButton(onClick = { onUploader(uid) }, enabled = uid > 0) { Text(ui.info?.obj("anchor_info")?.obj("base_info")?.text("uname") ?: "主播") }
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) { streamControls() }
+                Text(ui.status + if (ui.watched.isBlank()) "" else " · " + ui.watched, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                if (chatScroll.firstVisibleItemIndex > 0) TextButton(onClick = { scope.launch { chatScroll.animateScrollToItem(0) } }) { Text("回到底部") }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), state = chatScroll, reverseLayout = true, contentPadding = PaddingValues(12.dp)) {
+                    items(ui.chats.asReversed()) { chat -> Text("${chat.name}：${chat.text}", modifier = Modifier.padding(vertical = 4.dp)) }
+                }
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(ui.message, model::setMessage, placeholder = { Text("发送直播弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
+                    TextButton(enabled = ui.message.isNotBlank() && !ui.sending, onClick = model::sendDanmaku) { Text("发送") }
                 }
             }
         }
     }
+    if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settings::saveDanmaku, live = true)
+    if (composeMessage) AlertDialog(onDismissRequest = { composeMessage = false }, title = { Text("发送直播弹幕") },
+        text = { OutlinedTextField(ui.message, model::setMessage, singleLine = true) },
+        confirmButton = { TextButton(onClick = model::sendDanmaku, enabled = ui.message.isNotBlank() && !ui.sending) { Text("发送") } },
+        dismissButton = { TextButton(onClick = { composeMessage = false }) { Text("关闭") } })
+    if (showErrorDialog) ui.error?.let { message -> AlertDialog(onDismissRequest = { showErrorDialog = false }, title = { Text(message) },
+        confirmButton = { TextButton(onClick = onBack) { Text("退出") } }, dismissButton = { TextButton(onClick = { showErrorDialog = false }) { Text("关闭") } }) }
 }

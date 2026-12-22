@@ -26,6 +26,7 @@ data class LoginUiState(
     val message: String? = null,
     val error: String? = null,
     val signedIn: Boolean = false,
+    val successfulLogins: Int = 0,
 )
 
 enum class AccountDialogAction { SWITCH, LOGOUT }
@@ -56,6 +57,7 @@ class AccountViewModel(
     val actions = _actions.asStateFlow()
     private var polling: Job? = null
     private var mutation: Job? = null
+    private var successfulLogins = 0
 
     fun generateQr() {
         cancelPolling()
@@ -63,7 +65,7 @@ class AccountViewModel(
     }
 
     fun loginCookie(cookieHeader: String) {
-        if (_actions.value.loading || mutation?.isActive == true) return
+        if (_state.value.loading || _actions.value.loading || mutation?.isActive == true) return
         cancelPolling()
         _state.value = LoginUiState(loading = true)
         polling = viewModelScope.launch {
@@ -80,12 +82,13 @@ class AccountViewModel(
         val profile = api.nav()
         if ((profile["isLogin"] as? JsonPrimitive)?.content == "false") throw IllegalStateException("账号会话无效，请重新登录")
         val account = sessions.completeLogin(pending, profile, accessKey, refresh)
-        _state.value = LoginUiState(message = "已登录 ${account.name}", signedIn = true)
+        _actions.value = AccountActionState()
+        _state.value = LoginUiState(message = "已登录 ${account.name}", signedIn = true, successfulLogins = ++successfulLogins)
     }
 
     fun openAction(action: AccountDialogAction) {
         if (_actions.value.action == action) return
-        if (_actions.value.loading || mutation?.isActive == true) return
+        if (_state.value.loading || _actions.value.loading || mutation?.isActive == true) return
         val roles = AccountRole.entries.associateWith { sessions.accountFor(it)?.id }
         _actions.value = AccountActionState(
             action = action,
@@ -199,7 +202,11 @@ class AccountViewModel(
                 val failed = selected - succeeded
                 val notice = if (failed.isEmpty()) null else "账号 ${failed.joinToString(",")} 退出登录失败"
                 _state.value = _state.value.copy(message = null, error = null)
-                _actions.value = AccountActionState()
+                _actions.value = if (failed.isEmpty()) AccountActionState(notice = notice) else current.copy(
+                    logoutSelection = failed,
+                    loading = true,
+                    error = notice,
+                )
                 supervisorScope {
                     val removal = async(start = CoroutineStart.UNDISPATCHED) { sessions.removeAccounts(succeeded) }
                     notice?.let(onNotice)
@@ -208,7 +215,9 @@ class AccountViewModel(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _actions.value = _actions.value.copy(error = error.message ?: "退出账号失败，本机账号已保留")
+                val message = error.message ?: "退出账号失败，本机账号已保留"
+                _actions.value = _actions.value.copy(error = message)
+                onNotice(message)
             } finally {
                 _actions.value = _actions.value.copy(loading = false, remoteLoading = false)
             }

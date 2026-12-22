@@ -91,7 +91,7 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
             controller?.release()
         }
     }
-    BackHandler(fullscreen && !pip) { fullscreen = false; context.activity()?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    BackHandler(fullscreen && !pip) { fullscreen = false; fullscreenExitOrientation(0)?.let { context.activity()?.requestedOrientation = it } }
     Scaffold(modifier = modifier, topBar = { if (!fullscreen && !pip) TopAppBar(title = { Text(download?.groupTitle ?: "离线播放") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             controller?.let { PlayerSurface(it, modifier = Modifier.fillMaxWidth().weight(1f), showDanmaku = false,

@@ -8,6 +8,7 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.viewmodel.ktx)
@@ -18,4 +19,6 @@ dependencies {
     implementation(project(":core:network"))
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    // Flutter's Browse reader advertises br,gzip; decode both instead of adding browser headers.
+    implementation("org.brotli:dec:0.1.2")
 }

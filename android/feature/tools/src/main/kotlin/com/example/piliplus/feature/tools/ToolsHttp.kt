@@ -1,13 +1,23 @@
 package com.example.piliplus.feature.tools
 
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.net.HttpURLConnection
+import com.example.piliplus.core.network.BiliApiClient
+import java.io.IOException
 import java.net.URI
 import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
 
-internal data class ToolHttpResponse(val status: Int, val body: String) {
+internal data class ToolHttpResponse(val status: Int, val body: String, val statusMessage: String? = null) {
     fun requireSuccess(): String {
         check(status in 200..299) { when (status) {
             400 -> "请求参数错误"
@@ -23,8 +33,24 @@ internal data class ToolHttpResponse(val status: Int, val body: String) {
 }
 
 internal object ToolsHttp {
+    // An independent NO_COOKIES client preserves SponsorBlock's NoAccount contract.
+    private val client = BiliApiClient(client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()).httpClient
+
     fun httpUri(value: String): URI = URI(value).also {
-        require(it.scheme in setOf("http", "https") && !it.host.isNullOrEmpty() && it.userInfo == null) { "请输入有效的 HTTP 或 HTTPS 地址" }
+        require(it.scheme?.lowercase(Locale.ROOT) in setOf("http", "https") && !it.host.isNullOrEmpty() && it.userInfo == null) {
+            "请输入有效的 HTTP 或 HTTPS 地址"
+        }
+    }
+
+    fun requestUrl(url: String, query: Map<String, String>): String {
+        httpUri(url)
+        return url.toHttpUrl().newBuilder().fragment(null).apply {
+            query.forEach { (key, value) -> addQueryParameter(key, value) }
+        }.build().toString()
     }
 
     suspend fun request(
@@ -36,30 +62,35 @@ internal object ToolsHttp {
         headers: Map<String, String> = emptyMap(),
         rawBody: String? = null,
         contentType: String? = null,
-    ): ToolHttpResponse = withContext(Dispatchers.IO) {
+        followRedirects: Boolean = false,
+    ): ToolHttpResponse {
         val uri = httpUri(url)
-        val encoded = query.entries.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" }
-        val fullUrl = uri.toString() + if (encoded.isEmpty()) "" else (if (uri.rawQuery == null) "?" else "&") + encoded
-        val connection = httpUri(fullUrl).toURL().openConnection() as HttpURLConnection
-        try {
-            connection.requestMethod = method
-            connection.connectTimeout = 10_000
-            connection.readTimeout = 15_000
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("User-Agent", "PiliPlus/Android-Compose")
-            headers.forEach(connection::setRequestProperty)
-            val body = json?.toString() ?: form?.entries?.joinToString("&") { "${encode(it.key)}=${encode(it.value)}" } ?: rawBody
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", contentType ?: if (json != null) "application/json; charset=utf-8" else "application/x-www-form-urlencoded; charset=utf-8")
-                connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val status = connection.responseCode
-            val response = (if (status in 200..299) connection.inputStream else connection.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
-            ToolLog.add("HTTP", "$method ${uri.host}${uri.path} → $status")
-            ToolHttpResponse(status, response)
-        } finally {
-            connection.disconnect()
+        val fullUrl = requestUrl(url, query)
+        val body = json?.toString() ?: form?.entries?.joinToString("&") { encode(it.key) + "=" + encode(it.value) } ?: rawBody
+        val mediaType = contentType ?: if (json != null) "application/json; charset=utf-8" else "application/x-www-form-urlencoded; charset=utf-8"
+        val request = Request.Builder().url(fullUrl).header("User-Agent", "Dart/3.6 (dart:io)")
+            .apply { headers.forEach { (key, value) -> header(key, value) } }
+            .method(method, body?.toRequestBody(mediaType.toMediaType()) ?: if (method == "POST") byteArrayOf().toRequestBody() else null)
+            .build()
+        val transport = if (followRedirects) client.newBuilder().followRedirects(true).build() else client
+        return suspendCancellableCoroutine { continuation ->
+            val call = transport.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val reply = response.use { ToolHttpResponse(it.code, it.body.string(), it.message) }
+                        ToolLog.add("HTTP", method + " " + uri.host + uri.path + " → " + reply.status)
+                        if (continuation.isActive) continuation.resumeWith(Result.success(reply))
+                    } catch (error: Exception) {
+                        if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                    }
+                }
+            })
         }
     }
 

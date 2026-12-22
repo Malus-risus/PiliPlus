@@ -16,7 +16,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,7 +45,7 @@ fun ToolsScreen(
         "/webview" -> BrowserScreen(args, navigate, webViewCookies)
         "/dlna" -> DlnaScreen(args)
         "/sponsorBlock" -> SponsorBlockScreen(args, navigate)
-        "/danmakuBlock", "/liveDmBlockPage" -> DanmakuRulesScreen(cookieHeader, route == "/liveDmBlockPage", args, wbiQuery)
+        "/danmakuBlock", "/liveDmBlockPage" -> DanmakuRulesScreen(cookieHeader, route.substringBefore('?') == "/liveDmBlockPage", args, wbiQuery)
         "/logs" -> LogsScreen(logs)
         else -> ToolsHomeScreen(navigate)
     }
@@ -95,45 +94,6 @@ private fun LogsScreen(model: ToolLogsViewModel) {
                 Column(Modifier.padding(12.dp)) {
                     Text("${java.time.Instant.ofEpochMilli(entry.timestamp)} · ${entry.component}", style = MaterialTheme.typography.labelSmall)
                     Text(entry.message, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DanmakuRulesScreen(cookieHeader: (String) -> String?, live: Boolean, args: Map<String, String>, wbiQuery: (suspend (Map<String, String>) -> Map<String, String>)?) {
-    val context = LocalContext.current
-    val model: DanmakuRulesViewModel = viewModel(
-        key = if (live) "live-danmaku-rules" else "video-danmaku-rules",
-        factory = DanmakuRulesViewModel.factory(context, live, args, cookieHeader, wbiQuery),
-    )
-    val state by model.state.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Text(if (live) "直播弹幕屏蔽" else "弹幕屏蔽", style = MaterialTheme.typography.headlineSmall) }
-        if (live) item { OutlinedTextField(state.roomId, model::setRoomId, label = { Text("直播间 ID") }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) }
-        item { Row { DanmakuRuleType.entries.filter { !live || it != DanmakuRuleType.REGEX }.forEach { item -> TextButton(enabled = !state.busy, onClick = { model.selectType(item) }) { Text((if (item == state.type) "✓ " else "") + if (live && item == DanmakuRuleType.USER) "用户 UID" else item.label) } } } }
-        item { OutlinedTextField(state.value, model::setValue, label = { Text(if (live && state.type == DanmakuRuleType.USER) "用户 UID" else state.type.label) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) }
-        item {
-            Row {
-                Button(enabled = !state.busy && state.value.isNotBlank(), onClick = model::addLocal) { Text("本地添加") }
-                TextButton(enabled = !state.busy && state.value.isNotBlank(), onClick = model::addCloud) { Text("云端添加") }
-                TextButton(enabled = !state.busy, onClick = model::synchronize) { Text("同步") }
-            }
-        }
-        item { ToolMessage(state.message, error = state.isError) }
-        item { OutlinedTextField(state.sample, model::setSample, label = { Text("测试弹幕文本") }, modifier = Modifier.fillMaxWidth()) }
-        if (state.sample.isNotBlank()) item { Text(if (state.sampleBlocked) "测试结果：屏蔽" else "测试结果：通过") }
-        if (state.rules.isEmpty()) item { ToolMessage("暂无屏蔽规则") }
-        items(state.rules, key = { it.id }) { rule ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("${rule.type.label}${if (rule.cloud) " · 云端" else " · 本地"}")
-                        Switch(rule.enabled, { model.setEnabled(rule.id, it) }, enabled = !state.busy)
-                    }
-                    Text(rule.value)
-                    TextButton(enabled = !state.busy, onClick = { model.remove(rule) }) { Text("删除") }
                 }
             }
         }

@@ -7,9 +7,17 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.zip.CRC32
+import kotlinx.coroutines.flow.asStateFlow
 
-enum class DanmakuRuleType(val label: String) { WORD("关键词"), REGEX("正则"), USER("用户哈希") }
-data class DanmakuRule(val id: String, val type: DanmakuRuleType, val value: String, val enabled: Boolean = true, val cloud: Boolean = false)
+enum class DanmakuRuleType(val label: String) { WORD("关键词"), REGEX("正则"), USER("用户") }
+data class DanmakuRule(val id: String, val type: DanmakuRuleType, val value: String, val enabled: Boolean = true, val cloud: Boolean = false, val displayName: String? = null)
+
+/** The video API accepts CRC32 of the ASCII UID, not the UID itself (or a padded hash). */
+internal fun videoUidHash(uid: String): String {
+    require(uid.isNotEmpty() && uid.all { it in '0'..'9' }) { "请输入用户UID" }
+    return CRC32().apply { update(uid.toByteArray(Charsets.US_ASCII)) }.value.toString(16)
+}
 
 /** Equivalent to the original RuleFilter: words are literal; regexes ignore case. */
 class DanmakuRuleFilter(rules: List<DanmakuRule>) {
@@ -27,7 +35,7 @@ class DanmakuRuleFilter(rules: List<DanmakuRule>) {
 class DanmakuRuleStore(context: Context, name: String = "compose-danmaku-rules") : AutoCloseable {
     private val preferences = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
     private val mutableRules = MutableStateFlow(load())
-    val rules: StateFlow<List<DanmakuRule>> = mutableRules
+    val rules: StateFlow<List<DanmakuRule>> = mutableRules.asStateFlow()
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == "rules") mutableRules.value = load() }
     init { preferences.registerOnSharedPreferenceChangeListener(listener) }
 
@@ -44,14 +52,14 @@ class DanmakuRuleStore(context: Context, name: String = "compose-danmaku-rules")
 
     private fun save(items: List<DanmakuRule>) {
         val array = JSONArray()
-        items.distinctBy { it.id }.forEach { array.put(JSONObject().put("id", it.id).put("type", it.type.name).put("value", it.value).put("enabled", it.enabled).put("cloud", it.cloud)) }
+        items.distinctBy { it.id }.forEach { array.put(JSONObject().put("id", it.id).put("type", it.type.name).put("value", it.value).put("enabled", it.enabled).put("cloud", it.cloud).put("name", it.displayName)) }
         preferences.edit().putString("rules", array.toString()).apply()
         mutableRules.value = items.distinctBy { it.id }
     }
     private fun load(): List<DanmakuRule> = runCatching {
         val array = JSONArray(preferences.getString("rules", "[]"))
         (0 until array.length()).map { index ->
-            array.getJSONObject(index).let { DanmakuRule(it.getString("id"), DanmakuRuleType.valueOf(it.getString("type")), it.getString("value"), it.optBoolean("enabled", true), it.optBoolean("cloud")) }
+            array.getJSONObject(index).let { DanmakuRule(it.getString("id"), DanmakuRuleType.valueOf(it.getString("type")), it.getString("value"), it.optBoolean("enabled", true), it.optBoolean("cloud"), if (it.has("name") && !it.isNull("name")) it.getString("name") else null) }
         }
     }.getOrDefault(emptyList())
     override fun close() { preferences.unregisterOnSharedPreferenceChangeListener(listener) }
@@ -63,7 +71,10 @@ interface DanmakuCloudGateway {
     suspend fun remove(id: String)
 }
 
-class DanmakuCloudClient(private val cookieHeader: (String) -> String?) : DanmakuCloudGateway {
+class DanmakuCloudClient(
+    private val cookieHeader: (String) -> String?,
+    private val baseUrl: String = "https://api.bilibili.com",
+) : DanmakuCloudGateway {
     override suspend fun rules(): List<DanmakuRule> {
         val root = request("/x/dm/filter/user")
         val array = root.getJSONObject("data").optJSONArray("rule") ?: JSONArray()
@@ -76,7 +87,7 @@ class DanmakuCloudClient(private val cookieHeader: (String) -> String?) : Danmak
     override suspend fun add(type: DanmakuRuleType, value: String) {
         require(value.isNotBlank())
         if (type == DanmakuRuleType.REGEX) Regex(DanmakuRuleFilter.normalizeRegex(value), RegexOption.IGNORE_CASE)
-        request("/x/dm/filter/user/add", mapOf("type" to type.ordinal.toString(), "filter" to value))
+        request("/x/dm/filter/user/add", mapOf("type" to type.ordinal.toString(), "filter" to if (type == DanmakuRuleType.USER) videoUidHash(value) else value))
     }
 
     override suspend fun remove(id: String) {
@@ -86,7 +97,7 @@ class DanmakuCloudClient(private val cookieHeader: (String) -> String?) : Danmak
     }
 
     private suspend fun request(path: String, form: Map<String, String>? = null): JSONObject {
-        val url = "https://api.bilibili.com$path"
+        val url = baseUrl.trimEnd('/') + path
         val cookie = cookieHeader(url)?.takeIf(String::isNotBlank) ?: error("请先登录 Bilibili")
         val csrf = cookie.split(';').map(String::trim).firstOrNull { it.startsWith("bili_jct=") }?.substringAfter('=')
         check(form == null || !csrf.isNullOrBlank()) { "账号缺少 CSRF 信息，请重新登录" }
@@ -94,7 +105,7 @@ class DanmakuCloudClient(private val cookieHeader: (String) -> String?) : Danmak
         val response = ToolsHttp.request(url, method = if (form == null) "GET" else "POST", form = body,
             headers = mapOf("Cookie" to cookie, "Referer" to "https://www.bilibili.com", "Origin" to "https://www.bilibili.com"))
         val json = JSONObject(response.requireSuccess())
-        check(json.optInt("code", -1) == 0) { json.optString("message", "弹幕规则请求失败") }
+        check(json.opt("code") == 0) { json.optString("message", "弹幕规则请求失败") }
         return json
     }
 }

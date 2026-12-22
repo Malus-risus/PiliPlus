@@ -127,7 +127,7 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: gradle --no-daemon -p android --stacktrace :app:connectedDebugAndroidTest
+          script: gradle --no-daemon -p android --stacktrace :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
       - name: Upload emulator reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -136,4 +136,6 @@ jobs:
           path: |
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
+            android/feature/account/build/reports/androidTests/
+            android/feature/account/build/outputs/androidTest-results/
           if-no-files-found: warn

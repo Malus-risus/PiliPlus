@@ -7,12 +7,17 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -24,8 +29,12 @@ class BrowseViewModelTest {
     private val store = ViewModelStore()
     @Before fun mainDispatcher() { Dispatchers.setMain(dispatcher) }
     @After fun cleanUp() { store.clear(); Dispatchers.resetMain() }
-    private fun vm(source: BrowseDataSource, args: Map<String, String> = emptyMap()): BrowseViewModel {
-        val vm = ViewModelProvider(store, BrowseViewModel.Factory(source, "home", args, 42L))[BrowseViewModel::class.java]
+    private fun vm(
+        source: BrowseDataSource, args: Map<String, String> = emptyMap(),
+        route: String = "home", mid: Long? = 42L,
+    ): BrowseViewModel {
+        val vm = ViewModelProvider(store, BrowseViewModel.Factory(source, route, args, mid))
+            .get(route + args + mid + System.identityHashCode(source), BrowseViewModel::class.java)
         return vm
     }
 
@@ -159,5 +168,375 @@ class BrowseViewModelTest {
         assertEquals("follow", captured!!.name)
         assertEquals("member", vm.navigation.value!!.first)
         assertEquals("已更新", vm.state.value.notice)
+    }
+
+    @Test fun allSixFeedsAndZoneForwardArgumentsFiltersAccountAndTheServerCursor() = runTest(dispatcher) {
+        for (route in listOf("liveHome", "home", "hot", "rank", "bangumi", "cinema", "zone")) {
+            val requests = mutableListOf<BrowseRequest>()
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    requests += request
+                    return BrowsePage(listOf(BrowseItem(request.page.toString(), route)),
+                        cursor = mapOf("offset" to "server-" + request.page), hasMore = request.page == 1)
+                }
+            }
+            val model = vm(source, mapOf("rid" to "1005"), route)
+            advanceUntilIdle()
+            model.loadMore()
+            advanceUntilIdle()
+            assertEquals(listOf(1, 2), requests.map { it.page })
+            assertEquals(mapOf("offset" to "server-1"), requests[1].cursor)
+            assertEquals(42L, requests[0].currentMid)
+            assertEquals("1005", requests[0].arguments["rid"])
+            assertEquals("1005", requests[0].filters["rid"])
+            assertEquals(listOf("1", "2"), model.state.value.items.map { it.id })
+        }
+    }
+
+    @Test fun endlessRecommendationsRetainHistoryAndTheRefreshMarkerWithoutDeduplicating() = runTest(dispatcher) {
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(
+                    if (loads == 1) (1..201).map { BrowseItem("old-$it", "old") }
+                    else listOf(BrowseItem("new", "new"), BrowseItem("old-1", "duplicate")),
+                    hasMore = true, endless = true,
+                )
+            }
+        }
+        val model = vm(source)
+        advanceUntilIdle()
+        val previous = model.state.value
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(52, model.state.value.items.size)
+        assertEquals(2, model.state.value.lastRecommendAt)
+        assertEquals(listOf("new", "old-1", "old-1"), model.state.value.items.take(3).map { it.id })
+        assertEquals(201, previous.items.size)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(54, model.state.value.items.size)
+        assertTrue(model.state.value.hasMore)
+        assertEquals(2, model.state.value.lastRecommendAt)
+    }
+
+    @Test fun disablingSavedRecommendationsOrReceivingAnEmptyRefreshClearsHistoryAndTheMarker() = runTest(dispatcher) {
+        for (save in listOf(false, true)) {
+            var loads = 0
+            val source = object : BrowseDataSource {
+                override val preferences = BrowsePreferences(saveLastRecommend = save)
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    loads++
+                    return BrowsePage(if (loads == 1) listOf(BrowseItem("old", "old")) else emptyList(),
+                        hasMore = true, endless = true)
+                }
+            }
+            val model = vm(source)
+            advanceUntilIdle()
+            model.refresh()
+            advanceUntilIdle()
+            assertTrue(model.state.value.items.isEmpty())
+            assertNull(model.state.value.lastRecommendAt)
+        }
+    }
+
+    @Test fun failedRefreshKeepsSavedRecommendationsWhilePageFailureStillRetriesTheSamePage() = runTest(dispatcher) {
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                if (loads > 1) throw IllegalStateException("network failure")
+                return BrowsePage(listOf(BrowseItem("old", "old")), hasMore = true, endless = true)
+            }
+        }
+        val model = vm(source)
+        advanceUntilIdle()
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("old"), model.state.value.items.map { it.id })
+        assertNull(model.state.value.error)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals("network failure", model.state.value.error)
+        assertEquals(1, model.state.value.page)
+        model.retry()
+        advanceUntilIdle()
+        assertEquals(4, loads)
+        assertEquals(1, model.state.value.page)
+    }
+
+    @Test fun primaryPgcFeedDoesNotWaitForFollowOrTimelineAndTheirFailuresStayIndependent() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow", "pgcTimeline")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                delay(1)
+                return BrowsePage(listOf(BrowseItem("index", "推荐")))
+            }
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                delay(if (id == "pgcFollow") 100 else 200)
+                if (id == "pgcFollow") throw IllegalStateException("follow failed")
+                return BrowseSection(id, timeline = listOf(BrowseTimelineDay("12-22", 1, 2, true, emptyList())))
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        runCurrent()
+        advanceTimeBy(1)
+        runCurrent()
+        assertFalse(model.state.value.loading)
+        assertEquals("index", model.state.value.items.single().id)
+        assertTrue(model.state.value.sections.all { it.loading })
+        advanceUntilIdle()
+        assertNull(model.state.value.error)
+        assertEquals("follow failed", model.state.value.sections.first { it.id == "pgcFollow" }.error)
+        assertEquals("12-22", model.state.value.sections.first { it.id == "pgcTimeline" }.timeline.single().date)
+    }
+
+    @Test fun staleSectionCannotOverwriteAFilterRefreshEvenWhenItIgnoresCancellation() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow")
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(listOf(BrowseItem(request.filters["keyword"] ?: "old", "index")))
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                val term = request.filters["keyword"] ?: "old"
+                if (term == "old") withContext(NonCancellable) { delay(100) } else delay(1)
+                return BrowseSection(id, items = listOf(BrowseItem(term, term)))
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        runCurrent()
+        model.filters(mapOf("keyword" to "new"))
+        advanceUntilIdle()
+        assertEquals("new", model.state.value.items.single().id)
+        assertEquals("new", model.state.value.sections.single().items.single().id)
+    }
+
+    @Test fun failedFollowPagePreservesItsOwnPageAndLoadedCountForRetry() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        var fail = true
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("index", "index")))
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                requests += request
+                if (request.page == 2 && fail) { fail = false; throw IllegalStateException("temporary") }
+                return BrowseSection(id, items = listOf(BrowseItem(request.page.toString(), "follow")),
+                    page = request.page, hasMore = request.page == 1)
+            }
+        }
+        val model = vm(source, route = "cinema")
+        advanceUntilIdle()
+        model.loadMoreSection("pgcFollow")
+        advanceUntilIdle()
+        assertEquals(1, model.state.value.sections.single().page)
+        assertEquals("temporary", model.state.value.sections.single().error)
+        assertNull(model.state.value.error)
+        model.loadMoreSection("pgcFollow")
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), requests.map { it.page })
+        assertEquals(mapOf("loaded" to "1"), requests.last().cursor)
+        assertEquals(listOf("1", "2"), model.state.value.sections.single().items.map { it.id })
+        assertFalse(model.state.value.sections.single().hasMore)
+    }
+
+    @Test fun refreshingASectionCancelsItsOldResponseWithoutReloadingTheIndex() = runTest(dispatcher) {
+        var primaryLoads = 0
+        var sectionLoads = 0
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                primaryLoads++
+                return BrowsePage(listOf(BrowseItem("index", "index")))
+            }
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                val load = ++sectionLoads
+                if (load == 1) withContext(NonCancellable) { delay(100) }
+                return BrowseSection(id, items = listOf(BrowseItem(load.toString(), "follow")))
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        runCurrent()
+        model.refreshSection("pgcFollow")
+        advanceUntilIdle()
+        assertEquals(1, primaryLoads)
+        assertEquals("2", model.state.value.sections.single().items.single().id)
+    }
+
+    @Test fun liveAreaSelectionRetainsTheTopAndOnlyExplicitRefreshQueriesModuleSelect() = runTest(dispatcher) {
+        var topLoads = 0
+        var baseLoads = 0
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) =
+                if (!request.filters["area_id"].isNullOrEmpty()) listOf("liveTop") else emptyList()
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (!request.filters["area_id"].isNullOrEmpty()) return BrowsePage(listOf(BrowseItem("area", "area")),
+                    sections = listOf(BrowseSection("liveTags")))
+                baseLoads++
+                return BrowsePage(listOf(BrowseItem("base", "base")),
+                    sections = if (baseLoads == 1) listOf(BrowseSection("liveFollow", count = 2), BrowseSection("liveAreas"))
+                    else listOf(BrowseSection("liveAreas")))
+            }
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                topLoads++
+                return BrowseSection(id, count = 3)
+            }
+        }
+        val model = vm(source, route = "liveHome")
+        advanceUntilIdle()
+        model.filters(mapOf("area_id" to "86", "parent_area_id" to "2"))
+        advanceUntilIdle()
+        assertEquals(0, topLoads)
+        assertTrue(model.state.value.sections.any { it.id == "liveFollow" && it.count == 2L })
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(1, topLoads)
+        assertTrue(model.state.value.sections.any { it.id == "liveTop" && it.count == 3L })
+        model.filters(mapOf("area_id" to "", "parent_area_id" to ""))
+        advanceUntilIdle()
+        assertEquals(listOf("liveAreas"), model.state.value.sections.map { it.id })
+    }
+
+    @Test fun returnedListsAndInitialArgumentsCannotMutateAnAlreadyPublishedState() = runTest(dispatcher) {
+        val arguments = mutableMapOf("rid" to "1005")
+        val items = mutableListOf(BrowseItem("one", "one"))
+        val sectionItems = mutableListOf(BrowseItem("follow", "follow"))
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(items, sections = listOf(BrowseSection("pgcFollow", items = sectionItems)))
+        }
+        val model = vm(source, arguments)
+        advanceUntilIdle()
+        arguments["rid"] = "1003"
+        items.clear()
+        sectionItems.clear()
+        assertEquals("1005", model.state.value.filters["rid"])
+        assertEquals("one", model.state.value.items.single().id)
+        assertEquals("follow", model.state.value.sections.single().items.single().id)
+    }
+
+    @Test fun emptyRecommendationPagesDoNotAdvanceTheZeroBasedFreshnessIndex() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                val empty = requests.size == 2
+                return BrowsePage(if (empty) emptyList() else listOf(BrowseItem(request.page.toString(), "推荐")),
+                    hasMore = true, endless = true, advancePage = !empty)
+            }
+        }
+        val model = vm(source)
+        advanceUntilIdle()
+        repeat(3) { model.loadMore(); advanceUntilIdle() }
+        assertEquals(listOf(1, 2, 2, 3), requests.map { it.page })
+        assertEquals(listOf("1", "2", "3"), model.state.value.items.map { it.id })
+        assertTrue(model.state.value.hasMore)
+    }
+
+    @Test fun baselineHomePaginationRetainsRepeatedCardsButEndsOnTheEmptyResponse() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage = BrowsePage(
+                if (request.page < 3) listOf(BrowseItem("same", "视频")) else emptyList(),
+                hasMore = request.page < 3, retainDuplicates = true, advancePage = request.page < 3,
+            )
+        }
+        val model = vm(source, route = "hot")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("same", "same"), model.state.value.items.map { it.id })
+        assertTrue(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(2, model.state.value.items.size)
+        assertFalse(model.state.value.hasMore)
+    }
+
+    @Test fun nestedCardJsonArgumentsPicturesFiltersAndTimelineAreDefensivelyPublished() = runTest(dispatcher) {
+        val args = mutableMapOf("seasonId" to "10")
+        val pictures = mutableListOf("https://example.com/one.jpg")
+        val nested = mutableMapOf<String, JsonElement>("value" to JsonPrimitive("before"))
+        val array = mutableListOf<JsonElement>(JsonObject(nested))
+        val raw = JsonObject(mapOf("list" to JsonArray(array)))
+        val item = BrowseItem("one", "one", arguments = args, pictures = pictures, raw = raw)
+        val filterValues = mutableMapOf("rid" to "1005")
+        val episodes = mutableListOf(item)
+        val days = mutableListOf(BrowseTimelineDay("12-22", 1, 2, true, episodes))
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(item), header = item,
+                sections = listOf(BrowseSection("pgcTimeline", timeline = days,
+                    filters = listOf(BrowseFilter("one", "one", filterValues)))))
+        }
+        val model = vm(source, route = "bangumi")
+        advanceUntilIdle()
+        val published = model.state.value
+        args["seasonId"] = "99"
+        pictures.clear()
+        nested["value"] = JsonPrimitive("after")
+        array.clear()
+        filterValues["rid"] = "1003"
+        episodes.clear()
+        days.clear()
+        assertEquals("10", published.items.single().arguments["seasonId"])
+        assertEquals(listOf("https://example.com/one.jpg"), published.header!!.pictures)
+        val savedRaw = published.items.single().raw["list"] as JsonArray
+        assertEquals("before", (savedRaw.single() as JsonObject).str("value"))
+        assertEquals("1005", published.sections.single().filters.single().values["rid"])
+        assertEquals("10", published.sections.single().timeline.single().episodes.single().arguments["seasonId"])
+    }
+
+    @Test fun cardNavigationResolvesOnceWithTheCurrentAccountAndSnapshotsBothBoundaries() = runTest(dispatcher) {
+        var calls = 0
+        var captured: BrowseItem? = null
+        var capturedMid: Long? = null
+        val targetArgs = mutableMapOf("epId" to "12", "cid" to "112")
+        val itemArgs = mutableMapOf("seasonId" to "10")
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>> {
+                calls++
+                captured = item
+                capturedMid = currentMid
+                delay(100)
+                return "video" to targetArgs
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        advanceUntilIdle()
+        val item = BrowseItem("10", "番剧", destination = "video", arguments = itemArgs)
+        model.open(item)
+        assertTrue(model.state.value.busy)
+        itemArgs["seasonId"] = "99"
+        runCurrent()
+        model.open(item)
+        advanceUntilIdle()
+        assertEquals(1, calls)
+        assertEquals(42L, capturedMid)
+        assertEquals("10", captured!!.arguments["seasonId"])
+        assertEquals("video", model.navigation.value!!.first)
+        targetArgs["epId"] = "99"
+        assertEquals("12", model.navigation.value!!.second["epId"])
+        assertFalse(model.state.value.busy)
+        model.clearNavigation()
+        assertNull(model.navigation.value)
+    }
+
+    @Test fun failedOrMissingPlaybackResolutionPreservesTheFeedAndClearsBusyState() = runTest(dispatcher) {
+        for (fail in listOf(false, true)) {
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("one", "one")))
+                override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? {
+                    if (fail) throw IllegalStateException("resolution failed")
+                    return null
+                }
+            }
+            val model = vm(source)
+            advanceUntilIdle()
+            model.open(BrowseItem("10", "番剧", destination = "video"))
+            advanceUntilIdle()
+            assertEquals(if (fail) "resolution failed" else "视频资源获取失败", model.state.value.notice)
+            assertEquals("one", model.state.value.items.single().id)
+            assertFalse(model.state.value.busy)
+            assertNull(model.navigation.value)
+        }
     }
 }

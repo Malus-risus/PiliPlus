@@ -19,15 +19,20 @@ data class BrowseItem(
     val destination: String? = null,
     val arguments: Map<String, String> = emptyMap(),
     val raw: JsonObject = JsonObject(emptyMap()),
+    val metadata: BrowseCardMetadata = BrowseCardMetadata(),
 )
 
-enum class BrowseKind { Video, Season, Dynamic, Member, Folder, Reply, Message, Article, Topic, Vote, Text }
+enum class BrowseKind { Video, Season, Dynamic, Member, Folder, Reply, Message, Article, Topic, Vote, Text, Live }
 
 data class BrowsePage(
     val items: List<BrowseItem>,
     val cursor: Map<String, String> = emptyMap(),
     val hasMore: Boolean = false,
     val header: BrowseItem? = null,
+    val sections: List<BrowseSection> = emptyList(),
+    val endless: Boolean = false,
+    val retainDuplicates: Boolean = false,
+    val advancePage: Boolean = true,
 )
 
 data class BrowseState(
@@ -42,11 +47,16 @@ data class BrowseState(
     val page: Int = 1,
     val cursor: Map<String, String> = emptyMap(),
     val filters: Map<String, String> = emptyMap(),
+    val sections: List<BrowseSection> = emptyList(),
+    val lastRecommendAt: Int? = null,
+    val endless: Boolean = false,
+    val liveSelectionVersion: Int = 0,
 )
 
 object BrowseRoutes {
     val supported = setOf(
-        "home", "hot", "rank", "pgc", "popularWeekly", "popularPrecious", "search",
+        "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome",
+        "popularWeekly", "popularPrecious", "search",
         "dynamic", "dynamicDetail", "dynamicEditor", "topic", "topicSearch", "vote",
         "member", "memberVideos", "memberDynamics", "following", "fans", "blacklist",
         "followGroups", "favorite", "favoriteFolder", "later", "history", "message",
@@ -58,12 +68,19 @@ object BrowseRoutes {
         "messages", "msgFeedTop", "replyMe" -> "message"
         "dynamics" -> "dynamic"
         "dynamicsDetail" -> "dynamicDetail"
+        "rcmd" -> "home"
+        "live", "liveFeed" -> "liveHome"
+        "popularSeries" -> "popularWeekly"
         else -> name
     }
     fun title(route: String) = when (normalize(route)) {
         "home" -> "推荐"
         "hot" -> "热门"
         "rank" -> "排行榜"
+        "zone" -> "排行榜"
+        "liveHome" -> "直播"
+        "bangumi" -> "番剧"
+        "cinema" -> "影视"
         "pgc" -> "番剧与影视"
         "popularWeekly" -> "每周必看"
         "popularPrecious" -> "入站必刷"
@@ -119,7 +136,21 @@ internal fun plainText(text: String) = text
     .replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<")
     .replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").trim()
 internal fun shortCount(value: Long) = when {
-    value >= 100_000_000 -> "%.1f亿".format(value / 100_000_000.0)
-    value >= 10_000 -> "%.1f万".format(value / 10_000.0)
+    value >= 100_000_000 -> compactDecimal(value / 100_000_000.0) + "亿"
+    value >= 10_000 -> compactDecimal(value / 10_000.0) + "万"
     else -> value.toString()
+}
+private fun compactDecimal(value: Double) =
+    "%.1f".format(java.util.Locale.US, value).removeSuffix(".0")
+
+/** Do not publish the adapter's mutable backing collections through StateFlow. */
+internal fun snapshotBrowseItem(item: BrowseItem): BrowseItem = item.copy(
+    pictures = item.pictures.toList(), arguments = item.arguments.toMap(),
+    raw = snapshotBrowseJson(item.raw) as JsonObject,
+)
+
+private fun snapshotBrowseJson(value: JsonElement): JsonElement = when (value) {
+    is JsonObject -> JsonObject(value.mapValues { snapshotBrowseJson(it.value) })
+    is JsonArray -> JsonArray(value.map(::snapshotBrowseJson))
+    else -> value
 }

@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import com.example.piliplus.core.designsystem.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -45,12 +45,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,10 +64,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
 
 /** Commands from the original root-tab and Home-tab reselect gestures. */
 enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
@@ -73,10 +85,9 @@ fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
 }
 
 /**
- * Public integration point. The unimplemented data adapter is explicit.
- * api is retained for the agreed app contract; no unauthenticated fallback is created here.
+ * Public integration point. The default reader uses the supplied API and its bound account session.
  */
-@Suppress("UNUSED_PARAMETER")
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 fun BrowseScreen(
     route: String,
@@ -91,14 +102,26 @@ fun BrowseScreen(
     showRefreshControl: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
     scrollActions: Flow<BrowseScrollAction> = emptyFlow(),
+    showHomeTabs: Boolean = showRouteLinks,
 ) {
     val normalized = BrowseRoutes.normalize(route)
-    val factory = remember(normalized, args, currentMid, dataSource) {
-        BrowseViewModel.Factory(dataSource, normalized, args, currentMid)
+    val source = remember(api, dataSource) {
+        if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api)) else dataSource
+    }
+    if (normalized == "home" && showHomeTabs) {
+        BrowseHomeScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
+        return
+    }
+    if (normalized == "rank") {
+        BrowseRankScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
+        return
+    }
+    val factory = remember(normalized, args, currentMid, source) {
+        BrowseViewModel.Factory(source, normalized, args, currentMid)
     }
     val vm: BrowseViewModel = viewModel(
         key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
-            ":" + System.identityHashCode(dataSource),
+            ":" + System.identityHashCode(source),
         factory = factory,
     )
     val state by vm.state.collectAsStateWithLifecycle()
@@ -106,29 +129,62 @@ fun BrowseScreen(
     val snackbar = remember { SnackbarHostState() }
     var prompt by remember { mutableStateOf<ActionPrompt?>(null) }
     var votes by rememberSaveable(args["id"]) { mutableStateOf(emptyList<String>()) }
+    var scrollPixels by rememberSaveable(normalized, args, currentMid) { mutableFloatStateOf(0f) }
+    var geometry by remember(listState, normalized, args, currentMid) { mutableStateOf<BrowseScrollGeometry?>(null) }
+    val measuredSizes = remember(listState, normalized, args, currentMid) { mutableMapOf<Int, Int>() }
+    val localActions = remember(vm) {
+        MutableSharedFlow<BrowseScrollAction>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    val allActions = remember(scrollActions, localActions) { merge(scrollActions, localActions) }
+    val scrollConnection = remember(listState, normalized, args, currentMid) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                scrollPixels = (scrollPixels - consumed.y).coerceAtLeast(0f)
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(listState, normalized, args, currentMid) {
+        snapshotFlow {
+            geometry to BrowseScrollLayout(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                listState.layoutInfo.mainAxisItemSpacing,
+                listState.layoutInfo.visibleItemsInfo.map { it.index to it.size })
+        }.collect { (feedGeometry, layout) ->
+            layout.sizes.forEach { (index, size) -> measuredSizes[index] = size }
+            val measured = feedGeometry?.pixels(layout.index, layout.offset)
+                ?: measuredBrowseScrollPixels(layout.index, layout.offset, layout.spacing, measuredSizes)
+            if (measured != null) scrollPixels = measured
+        }
+    }
     LaunchedEffect(state.notice) {
         state.notice?.let { snackbar.showSnackbar(it); vm.clearNotice() }
     }
     LaunchedEffect(navigation) {
         navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
     }
-    LaunchedEffect(vm, listState, scrollActions) {
-        scrollActions.collect { action ->
-            val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-            when {
-                action == BrowseScrollAction.REFRESH || action == BrowseScrollAction.TOP_OR_REFRESH && atTop -> vm.refresh()
-                !atTop -> {
-                    // Match the source's long-distance jump before animating ordinary reselects.
-                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
-                    val averageHeight = listState.layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }
-                        ?.sumOf { it.size }?.div(listState.layoutInfo.visibleItemsInfo.size) ?: 0
-                    val estimatedOffset = listState.firstVisibleItemIndex.toLong() * averageHeight + (first?.let { -it.offset } ?: 0)
-                    val viewport = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
-                    if (estimatedOffset >= viewport.toLong() * 7 && viewport > 0) listState.scrollToItem(0)
-                    else listState.animateScrollToItem(0)
+    LaunchedEffect(vm, listState, allActions) {
+        collectBrowseScrollActions(
+            actions = allActions,
+            position = {
+                BrowseScrollPosition(scrollPixels,
+                    listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset,
+                    listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+            },
+            jumpToTop = { listState.scrollToItem(0); scrollPixels = 0f },
+            animateToTop = { pixels, spec ->
+                listState.scroll {
+                    var previous = 0f
+                    animate(0f, pixels, animationSpec = spec) { value, _ ->
+                        val consumed = scrollBy(previous - value)
+                        scrollPixels = (scrollPixels + consumed).coerceAtLeast(0f)
+                        previous = value
+                    }
                 }
-            }
-        }
+                listState.scrollToItem(0)
+                scrollPixels = 0f
+            },
+            refresh = { vm.refresh() },
+        )
     }
     Scaffold(
         modifier = modifier,
@@ -139,74 +195,85 @@ fun BrowseScreen(
             DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
         } else {
             Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks, showRefreshControl) { prompt = it }
-                if (state.loading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                LazyColumn(
-                    modifier = Modifier.weight(1f),
-                    state = listState,
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    state.header?.let { header ->
-                        item(key = "header") {
-                            BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                val homeFeed = normalized in browseHomeFeedRoutes
+                BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks,
+                    showRefreshControl && !homeFeed) { prompt = it }
+                if (!homeFeed && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (homeFeed) {
+                    BrowseFeedList(normalized, state, vm, navigate, listState,
+                        Modifier.weight(1f).nestedScroll(scrollConnection),
+                        onGeometry = { geometry = it }, onTopAndRefresh = {
+                            localActions.tryEmit(BrowseScrollAction.SCROLL_TO_TOP)
+                            vm.refresh()
+                        }, api = api)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f).nestedScroll(scrollConnection),
+                        state = listState,
+                        contentPadding = PaddingValues(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        state.header?.let { header ->
+                            item(key = "header") {
+                                BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                            }
                         }
-                    }
-                    state.error?.let { error ->
-                        item(key = "error") {
-                            OutlinedCard(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(error, color = MaterialTheme.colorScheme.error)
-                                    OutlinedButton(onClick = {
-                                        if (state.items.isEmpty()) vm.refresh() else vm.loadMore()
-                                    }) { Text("重试") }
+                        state.error?.let { error ->
+                            item(key = "error") {
+                                OutlinedCard(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(error, color = MaterialTheme.colorScheme.error)
+                                        OutlinedButton(onClick = {
+                                            if (state.items.isEmpty()) vm.refresh() else vm.loadMore()
+                                        }) { Text("重试") }
+                                    }
                                 }
                             }
                         }
-                    }
-                    if (state.items.isEmpty() && !state.loading && state.error == null) {
-                        item(key = "empty") {
-                            Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("暂无内容", style = MaterialTheme.typography.titleMedium)
-                                TextButton(onClick = { vm.refresh() }) { Text("刷新") }
-                            }
-                        }
-                    }
-                    itemsIndexed(state.items, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { _, item ->
-                        if (normalized == "vote" && item.kind == BrowseKind.Vote) {
-                            OutlinedCard(Modifier.fillMaxWidth().clickable {
-                                val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
-                                votes = if (item.id in votes) votes - item.id
-                                    else if (votes.size < limit) votes + item.id else votes
-                            }) {
-                                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(checked = item.id in votes, onCheckedChange = null)
-                                    Column { Text(item.title); Text(item.subtitle, style = MaterialTheme.typography.bodySmall) }
+                        if (state.items.isEmpty() && !state.loading && state.error == null) {
+                            item(key = "empty") {
+                                Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("暂无内容", style = MaterialTheme.typography.titleMedium)
+                                    TextButton(onClick = { vm.refresh() }) { Text("刷新") }
                                 }
                             }
-                        } else {
-                            val displayItem = if (normalized == "topicSearch" && args["returnTo"] == "dynamicEditor" && item.kind == BrowseKind.Topic) {
-                                item.copy(destination = "dynamicEditor", arguments = args + mapOf(
-                                    "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
-                                ))
-                            } else item
-                            BrowseCard(displayItem, normalized, currentMid, vm, navigate) { prompt = it }
                         }
-                    }
-                    if (state.loadingMore) {
-                        item(key = "loadingMore") {
-                            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
-                                CircularProgressIndicator(Modifier.size(28.dp))
+                        itemsIndexed(state.items, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { _, item ->
+                            if (normalized == "vote" && item.kind == BrowseKind.Vote) {
+                                OutlinedCard(Modifier.fillMaxWidth().clickable {
+                                    val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
+                                    votes = if (item.id in votes) votes - item.id
+                                        else if (votes.size < limit) votes + item.id else votes
+                                }) {
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Checkbox(checked = item.id in votes, onCheckedChange = null)
+                                        Column { Text(item.title); Text(item.subtitle, style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
+                            } else {
+                                val displayItem = if (normalized == "topicSearch" && args["returnTo"] == "dynamicEditor" && item.kind == BrowseKind.Topic) {
+                                    item.copy(destination = "dynamicEditor", arguments = args + mapOf(
+                                        "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
+                                    ))
+                                } else item
+                                BrowseCard(displayItem, normalized, currentMid, vm, navigate) { prompt = it }
                             }
                         }
-                    } else if (state.hasMore && !state.loading && state.error == null) {
-                        item(key = "more") {
-                            OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
-                        }
-                    } else if (state.items.isNotEmpty() && state.error == null) {
-                        item(key = "end") {
-                            Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.loadingMore) {
+                            item(key = "loadingMore") {
+                                Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
+                                    CircularProgressIndicator(Modifier.size(28.dp))
+                                }
+                            }
+                        } else if (state.hasMore && !state.loading && state.error == null) {
+                            item(key = "more") {
+                                OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
+                            }
+                        } else if (state.items.isNotEmpty() && state.error == null) {
+                            item(key = "end") {
+                                Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -255,10 +322,9 @@ private fun BrowseControls(
     prompt: (ActionPrompt) -> Unit,
 ) {
     val links = when (route) {
-        "home", "hot", "rank", "pgc", "popularWeekly", "popularPrecious" -> listOf(
-            "home" to "推荐", "hot" to "热门", "rank" to "排行", "pgc" to "番剧",
-            "popularWeekly" to "每周必看", "popularPrecious" to "入站必刷",
-        )
+        "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome" ->
+            BrowseHomeTab.entries.map { it.route to it.label }
+        "popularWeekly", "popularPrecious" -> emptyList()
         "favorite", "favoriteFolder", "later", "history", "subscription" -> listOf(
             "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
         )
@@ -307,11 +373,9 @@ private fun BrowseControls(
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
         )) { vm.filters(mapOf("type" to it)) }
-        "rank" -> FilterRow(state.filters["rid"] ?: "0", listOf(
-            "0" to "全站", "1" to "动画", "3" to "音乐", "4" to "游戏", "36" to "知识", "188" to "科技",
-        )) { vm.filters(mapOf("rid" to it)) }
-        "pgc" -> FilterRow(state.filters["season_type"] ?: "1", listOf("1" to "番剧", "4" to "国创")) {
-            vm.filters(mapOf("season_type" to it))
+        "popularWeekly" -> state.header?.raw?.list("series_list")?.let { editions ->
+            FilterRow(state.header?.arguments?.get("number").orEmpty(),
+                editions.map { it.str("number") to it.str("name") }) { vm.filters(mapOf("number" to it)) }
         }
         "favoriteFolder" -> FilterRow(state.filters["order"] ?: "mtime", listOf(
             "mtime" to "最近收藏", "pubtime" to "最新投稿", "view" to "最多播放",

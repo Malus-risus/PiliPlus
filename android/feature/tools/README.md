@@ -1,19 +1,23 @@
-# Compose 工具模块
+# Native tools migration audit
 
-本模块包含链接解析、WebView 浏览器、DLNA、弹幕规则、SponsorBlock 和日志的原生源代码。源码存在不代表功能对齐或设备验证已经完成。
+Flutter reference: `72422c23d816e7d0b227f43f8917b04a1e2c2dd2`.
 
-## 链接入口
+## Scoped fixes
 
-b23.tv、bili2233.cn 及其 www 主机使用同一个现有 WebView 短链接入口。解析结果保留原始地址和 resolveShortLink 参数；解析器本身不发起重定向请求。无协议的短链接补充 HTTPS。实际重定向及后续原生导航仍需验证。
+- WebView: restore baseline menu, user agents, HTTPS entry, note/live scripts, passport interception, external-link/download prompts, cookies, saved history and short-link route replacement. Use house dialogs and guard API 29/33 darkening.
+- DLNA: restore device-list flow and 20-second discovery, cancellation and multicast cleanup, description/control URL parsing, escaped SOAP, fault detection, selection/pause/play order and local-network permission handling. Discovery still inspects at most 32 descriptions per search.
+- SponsorBlock: restore category/settings semantics, server segment order, debug/release headers and submission identity, strict numeric parsing and baseline error messages.
+- Links/danmaku/HTTP: preserve barSetting, AU/BGM and QR arguments; unpadded UID CRC32; validate cloud mutations/status; preserve an edited rule on failure; retain encoded query values, Brotli, explicit redirects and body-read cancellation.
+- Core handoff: replace rather than stack account session interceptors; preserve explicit cookies only on the original host/scheme. Hive validates account IDs, cookies, duplicates and optional fields without overwriting credentials; large integer progress conversion avoids API-31-only calls.
 
-bilibili://livearea 对应的原版直播目录尚未迁移。此链接进入 /unavailable，明确提示“直播目录尚未完成迁移”。直播间链接继续使用 /liveRoom 和 roomId；目录入口不会作为缺少编号的直播间打开。
+## Validation
 
-## 仍未完成
+All modified/new scoped Kotlin and build files were reviewed statically for imports, types, opt-ins, house dialogs, API-26 safety and existing callers/tests. This is not a compilation or lint result. The scoped diff introduces 75 JVM test cases relative to HEAD (56 authored in this pass), across tools, network and Hive; none were executed locally. Modified/new scoped text is UTF-8 without BOM and LF; the scoped git diff --check and supplemental untracked-file whitespace checks pass.
 
-直播目录及真实浏览数据源；AU 音频链接的播放能力；Bubble 页面。AU 链接目前只解析出 oid 和 itemType，当前音频播放入口要求 bvid；Bubble 链接可以解析出页面标识，但没有对应的原生页面。这些均不能记作已恢复的功能。
+## Parent/CI handoff
 
-## 验证
-
-DeepLinkParserTest 包含直播目录缺口提示、直播间编号、两种短链接主机、无协议地址、共享文本、地址保留和主机边界的断言。测试仅已编写，尚未执行。
-
-按用户要求，所有编译、单元测试、lint、APK 和设备测试仅在 GitHub Actions 运行，不在本地执行。
+- The app's outer PageFrame still adds a second toolbar around browser/DLNA content; the SponsorBlock app title remains different from Flutter.
+- No player DLNA route supplying media URL/title was found; the tools-home discovery entry alone cannot cast media.
+- AU playback and BGM details are still app placeholders. Standalone barSetting routing has been added by the parent work.
+- Legacy Hive helpers remain read-only and are not wired into runtime migration here.
+- Run compilation, JVM tests, lint and Android/WebView/LAN validation in GitHub Actions or the designated device workflow, never locally for this task. Full zero-experience-change parity is not yet claimed.

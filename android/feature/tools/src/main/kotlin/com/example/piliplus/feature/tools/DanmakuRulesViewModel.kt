@@ -151,6 +151,19 @@ internal class DanmakuRulesViewModel private constructor(
         }
     }
 
+    fun edit(rule: DanmakuRule, value: String) {
+        if (live || rule.type == DanmakuRuleType.USER || value == rule.value || value.isBlank()) return
+        val roomId = state.value.roomId
+        perform {
+            if (rule.cloud) repository.addCloud(roomId, rule.type, value)
+            else repository.addLocal(rule.type, value)
+            repository.remove(roomId, rule)
+            "添加成功"
+        }
+    }
+
+    fun clearMessage() { mutableState.update { it.copy(message = "") } }
+
     private fun updateValue(value: String) {
         savedStateHandle[RULE_VALUE] = value
         mutableState.update { it.copy(value = value) }

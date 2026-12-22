@@ -1,6 +1,7 @@
 plugins { alias(libs.plugins.android.library); alias(libs.plugins.kotlin.compose) }
 android { namespace = "com.example.piliplus.feature.player"; buildFeatures { compose = true } }
 dependencies {
+    implementation(project(":core:data"))
     implementation(project(":core:designsystem"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

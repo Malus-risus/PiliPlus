@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.tools
 
+import java.net.URLEncoder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -133,6 +134,67 @@ class DeepLinkParserTest {
         val url = "https://bili2233.cn/AbCd?share=copy"
         val expected = DeepLinkTarget("/webview", mapOf("url" to url, "resolveShortLink" to "true"))
         assertEquals(expected, DeepLinkParser.parseSharedText("【分享视频】 $url。"))
+    }
+    @Test fun barSettingsKeepBothSupportedKeysAndDecodedArguments() {
+        for (key in listOf("tabBarSort", "navBarSort")) {
+            val expected = DeepLinkTarget("/barSetting", mapOf("key" to key, "title" to "首页 + Navbar"))
+            for (prefix in listOf("piliplus://barSetting", "bilibili://barSetting", "https://www.bilibili.com/barSetting")) {
+                assertEquals(expected, DeepLinkParser.parse("$prefix?key=$key&title=%E9%A6%96%E9%A1%B5%20%2B%20Navbar"))
+            }
+        }
+    }
+    @Test fun barSettingsRejectMissingOrUnknownKeysAndUnexpectedPathSegments() {
+        for (link in listOf(
+            "piliplus://barSetting", "piliplus://barSetting?key=", "piliplus://barSetting?key=other",
+            "piliplus://barSetting/extra?key=navBarSort", "bilibili://barSetting?key=navbarSort",
+        )) assertNull(link, DeepLinkParser.parse(link))
+    }
+    @Test fun rawAndAppAuLinksKeepTheirOwnIdentity() {
+        val expected = DeepLinkTarget("/audio", mapOf("oid" to "42", "itemType" to "3"))
+        for (link in listOf("AU42", "au42", "bilibili://audio/AU42", "https://m.bilibili.com/mobile/audio/au42")) {
+            assertEquals(link, expected, DeepLinkParser.parse(link))
+        }
+        assertEquals(expected, DeepLinkParser.parseSharedText("推荐音频 AU42。"))
+        for (link in listOf("AU0", "au9223372036854775808", "bilibili://audio/au-1")) assertNull(link, DeepLinkParser.parse(link))
+    }
+    @Test fun nestedMusicDetailPathsStillUseTheIndependentMaDestination() {
+        val expected = DeepLinkTarget("/musicDetail", mapOf("musicId" to "MA001234"))
+        assertEquals(expected, DeepLinkParser.parse("https://music.bilibili.com/pc/music-detail/index?music_id=MA001234"))
+        assertEquals(expected, DeepLinkParser.parseSharedText("分享 BGM https://music.bilibili.com/h5-music-detail?music_id=MA001234。"))
+    }
+    @Test fun passportQrLinksRemainOwnedWebPagesAndDoNotConsumeNestedVideoIds() {
+        val url = "https://passport.bilibili.com/qrcode/h5/login?oauthKey=key%2Bvalue&gourl=https%3A%2F%2Fwww.bilibili.com%2Fvideo%2FBV17x411w7KC"
+        val expected = DeepLinkTarget("/webview", mapOf("url" to url))
+        assertEquals(expected, DeepLinkParser.parse(url))
+        assertEquals(expected, DeepLinkParser.parseSharedText("【扫码登录】 <$url>"))
+        val apiUrl = "https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key=abc"
+        assertEquals(DeepLinkTarget("/webview", mapOf("url" to apiUrl)), DeepLinkParser.parse(apiUrl))
+    }
+    @Test fun localQrBrowserArgumentsDecodeTheUrlExactlyOnce() {
+        val url = "https://passport.bilibili.com/qrcode/h5/login?oauthKey=a%2Bb&gourl=%2525"
+        val encoded = URLEncoder.encode(url, "UTF-8")
+        assertEquals(DeepLinkTarget("/webview", mapOf("url" to url, "inApp" to "true")), DeepLinkParser.parse("piliplus://webview?url=$encoded&inApp=true"))
+        for (url in listOf("javascript:alert(1)", "file:///tmp/test", "https://user:pass@www.bilibili.com")) {
+            assertNull(DeepLinkParser.parse("piliplus://webview?url=" + URLEncoder.encode(url, "UTF-8")))
+        }
+    }
+    @Test fun qrLinksCannotClaimLookalikeHostsOrMalformedEncoding() {
+        for (url in listOf(
+            "https://passport.bilibili.com.evil.test/qrcode/h5/login",
+            "https://passport.bilibili.com@evil.test/qrcode/h5/login",
+            "https://passport.bilibili.com/qrcode/h5/login?oauthKey=%ZZ",
+        )) assertNull(url, DeepLinkParser.parse(url))
+    }
+    @Test fun shortQrRedirectsRetainTheirOpaqueQuery() {
+        val url = "https://b23.tv/qr?url=https%3A%2F%2Fpassport.bilibili.com%2Fqrcode%2Fh5%2Flogin&key=a%2Bb"
+        assertEquals(DeepLinkTarget("/webview", mapOf("url" to url, "resolveShortLink" to "true")), DeepLinkParser.parse(url))
+    }
+    @Test fun firstQueryValuesWinAndNonFiniteProgressIsIgnored() {
+        assertEquals("first", DeepLinkParser.parse("bilibili://search?keyword=first&keyword=second")!!.arguments["keyword"])
+        for (time in listOf("NaN", "Infinity", "1e30", "-1")) {
+            val target = DeepLinkParser.parse("https://www.bilibili.com/video/BV17x411w7KC?t=$time")!!
+            assertNull(target.arguments["startMs"])
+        }
     }
     @Test fun sharedUntrustedUrlIsNotClaimed() { assertNull(DeepLinkParser.parseSharedText("查看 https://evil.test/video/170001")) }
 }

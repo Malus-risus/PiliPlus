@@ -1,9 +1,12 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.network.ApiException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 internal object BrowseParsers {
     private val json = Json { ignoreUnknownKeys = true }
@@ -27,6 +30,23 @@ internal object BrowseParsers {
             destination = destination,
             arguments = mapOf("bvid" to bvid, "aid" to aid, "cid" to item.str("cid")),
             raw = value,
+            metadata = BrowseCardMetadata(
+                durationSeconds = item.number("duration"),
+                ownerName = author,
+                ownerMid = owner.str("mid").toLongOrNull(),
+                views = view.toLongOrNull(),
+                danmaku = stats.str("danmaku").toLongOrNull(),
+                likes = stats.str("like").toLongOrNull(),
+                pubdate = item.str("pubdate").toLongOrNull(),
+                badge = when {
+                    item.obj("charging_pay")["level"] != null && item.obj("charging_pay")["level"] != JsonNull -> "充电专属"
+                    item.obj("rights").number("is_cooperation") == 1L -> "合作"
+                    else -> item.str("pgc_label")
+                },
+                recommendationReason = item.textAt("rcmd_reason", "content"),
+                followed = item.number("is_followed") == 1L,
+                progressSeconds = item.str("progress").toDoubleOrNull(),
+            ),
         )
     }
 
@@ -41,7 +61,332 @@ internal object BrowseParsers {
         arguments = mapOf("seasonId" to firstText(item.str("season_id"), item.str("id")),
             "epid" to firstText(item.textAt("new_ep", "id"), item.str("ep_id"))),
         raw = item,
+        metadata = BrowseCardMetadata(badge = item.str("badge"), bottomBadge = item.str("order")),
     )
+
+    fun recommendWeb(data: JsonObject, preferences: BrowsePreferences): List<BrowseItem> =
+        objects(data, "item", required = true).filter { entry ->
+            entry.str("goto") == "av" && entry.obj("owner").number("mid") !in preferences.blackMids
+        }.map { entry ->
+            validateVideoMetadata(entry)
+            video(entry).copy(title = text(entry, "title"))
+        }.filterNot { filteredRecommend(it, preferences) }
+
+    fun recommendApp(data: JsonObject, preferences: BrowsePreferences): List<BrowseItem> =
+        objects(data, "items", required = true).filter { entry ->
+            entry.str("card_goto") !in setOf("ad_av", "ad_web_s") &&
+                (entry["ad_info"] == null || entry["ad_info"] == JsonNull) &&
+                (entry["can_play"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull == 1L &&
+                entry.obj("args").number("up_id") !in preferences.blackMids &&
+                !matchesZone(preferences.bannedZone, entry.obj("args"), "tname")
+        }.map(::appVideo).filterNot { filteredRecommend(it, preferences) }
+
+    private fun appVideo(entry: JsonObject): BrowseItem {
+        val player = optionalObject(entry, "player_args")
+        val args = optionalObject(entry, "args")
+        val parameter = text(entry, "param").toLongOrNull()
+            ?: throw ApiException(-32700, "推荐视频 param 格式错误", entry)
+        val aid = player?.let { integer(it, "aid") } ?: parameter
+        val bvid = text(entry, "bvid").ifBlank { browseAvToBv(aid) }
+        val goto = text(entry, "card_goto")
+        val originalReason = text(entry, "rcmd_reason")
+        val followed = originalReason in setOf("已关注", "新关注")
+        val reason = originalReason.takeUnless { followed || it == "竖屏" }.orEmpty()
+        val author = if (goto == "av") args?.let { text(it, "up_name") }.orEmpty()
+            else optionalObject(entry, "desc_button")?.let { text(it, "text") }.orEmpty()
+        val uri = text(entry, "uri")
+        val target = when (goto) {
+            "av" -> "video" to mapOf("aid" to aid.toString(), "bvid" to bvid,
+                "cid" to player?.let { integer(it, "cid") }?.toString().orEmpty())
+            "bangumi" -> "video" to mapOf("epid" to parameter.toString())
+            else -> browseUrlDestination(uri)
+        }
+        val metadata = BrowseCardMetadata(
+            durationSeconds = player?.let { integer(it, "duration") } ?: 0,
+            ownerName = author,
+            ownerMid = args?.let { integer(it, "up_id") } ?: 0,
+            views = parseDisplayCount(text(entry, "cover_left_text_1")),
+            danmaku = parseDisplayCount(text(entry, "cover_left_text_2")),
+            likes = originalReason.takeIf { "赞" in it }?.let(::parseDisplayCount),
+            badge = when (goto) { "bangumi" -> text(entry, "cover_right_text"); "picture" -> "动态"; else -> "" },
+            recommendationReason = reason,
+            followed = followed,
+            isVertical = browseIsVerticalFromUri(uri),
+        )
+        return BrowseItem(
+            id = bvid,
+            title = text(entry, "title"),
+            subtitle = author,
+            cover = secureImage(text(entry, "cover")),
+            kind = BrowseKind.Video,
+            destination = target?.first,
+            arguments = target?.second.orEmpty(),
+            raw = entry,
+            metadata = metadata,
+        )
+    }
+
+    fun hotVideos(data: JsonObject, preferences: BrowsePreferences): List<BrowseItem> =
+        objects(data, "list", required = true).map { entry ->
+            val owner = requiredObject(entry, "owner")
+            val stat = requiredObject(entry, "stat")
+            validateVideoMetadata(entry)
+            Triple(entry, owner, stat)
+        }.filter { (entry, owner, stat) ->
+            owner.number("mid") !in preferences.blackMids &&
+                !matches(preferences.bannedTitle, entry.str("title")) &&
+                !filteredStats(stat.str("like").toLongOrNull(), stat.str("view").toLongOrNull(), preferences) &&
+                !matchesZone(preferences.bannedZone, entry, "tname")
+        }.map { (entry, _, _) ->
+            val item = video(entry).copy(title = text(entry, "title"))
+            val redirect = browseUrlDestination(entry.str("redirect_url"))
+            if (redirect?.first == "video") item.copy(destination = redirect.first, arguments = redirect.second)
+            else item
+        }
+
+    fun pgcRank(data: JsonObject?): List<BrowseItem> = data?.let {
+        objects(it, "list").map { entry ->
+            val episode = optionalObject(entry, "new_ep")
+            val stat = optionalObject(entry, "stat")
+            val url = text(entry, "url")
+            val target = browseUrlDestination(url)
+            BrowseItem(
+                id = firstText(entry.str("season_id"), entry.str("media_id"), url,
+                    episode?.str("id").orEmpty(), text(entry, "title")),
+                title = text(entry, "title"),
+                subtitle = episode?.let { ep -> text(ep, "index_show") }.orEmpty(),
+                cover = secureImage(text(entry, "cover")),
+                kind = BrowseKind.Season,
+                destination = target?.first,
+                arguments = target?.second.orEmpty(),
+                raw = entry,
+                metadata = BrowseCardMetadata(
+                    views = stat?.let { stats -> integer(stats, "view") },
+                    follows = stat?.let { stats -> integer(stats, "follow") },
+                ),
+            )
+        }
+    }.orEmpty()
+
+    fun pgcIndex(data: JsonObject): List<BrowseItem> = objects(data, "list").map { entry ->
+        pgcCard(entry, text(entry, "index_show"), BrowseCardMetadata(
+            badge = text(entry, "badge"), bottomBadge = text(entry, "order")))
+    }
+
+    private fun pgcCard(entry: JsonObject, subtitle: String, metadata: BrowseCardMetadata): BrowseItem {
+        val seasonId = integer(entry, "season_id")
+        return BrowseItem(id = seasonId?.toString().orEmpty(), title = text(entry, "title"), subtitle = subtitle,
+            cover = secureImage(text(entry, "cover")), kind = BrowseKind.Season,
+            destination = seasonId?.let { "video" },
+            arguments = seasonId?.let { mapOf("seasonId" to it.toString()) }.orEmpty(),
+            raw = entry, metadata = metadata)
+    }
+
+    fun liveIndex(data: JsonObject, preferences: BrowsePreferences, page: Int): BrowsePage {
+        val rooms = mutableListOf<BrowseItem>()
+        var follow: BrowseSection? = null
+        var areas: BrowseSection? = null
+        objects(data, "card_list").forEach { card ->
+            when (text(card, "card_type")) {
+                "small_card_v1" -> {
+                    val room = requiredObject(requiredObject(card, "card_data"), "small_card_v1")
+                    if (integer(room, "uid") !in preferences.blackMids) rooms += live(room).copy(raw = card)
+                }
+                "my_idol_v1" -> {
+                    val body = optionalObject(card, "card_data")?.let { optionalObject(it, "my_idol_v1") }
+                    val count = body?.let { optionalObject(it, "extra_info") }?.let { integer(it, "total_count") } ?: 0
+                    follow = BrowseSection(
+                        id = "liveFollow", title = "我的关注", count = count,
+                        items = body?.let { objects(it, "list").map(::live) }.orEmpty(),
+                    )
+                }
+                "area_entrance_v3" -> {
+                    val body = optionalObject(card, "card_data")?.let { optionalObject(it, "area_entrance_v3") }
+                    areas = BrowseSection(id = "liveAreas",
+                        filters = body?.let { objects(it, "list").map(::liveArea) }.orEmpty())
+                }
+            }
+        }
+        val sections = if (page == 1) listOfNotNull(follow, areas ?: defaultLiveAreas) else emptyList()
+        return BrowsePage(
+            rooms,
+            hasMore = rooms.isNotEmpty() && (page != 1 || integer(data, "has_more") != 0L),
+            sections = sections,
+            retainDuplicates = true, advancePage = rooms.isNotEmpty(),
+        )
+    }
+
+    fun liveSecond(data: JsonObject, preferences: BrowsePreferences, request: BrowseRequest): BrowsePage {
+        val rooms = objects(data, "list").filter { integer(it, "uid") !in preferences.blackMids }.map(::live)
+        val count = request.cursor["count"]?.toLongOrNull() ?: integer(data, "count")
+        val loaded = (request.cursor["loaded"]?.toLongOrNull() ?: 0) + rooms.size
+        val cursor = buildMap {
+            put("loaded", loaded.toString())
+            count?.let { put("count", it.toString()) }
+        }
+        return BrowsePage(
+            rooms, cursor, rooms.isNotEmpty() && (count == null || loaded < count),
+            sections = if (request.page == 1) listOf(BrowseSection(
+                id = "liveTags", filters = objects(data, "new_tags").map { tag ->
+                    val sort = text(tag, "sort_type")
+                    BrowseFilter(sort, text(tag, "name"), mapOf("sort_type" to sort))
+                },
+            )) else emptyList(),
+            retainDuplicates = true, advancePage = rooms.isNotEmpty(),
+        )
+    }
+
+    fun live(entry: JsonObject): BrowseItem {
+        val roomId = integer(entry, "roomid") ?: integer(entry, "id")
+        val watched = optionalObject(entry, "watched_show")
+        val cover = secureImage(text(entry, "cover"))
+        return BrowseItem(
+            id = roomId?.toString().orEmpty(),
+            title = text(entry, "title"),
+            subtitle = text(entry, "uname"),
+            cover = cover,
+            kind = BrowseKind.Live,
+            destination = roomId?.let { "live" },
+            arguments = roomId?.let { mapOf("roomId" to it.toString()) }.orEmpty(),
+            raw = entry,
+            metadata = BrowseCardMetadata(
+                ownerName = text(entry, "uname"), ownerMid = integer(entry, "uid"),
+                alternateCover = secureImage(text(entry, "system_cover")).ifBlank { cover },
+                areaName = text(entry, "area_name"),
+                watchedText = watched?.let { text(it, "text_large") }.orEmpty(),
+            ),
+        )
+    }
+
+    private fun liveArea(entry: JsonObject): BrowseFilter {
+        val area = integer(entry, "area_v2_id")
+        val parent = integer(entry, "area_v2_parent_id")
+        return BrowseFilter(
+            id = "$area:$parent",
+            label = text(entry, "title"),
+            values = buildMap {
+                area?.let { put("area_id", it.toString()) }
+                parent?.let { put("parent_area_id", it.toString()) }
+                put("sort_type", "")
+            },
+        )
+    }
+
+    private val defaultLiveAreas = BrowseSection(
+        id = "liveAreas",
+        filters = listOf(
+            Triple(0, 0, "人气"), Triple(0, 9, "虚拟主播"), Triple(0, 14, "聊天室"),
+            Triple(145, 1, "颜值"), Triple(0, 1, "娱乐"), Triple(86, 2, "英雄联盟"),
+            Triple(35, 3, "王者荣耀"), Triple(0, 5, "电台"), Triple(89, 2, "CS2"),
+            Triple(0, 15, "互动玩法"), Triple(0, 6, "单机游戏"), Triple(21, 1, "视频唱见"),
+            Triple(301000, 301, "帮我玩"), Triple(1013, 1, "团播"),
+        ).map { (area, parent, label) ->
+            BrowseFilter("$area:$parent", label, mapOf("area_id" to area.toString(),
+                "parent_area_id" to parent.toString(), "sort_type" to ""))
+        },
+    )
+
+    fun followedPgc(data: JsonObject, request: BrowseRequest, cinema: Boolean): BrowseSection {
+        val items = objects(data, "list").map { entry ->
+            val episode = optionalObject(entry, "new_ep")
+            val progress = text(entry, "progress")
+            val renewal = text(entry, "renewal_time")
+            pgcCard(entry, progress.ifEmpty { episode?.let { text(it, "index_show") }.orEmpty() },
+                BrowseCardMetadata(badge = text(entry, "badge"), bottomBadge =
+                    if (integer(entry, "is_finish") == 0L) renewal else ""))
+        }
+        val count = integer(data, "total")
+        val loaded = (request.cursor["loaded"]?.toLongOrNull() ?: 0) + items.size
+        return BrowseSection(
+            id = "pgcFollow", title = if (cinema) "最近追剧" else "最近追番",
+            items = items, count = count, page = request.page,
+            hasMore = items.isNotEmpty() && count != null && loaded < count,
+        )
+    }
+
+    fun timeline(result: JsonArray?): List<BrowseTimelineDay>? = result?.map { value ->
+        val day = value as? JsonObject ?: throw ApiException(-32700, "时间表条目格式错误")
+        BrowseTimelineDay(
+            date = text(day, "date"), timestamp = integer(day, "date_ts") ?: 0,
+            dayOfWeek = (integer(day, "day_of_week") ?: 0).toInt(), today = integer(day, "is_today") == 1L,
+            episodes = objects(day, "episodes").map { episode ->
+                val epId = integer(episode, "episode_id")
+                val item = pgcCard(episode, text(episode, "pub_index"), BrowseCardMetadata(
+                        badge = if (integer(episode, "follow") == 1L) "已追番" else "",
+                        bottomBadge = text(episode, "pub_time"),
+                    ))
+                item.copy(destination = if (item.destination != null || epId != null) "video" else null,
+                    arguments = item.arguments + epId?.let { mapOf("epid" to it.toString()) }.orEmpty())
+            },
+        )
+    }
+
+    fun mergeTimeline(first: List<BrowseTimelineDay>?, second: List<BrowseTimelineDay>?): List<BrowseTimelineDay> {
+        if (first.isNullOrEmpty() || second.isNullOrEmpty()) return first ?: second.orEmpty()
+        return first.mapIndexed { index, day ->
+            val other = second.getOrNull(index)
+            if (other?.timestamp == day.timestamp) day.copy(episodes = day.episodes + other.episodes)
+            else day
+        }
+    }
+
+    private fun filteredRecommend(item: BrowseItem, preferences: BrowsePreferences): Boolean {
+        val metadata = item.metadata
+        if (metadata.followed && preferences.exemptFollowed) return false
+        return metadata.durationSeconds in 1 until preferences.minimumDuration ||
+            filteredStats(metadata.likes, metadata.views, preferences) ||
+            matches(preferences.bannedTitle, item.title)
+    }
+
+    private fun filteredStats(likes: Long?, views: Long?, preferences: BrowsePreferences): Boolean =
+        views != null && (views in 0 until preferences.minimumPlay ||
+            likes != null && likes >= 0 && likes.toDouble() * 100 < preferences.minimumLikePercent.toDouble() * views)
+
+    private fun matches(pattern: String, value: String): Boolean =
+        pattern.isNotEmpty() && Regex(pattern, RegexOption.IGNORE_CASE).containsMatchIn(value)
+
+    private fun matchesZone(pattern: String, value: JsonObject, key: String): Boolean =
+        value[key] != null && value[key] != JsonNull && matches(pattern, text(value, key))
+
+    private fun validateVideoMetadata(entry: JsonObject) {
+        val owner = requiredObject(entry, "owner")
+        val stat = requiredObject(entry, "stat")
+        integer(owner, "mid")
+        text(owner, "name")
+        listOf("view", "like", "danmaku").forEach { integer(stat, it) }
+        integer(entry, "duration")
+        integer(entry, "pubdate")
+        text(entry, "title")
+    }
+
+    fun objects(data: JsonObject, key: String, required: Boolean = false): List<JsonObject> {
+        val value = data[key]
+        if (!required && (value == null || value == JsonNull)) return emptyList()
+        val list = value as? JsonArray ?: throw ApiException(-32700, "浏览响应 $key 格式错误", data)
+        return list.map { it as? JsonObject ?: throw ApiException(-32700, "浏览响应 $key 条目格式错误", data) }
+    }
+
+    private fun requiredObject(data: JsonObject, key: String): JsonObject =
+        data[key] as? JsonObject ?: throw ApiException(-32700, "浏览响应 $key 格式错误", data)
+
+    private fun optionalObject(data: JsonObject, key: String): JsonObject? {
+        if (data[key] == null || data[key] == JsonNull) return null
+        return requiredObject(data, key)
+    }
+
+    private fun integer(data: JsonObject, key: String): Long? {
+        val value = data[key]
+        if (value == null || value == JsonNull) return null
+        return (value as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+            ?: throw ApiException(-32700, "浏览响应 $key 格式错误", data)
+    }
+
+    private fun text(data: JsonObject, key: String): String {
+        val value = data[key]
+        if (value == null || value == JsonNull) return ""
+        return (value as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?: throw ApiException(-32700, "浏览响应 $key 格式错误", data)
+    }
 
     fun member(item: JsonObject) = BrowseItem(
         id = firstText(item.str("mid"), item.str("uid")),

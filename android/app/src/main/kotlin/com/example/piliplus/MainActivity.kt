@@ -2,54 +2,70 @@ package com.example.piliplus
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.People
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.common.util.UnstableApi
 import androidx.navigation3.runtime.NavKey
@@ -66,20 +82,33 @@ import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.feature.account.AccountScreen
+import com.example.piliplus.feature.browse.BiliBrowseDataSource
+import com.example.piliplus.feature.browse.BrowseHomeTab
+import com.example.piliplus.feature.browse.BrowsePreferences
+import com.example.piliplus.feature.browse.BrowseRecommendSource
 import com.example.piliplus.feature.browse.BrowseRoutes
 import com.example.piliplus.feature.browse.BrowseScreen
+import com.example.piliplus.feature.browse.BrowseScrollAction
 import com.example.piliplus.feature.download.DownloadScreen
 import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.LiveRoomScreen
 import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.VideoScreen
+import com.example.piliplus.feature.settings.AboutScreen
+import com.example.piliplus.feature.settings.BarSettingScreen
 import com.example.piliplus.feature.settings.SettingsScreen
 import com.example.piliplus.feature.settings.WebDavScreen
 import com.example.piliplus.feature.settings.WebDavViewModel
 import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ToolsScreen
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import kotlinx.serialization.modules.subclass
@@ -115,6 +144,9 @@ class MainActivity : ComponentActivity() {
                     pureBlack = preferences.pureBlack,
                     textScale = preferences.textScale,
                     fontWeightIndex = preferences.fontWeight,
+                    schemeVariant = preferences.int("schemeVariant", 10).takeIf { it in 0..20 } ?: 10,
+                    uiScale = preferences.double("uiScale", 1.0).toFloat(),
+                    defaultTextScale = preferences.textScale,
                 ) {
                     if (!settingsReady || !sessionsReady) {
                         StartupScreen(null, piliApplication::initialize)
@@ -155,14 +187,6 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
         ?: AppRoute("unavailable", mapOf("reason" to "无法识别此链接"))
 }
 
-private data class MainRootDestination(val route: String, val label: String, val tag: String, val icon: ImageVector)
-private val rootTabs = listOf(
-    MainRootDestination("home", "首页", "nav-home", Icons.Default.Home),
-    MainRootDestination("dynamic", "动态", "nav-dynamics", Icons.Default.People),
-    MainRootDestination("profile", "我的", "nav-profile", Icons.Default.AccountCircle),
-)
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun PiliPlusApp(
     graph: AppGraph,
@@ -171,8 +195,35 @@ private fun PiliPlusApp(
     onIntentConsumed: (String) -> Unit,
 ) {
     val feedback = rememberRootFeedbackState()
-    LaunchedEffect(feedback) {
-        WebDavViewModel.notices.collect(feedback::showNotice)
+    LaunchedEffect(feedback) { WebDavViewModel.notices.collect(feedback::showNotice) }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val density = LocalDensity.current.density
+    val window = LocalWindowInfo.current.containerSize
+    val bottom = rootUsesBottomNavigation(window.width / density, window.height / density, preferences.useSideBar)
+    val tablet = minOf(window.width, window.height) / density >= 600f
+    val tabs = remember(preferences.navigationTabs) {
+        preferences.navigationTabs.map { id -> RootTab.entries.first { it.id == id } }
+    }
+    val rootPager = rememberHomePagerState(
+        tabs.indexOfFirst { it.id == initialRootTabId(preferences.navigationTabs, preferences.defaultHomePage) },
+    )
+    val selectedTab = tabs[rootPager.selectedIndex.coerceIn(tabs.indices)]
+    val scope = rememberCoroutineScope()
+    val bars = rememberSaveable(saver = RootBarState.Saver) { RootBarState() }
+    val spring = remember(preferences.value("springDescription")) { homeSpringDescription(preferences) }
+    val headerModel: HomeHeaderViewModel = viewModel(
+        factory = remember(graph) { HomeHeaderViewModel.factory(graph.api, graph.sessions) },
+    )
+    val header by headerModel.state.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(preferences) { headerModel.configure(preferences) }
+    DisposableEffect(lifecycle, headerModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) headerModel.resumed()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
     val configuration = remember {
         SavedStateConfiguration {
@@ -181,94 +232,228 @@ private fun PiliPlusApp(
             }
         }
     }
-    val initialRoutes = remember { rootTabs.map { AppRoute(it.route) } }
-    val stacks = listOf(
-        rememberNavBackStack(configuration, initialRoutes[0]),
-        rememberNavBackStack(configuration, initialRoutes[1]),
-        rememberNavBackStack(configuration, initialRoutes[2]),
-    )
-    var selectedTab by rememberSaveable { mutableIntStateOf(preferences.defaultHomePage.coerceIn(rootTabs.indices)) }
-    val backStack = stacks[selectedTab]
-    val atRoot = backStack.size == 1
-    val back: () -> Unit = {
-        if (backStack.size > 1) backStack.removeAt(backStack.lastIndex)
-        else if (selectedTab != 0) selectedTab = 0
+    val initialRoutes = remember { RootTab.entries.map { AppRoute(it.route) } }
+    val stacks = RootTab.entries.map { tab ->
+        key(tab.id) { rememberNavBackStack(configuration, initialRoutes[tab.id]) }
     }
-    val navigate: (String, Map<String, String>) -> Unit = { name, arguments ->
-        val canonical = canonicalRoute(name)
-        val tab = rootTabs.indexOfFirst { it.route == canonical }
-        when {
-            canonical == "back" -> back()
-            tab >= 0 && arguments.isEmpty() -> selectedTab = tab
-            else -> backStack.add(AppRoute(canonical, arguments))
+    val actions = RootTab.entries.map { tab ->
+        key(tab.id) { remember { MutableSharedFlow<BrowseScrollAction>(extraBufferCapacity = 1) } }
+    }
+    var reselect by remember { mutableStateOf(RootReselectState()) }
+    val backStack = stacks[selectedTab.id]
+    val atRoot = backStack.size == 1
+    LaunchedEffect(atRoot, bottom, selectedTab.id) { headerModel.visible(atRoot, bottom, selectedTab.id) }
+    val feedbackOnTap: () -> Unit = {
+        if (preferences.feedBackEnable) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+    }
+    val select: (RootTab) -> Unit = { tab ->
+        feedbackOnTap()
+        val index = tabs.indexOf(tab)
+        if (index >= 0 && tab == selectedTab) {
+            val (next, action) = reselect.selectedAgain(SystemClock.uptimeMillis())
+            reselect = next
+            if (tab != RootTab.MINE) actions[tab.id].tryEmit(action)
+        } else if (index >= 0) {
+            if (preferences.bool("mainTabBarView")) scope.launch { rootPager.animateToPage(index, tabs.size) }
+            else rootPager.snapToPage(index)
         }
     }
+    val back: () -> Unit = {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        } else when (rootBackAction(preferences.navigationTabs, selectedTab.id, preferences.directExitOnBack)) {
+            RootBackAction.FIRST_TAB -> {
+                select(tabs.first())
+                bars.reset()
+            }
+            RootBackAction.PLATFORM_HOME -> context.startActivity(
+                Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+    val navigate: (String, Map<String, String>) -> Unit = { name, arguments ->
+        val route = routeFromTarget(name, arguments)
+        val tab = tabs.firstOrNull { it.route == route.name }
+        when {
+            route.name == "back" -> back()
+            tab != null && route.arguments.isEmpty() -> select(tab)
+            else -> backStack.add(route)
+        }
+    }
+    val mine: () -> Unit = { navigate("profile", emptyMap()) }
+    val message: () -> Unit = {
+        headerModel.clearUnread()
+        navigate("whisper", emptyMap())
+    }
+    val search: () -> Unit = { navigate("search", emptyMap()) }
     LaunchedEffect(incoming?.instanceId) {
         incoming?.let { route ->
-            val tab = rootTabs.indexOfFirst { it.route == route.name }
-            if (tab >= 0 && route.arguments.isEmpty()) selectedTab = tab else stacks[selectedTab].add(route)
+            val tab = tabs.firstOrNull { it.route == route.name }
+            if (tab != null && route.arguments.isEmpty()) select(tab) else stacks[selectedTab.id].add(route)
             onIntentConsumed(route.instanceId)
         }
     }
-    BackHandler(atRoot && selectedTab != 0) { selectedTab = 0 }
+    BackHandler(atRoot, onBack = back)
 
-    // Decorate every stack while it remains in composition. Changing tabs must not dispose
-    // the entries of an inactive stack as if those entries had been popped.
-    val entries = stacks.mapIndexed { index, stack ->
-        key(rootTabs[index].route) {
-        rememberDecoratedNavEntries(
-            backStack = stack,
-            entryDecorators = listOf(
-                rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
-                rememberViewModelStoreNavEntryDecorator<NavKey>(),
-            ),
-            entryProvider = entryProvider<NavKey> {
-                entry<AppRoute> { route ->
-                    val root = stack.firstOrNull() == route
-                    AppDestination(route, graph, preferences, navigate, back, root, rootTabs[index].route, feedback)
-                }
-            },
-        )
-        }
-    }
-    RootFeedbackHost(feedback, toastOpacity = preferences.toastOpacity) {
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        contentWindowInsets = if (atRoot) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
-        topBar = {
-            if (atRoot) TopAppBar(
-                title = { Text(if (selectedTab == 0) "PiliPlus" else rootTabs[selectedTab].label) },
-                actions = {
-                    IconButton(onClick = { navigate("search", emptyMap()) }) {
-                        Icon(Icons.Default.Search, contentDescription = "搜索")
-                    }
-                    IconButton(onClick = { navigate("account", emptyMap()) }) {
-                        Icon(Icons.Default.AccountCircle, contentDescription = "账号管理")
+    // Each configured root keeps its own decorated stack while another root is displayed.
+    val entries = RootTab.entries.map { tab ->
+        key(tab.id) {
+            val stack = stacks[tab.id]
+            rememberDecoratedNavEntries(
+                backStack = stack,
+                entryDecorators = listOf(
+                    rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
+                    rememberViewModelStoreNavEntryDecorator<NavKey>(),
+                ),
+                entryProvider = entryProvider<NavKey> {
+                    entry<AppRoute> { route ->
+                        AppDestination(
+                            route, graph, preferences, navigate, back,
+                            stack.firstOrNull() == route, tab.route, feedback,
+                            bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
+                        )
                     }
                 },
             )
-        },
-        bottomBar = {
-            if (atRoot) NavigationBar(Modifier.testTag("root-navigation")) {
-                rootTabs.forEachIndexed { index, tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == index,
-                        onClick = { selectedTab = index },
-                        icon = { Icon(tab.icon, contentDescription = null) },
-                        label = { Text(tab.label) },
-                        modifier = Modifier.testTag(tab.tag),
+        }
+    }
+    val hideBottom = preferences.hideTabBar && !preferences.useSideBar && tabs.size > 1
+    val animatedTranslation by animateFloatAsState(
+        if (bars.shown) 0f else 1f,
+        tween(500, easing = emphasizedBarEasing),
+        label = "root-bottom-translation",
+    )
+    val translation = if (!hideBottom) 0f
+    else if (preferences.barHideType == 1) bars.offset / HOME_SEARCH_HEADER_HEIGHT
+    else animatedTranslation
+    val style = rootNavigationStyle(bottom, tablet, preferences.enableMYBar, preferences.floatingNavBar, preferences.optTabletNav)
+    RootFeedbackHost(
+        feedback, toastOpacity = preferences.double("defaultToastOp", 1.0).coerceIn(0.0, 1.0).toFloat(),
+    ) {
+        Row(Modifier.fillMaxSize()) {
+            if (atRoot && !bottom) {
+                RootSideNavigation(
+                    tabs = tabs, selectedId = selectedTab.id,
+                    hideLabels = preferences.hideSideBarLabel, tabletDrawer = style == RootNavigationStyle.DRAWER,
+                    header = header, messageBadgeMode = preferences.msgBadgeMode,
+                    onSelect = select, onMine = mine, onMessage = message, onSearch = search,
+                    modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start)),
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxSize()) {
+                HomePager(
+                    state = rootPager, pageKeys = tabs.map(RootTab::id), spring = spring,
+                    touchSlop = 0.0, userScrollEnabled = false,
+                    vertical = preferences.bool("mainTabBarView") && !bottom,
+                    modifier = Modifier.testTag("root-pager"),
+                ) { page, active ->
+                    val tab = tabs[page]
+                    val root = stacks[tab.id].size == 1
+                    val insets = if (!root) WindowInsets(0, 0, 0, 0)
+                    else WindowInsets.safeDrawing.only(
+                        if (bottom) WindowInsetsSides.Top + WindowInsetsSides.Horizontal
+                        else WindowInsetsSides.Top + WindowInsetsSides.End,
+                    )
+                    Box(Modifier.fillMaxSize().windowInsetsPadding(insets).consumeWindowInsets(insets)) {
+                        NavDisplay(entries = entries[tab.id], onBack = back, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                if (atRoot && bottom) {
+                    RootBottomNavigation(
+                        tabs = tabs, selectedId = selectedTab.id,
+                        material3 = preferences.enableMYBar, floating = preferences.floatingNavBar, onSelect = select,
+                        modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer {
+                            translationY = size.height * translation
+                        },
                     )
                 }
             }
-        },
-    ) { padding ->
-        NavDisplay(
-            entries = entries[selectedTab],
-            onBack = back,
-            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+        }
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@Composable
+private fun HomeRootScreen(
+    graph: AppGraph,
+    preferences: AppPreferences,
+    navigate: (String, Map<String, String>) -> Unit,
+    bars: RootBarState,
+    header: RootHeaderState,
+    bottomNavigation: Boolean,
+    scrollActions: Flow<BrowseScrollAction>,
+    onMine: () -> Unit,
+    onMessage: () -> Unit,
+    onTabFeedback: () -> Unit,
+) {
+    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val density = LocalDensity.current.density
+    val tabs = remember(preferences.homeTabs) { preferences.homeTabs.map { BrowseHomeTab.entries[it] } }
+    val pager = rememberHomePagerState(tabs.indexOf(BrowseHomeTab.RECOMMEND).coerceAtLeast(0))
+    val states = tabs.map { tab -> key(tab) { rememberLazyListState() } }
+    val source = remember(graph) {
+        BiliBrowseDataSource(graph.repository, preferenceProvider = { homeBrowsePreferences(graph.settings.preferences.value) })
+    }
+    val reselect = remember { MutableSharedFlow<BrowseScrollAction>(extraBufferCapacity = 1) }
+    val actions = remember(scrollActions, reselect) { merge(scrollActions, reselect) }
+    val currentStates = rememberUpdatedState(states)
+    val activeList = { currentStates.value.getOrNull(pager.selectedIndex) }
+    val connection = remember(bars, density, bottomNavigation, preferences.hideSearchBar, preferences.hideTabBar, preferences.barHideType) {
+        rootScrollConnection(
+            bars, density,
+            enabled = bottomNavigation && (preferences.hideSearchBar || preferences.hideTabBar),
+            synchronize = preferences.barHideType == 1,
+            collapseHeader = preferences.hideSearchBar,
+            canScrollBackward = { activeList()?.canScrollBackward == true },
         )
     }
+    val deviceTouchSlop = ViewConfiguration.get(context).scaledTouchSlop / density.toDouble()
+    val touchSlop = preferences.double("touchSlopH", deviceTouchSlop + 6.0).coerceAtLeast(0.0)
+    val spring = remember(preferences.value("springDescription")) { homeSpringDescription(preferences) }
+    Column(Modifier.fillMaxSize().nestedScroll(connection)) {
+        if (bottomNavigation) {
+            HomeOffsetHeader(
+                bars, header, preferences.hideSearchBar, preferences.barHideType, preferences.msgBadgeMode,
+                onSearch = { navigate("search", homeSearchArguments(preferences.enableSearchWord, header.searchHint)) },
+                onMine = onMine, onMessage = onMessage,
+            )
+        }
+        HomeTabsPager(
+            tabs, pager, spring, touchSlop,
+            onReselect = { reselect.tryEmit(BrowseScrollAction.SCROLL_TO_TOP) },
+            onTabFeedback = onTabFeedback, modifier = Modifier.weight(1f),
+        ) { page, active ->
+            BrowseScreen(
+                route = tabs[page].route, args = emptyMap(), navigate = navigate, api = graph.api,
+                currentMid = account?.mid, dataSource = source, showTopBar = false,
+                showRouteLinks = false, showRefreshControl = false, showHomeTabs = false,
+                listState = states[page], scrollActions = if (active) actions else emptyFlow(),
+            )
+        }
     }
+}
+
+private fun homeBrowsePreferences(preferences: AppPreferences): BrowsePreferences {
+    val index = preferences.int("rcmdSource", -1)
+    val source = BrowseRecommendSource.entries.getOrNull(index)
+        ?: if (preferences.bool("appRcmd", true)) BrowseRecommendSource.APP else BrowseRecommendSource.WEB
+    return BrowsePreferences(
+        recommendSource = source,
+        homeTabs = preferences.homeTabs.map { BrowseHomeTab.entries[it] },
+        showPgcTimeline = preferences.bool("showPgcTimeline", true),
+        showHotRcmd = preferences.bool("showHotRcmd"),
+        saveLastRecommend = preferences.bool("enableSaveLastData", true),
+        savedRecommendTip = preferences.bool("savedRcmdTip", true),
+        recommendCardWidth = preferences.double("recommendCardWidth", 240.0).toFloat(),
+        smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat(),
+        bannedTitle = preferences.banWordForRecommend,
+        bannedZone = preferences.string("banWordForZone"),
+        minimumDuration = preferences.long("minDurationForRcmd"),
+        minimumPlay = preferences.long("minPlayForRcmd"),
+        minimumLikePercent = preferences.long("minLikeRatioForRecommend"),
+        exemptFollowed = preferences.bool("exemptFilterForFollowed", true),
+    )
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -282,6 +467,13 @@ private fun AppDestination(
     root: Boolean,
     rootName: String,
     feedback: RootFeedbackState,
+    bars: RootBarState,
+    header: RootHeaderState,
+    bottomNavigation: Boolean,
+    scrollActions: Flow<BrowseScrollAction>,
+    onMine: () -> Unit,
+    onMessage: () -> Unit,
+    onTabFeedback: () -> Unit,
 ) {
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
     val playerPreferences = remember(preferences) {
@@ -304,6 +496,10 @@ private fun AppDestination(
     }
     val args = route.arguments
     when (route.name) {
+        "home" -> HomeRootScreen(
+            graph, preferences, navigate, bars, header, bottomNavigation, scrollActions,
+            onMine, onMessage, onTabFeedback,
+        )
         "profile" -> ProfileScreen(graph, navigate)
         "settings" -> SettingsScreen(
             settings = graph.settings,
@@ -311,6 +507,19 @@ private fun AppDestination(
             onBack = onBack,
             onAccount = { navigate("account", emptyMap()) },
             onOpenTool = { navigate(it, emptyMap()) },
+            sessions = graph.sessions,
+            operationScope = graph.operationScope,
+            repository = graph.repository,
+            onNotice = feedback::showNotice,
+            onRemoteLoading = feedback::setRemoteLoading,
+        )
+        "barSetting" -> BarSettingScreen(
+            settings = graph.settings, key = args["key"].orEmpty(),
+            onBack = onBack, onNotice = feedback::showNotice,
+        )
+        "about" -> AboutScreen(
+            settings = graph.settings, sessions = graph.sessions, history = graph.history,
+            onBack = onBack, onOpenTool = { navigate(it, emptyMap()) },
         )
         "webdav" -> WebDavScreen(graph.settings, onBack, graph.operationScope)
         "account" -> AccountScreen(
@@ -385,10 +594,19 @@ private fun AppDestination(
         else -> {
             val name = BrowseRoutes.normalize(route.name)
             if (name in BrowseRoutes.supported) {
+                val density = LocalDensity.current.density
+                val connection = remember(bars, density, root, bottomNavigation, preferences.hideTabBar, preferences.barHideType) {
+                    rootScrollConnection(
+                        bars, density, root && bottomNavigation && preferences.hideTabBar,
+                        preferences.barHideType == 1, collapseHeader = false,
+                    )
+                }
                 val browse: @Composable () -> Unit = {
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
                         currentMid = account?.mid, showTopBar = false,
+                        modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
+                        scrollActions = if (root) scrollActions else emptyFlow(),
                     )
                 }
                 if (root && name == rootName) browse()

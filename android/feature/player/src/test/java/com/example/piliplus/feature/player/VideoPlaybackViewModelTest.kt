@@ -160,6 +160,21 @@ class VideoPlaybackViewModelTest {
         assertEquals("42", stream.queryParameter("cid"))
         assertTrue(urls.none { it.encodedPath == BiliEndpoints.ugcUrl })
     }
+    @Test fun failedStreamForAnotherVideoDoesNotCacheThePreviousVideosMetadata() = runBlocking {
+        model.load("BV17x411w7KC", null, 0, 80)
+        withTimeout(10_000) { model.state.first { !it.loading } }
+        metadata = """{"bvid":"BV1nextVideo","cid":70,"title":"Next video","pages":[{"page":1,"cid":70}]}"""
+        streamFailure = true
+        model.load("BV1nextVideo", null, 0, 80)
+        withTimeout(10_000) { model.state.first { !it.loading } }
+        streamFailure = false
+        model.load("BV1nextVideo", null, 0, 64)
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.error)
+        assertEquals("BV1nextVideo", state.source?.bvid)
+        assertEquals(70L, state.source?.cid)
+        assertEquals("Next video", state.source?.title)
+    }
 }
 
 class VideoPlaybackIntentTest {

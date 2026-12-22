@@ -137,6 +137,49 @@ class RouteIntentTest {
     }
 
     @Test
+    fun barSettingsLinksKeepBothKeysAndTheirOwnDestination() {
+        for (key in listOf("tabBarSort", "navBarSort")) {
+            val target = "barSetting?key=$key"
+            val toolRoute = routeFromTarget(target, emptyMap())
+            val intentRoute = requireRoute(
+                Intent(Intent.ACTION_VIEW, Uri.parse("piliplus://barSetting?key=$key")),
+            )
+
+            assertEquals("barSetting", canonicalRoute(target))
+            assertEquals("barSetting", toolRoute.name)
+            assertEquals(mapOf("key" to key), toolRoute.arguments)
+            assertEquals(toolRoute.name, intentRoute.name)
+            assertEquals(toolRoute.arguments, intentRoute.arguments)
+        }
+    }
+
+    @Test
+    fun toolTargetsDecodeQueryOnceAndExplicitArgumentsTakePrecedence() {
+        val route = routeFromTarget(
+            "searchResult?keyword=%E5%88%9D%E9%9F%B3%2Btest%252B&hintText=default&empty",
+            mapOf("hintText" to "override"),
+        )
+
+        assertEquals("search", route.name)
+        assertEquals(
+            mapOf("keyword" to "初音+test%2B", "hintText" to "override", "empty" to ""),
+            route.arguments,
+        )
+    }
+
+    @Test
+    fun toolTargetsWithoutQueriesKeepExplicitArgumentsAndRootSelection() {
+        val arguments = mapOf("bvid" to "BV17x411w7KC", "cid" to "42")
+        val video = routeFromTarget("/videoV", arguments)
+        val home = routeFromTarget("/main")
+
+        assertEquals("video", video.name)
+        assertEquals(arguments, video.arguments)
+        assertEquals("home", home.name)
+        assertTrue(home.arguments.isEmpty())
+    }
+
+    @Test
     fun unrecognizedLinkProducesAnUnavailableRouteWithAReason() {
         val route = requireRoute(
             Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/unrecognized")),

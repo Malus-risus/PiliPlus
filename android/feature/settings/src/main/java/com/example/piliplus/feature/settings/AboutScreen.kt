@@ -34,21 +34,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.ArrowForwardIos
-import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.outlined.Commit
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Feedback
 import androidx.compose.material.icons.outlined.ImportExport
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.SettingsBackupRestore
 import com.example.piliplus.core.designsystem.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,6 +83,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.piliplus.core.designsystem.Dialog
@@ -95,7 +99,11 @@ import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.feature.tools.ToolLog
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,7 +115,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
-private const val SOURCE_CODE_URL = "https://github.com/bggRGjQaUbCoE/PiliPlus"
+internal const val SOURCE_CODE_URL = "https://github.com/bggRGjQaUbCoE/PiliPlus"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -132,7 +140,6 @@ fun AboutScreen(
     var logoTaps by rememberSaveable { mutableStateOf(0) }
     var showUrlInput by rememberSaveable { mutableStateOf(false) }
     var routeUrl by rememberSaveable { mutableStateOf("") }
-    var showUpdate by rememberSaveable { mutableStateOf(false) }
     var showCacheConfirmation by rememberSaveable { mutableStateOf(false) }
     var showArchive by rememberSaveable { mutableStateOf(false) }
     var showReset by rememberSaveable { mutableStateOf(false) }
@@ -141,6 +148,14 @@ fun AboutScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     var pendingFileImport by rememberSaveable { mutableStateOf<AboutBackup?>(null) }
     var pendingFileExport by rememberSaveable { mutableStateOf<AboutBackup?>(null) }
+    var archiveUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val linkFocus = remember { FocusRequester() }
+    val openArchive = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        archiveUri = uri?.toString()
+    }
+    val createArchive = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) model.exportArchive(uri, isTablet) else model.showMessage("取消保存")
+    }
 
     val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val kind = pendingFileImport
@@ -166,6 +181,9 @@ fun AboutScreen(
             inputText = ""
         }
     }
+    LaunchedEffect(showUrlInput, inputKind) {
+        if (showUrlInput || inputKind != null) linkFocus.requestFocus()
+    }
 
     Scaffold(
         modifier = modifier,
@@ -174,6 +192,7 @@ fun AboutScreen(
             if (showTopBar) {
                 TopAppBar(
                     title = { Text("关于") },
+                    expandedHeight = 56.dp,
                     navigationIcon = {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -188,57 +207,65 @@ fun AboutScreen(
                 .then(if (showTopBar) Modifier else Modifier.navigationBarsPadding()),
         ) {
             item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Image(
                         painter = painterResource(R.drawable.about_logo),
                         contentDescription = null,
                         modifier = Modifier.size(150.dp).clickable {
                             logoTaps += 1
-                            if (logoTaps % 5 == 0) {
+                            if (logoTaps == 5) {
+                                logoTaps = 0
                                 routeUrl = ""
                                 showUrlInput = true
                             }
                         }.clearAndSetSemantics { },
                     )
-                    Text("PiliPlus", style = MaterialTheme.typography.titleLarge)
-                    Row(
+                }
+            }
+            item {
+                ListItem(
+                    headlineContent = {
+                        Text("PiliPlus", style = MaterialTheme.typography.titleMedium.copy(lineHeight = 32.sp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                    },
+                    supportingContent = { Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "使用Kotlin/Compose开发的B站第三方客户端",
+                            "使用Flutter开发的B站第三方客户端",
                             style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.clearAndSetSemantics {
                                 contentDescription = "与你一起，发现不一样的世界"
                             },
                         )
-                        Spacer(Modifier.width(4.dp))
                         Icon(
-                            Icons.Outlined.AccessibilityNew,
+                            Icons.Filled.AccessibilityNew,
                             contentDescription = "无障碍适配",
                             modifier = Modifier.size(18.dp),
                         )
-                    }
-                }
+                    } },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                )
             }
             item {
                 AboutRow(
                     title = "当前版本",
-                    subtitle = state.version,
+                    trailingText = state.version,
                     icon = Icons.Outlined.Commit,
-                    onClick = { showUpdate = true },
+                    onClick = model::checkUpdate,
                     onLongClick = { model.copyText(state.version) },
                 )
             }
             item {
                 AboutRow(
-                    title = "Build Time: N/A\nCommit Hash: N/A",
+                    title = "Build Time: ${state.buildTime}\nCommit Hash: ${state.commitHash}",
+                    titleFontSize = 14.sp,
                     icon = Icons.Outlined.Info,
-                    onClick = { model.showMessage("构建时间与提交哈希尚未注入，无法打开对应提交") },
-                    onLongClick = { model.showMessage("提交哈希尚未注入，无法复制") },
+                    onClick = { openExternal(context, "$SOURCE_CODE_URL/commit/${state.commitHash}", model::showMessage) },
+                    onLongClick = { model.copyText(state.commitHash) },
                 )
             }
             item {
@@ -250,14 +277,14 @@ fun AboutScreen(
                 AboutRow(
                     title = "Source Code",
                     subtitle = SOURCE_CODE_URL,
-                    icon = Icons.Outlined.Code,
+                    icon = Icons.Filled.Code,
                     onClick = { openExternal(context, SOURCE_CODE_URL, model::showMessage) },
                 )
             }
             item {
                 AboutRow(
                     title = "打开受支持的链接",
-                    icon = Icons.Outlined.Link,
+                    leadingIcon = { SettingsMdiIcon(0xf0d1b) },
                     arrow = true,
                     onClick = { openSupportedLinks(context, model::showMessage) },
                 )
@@ -286,9 +313,9 @@ fun AboutScreen(
             item {
                 AboutRow(
                     title = "清除缓存",
-                    subtitle = "图片及网络缓存 未完成统计",
+                    subtitle = "图片及网络缓存 ${state.cacheSize}",
                     icon = Icons.Outlined.Delete,
-                    onClick = { showCacheConfirmation = true },
+                    onClick = { if (state.cacheSize.isNotEmpty()) showCacheConfirmation = true },
                 )
             }
             item {
@@ -329,32 +356,37 @@ fun AboutScreen(
                 OutlinedTextField(
                     value = routeUrl,
                     onValueChange = { routeUrl = it },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                    modifier = Modifier.fillMaxWidth(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        showUrlInput = false
+                        if (routeUrl.isNotEmpty()) openRouteUrl(context, routeUrl, model::showMessage)
+                    }),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(linkFocus),
                 )
             },
-            dismissButton = { TextButton(onClick = { showUrlInput = false }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    if (routeUrl.isBlank()) model.showMessage("请输入链接")
-                    else {
-                        showUrlInput = false
-                        openRouteUrl(context, routeUrl.trim(), model::showMessage)
-                    }
-                }) { Text("确定") }
-            },
+            confirmButton = {},
         )
     }
-    if (showUpdate) {
+    state.release?.let { release ->
         AlertDialog(
-            onDismissRequest = { showUpdate = false },
-            title = { Text("检查更新") },
-            text = { Text("检查更新尚未完成迁移。可在 Github 查看已发布的版本。") },
-            dismissButton = { TextButton(onClick = { showUpdate = false }) { Text("取消") } },
+            onDismissRequest = model::dismissUpdate,
+            title = { Text("🎉 发现新版本 ") },
+            text = {
+                Column(Modifier.height(280.dp).verticalScroll(rememberScrollState())) {
+                    Text(release.tag, fontSize = 20.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(release.description)
+                    TextButton(onClick = { openExternal(context, "$SOURCE_CODE_URL/commits/main", model::showMessage) }) {
+                        Text("点此查看完整更新(即commit)内容")
+                    }
+                }
+            },
+            dismissButton = { TextButton(onClick = model::dismissUpdate) { Text("取消") } },
             confirmButton = {
                 TextButton(onClick = {
-                    showUpdate = false
-                    openExternal(context, "$SOURCE_CODE_URL/releases/latest", model::showMessage)
+                    model.dismissUpdate()
+                    openExternal(context, release.downloadUrl, model::showMessage)
                 }) { Text("Github") }
             },
         )
@@ -402,7 +434,7 @@ fun AboutScreen(
                     model.showMessage("导出失败：${error.message ?: error.javaClass.simpleName}")
                 }
             }
-            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f))
             AboutOption("输入", enabled = !state.busy) {
                 backupKind = null
                 inputKind = kind
@@ -437,7 +469,7 @@ fun AboutScreen(
                         isError = state.importError != null,
                         minLines = 4,
                         maxLines = 12,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().focusRequester(linkFocus),
                     )
                     state.importError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
@@ -468,15 +500,36 @@ fun AboutScreen(
     }
     if (showArchive) {
         AboutOptions(title = "导入/导出所有数据", onDismiss = { showArchive = false }) {
-            AboutOption("导出到压缩包") {
+            AboutOption("导出到压缩包", enabled = !state.busy) {
                 showArchive = false
-                model.showMessage("完整数据压缩包导出尚未完成迁移")
+                try { createArchive.launch("piliplus_data_${backupTimestamp()}.zip") }
+                catch (error: Exception) { model.showMessage("导出失败：${error.message}") }
             }
-            AboutOption("从压缩包导入") {
+            AboutOption("从压缩包导入", enabled = !state.busy) {
                 showArchive = false
-                model.showMessage("完整数据压缩包导入尚未完成迁移")
+                try { openArchive.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) }
+                catch (error: Exception) { model.showMessage("导入失败：${error.message}") }
             }
         }
+    }
+    archiveUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { archiveUri = null },
+            title = { Text("导入所有数据？") },
+            text = { Text("将用压缩包内的设置、账号信息、历史评论、搜索记录、黑名单、自定义字体覆盖当前数据，此操作不可撤销。") },
+            dismissButton = { TextButton(onClick = { archiveUri = null }) { Text("取消") } },
+            confirmButton = {
+                TextButton(onClick = { archiveUri = null; model.prepareArchiveImport(Uri.parse(uri)) }, enabled = !state.busy) { Text("继续") }
+            },
+        )
+    }
+    state.archiveWarning?.let { warning ->
+        AlertDialog(
+            onDismissRequest = model::dismissArchiveImport,
+            title = { Text("注意") }, text = { Text(warning) },
+            dismissButton = { TextButton(onClick = model::dismissArchiveImport) { Text("取消") } },
+            confirmButton = { TextButton(onClick = model::confirmArchiveImport, enabled = !state.busy) { Text("继续") } },
+        )
     }
     if (showReset) {
         AboutOptions(title = "是否重置所有设置？", onDismiss = { showReset = false }) {
@@ -486,7 +539,7 @@ fun AboutScreen(
             }
             AboutOption("重置所有数据（含登录信息）", enabled = !state.busy) {
                 showReset = false
-                model.showMessage("完整数据重置尚未完成迁移，未清除登录信息或其他数据")
+                model.resetAllData()
             }
         }
     }
@@ -496,22 +549,29 @@ fun AboutScreen(
 @Composable
 private fun AboutRow(
     title: String,
-    icon: ImageVector,
+    icon: ImageVector? = null,
     onClick: () -> Unit,
     subtitle: String? = null,
     arrow: Boolean = false,
     onLongClick: (() -> Unit)? = null,
+    trailingText: String? = null,
+    titleFontSize: TextUnit = 16.sp,
+    leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     ListItem(
         modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        headlineContent = { Text(title, fontSize = 16.sp) },
-        supportingContent = if (subtitle == null) null else ({ Text(subtitle, fontSize = 13.sp) }),
+        headlineContent = { Text(title, fontSize = titleFontSize) },
+        supportingContent = if (subtitle == null) null else ({ Text(subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) }),
         leadingContent = {
-            Box(Modifier.width(40.dp)) { Icon(icon, contentDescription = null) }
+            Box(Modifier.width(40.dp)) {
+                if (leadingIcon != null) leadingIcon() else icon?.let { Icon(it, contentDescription = null) }
+            }
         },
-        trailingContent = if (!arrow) null else ({
-            Icon(Icons.Filled.ArrowForwardIos, contentDescription = null, modifier = Modifier.size(16.dp))
-        }),
+        trailingContent = when {
+            trailingText != null -> ({ Text(trailingText, fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) })
+            arrow -> ({ Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.outline) })
+            else -> null
+        },
         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
     )
 }
@@ -523,9 +583,9 @@ private fun AboutOptions(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
-        Surface(shape = MaterialTheme.shapes.large, tonalElevation = 6.dp) {
-            Column(Modifier.widthIn(min = 280.dp, max = 560.dp).padding(vertical = 12.dp)) {
-                Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(24.dp))
+        Surface(shape = MaterialTheme.shapes.large, color = com.example.piliplus.core.designsystem.PiliPlusTheme.surfaces.dialogBackgroundColor, tonalElevation = 6.dp) {
+            Column(Modifier.widthIn(min = 280.dp, max = 560.dp).verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                Text(title, style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp), modifier = Modifier.padding(24.dp))
                 content()
             }
         }
@@ -536,6 +596,7 @@ private fun AboutOptions(
 private fun AboutOption(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Text(
         text,
+        fontSize = 15.sp,
         modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 24.dp, vertical = 12.dp),
         color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
@@ -546,16 +607,25 @@ private enum class AboutBackup(val title: String) {
     ACCOUNTS("登录信息"),
     SETTINGS("设置");
 
-    fun fileName(isTablet: Boolean): String = when (this) {
-        ACCOUNTS -> "account.json"
-        SETTINGS -> if (isTablet) "setting_pad.json" else "setting_phone.json"
-    }
+    fun fileName(isTablet: Boolean): String = "piliplus_${when (this) {
+        ACCOUNTS -> "account"
+        SETTINGS -> if (isTablet) "setting_pad" else "setting_phone"
+    }}_${backupTimestamp()}.json"
 }
+
+private fun backupTimestamp(): String = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
+    .format(Instant.now().atZone(ZoneId.systemDefault()))
 
 private data class ClipboardImport(val kind: AboutBackup, val text: String, val prettyText: String)
 
 private data class AboutUiState(
     val version: String,
+    val buildTime: String = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
+        .format(Instant.ofEpochSecond(BuildConfig.BUILD_TIME).atZone(ZoneId.systemDefault())),
+    val commitHash: String = BuildConfig.COMMIT_HASH,
+    val cacheSize: String = "",
+    val release: AboutRelease? = null,
+    val archiveWarning: String? = null,
     val busy: Boolean = false,
     val clearingCache: Boolean = false,
     val message: String? = null,
@@ -574,6 +644,31 @@ private class AboutViewModel(
     private val mutableUiState = MutableStateFlow(AboutUiState(version = installedVersion(context)))
     val uiState = mutableUiState.asStateFlow()
     private val prettyJson = Json { prettyPrint = true }
+    private val services = AboutServices(context)
+    private val archive = SettingsDataArchive(context, settings, sessions)
+    private var pendingArchive: SettingsArchiveContents? = null
+
+    init { refreshCacheSize() }
+
+    fun refreshCacheSize() = viewModelScope.launch {
+        try {
+            val size = services.cacheSize()
+            mutableUiState.update { it.copy(cacheSize = size) }
+        }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { mutableUiState.update { it.copy(cacheSize = formatCacheSize(0)) } }
+    }
+
+    fun checkUpdate() {
+        if (BuildConfig.DEBUG) return
+        runOperation("检查更新失败") {
+            val release = services.latestRelease()
+            if (BuildConfig.BUILD_TIME >= release.createdAt) showMessage("已是最新版本")
+            else mutableUiState.update { it.copy(release = release) }
+        }
+    }
+
+    fun dismissUpdate() { mutableUiState.update { it.copy(release = null) } }
 
     fun showMessage(message: String) {
         mutableUiState.update { it.copy(message = message, messageId = it.messageId + 1) }
@@ -596,17 +691,8 @@ private class AboutViewModel(
         }
     }
 
-    fun clearLogs(clear: (() -> Unit)?) {
-        if (clear == null) {
-            showMessage("错误日志清理尚未接入")
-            return
-        }
-        try {
-            clear()
-            showMessage("日志已清除")
-        } catch (error: Exception) {
-            showMessage("清除失败：${error.message ?: error.javaClass.simpleName}")
-        }
+    fun clearLogs(clear: (() -> Unit)?) = runOperation("清除失败") {
+        if (clear != null) clear() else { ToolLog.initialize(context); ToolLog.clear() }
     }
 
     fun exportToClipboard(kind: AboutBackup) = runOperation("导出失败") {
@@ -668,9 +754,55 @@ private class AboutViewModel(
         showMessage("重置成功")
     }
 
+    fun resetAllData() = runOperation("重置失败") {
+        awaitReady(AboutBackup.SETTINGS, requireReadable = false)
+        awaitReady(AboutBackup.ACCOUNTS)
+        archive.clearLocalData()
+        sessions.removeAccounts(sessions.accounts.value.mapTo(mutableSetOf()) { it.id })
+        settings.resetAll()
+        showMessage("重置成功")
+    }
+
+    fun exportArchive(uri: Uri, isTablet: Boolean) = runOperation("导出失败") {
+        awaitReady(AboutBackup.SETTINGS)
+        awaitReady(AboutBackup.ACCOUNTS)
+        archive.export(uri, isTablet)
+    }
+
+    fun prepareArchiveImport(uri: Uri) = runOperation("导入失败") {
+        val contents = archive.read(uri)
+        val version = mutableUiState.value.version
+        val warning = SettingsArchiveCodec.warning(contents, version.substringAfterLast('+').toLongOrNull() ?: 0, version.substringBeforeLast('+'))
+        if (warning == null) applyArchive(contents)
+        else {
+            pendingArchive = contents
+            mutableUiState.update { it.copy(archiveWarning = warning) }
+        }
+    }
+
+    fun dismissArchiveImport() {
+        pendingArchive = null
+        mutableUiState.update { it.copy(archiveWarning = null) }
+    }
+
+    fun confirmArchiveImport() {
+        val contents = pendingArchive ?: return
+        dismissArchiveImport()
+        runOperation("导入失败") { applyArchive(contents) }
+    }
+
+    private suspend fun applyArchive(contents: SettingsArchiveContents) {
+        awaitReady(AboutBackup.SETTINGS, requireReadable = false)
+        awaitReady(AboutBackup.ACCOUNTS, requireReadable = false)
+        showMessage(archive.importArchive(contents))
+    }
+
     fun clearNetworkCache() = runOperation("清除失败", clearingCache = true) {
+        services.clearImageCache()
         history.clearCache()
-        showMessage("本地网络缓存已清除，图片缓存清理尚未完成迁移")
+        val size = services.cacheSize()
+        mutableUiState.update { it.copy(cacheSize = size) }
+        showMessage("清除成功")
     }
 
     private fun clipboard(): ClipboardManager = checkNotNull(context.getSystemService(ClipboardManager::class.java)) {
@@ -744,6 +876,11 @@ private class AboutViewModel(
                 mutableUiState.update { it.copy(busy = false, clearingCache = false) }
             }
         }
+    }
+
+    override fun onCleared() {
+        archive.close()
+        super.onCleared()
     }
 
     class Factory(

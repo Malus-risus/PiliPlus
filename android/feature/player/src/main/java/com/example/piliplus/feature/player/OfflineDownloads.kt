@@ -48,6 +48,28 @@ internal fun offlineStartPosition(timeline: PlaybackTimeline, savedPositionMs: L
     return PlaybackSeekPosition(selectedPartIndex.coerceIn(0, timeline.partCount - 1), 0)
 }
 
+internal fun completeOfflineParts(indexes: List<Int>, count: Int): Boolean =
+    count > 0 && indexes.size == count && indexes.sorted().withIndex().all { (index, part) -> index == part }
+
+internal fun offlinePageId(bvid: String, seasonId: Long?, groupId: String): String =
+    seasonId?.takeIf { it > 0 }?.let { "ss$it" } ?: bvid.ifBlank { groupId }
+
+internal fun offlineDownloadMetadata(source: PlaybackSource, quality: Int, audioQuality: Int, preferredCodecs: List<String>, part: Int, parts: Int, actualQuality: Int = quality): JsonObject = buildJsonObject {
+    put("title", source.title + if (parts > 1) " · 分段${part + 1}/$parts" else "")
+    put("baseTitle", source.title); put("parts", parts); put("durationMs", source.durationMs)
+    put("bvid", source.bvid); put("cid", source.cid); put("cover", source.cover)
+    put("quality", quality); put("group", source.downloadId); put("part", part)
+    put("audioQuality", audioQuality); put("videoQuality", actualQuality)
+    put("qualityName", source.qualityNames[actualQuality].orEmpty())
+    put("preferredCodecs", JsonArray(preferredCodecs.map(::JsonPrimitive)))
+    put("progressiveDurationsMs", JsonArray(if (source.video.isEmpty()) source.progressiveDurationsMs.map(::JsonPrimitive) else emptyList()))
+    put("videoTitle", source.videoTitle); put("pageTitle", source.pageTitle); put("sortKey", source.sortKey)
+    put("ownerName", source.ownerName); put("collectionTitle", source.collectionTitle); put("collectionCover", source.collectionCover)
+    source.collectionId?.let { put("collectionId", it) }
+    source.episodeId?.let { put("episodeId", it) }
+    source.seasonId?.let { put("seasonId", it) }
+}
+
 @UnstableApi
 data class OfflineDownload(
     val id: String, val title: String, val bvid: String, val cid: Long,
@@ -57,10 +79,17 @@ data class OfflineDownload(
     val groupTitle: String = title,
     val cover: String = "", val durationMs: Long = 0,
     val progressiveDurationsMs: List<Long> = emptyList(),
+    val videoTitle: String = groupTitle, val pageTitle: String = groupTitle,
+    val sortKey: Int = 0, val ownerName: String = "", val seasonId: Long? = null,
+    val collectionId: Long? = null, val collectionTitle: String = "", val collectionCover: String = "",
+    val videoQuality: Int? = null, val qualityName: String = "", val globallyPaused: Boolean = false,
 ) {
     val complete: Boolean get() = state == Download.STATE_COMPLETED
     val failed: Boolean get() = state == Download.STATE_FAILED
-    val paused: Boolean get() = state == Download.STATE_STOPPED
+    val paused: Boolean get() = state == Download.STATE_STOPPED || globallyPaused &&
+        (state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING)
+    val pageId: String get() = offlinePageId(bvid, seasonId, groupId)
+    val mediaId: String get() = collectionId?.takeIf { it > 0 }?.let { "ugc$it" } ?: pageId
 }
 
 /** One process owns the cache and persistent Media3 download index, including service restarts. */
@@ -136,7 +165,14 @@ object OfflineDownloads {
                     metadata.text("group", download.request.id), metadata.number("part").toInt(), metadata.number("parts", 1).toInt().coerceAtLeast(1),
                     metadata.text("baseTitle", metadata.text("title", download.request.id)),
                     metadata.text("cover"), metadata.number("durationMs"),
-                    (metadata["progressiveDurationsMs"] as? JsonArray)?.map { (it as? JsonPrimitive)?.longOrNull ?: 0 }.orEmpty())
+                    (metadata["progressiveDurationsMs"] as? JsonArray)?.map { (it as? JsonPrimitive)?.longOrNull ?: 0 }.orEmpty(),
+                    videoTitle = metadata.text("videoTitle", metadata.text("baseTitle", download.request.id)),
+                    pageTitle = metadata.text("pageTitle", metadata.text("baseTitle", metadata.text("title", download.request.id))),
+                    sortKey = metadata.number("sortKey").toInt(), ownerName = metadata.text("ownerName"),
+                    seasonId = metadata.number("seasonId").takeIf { it > 0 }, collectionId = metadata.number("collectionId").takeIf { it > 0 },
+                    collectionTitle = metadata.text("collectionTitle"), collectionCover = metadata.text("collectionCover"),
+                    videoQuality = metadata.number("videoQuality", metadata.number("quality")).toInt().takeIf { it > 0 },
+                    qualityName = metadata.text("qualityName"), globallyPaused = manager.downloadsPaused)
             }
         }
         mutableEntries.value = values
@@ -160,17 +196,8 @@ object OfflineDownloads {
         require(urls.isNotEmpty()) { "没有可下载地址" }
         return urls.mapIndexed { index, url ->
             val id = if (urls.size == 1) source.downloadId else "${source.downloadId}-part$index"
-            val data = buildJsonObject {
-                put("title", source.title + if (urls.size > 1) " · 分段${index + 1}/${urls.size}" else "")
-                put("baseTitle", source.title); put("parts", urls.size); put("durationMs", source.durationMs)
-                put("bvid", source.bvid); put("cid", source.cid); put("cover", source.cover)
-                put("quality", quality); put("group", source.downloadId); put("part", index)
-                put("audioQuality", audioQuality)
-                put("preferredCodecs", JsonArray(preferredCodecs.map { JsonPrimitive(it) }))
-                put("progressiveDurationsMs", JsonArray(if (source.video.isEmpty()) source.progressiveDurationsMs.map { JsonPrimitive(it) } else emptyList()))
-                source.episodeId?.let { put("episodeId", it) }
-                source.seasonId?.let { put("seasonId", it) }
-            }
+            val actualQuality = if (source.video.isEmpty()) source.videoQuality.takeIf { it > 0 } ?: quality else BiliMediaSources.videoTracks(source, quality, preferredCodecs).first().id
+            val data = offlineDownloadMetadata(source, quality, audioQuality, preferredCodecs, index, urls.size, actualQuality)
             DownloadRequest.Builder(id, Uri.parse(url))
                 .setMimeType(if (source.video.isEmpty()) MimeTypes.VIDEO_MP4 else MimeTypes.APPLICATION_MPD)
                 .setData(data.toString().encodeToByteArray()).build()
@@ -192,19 +219,28 @@ object OfflineDownloads {
             val codecs = (metadata["preferredCodecs"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
             val response = if (episodeId == null) repository.playUrl(bvid, cid, quality) else repository.pgcPlayUrl(episodeId, cid, quality)
             val source = PlaybackSource.parse(bvid, cid, metadata.text("baseTitle", metadata.text("title")),
-                metadata.text("cover"), response, buildJsonObject {}, episodeId, metadata.number("seasonId").takeIf { it > 0 })
+                metadata.text("cover"), response, buildJsonObject {}, episodeId, metadata.number("seasonId").takeIf { it > 0 }).copy(
+                videoTitle = metadata.text("videoTitle", metadata.text("baseTitle", metadata.text("title"))),
+                pageTitle = metadata.text("pageTitle", metadata.text("baseTitle", metadata.text("title"))),
+                sortKey = metadata.number("sortKey").toInt(), ownerName = metadata.text("ownerName"),
+                collectionId = metadata.number("collectionId").takeIf { it > 0 },
+                collectionTitle = metadata.text("collectionTitle"), collectionCover = metadata.text("collectionCover"),
+            )
             requireNotNull(requests(context, repository, source, quality, audioQuality, codecs).firstOrNull { it.id == id }) {
                 "播放地址的分段结构已变化，请在播放器中重新添加此视频"
             }
         }
         withContext(Dispatchers.Main.immediate) {
+            if (activeManager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
             DownloadService.sendAddDownload(context, BiliDownloadService::class.java, replacement, true)
         }
     }
 
     fun pause(context: Context, id: String) { DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, id, 1, false) }
     fun resume(context: Context, id: String) {
-        val previous = manager(context).downloadIndex.getDownload(id)
+        val manager = manager(context)
+        if (manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+        val previous = manager.downloadIndex.getDownload(id)
         if (previous?.state == Download.STATE_FAILED) DownloadService.sendAddDownload(context, BiliDownloadService::class.java, previous.request, true)
         else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, id, Download.STOP_REASON_NONE, true)
     }
@@ -229,7 +265,8 @@ object OfflineDownloads {
 
     fun playlist(download: OfflineDownload): List<MediaItem> {
         val parts = entries.value.filter { it.groupId == download.groupId }.sortedBy(OfflineDownload::partIndex)
-        require(parts.size == download.partCount && parts.all(OfflineDownload::complete)) { "此视频的全部分段尚未下载完成" }
+        require(completeOfflineParts(parts.map(OfflineDownload::partIndex), download.partCount) &&
+            parts.all { it.complete && it.cid == download.cid && it.bvid == download.bvid && it.partCount == download.partCount }) { "此视频的全部分段尚未下载完成" }
         return parts.map(::item)
     }
 }

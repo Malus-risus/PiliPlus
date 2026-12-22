@@ -19,20 +19,15 @@ import java.util.Locale
 internal object BiliMediaSources {
     private fun xml(value: String): String = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&apos;")
 
-    private fun codecFamily(track: DashTrack): String = when { track.codecs.startsWith("avc") -> "AVC"; track.codecs.startsWith("av01") -> "AV1"; track.codecs.startsWith("hev") || track.codecs.startsWith("hvc") -> "HEVC"; else -> track.codecs }
     private val decoderTypes by lazy { android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.filterNot { it.isEncoder }.flatMap { it.supportedTypes.toList() }.toSet() }
 
+    fun videoTracks(source: PlaybackSource, quality: Int, preferredCodecs: List<String>): List<DashTrack> =
+        selectVideoTracks(source.video, quality, preferredCodecs, if (preferredCodecs.isEmpty()) emptySet() else decoderTypes)
+
     fun document(source: PlaybackSource, quality: Int, audioQuality: Int = 30280, preferredCodecs: List<String> = emptyList()): String {
-        val candidates = source.video.filter { it.id == quality }.ifEmpty { source.video.filter { it.id == source.video.maxOfOrNull(DashTrack::id) } }
-        val supported = if (preferredCodecs.isEmpty()) candidates else candidates.filter { track ->
-            val mime = when(codecFamily(track)) { "AVC" -> "video/avc"; "AV1" -> "video/av01"; "HEVC" -> "video/hevc"; else -> track.mime }
-            mime in decoderTypes
-        }.ifEmpty { candidates }
-        val sorted = supported.sortedBy { track -> preferredCodecs.indexOf(codecFamily(track)).takeIf { it >= 0 } ?: Int.MAX_VALUE }
-        val qualityVideos = if (preferredCodecs.isEmpty()) sorted else sorted.filter { codecFamily(it) == sorted.firstOrNull()?.let(::codecFamily) }
+        val qualityVideos = videoTracks(source, quality, preferredCodecs)
         require(qualityVideos.isNotEmpty()) { "该视频没有可播放的视频轨道" }
-        val audio = source.audio.filter { it.id == audioQuality }.ifEmpty { source.audio.filter { it.codecs.startsWith("mp4a") }.ifEmpty { source.audio } }
-            .sortedByDescending(DashTrack::bandwidth).take(1)
+        val audio = listOfNotNull(selectAudioTrack(source.audio, audioQuality))
         val duration = String.format(Locale.US, "%.3f", source.durationMs.coerceAtLeast(1000) / 1000.0)
         return buildString {
             append("<?xml version=\"1.0\" encoding=\"UTF-8\"?><MPD xmlns=\"urn:mpeg:dash:schema:mpd:2011\" type=\"static\" profiles=\"urn:mpeg:dash:profile:isoff-on-demand:2011\" minBufferTime=\"PT1.5S\" mediaPresentationDuration=\"PT${duration}S\"><Period start=\"PT0S\">")

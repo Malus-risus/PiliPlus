@@ -43,7 +43,7 @@ internal data class DashTrack(
 
 internal data class SubtitleTrack(val name: String, val language: String, val url: String)
 internal data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
-internal data class Danmaku(val id: Long, val timeMs: Long, val mode: Int, val color: Int, val text: String, val fontSize: Int = 25)
+internal data class Danmaku(val id: Long, val timeMs: Long, val mode: Int, val color: Int, val text: String, val fontSize: Int = 25, val weight: Int = 0)
 
 internal data class PlaybackSource(
     val bvid: String, val cid: Long, val episodeId: Long? = null, val title: String,
@@ -52,6 +52,14 @@ internal data class PlaybackSource(
     val subtitles: List<SubtitleTrack> = emptyList(), val serverPositionMs: Long = 0,
     val seasonId: Long? = null,
     val progressiveDurationsMs: List<Long> = emptyList(),
+    val videoTitle: String = title,
+    val pageTitle: String = title,
+    val sortKey: Int = 0,
+    val ownerName: String = "",
+    val collectionId: Long? = null,
+    val collectionTitle: String = "",
+    val collectionCover: String = "",
+    val videoQuality: Int = 0,
 ) {
     val downloadId: String get() = "${bvid.ifBlank { "ep$episodeId" }}-$cid"
     companion object {
@@ -73,7 +81,7 @@ internal data class PlaybackSource(
                 audio = (dash.objects("audio") + dash.obj("dolby").objects("audio") + listOfNotNull(dash.obj("flac")["audio"] as? JsonObject)).map(DashTrack::parse).filter { it.url.isNotBlank() },
                 progressive = progressiveParts.map { https(it.text("url")) },
                 progressiveDurationsMs = progressiveDurations,
-                qualityNames = qualities, subtitles = subtitles,
+                qualityNames = qualities, subtitles = subtitles, videoQuality = data.number("quality").toInt(),
                 serverPositionMs = if (info.number("last_play_cid") == cid) info.number("last_play_time") else 0,
             )
         }

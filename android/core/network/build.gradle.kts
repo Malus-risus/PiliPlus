@@ -16,6 +16,7 @@ android {
 
 dependencies {
     api(libs.okhttp)
+    implementation("com.squareup.okhttp3:okhttp-brotli:${libs.versions.okhttp.get()}")
     api(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     testImplementation(libs.junit)

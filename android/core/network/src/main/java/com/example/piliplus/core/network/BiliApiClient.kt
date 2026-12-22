@@ -20,6 +20,7 @@ import okhttp3.Callback
 import okhttp3.Cookie
 import okhttp3.FormBody
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -27,14 +28,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.brotli.BrotliInterceptor
 
 /** One injectable transport for REST, JSON publishing, multipart upload and media metadata. */
 class BiliApiClient(
     val session: NetworkSession = AnonymousSession,
     client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .build(),
     private val baseUrl: String = "https://api.bilibili.com/",
     private val clock: () -> Long = { System.currentTimeMillis() / 1000 },
@@ -45,29 +46,13 @@ class BiliApiClient(
     @Volatile private var keyExpiresAt: Long = 0
 
     /** Exposed for Media3 and WebSocket integrations; it retains the same bound session policy. */
-    val httpClient: OkHttpClient = client.newBuilder().addInterceptor { chain ->
-        val request = chain.request()
-        val bound = request.tag(NetworkSession::class.java) ?: session.bind(request.url.toString())
-        chain.proceed(request.newBuilder()
-            .tag(NetworkSession::class.java, bound)
-            .tag(CookieOrigin::class.java, CookieOrigin(request.url.host))
-            .build())
-    }.addNetworkInterceptor { chain ->
-        val request = chain.request()
-        val bound = request.tag(NetworkSession::class.java) ?: session.bind(request.url.toString())
-        val builder = request.newBuilder()
-        val origin = request.tag(CookieOrigin::class.java)
-        val sameHost = origin == null || origin.host == request.url.host
-        if (!sameHost) builder.removeHeader("Cookie")
-        if (!sameHost || request.header("Cookie") == null) {
-            bound.cookieHeader(request.url.toString())?.takeIf { it.isNotBlank() }?.let { builder.header("Cookie", it) }
-        }
-        val response = chain.proceed(builder.build())
-        Cookie.parseAll(response.request.url, response.headers).takeIf { it.isNotEmpty() }?.let {
-            bound.onCookies(response.request.url.toString(), it)
-        }
-        response
-    }.build()
+    val httpClient: OkHttpClient = client.newBuilder().apply {
+        // Account login reuses this client; replace its session instead of nesting interceptors.
+        interceptors().removeAll { it is SessionBindingInterceptor || it === BrotliInterceptor }
+        networkInterceptors().removeAll { it === SessionCookieInterceptor }
+    }.addInterceptor(SessionBindingInterceptor(session))
+        .addNetworkInterceptor(SessionCookieInterceptor)
+        .addInterceptor(BrotliInterceptor).build()
 
     suspend fun get(
         path: String,
@@ -243,11 +228,12 @@ class BiliApiClient(
         } catch (error: Exception) {
             throw ApiException(if (response.successful) -32700 else response.code, "服务器返回了无效 JSON", cause = error)
         } ?: throw ApiException(if (response.successful) -32700 else response.code, "服务器返回格式错误")
-        if (envelope.int("code") == -101) response.request.tag(NetworkSession::class.java)?.onAuthenticationExpired()
+        val code = (envelope["code"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        if (code == -101) response.request.tag(NetworkSession::class.java)?.onAuthenticationExpired()
         if (!response.successful) {
-            throw ApiException(envelope.int("code", response.code), envelope.string("message", "HTTP ${response.code}"), envelope)
+            throw ApiException(code ?: response.code, envelope.string("message", envelope.string("msg", "HTTP ${response.code}")), envelope)
         }
-        if ((envelope["code"] as? JsonPrimitive)?.intOrNull == null) {
+        if (code == null) {
             throw ApiException(-32700, "服务器返回格式错误：状态码应为整数", envelope)
         }
         envelope
@@ -271,7 +257,37 @@ class BiliApiClient(
 }
 
 private data class TransportResponse(val code: Int, val successful: Boolean, val bytes: ByteArray, val request: Request)
-private data class CookieOrigin(val host: String)
+private data class CookieOrigin(val host: String, val scheme: String, val explicitCookie: String?)
+
+private class SessionBindingInterceptor(private val session: NetworkSession) : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val bound = request.tag(NetworkSession::class.java) ?: session.bind(request.url.toString())
+        return chain.proceed(request.newBuilder()
+            .tag(NetworkSession::class.java, bound)
+            .tag(CookieOrigin::class.java, CookieOrigin(request.url.host, request.url.scheme, request.header("Cookie")))
+            .build())
+    }
+}
+
+private object SessionCookieInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        val bound = checkNotNull(request.tag(NetworkSession::class.java))
+        val builder = request.newBuilder().removeHeader("Cookie")
+        val origin = request.tag(CookieOrigin::class.java)
+        val explicitCookie = origin?.takeIf {
+            it.host == request.url.host && it.scheme == request.url.scheme
+        }?.explicitCookie
+        if (explicitCookie != null) builder.header("Cookie", explicitCookie)
+        else bound.cookieHeader(request.url.toString())?.takeIf(String::isNotBlank)?.let { builder.header("Cookie", it) }
+        val response = chain.proceed(builder.build())
+        Cookie.parseAll(response.request.url, response.headers).takeIf { it.isNotEmpty() }?.let {
+            bound.onCookies(response.request.url.toString(), it)
+        }
+        return response
+    }
+}
 
 /** Remains cancellable until the entire response body is read, including slow media metadata. */
 private suspend fun Call.awaitBytes(): TransportResponse = suspendCancellableCoroutine { continuation ->
@@ -285,7 +301,7 @@ private suspend fun Call.awaitBytes(): TransportResponse = suspendCancellableCor
             try {
                 val result = response.use { TransportResponse(it.code, it.isSuccessful, it.body.bytes(), it.request) }
                 continuation.resumeWith(Result.success(result))
-            } catch (error: IOException) {
+            } catch (error: Exception) {
                 if (!continuation.isCancelled) continuation.resumeWithException(error)
             }
         }

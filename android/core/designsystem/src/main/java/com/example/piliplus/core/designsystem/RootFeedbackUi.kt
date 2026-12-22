@@ -120,7 +120,7 @@ private fun BoxScope.LoadingFeedback(loading: RootLoadingFeedback, phases: RootL
             Modifier
                 .align(Alignment.Center)
                 .background(
-                    MaterialTheme.colorScheme.surface,
+                    PiliPlusTheme.surfaces.dialogBackgroundColor,
                     RoundedCornerShape(15.dp),
                 )
                 .padding(horizontal = 30.dp, vertical = 20.dp),
@@ -162,4 +162,3 @@ private fun FlutterLoadingIndicator(color: Color, phases: RootLoadingPhases) {
         )
     }
 }
-

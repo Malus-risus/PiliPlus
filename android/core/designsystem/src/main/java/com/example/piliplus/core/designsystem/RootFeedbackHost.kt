@@ -168,7 +168,7 @@ internal class RootFeedbackWindow(
         setViewTreeLifecycleOwner(lifecycleOwner)
         setViewTreeViewModelStoreOwner(rootView.findViewTreeViewModelStoreOwner())
         setViewTreeSavedStateRegistryOwner(rootView.findViewTreeSavedStateRegistryOwner())
-        setViewTreeOnBackPressedDispatcherOwner(rootView.findViewTreeOnBackPressedDispatcherOwner())
+        rootView.findViewTreeOnBackPressedDispatcherOwner()?.let(::setViewTreeOnBackPressedDispatcherOwner)
         setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnLifecycleDestroyed(lifecycleOwner.lifecycle),
         )

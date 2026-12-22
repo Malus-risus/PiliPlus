@@ -11,10 +11,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,12 +58,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
@@ -108,10 +114,14 @@ fun AccountScreen(
     val ready by sessions.ready.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var method by remember { mutableStateOf(LoginMethod.COOKIE) }
-    var cookie by remember { mutableStateOf("") }
-    LaunchedEffect(state.signedIn) {
-        if (state.signedIn) cookie = ""
+    var method by rememberSaveable { mutableStateOf(LoginMethod.COOKIE) }
+    var cookie by rememberSaveable { mutableStateOf("") }
+    var clearedLogin by rememberSaveable { mutableIntStateOf(0) }
+    LaunchedEffect(state.successfulLogins) {
+        if (state.signedIn && state.successfulLogins != clearedLogin) {
+            cookie = ""
+            clearedLogin = state.successfulLogins
+        }
     }
     var exporting by remember { mutableStateOf(false) }
     var fileMessage by remember { mutableStateOf<String?>(null) }
@@ -252,6 +262,7 @@ fun AccountActionDialog(
     })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccountActionContent(
     model: AccountViewModel,
@@ -278,12 +289,16 @@ private fun AccountActionContent(
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (draft.quick) {
-                            AccountRadioOption("0", null, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) }
-                            accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) } }
+                            Column(Modifier.selectableGroup()) {
+                                AccountRadioOption("0", null, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) }
+                                accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) } }
+                            }
                         } else AccountRole.entries.forEach { role ->
-                            Text(role.title, style = MaterialTheme.typography.titleSmall)
-                            AccountRadioOption("0", null, draft.roles[role], !state.loading) { model.selectRoleDraft(it, role) }
-                            accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[role], !state.loading) { model.selectRoleDraft(it, role) } }
+                            Text(role.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.outline)
+                            FlowRow(Modifier.selectableGroup()) {
+                                AccountRadioOption("0", null, draft.roles[role], !state.loading, Modifier.padding(end = 10.dp)) { model.selectRoleDraft(it, role) }
+                                accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[role], !state.loading, Modifier.padding(end = 10.dp)) { model.selectRoleDraft(it, role) } }
+                            }
                         }
                         if (state.loading) CircularProgressIndicator(Modifier.size(24.dp))
                         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -300,8 +315,16 @@ private fun AccountActionContent(
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
                         accounts.forEach { account ->
-                            Row(Modifier.fillMaxWidth().clickable { model.toggleLogoutAccount(account.id) }, verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = account.id in state.logoutSelection, onCheckedChange = { model.toggleLogoutAccount(account.id) })
+                            Row(
+                                Modifier.fillMaxWidth().toggleable(
+                                    value = account.id in state.logoutSelection,
+                                    role = Role.Checkbox,
+                                    enabled = !state.loading,
+                                    onValueChange = { model.toggleLogoutAccount(account.id) },
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(checked = account.id in state.logoutSelection, onCheckedChange = null)
                                 Text(account.mid.toString())
                             }
                         }
@@ -335,9 +358,19 @@ private fun AccountActionContent(
 }
 
 @Composable
-private fun AccountRadioOption(label: String, accountId: String?, selected: String?, enabled: Boolean, onSelect: (String?) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onSelect(accountId) }, verticalAlignment = Alignment.CenterVertically) {
-        RadioButton(selected = selected == accountId, onClick = { onSelect(accountId) }, enabled = enabled)
+private fun AccountRadioOption(
+    label: String,
+    accountId: String?,
+    selected: String?,
+    enabled: Boolean,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    onSelect: (String?) -> Unit,
+) {
+    Row(
+        modifier.selectable(selected = selected == accountId, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(accountId) }),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(selected = selected == accountId, onClick = null, enabled = enabled)
         Text(label)
     }
 }

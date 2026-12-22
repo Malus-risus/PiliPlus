@@ -1,7 +1,10 @@
 package com.example.piliplus.core.designsystem
 
 import android.view.Window
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -14,6 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.material3.AlertDialog as MaterialAlertDialog
@@ -48,7 +53,7 @@ fun AlertDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     shape: Shape = AlertDialogDefaults.shape,
-    containerColor: Color = AlertDialogDefaults.containerColor,
+    containerColor: Color = PiliPlusTheme.surfaces.dialogBackgroundColor,
     iconContentColor: Color = AlertDialogDefaults.iconContentColor,
     titleContentColor: Color = AlertDialogDefaults.titleContentColor,
     textContentColor: Color = AlertDialogDefaults.textContentColor,
@@ -65,10 +70,16 @@ fun AlertDialog(
             confirmButton()
             if (registry != null) RootLoadingBackHandler(registry.state, window)
         },
-        modifier = modifier,
+        modifier = modifier.widthIn(min = 280.dp, max = 420.dp),
         dismissButton = dismissButton,
         icon = icon,
-        title = title,
+        title = if (title == null) null else {
+            {
+                ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp)) {
+                    title()
+                }
+            }
+        },
         text = text,
         shape = shape,
         containerColor = containerColor,
@@ -108,4 +119,3 @@ private fun NativeDialogLifecycle(
         }
     }
 }
-

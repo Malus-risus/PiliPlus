@@ -1,13 +1,22 @@
+param([string]$SourceRevision = '72422c23d816e7d0b227f43f8917b04a1e2c2dd2')
+
 $ErrorActionPreference = 'Stop'
+$OutputEncoding = [Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $OutputEncoding
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../../..')).Path
-$keySource = Get-Content -LiteralPath (Join-Path $repo 'lib/utils/storage_key.dart') -Raw -Encoding UTF8
-$prefSource = Get-Content -LiteralPath (Join-Path $repo 'lib/utils/storage_pref.dart') -Raw -Encoding UTF8
+function Get-PinnedSource([string]$Path) {
+    $lines = & git -C $repo show ($SourceRevision + ':' + $Path)
+    if ($LASTEXITCODE -ne 0) { throw ('Cannot read pinned source ' + $Path) }
+    return $lines -join "`n"
+}
+$keySource = Get-PinnedSource 'lib/utils/storage_key.dart'
+$prefSource = Get-PinnedSource 'lib/utils/storage_pref.dart'
 $keyPattern = '(?m)\b(?<symbol>[A-Za-z_]\w*)\s*=\s*''(?<key>[^'']+)'''
 $keys = [Collections.Generic.List[object]]::new()
 foreach ($box in @(@('SettingBoxKey', 'SETTING'), @('VideoBoxKey', 'VIDEO'))) {
     $class = [regex]::Match($keySource, '(?s)abstract final class ' + $box[0] + '\s*\{(?<body>.*?)\}')
     foreach ($match in [regex]::Matches($class.Groups['body'].Value, $keyPattern)) {
-        $keys.Add([ordered]@{ symbol=$match.Groups['symbol'].Value; key=$match.Groups['key'].Value; box=$box[1]; category='其它'; label=$match.Groups['key'].Value; description=''; kind='JSON'; defaultValue=$null; source='lib/utils/storage_key.dart'; desktopOnly=$false })
+        $keys.Add([ordered]@{ symbol=$match.Groups['symbol'].Value; key=$match.Groups['key'].Value; box=$box[1]; category='extraSetting'; label=$match.Groups['key'].Value; description=''; kind='JSON'; defaultValue=$null; source='lib/utils/storage_key.dart'; desktopOnly=$false; sourceOrder=[int]::MaxValue; model='NormalModel'; route=$null; needReboot=$false })
     }
 }
 $keyBySymbol = @{}
@@ -32,27 +41,94 @@ for ($i=0; $i -lt $getters.Count; $i++) {
         }
     }
 }
-$categoryByFile=@{style_settings='外观';video_settings='音视频';play_settings='播放器';dm_settings='弹幕';reply_settings='评论';recommend_settings='推荐';dyn_settings='动态';privacy_settings='隐私';extra_settings='其它';font_setting='外观';fullscreen_sc='播放器';webdav='WebDAV';sponsor_block='空降助手'}
-$settingFiles = & rg --files (Join-Path $repo 'lib/pages/setting') -g '*.dart'
-foreach ($file in $settingFiles) {
-    $source=Get-Content -LiteralPath $file -Raw -Encoding UTF8
-    $titles=[regex]::Matches($source, 'title:\s*(?:const\s+Text\s*\()?''(?<title>[^'']+)''')
-    for ($i=0;$i -lt $titles.Count;$i++) {
-        $title=$titles[$i]
-        $end=if ($i+1 -lt $titles.Count) { $titles[$i+1].Index } else { $source.Length }
-        $body=$source.Substring($title.Index, $end-$title.Index)
-        $description=[regex]::Match($body,'subtitle:\s*''(?<text>[^'']*)''').Groups['text'].Value
-        foreach ($ref in [regex]::Matches($body,'(?:setKey|key):\s*(?:SettingBoxKey|VideoBoxKey)\.(?<symbol>\w+)')) {
-            if ($keyBySymbol.ContainsKey($ref.Groups['symbol'].Value)) {
-                $key=$keyBySymbol[$ref.Groups['symbol'].Value]
-                $key.label=$title.Groups['title'].Value
-                $key.description=$description
-                $name=[IO.Path]::GetFileNameWithoutExtension($file)
-                if ($categoryByFile.ContainsKey($name)) { $key.category=$categoryByFile[$name] }
-                $key.source=$file.Substring($repo.Length+1).Replace('\','/')
-                if ($body -match 'setKey:') { $key.kind='BOOLEAN' }
+function Get-ModelBlocks([string]$Source) {
+    $start = $Source.IndexOf('List<SettingsModel> get ')
+    if ($start -lt 0) { throw 'Cannot find settings model list' }
+    $end = $Source.IndexOf("`n];", $start)
+    if ($end -lt 0) { throw 'Cannot find settings model list' }
+    $list = $Source.Substring($start, $end - $start)
+    $pattern = '(?m)^ {2,4}(?:const\s+)?(?<kind>SwitchModel|PopupModel|NormalModel|SplitModel|getBanWordModel|getVideoFilterSelectModel)(?:<[^>]+>)?\s*\('
+    foreach ($model in [regex]::Matches($list, $pattern)) {
+        $opening = $model.Index + $model.Length - 1
+        $depth = 0
+        $quote = 0
+        $escaped = $false
+        $lineComment = $false
+        $blockComment = $false
+        for ($position = $opening; $position -lt $list.Length; $position++) {
+            $character = $list[$position]
+            $next = if ($position + 1 -lt $list.Length) { $list[$position + 1] } else { [char]0 }
+            if ($lineComment) {
+                if ($character -eq "`n") { $lineComment = $false }
+            } elseif ($blockComment) {
+                if ($character -eq '*' -and $next -eq '/') { $blockComment = $false; $position++ }
+            } elseif ($quote -ne 0) {
+                if ($escaped) { $escaped = $false }
+                elseif ([int]$character -eq 92) { $escaped = $true }
+                elseif ([int]$character -eq $quote) { $quote = 0 }
+            } elseif ($character -eq '/' -and $next -eq '/') { $lineComment = $true; $position++ }
+            elseif ($character -eq '/' -and $next -eq '*') { $blockComment = $true; $position++ }
+            elseif ([int]$character -in @(34, 39)) { $quote = [int]$character }
+            elseif ($character -eq '(') { $depth++ }
+            elseif ($character -eq ')') {
+                $depth--
+                if ($depth -eq 0) { break }
             }
         }
+        if ($depth -ne 0) { throw 'Unclosed settings model' }
+        [pscustomobject]@{ Kind=$model.Groups['kind'].Value; Body=$list.Substring($opening, $position - $opening + 1) }
+    }
+}
+$categoryByFile = [ordered]@{privacy_settings='privacySetting';recommend_settings='recommendSetting';video_settings='videoSetting';play_settings='playSetting';dm_settings='dmSetting';reply_settings='replySetting';dyn_settings='dynSetting';style_settings='styleSetting';extra_settings='extraSetting'}
+$keyByTitle = @{
+ 'buvid设置'='buvid';'首页推荐来源'='rcmdSource';'CDN 设置'='CDNService';'直播 CDN 设置'='liveCdnUrl';'默认画质'='defaultVideoQa';'蜂窝网络画质'='defaultVideoQaCellular';'默认音质'='defaultAudioQa';'蜂窝网络音质'='defaultAudioQaCellular';'直播默认画质'='liveQuality';'蜂窝网络直播默认画质'='liveQualityCellular';'首选解码格式'='preferCodecs';'蜂窝网络首选解码格式'='preferCodecsCellular';'音频输出设备'='audioOutput';'缓冲大小'='bufferSize';'缓冲时长'='bufferSec';'直播缓冲大小'='liveBufferSize';'直播缓冲时长'='liveBufferSec';'自动同步'='autosync';'视频同步'='videoSync';'硬解模式'='hardwareDecoding';
+ '倍速设置'='playSpeedDefault';'倾斜角度阈值'='angleDegrees';'音量均衡'='audioNormalization';'超分辨率'='superResolutionType';'播放器音量'='playerVolume';'最高音量'='maxVolume';'自动启用字幕'='subtitlePreferenceV2';'全屏 SuperChat 设置'='enableFullScreenSC';'默认全屏方向'='fullScreenMode';'弹幕行高'='danmakuLineHeight';'评论折叠行数'='replyLengthLimit';'屏蔽评论@数量'='blockReplyAtCount';'线程式评论折叠阈值'='foldDepth';
+ 'App字体设置'='appFont';'界面缩放'='uiScale';'页面过渡动画'='pageTransition';'列表宽度（dp）限制'='recommendCardWidth';'动态未读标记'='dynamicBadgeMode';'消息未读标记'='msgBadgeMode';'消息未读类型'='msgUnReadTypeV2';'用户页默认展示TAB'='memberTab';'深色下图片颜色叠加'='reduceLuxColor';'气泡提示不透明度'='defaultToastOp';'主题模式'='themeMode';'应用主题'='dynamicColor';'我的页卡片'='mineTabs';'滑动动画弹簧参数'='springDescription';'屏幕帧率'='displayMode';
+ '横向滑动阈值'='touchSlopH';'刷新指示器高度'='refreshDisplacement';'连接重试次数'='retryCount';'连接重试间隔'='retryDelay';'最大缓存大小'='maxCacheSize'
+}
+$desktopRows = @('minimizeOnExit','maxVolume','pauseOnMinimize','showWindowTitleBar','showTrayIcon','showRefreshFAB')
+foreach ($name in $categoryByFile.Keys) {
+    $file = 'lib/pages/setting/models/' + $name + '.dart'
+    $order = 0
+    foreach ($model in (Get-ModelBlocks (Get-PinnedSource $file))) {
+        $body = $model.Body
+        # Model titles are strings; matching Text(...) would capture a nested dialog title.
+        $title = [regex]::Match($body, '\btitle:\s*''(?<text>(?:\\.|[^''\\])*)''').Groups['text'].Value
+        if (-not $title) { throw ('Missing model title in ' + $file) }
+        $reference = [regex]::Match($body, '(?:SettingBoxKey|VideoBoxKey)\.(?<symbol>\w+)')
+        $symbol = if ($reference.Success) { $reference.Groups['symbol'].Value } else { $keyByTitle[$title] }
+        if ($symbol -in $desktopRows -or $title -eq '缓存路径') { continue }
+        $sourceOrder = $order
+        $order += 1
+        if (-not $symbol) {
+            if ($title -in @('黑名单管理','了解账号模式','B站定向流量支持')) { continue }
+            throw ('Cannot resolve model key: ' + $title)
+        }
+        if (-not $keyBySymbol.ContainsKey($symbol)) { throw ('Unknown model key: ' + $symbol) }
+        $key = $keyBySymbol[$symbol]
+        $key.category = $categoryByFile[$name]
+        $key.label = if ($model.Kind -eq 'getVideoFilterSelectModel' -and $body -notmatch '\bisFilter:\s*false') { $title + '过滤' } else { $title }
+        $key.description = [regex]::Match($body, '\bsubtitle:\s*''(?<text>(?:\\.|[^''\\])*)''').Groups['text'].Value.Replace('\n', "`n")
+        $scope = [regex]::Match($body, '\b(?:banScope|filterScope):\s*''(?<text>[^'']*)''').Groups['text'].Value
+        if ($scope -and -not $key.description) { $key.description = '作用域: ' + $scope }
+        $key.source = $file
+        $key.sourceOrder = $sourceOrder
+        $key.model = $model.Kind
+        $key.needReboot = $body -match '\bneedReboot:\s*true'
+        if ($symbol -in @('upPanelPosition','barHideType','defaultHomePage','retryCount','retryDelay')) { $key.needReboot = $true }
+        if ($model.Kind -in @('SwitchModel','SplitModel')) { $key.kind = 'BOOLEAN' }
+        elseif ($model.Kind -in @('PopupModel','getVideoFilterSelectModel')) { $key.kind = 'INTEGER' }
+        elseif ($model.Kind -eq 'getBanWordModel') { $key.kind = 'TEXT' }
+        $default = [regex]::Match($body, '\bdefaultVal:\s*(?<value>true|false|PlatformUtils\.isMobile|Platform\.isIOS)')
+        if ($default.Success) { $key.defaultValue = $default.Groups['value'].Value -in @('true','PlatformUtils.isMobile') }
+        $route = [regex]::Match($body, 'Get\.toNamed\(\s*''/(?<route>[^'']+)''').Groups['route'].Value
+        if ($route -eq 'barSetting') { $route += '?key=' + $key.key }
+        if ($symbol -eq 'buvid') { $route = 'buvidSetting' }
+        elseif ($symbol -eq 'enableFullScreenSC') { $route = 'fullscreenSc' }
+        elseif ($symbol -eq 'checkDynamic') { $route = 'dynamicPeriodSetting' }
+        elseif ($symbol -eq 'enableSystemProxy') { $route = 'systemProxySetting' }
+        elseif ($symbol -eq 'enableQuickFav') { $route = 'quickFavSetting' }
+        if ($route) { $key.route = $route }
     }
 }
 $overrides=@{
@@ -67,19 +143,51 @@ $overrides=@{
  systemProxyHost=@('其它','代理主机','TEXT','');systemProxyPort=@('其它','代理端口','INTEGER',7890);maxCacheSize=@('其它','最大缓存大小（字节）','INTEGER',1073741824);downloadPath=@('其它','下载目录','TEXT','');imageSavePath=@('其它','图片保存目录','TEXT','');liveCdnUrl=@('音视频','直播CDN地址','TEXT','');CDNService=@('音视频','视频CDN地址','TEXT','');
  schemeVariant=@('外观','配色方案','INTEGER',0);tabBarSort=@('外观','首页标签页排序','JSON',@());navBarSort=@('外观','导航栏排序','JSON',@());mineTabs=@('外观','我的页卡片','JSON',@());banWordForRecommend=@('推荐','标题关键词过滤','TEXT','');banWordForZone=@('推荐','分区关键词过滤','TEXT','');banWordForReply=@('评论','评论关键词过滤','TEXT','');banWordForDyn=@('动态','动态关键词过滤','TEXT','');
 }
-$desktop=@('minimizeOnExit','windowSize','windowPosition','isWindowMaximized','showWindowTitleBar','desktopVolume','showTrayIcon','maxVolume','pauseOnMinimize','keyboardControl','audioOutput')
+$overrides.enableSponsorBlock=@('extraSetting','空降助手','BOOLEAN',$false)
+$overrides.tabBarSort=@('styleSetting','首页标签页','JSON',$null)
+$overrides.navBarSort=@('styleSetting','Navbar编辑','JSON',$null)
+$overrides.pgcSkipType=@('extraSetting','番剧片头/片尾跳过类型','INTEGER',1)
+$overrides.dynamicBadgeMode=@('styleSetting','动态未读标记','INTEGER',2)
+$overrides.msgBadgeMode=@('styleSetting','消息未读标记','INTEGER',2)
+$overrides.upPanelPosition=@('styleSetting','动态页UP主显示位置','INTEGER',1)
+$overrides.btmProgressBehavior=@('playSetting','底部进度条展示','INTEGER',0)
+$overrides.superChatType=@('playSetting','SuperChat (醒目留言) 显示类型','INTEGER',0)
+$overrides.barHideType=@('styleSetting','顶/底栏收起类型','INTEGER',1)
+$overrides.rcmdSource=@('recommendSetting','首页推荐来源','INTEGER',-1)
+$overrides.superResolutionType=@('playSetting','超分辨率','INTEGER',0)
+$overrides.memberTab=@('styleSetting','用户页默认展示TAB','INTEGER',0)
+$overrides.reduceLuxColor=@('styleSetting','深色下图片颜色叠加','INTEGER',$null)
+$overrides.autosync=@('videoSetting','自动同步','TEXT','30')
+$overrides.refreshDisplacement=@('extraSetting','刷新指示器高度','DECIMAL',20.0)
+$overrides.systemProxyPort=@('extraSetting','代理端口','TEXT','')
+$overrides.mineTabs=@('styleSetting','我的页卡片','JSON',@(0))
+$overrides.msgUnReadTypeV2=@('styleSetting','消息未读类型','JSON',@(0,1,2,3,4))
+$overrides.springDescription=@('styleSetting','滑动动画弹簧参数','JSON',@(1.0,438.64908449286037,41.88790204786391))
+$categoryAliases=@{'外观'='styleSetting';'音视频'='videoSetting';'播放器'='playSetting';'弹幕'='dmSetting';'评论'='replySetting';'推荐'='recommendSetting';'动态'='dynSetting';'隐私'='privacySetting';'其它'='extraSetting';'WebDAV'='webdavSetting';'空降助手'='sponsorBlock'}
+$desktop=@('minimizeOnExit','windowSize','windowPosition','isWindowMaximized','showWindowTitleBar','desktopVolume','showTrayIcon','maxVolume','pauseOnMinimize','showRefreshFAB')
 foreach ($key in $keys) {
-    if ($overrides.ContainsKey($key.key)) { $override=$overrides[$key.key];$key.category=$override[0];$key.label=$override[1];$key.kind=$override[2];$key.defaultValue=$override[3] }
+    if ($overrides.ContainsKey($key.key)) {
+        $override=$overrides[$key.key]
+        if ($key.sourceOrder -eq [int]::MaxValue) { $key.category=$override[0];$key.label=$override[1] }
+        $key.kind=$override[2];$key.defaultValue=$override[3]
+    }
+    if ($categoryAliases.ContainsKey($key.category)) { $key.category=$categoryAliases[$key.category] }
     $key.desktopOnly=$desktop -contains $key.key
     if ($key.kind -eq 'INTEGER' -and $null -ne $key.defaultValue -and $key.defaultValue -is [ValueType] -and $key.defaultValue -isnot [bool]) { $key.defaultValue=[long]$key.defaultValue }
 }
 $assetDir=Join-Path $repo 'android/core/data/src/main/assets'
 New-Item -ItemType Directory -Path $assetDir -Force | Out-Null
 $output=Join-Path $assetDir 'legacy_settings.json'
-$keys | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $output -Encoding UTF8
+$sponsor=$keyBySymbol['enableSponsorBlock']
+if ($sponsor.category -ne 'extraSetting' -or $sponsor.model -ne 'SplitModel' -or $sponsor.sourceOrder -ne 1 -or $sponsor.route -ne 'sponsorBlock') { throw 'SponsorBlock layout mismatch' }
+foreach ($symbol in @('tabBarSort','navBarSort')) {
+    if ($keyBySymbol[$symbol].route -ne ('barSetting?key=' + $symbol)) { throw 'Bar route mismatch' }
+}
+$json = ($keys | ConvertTo-Json -Depth 15).Replace("`r`n", "`n") + "`n"
+[IO.File]::WriteAllText($output,$json,[Text.UTF8Encoding]::new($false))
 
-$api=Get-Content -LiteralPath (Join-Path $repo 'lib/http/api.dart') -Raw -Encoding UTF8
-$roleSource=Get-Content -LiteralPath (Join-Path $repo 'lib/utils/accounts/api_type.dart') -Raw -Encoding UTF8
+$api=Get-PinnedSource 'lib/http/api.dart'
+$roleSource=Get-PinnedSource 'lib/utils/accounts/api_type.dart'
 $apiMap=@{}
 foreach ($match in [regex]::Matches($api,'(?m)^\s*static const(?:\s+String)?\s+(?<name>\w+)\s*=\s*[''"](?<path>[^''"]+)[''"]')) {
     $raw=$match.Groups['path'].Value
@@ -122,5 +230,5 @@ foreach ($role in @('heartbeat','recommend','video')) {
 [void]$builder.AppendLine('    return rolePaths.entries.firstOrNull { path in it.value }?.key ?: AccountRole.MAIN')
 [void]$builder.AppendLine('}')
 $roleFile=Join-Path $repo 'android/core/data/src/main/java/com/example/piliplus/core/data/RoleEndpointPaths.kt'
-[IO.File]::WriteAllText($roleFile,$builder.ToString(),[Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText($roleFile,$builder.ToString().Replace("`r`n", "`n"),[Text.UTF8Encoding]::new($false))
 Write-Output ('Generated '+$keys.Count+' setting descriptors and account role paths from source.')

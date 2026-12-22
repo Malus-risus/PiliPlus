@@ -74,6 +74,7 @@ fun DownloadScreen(
         OfflinePlayerScreen(it, onBack = { play = null }, modifier = modifier, progressStore = progressStore)
         return
     }
+    BackHandler(!state.selectionMode && !searchVisible && (state.pageId != null || state.mediaId != null)) { model.back() }
     BackHandler(state.selectionMode) { model.cancelSelection() }
     BackHandler(!state.selectionMode && searchVisible) {
         searchVisible = false
@@ -86,11 +87,37 @@ fun DownloadScreen(
         if (onPlay != null) onPlay(group.first.id) else play = group.first.id
     }
 
+    @Composable
+    fun groupCard(group: DownloadGroup) {
+        DownloadCard(
+            group = group, selected = group.id in state.selectedIds,
+            selectionMode = state.selectionMode, busy = state.isBusy(group.id),
+            deleting = group.id in state.deletingIds, positionMs = state.progress[group.id],
+            showVideoTitle = state.pageId == null,
+            onSelect = { model.toggleSelection(group.id) }, onLongPress = { model.startSelection(group.id) },
+            onPlay = { playGroup(group) }, onPause = { model.pause(group.id) }, onResume = { model.resume(group.id) },
+            onRemove = { model.requestRemoval(group.id) },
+        )
+    }
+    @Composable
+    fun summaryCard(title: String, cover: String, groups: List<DownloadGroup>, onOpen: () -> Unit) {
+        val ids = groups.map(DownloadGroup::id).toSet()
+        DownloadSummaryCard(title, cover, groups, state.selectionMode, ids.all { it in state.selectedIds },
+            groups.any { state.isBusy(it.id) },
+            onClick = { if (state.selectionMode) model.toggleGroups(ids) else onOpen() },
+            onLongClick = { model.toggleGroups(ids, start = true) }, onRemove = { model.requestRemoval(ids) })
+    }
+    @Composable
+    fun pageCard(page: DownloadPageGroup) {
+        if (page.groups.size == 1) groupCard(page.groups.first())
+        else summaryCard(page.title, page.cover, page.groups) { model.openPage(page.id) }
+    }
+
     Scaffold(modifier = modifier, topBar = {
         TopAppBar(
-            title = { Text(if (state.selectionMode) "已选择 ${state.selectedIds.size} 项" else "离线下载") },
+            title = { Text(if (state.selectionMode) "已选择 ${state.selectedIds.size} 项" else state.currentTitle ?: "离线缓存") },
             navigationIcon = {
-                IconButton(onClick = { if (state.selectionMode) model.cancelSelection() else onBack() }) {
+                IconButton(onClick = { if (state.selectionMode) model.cancelSelection() else if (state.pageId != null || state.mediaId != null) model.back() else onBack() }) {
                     Icon(
                         if (state.selectionMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = if (state.selectionMode) "取消选择" else "返回",
@@ -114,8 +141,8 @@ fun DownloadScreen(
                     Box {
                         IconButton(onClick = { menuVisible = true }) { Icon(Icons.Default.MoreVert, contentDescription = "下载管理") }
                         DropdownMenu(expanded = menuVisible, onDismissRequest = { menuVisible = false }) {
-                            DropdownMenuItem(text = { Text("暂停全部") }, onClick = { menuVisible = false; model.pauseAll() })
-                            DropdownMenuItem(text = { Text("继续全部") }, onClick = { menuVisible = false; model.resumeAll() })
+                            DropdownMenuItem(text = { Text("暂停全部") }, enabled = !state.bulkBusy, onClick = { menuVisible = false; model.pauseAll() })
+                            DropdownMenuItem(text = { Text("继续全部") }, enabled = !state.bulkBusy, onClick = { menuVisible = false; model.resumeAll() })
                         }
                     }
                 }
@@ -154,25 +181,22 @@ fun DownloadScreen(
             ) {
                 if (state.shownGroups.isEmpty()) item {
                     Text(if (state.query.isNotBlank()) "没有符合搜索条件的下载" else if (state.groups.isEmpty())
-                        "暂无下载。在视频播放器中选择清晰度，再点击下载。" else "暂无${state.filter.label}下载")
+                        "暂无缓存" else "暂无${state.filter.label}下载")
                 }
-                items(state.shownGroups, key = DownloadGroup::id) { group ->
-                    DownloadCard(
-                        group = group, selected = group.id in state.selectedIds,
-                        selectionMode = state.selectionMode, busy = state.isBusy(group.id),
-                        deleting = group.id in state.deletingIds, positionMs = state.progress[group.id],
-                        onSelect = { model.toggleSelection(group.id) },
-                        onLongPress = { model.startSelection(group.id) }, onPlay = { playGroup(group) },
-                        onPause = { model.pause(group.id) }, onResume = { model.resume(group.id) },
-                        onRemove = { model.requestRemoval(group.id) },
-                    )
+                when {
+                    state.pageId != null -> items(state.shownGroups, key = DownloadGroup::id) { groupCard(it) }
+                    state.mediaId != null -> items(state.shownMedia.flatMap(DownloadMediaGroup::pages), key = DownloadPageGroup::id) { pageCard(it) }
+                    else -> items(state.shownMedia, key = DownloadMediaGroup::id) { media ->
+                        if (media.pages.size == 1) pageCard(media.pages.first())
+                        else summaryCard(media.title, media.cover, media.groups) { model.openMedia(media.id) }
+                    }
                 }
             }
         }
     }
     if (state.pendingRemoval.isNotEmpty()) {
         AlertDialog(
-            onDismissRequest = model::cancelRemoval, title = { Text("删除下载") },
+            onDismissRequest = model::cancelRemoval, title = { Text(if (state.pendingRemoval.size == 1) "确定删除该视频？" else "确定删除选中视频？") },
             text = { Text(if (state.pendingRemoval.size == 1)
                 "删除“${state.pendingRemoval.first().title}”及全部媒体分段的音视频文件？"
                 else "删除选中的 ${state.pendingRemoval.size} 个视频及全部媒体分段的音视频文件？") },
@@ -191,7 +215,7 @@ fun DownloadScreen(
 @Composable
 private fun DownloadCard(
     group: DownloadGroup, selected: Boolean, selectionMode: Boolean,
-    busy: Boolean, deleting: Boolean, positionMs: Long?,
+    busy: Boolean, deleting: Boolean, positionMs: Long?, showVideoTitle: Boolean,
     onSelect: () -> Unit, onLongPress: () -> Unit, onPlay: () -> Unit,
     onPause: () -> Unit, onResume: () -> Unit, onRemove: () -> Unit,
 ) {
@@ -223,6 +247,12 @@ private fun DownloadCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.align(Alignment.Center).size(32.dp),
                     )
+                    downloadQualityLabel(group.first.videoQuality, group.first.qualityName).takeIf(String::isNotBlank)?.let { quality ->
+                        Surface(color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(4.dp),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)) {
+                            Text(quality, color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                        }
+                    }
                     watchProgress?.let { progress ->
                         Surface(
                             color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(4.dp),
@@ -237,16 +267,10 @@ private fun DownloadCard(
                     }
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(group.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(when {
-                        deleting || group.parts.any { it.state == 5 } -> "正在删除"
-                        busy -> "正在处理下载"
-                        group.complete -> "已完成 · 可离线播放"
-                        group.failed -> "下载失败，重试将重新获取播放链接"
-                        group.paused -> "已暂停"
-                        group.parts.all { it.state == 0 } -> "等待网络或下载任务"
-                        else -> "下载中"
-                    }, style = MaterialTheme.typography.bodySmall)
+                    Text(if (showVideoTitle) group.first.videoTitle else group.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    if (showVideoTitle && group.title != group.first.videoTitle) Text(group.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(downloadStatus(group.parts.map { it.state }, group.complete, group.parts.any { it.globallyPaused }, busy, deleting), style = MaterialTheme.typography.bodySmall)
+                    if (group.first.ownerName.isNotBlank()) Text(group.first.ownerName, style = MaterialTheme.typography.bodySmall)
                     Text("${sizeText(group.bytes)} / ${sizeText(group.totalBytes)}", style = MaterialTheme.typography.bodySmall)
                     if (group.first.partCount > 1) Text(
                         "已完成 ${group.parts.count { it.complete }}/${group.first.partCount} 段",
@@ -263,6 +287,33 @@ private fun DownloadCard(
                     Text(if (group.failed) "重试" else "继续")
                 } else TextButton(onClick = onPause, enabled = !busy) { Text("暂停") }
                 TextButton(onClick = onRemove, enabled = !busy) { Text("删除") }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
+@Composable
+private fun DownloadSummaryCard(title: String, cover: String, groups: List<DownloadGroup>, selectionMode: Boolean,
+    selected: Boolean, busy: Boolean, onClick: () -> Unit, onLongClick: () -> Unit, onRemove: () -> Unit) {
+    OutlinedCard(Modifier.fillMaxWidth().semantics { this.selected = selected }.combinedClickable(
+        enabled = !busy, role = if (selectionMode) Role.Checkbox else Role.Button,
+        onClick = onClick, onLongClickLabel = "选择下载", onLongClick = onLongClick)) {
+        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (selectionMode) Checkbox(selected, { onClick() }, enabled = !busy)
+            Box(Modifier.width(if (selectionMode) 112.dp else 160.dp).height(100.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                if (cover.isNotBlank()) AsyncImage(if (cover.startsWith("//")) "https:$cover" else cover, null,
+                    contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else Icon(Icons.Outlined.VideoLibrary, null, modifier = Modifier.align(Alignment.Center))
+                Surface(color = Color.Black.copy(alpha = 0.65f), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp)) {
+                    Text("${groups.size}个视频", color = Color.White, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(4.dp))
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(sizeText(groups.sumOf(DownloadGroup::bytes)) + "  " + groups.first().first.ownerName, style = MaterialTheme.typography.bodySmall)
+                if (!selectionMode) TextButton(onClick = onRemove, enabled = !busy) { Text("删除") }
             }
         }
     }

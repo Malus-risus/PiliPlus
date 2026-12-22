@@ -19,6 +19,7 @@ import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import okhttp3.OkHttpClient
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertArrayEquals
@@ -234,6 +235,86 @@ class BiliApiClientTest {
         server.enqueue(response("""{"code":0,"data":{}}"""))
         api.get("/x/wbi/third")
         assertEquals(5, server.requestCount)
+    }
+
+    @Test fun defaultTimeoutsMatchFlutterAndInjectedTransportOptionsAreRetained() {
+        val defaults = BiliApiClient().httpClient
+        assertEquals(10_000, defaults.connectTimeoutMillis)
+        assertEquals(10_000, defaults.readTimeoutMillis)
+        assertEquals(0, defaults.callTimeoutMillis)
+        val supplied = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS).callTimeout(5, TimeUnit.SECONDS).followRedirects(false).build()
+        val client = BiliApiClient(client = supplied).httpClient
+        assertEquals(3_000, client.connectTimeoutMillis)
+        assertEquals(4_000, client.readTimeoutMillis)
+        assertEquals(5_000, client.callTimeoutMillis)
+        assertFalse(client.followRedirects)
+    }
+
+    @Test fun brotliResponsesAreDecodedBeforeEnvelopeValidation() = runBlocking {
+        // Independent Node zlib Brotli fixture for {"code":0,"data":{"decoded":"brotli"}}.
+        val bytes = "8b12807b22636f6465223a302c2264617461223a7b226465636f646564223a2262726f746c69227d7d03"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        server.enqueue(MockResponse.Builder().addHeader("Content-Encoding", "br")
+            .addHeader("Content-Type", "application/json").body(Buffer().write(bytes)).build())
+        assertEquals("brotli", api().get("/brotli").string("decoded"))
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertTrue(request.headers["Accept-Encoding"].orEmpty().contains("br"))
+        assertTrue(request.headers["Accept-Encoding"].orEmpty().contains("gzip"))
+        assertNull(request.headers["Cookie"])
+    }
+
+    @Test fun statusCodesCannotBeCoercedFromStringsFractionsNullOrOverflow() = runBlocking {
+        val session = SnapshotSession("current")
+        val api = api(session)
+        for (code in listOf("\"0\"", "\"-101\"", "0.0", "0e0", "null", "2147483648")) {
+            server.enqueue(response("""{"code":$code,"data":{"shouldNotSucceed":true}}"""))
+            val failure = runCatching { api.getEnvelope("/bad-code") }.exceptionOrNull() as ApiException
+            assertEquals(code, -32700, failure.code)
+            assertFalse(session.expired)
+        }
+        server.enqueue(response("""{"code":"-101","msg":"invalid status"}""", 401))
+        val failure = runCatching { api.get("/unauthorized") }.exceptionOrNull() as ApiException
+        assertEquals(401, failure.code)
+        assertEquals("invalid status", failure.message)
+        assertFalse(session.expired)
+    }
+
+    @Test fun rebindingAnExistingClientUsesTheNewAccountAndProcessesCookiesOnce() = runBlocking {
+        val first = SnapshotSession("first")
+        val second = SnapshotSession("second")
+        val api = BiliApiClient(session = second, client = api(first).httpClient, baseUrl = server.url("/").toString())
+        for (path in listOf("/rest", "/direct")) {
+            server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{}}""")
+                .addHeader("Set-Cookie", "bili_jct=fresh; Path=/").build())
+            if (path == "/rest") api.get(path)
+            else api.httpClient.newCall(Request.Builder().url(server.url(path)).build()).execute().use { it.body.string() }
+            assertEquals("SESSDATA=second", server.takeRequest(5, TimeUnit.SECONDS)!!.headers["Cookie"])
+        }
+        assertTrue(first.received.isEmpty())
+        assertEquals(listOf("fresh", "fresh"), second.received.map { it.value })
+    }
+
+    @Test fun sameHostRedirectsRetainAnExplicitCookieAndBindResponseCookies() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", server.url("/final"))
+            .addHeader("Set-Cookie", "bili_jct=fresh; Path=/").build())
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        val session = SnapshotSession("bound")
+        api(session).get("/redirect", headers = mapOf("Cookie" to "explicit=origin"))
+        repeat(2) { assertEquals("explicit=origin", server.takeRequest(5, TimeUnit.SECONDS)!!.headers["Cookie"]) }
+        assertEquals("fresh", session.received.single().value)
+    }
+
+    @Test fun callerHeadersOverrideRestDefaultsWithoutLosingTheBoundSession() = runBlocking {
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        api(SnapshotSession("bound")).get("/custom", headers = mapOf(
+            "User-Agent" to "legacy-agent", "Origin" to "https://live.bilibili.com", "Referer" to "https://live.bilibili.com/42",
+        ))
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("legacy-agent", request.headers["User-Agent"])
+        assertEquals("https://live.bilibili.com", request.headers["Origin"])
+        assertEquals("https://live.bilibili.com/42", request.headers["Referer"])
+        assertEquals("SESSDATA=bound", request.headers["Cookie"])
     }
 
     private fun repeatedAppParameters(): Map<String, Any?> = linkedMapOf(

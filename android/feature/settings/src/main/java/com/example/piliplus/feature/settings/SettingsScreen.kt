@@ -1,62 +1,80 @@
 package com.example.piliplus.feature.settings
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.content.res.Configuration
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import com.example.piliplus.core.designsystem.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.Comment
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.outlined.PrivacyTip
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Style
+import androidx.compose.material.icons.outlined.SwitchAccount
+import androidx.compose.material.icons.outlined.TouchApp
+import androidx.compose.material.icons.outlined.VideoSettings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AppPreferences
-import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LocalHistoryRepository
+import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingDescriptor
-import com.example.piliplus.core.data.SettingKind
 import com.example.piliplus.core.data.SettingsCatalog
 import com.example.piliplus.core.data.SettingsRepository
-import java.math.BigDecimal
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
+import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.account.AccountActionDialog
+import com.example.piliplus.feature.account.AccountDialogAction
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,150 +85,284 @@ fun SettingsScreen(
     onAccount: () -> Unit,
     onOpenTool: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    sessions: SessionRepository? = null,
+    operationScope: CoroutineScope? = null,
+    onLogout: (() -> Unit)? = null,
+    repository: BiliRepository? = null,
+    onNotice: ((String) -> Unit)? = null,
+    onRemoteLoading: ((Boolean) -> Unit)? = null,
+    onClearLogs: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val factory = remember(settings, history) { object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(settings, history) as T
-    } }
+    val factory = remember(context.applicationContext, settings, sessions, operationScope, repository) {
+        object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                require(modelClass.isAssignableFrom(SettingsViewModel::class.java))
+                return SettingsViewModel(context.applicationContext, settings, sessions, operationScope, repository) as T
+            }
+        }
+    }
     val model: SettingsViewModel = viewModel(factory = factory)
+    val state by model.state.collectAsStateWithLifecycle()
     val preferences by settings.preferences.collectAsStateWithLifecycle()
     val storageError by settings.storageError.collectAsStateWithLifecycle()
-    val message by model.message.collectAsStateWithLifecycle()
-    var catalogError by remember { mutableStateOf<String?>(null) }
-    val catalog by produceState<List<SettingDescriptor>>(emptyList(), context) {
-        try {
-            value = withContext(Dispatchers.IO) { SettingsCatalog.read(context).filterNot { it.desktopOnly } }
-            catalogError = null
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            catalogError = "无法读取设置目录，请重新打开设置"
+    val accounts by model.sessions.accounts.collectAsStateWithLifecycle()
+    val isPortrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    var selectedCategory by rememberSaveable { mutableStateOf("privacySetting") }
+    var page by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingSslConfirmation by remember { mutableStateOf<SettingDescriptor?>(null) }
+    var accountAction by rememberSaveable { mutableStateOf<AccountDialogAction?>(null) }
+    var remoteLoading by remember { mutableStateOf(false) }
+    val navigation = SettingsNavigationState(selectedCategory, page)
+    val backToRoot: () -> Unit = { page = navigation.back().page }
+    val showNotice: (String) -> Unit = onNotice ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
+    val change: (SettingDescriptor, JsonElement) -> Unit = { descriptor, value ->
+        if (descriptor.key == "badCertificateCallback" && value == JsonPrimitive(true)) {
+            pendingSslConfirmation = descriptor
+        } else model.set(descriptor, value)
+    }
+    val edit: (SettingDescriptor) -> Unit = { editingId = settingId(it) }
+    val open: (String) -> Unit = { route ->
+        val next = navigation.open(route, isPortrait)
+        selectedCategory = next.selectedCategory
+        page = next.page
+    }
+    LaunchedEffect(state.messageId) {
+        state.message?.let {
+            showNotice(it)
+            model.consumeMessage(state.messageId)
         }
     }
-    var search by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("全部") }
-    var editing by remember { mutableStateOf<SettingDescriptor?>(null) }
-    var resetAll by remember { mutableStateOf(false) }
-    var fileMessage by remember { mutableStateOf<String?>(null) }
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { JsonBackup.readText(it) }
-                        ?: error("无法读取所选文件")
-                }
-            }.onSuccess { model.importJson(it) }.onFailure {
-                if (it is CancellationException) throw it
-                fileMessage = it.message ?: "设置导入失败"
+    BackHandler(enabled = page != null, onBack = backToRoot)
+
+    when (val currentPage = page) {
+        SETTINGS_SEARCH_ROUTE -> SettingsSearchScreen(
+            state.catalog, preferences, backToRoot, change, edit, onOpenTool, modifier,
+        )
+        ABOUT_ROUTE -> AboutScreen(
+            settings = settings, sessions = model.sessions, history = history, onBack = backToRoot,
+            onOpenTool = onOpenTool, onClearLogs = onClearLogs, modifier = modifier,
+        )
+        "webdavSetting" -> WebDavScreen(
+            settings, backToRoot, model.operationScope, modifier = modifier,
+        )
+        null -> Scaffold(
+            modifier = modifier,
+            contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+            topBar = {
+                SettingsAppBar(navigation.title(isPortrait), onBack)
+            },
+        ) { padding ->
+            val contentModifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            val list: @Composable (Modifier) -> Unit = { listModifier ->
+                SettingsRootList(
+                    selected = selectedCategory.takeIf { navigation.isSplit(isPortrait) },
+                    loggedIn = accounts.isNotEmpty(),
+                    onSelect = open,
+                    onSearch = { page = navigation.search().page },
+                    onSwitchAccount = { accountAction = AccountDialogAction.SWITCH },
+                    onLogout = { if (onLogout != null) onLogout() else accountAction = AccountDialogAction.LOGOUT },
+                    error = storageError ?: state.catalogError,
+                    modifier = listModifier,
+                )
             }
-        }
-    }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) scope.launch {
-            fileMessage = runCatching {
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(settings.exportJson()) }
-                        ?: error("无法写入所选文件")
-                }
-                "已导出设置"
-            }.getOrElse {
-                if (it is CancellationException) throw it
-                it.message ?: "设置导出失败"
-            }
-        }
-    }
-    val shown = remember(catalog, search, category) {
-        catalog.filter { (category == "全部" || it.category == category) && (search.isBlank() || listOf(it.label, it.key, it.description).any { text -> text.contains(search, ignoreCase = true) }) }
-            .sortedWith(compareBy({ it.category }, { it.label }))
-    }
-    Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("设置") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }) }) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize()) {
-            item {
-                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = search, onValueChange = { search = it }, label = { Text("搜索设置") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("全部") + catalog.map { it.category }.distinct().sorted()) { item -> FilterChip(selected = category == item, onClick = { category = item }, label = { Text(item) }) }
+            if (navigation.isSplit(isPortrait)) {
+                Row(contentModifier) {
+                    list(Modifier.fillMaxHeight().fillMaxWidth(SETTINGS_LEFT_FRACTION))
+                    VerticalDivider(
+                        Modifier.fillMaxHeight(), thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.1f),
+                    )
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        when (selectedCategory) {
+                            ABOUT_ROUTE -> AboutScreen(
+                                settings, model.sessions, history, backToRoot, onOpenTool, onClearLogs,
+                                showTopBar = false,
+                            )
+                            "webdavSetting" -> WebDavScreen(
+                                settings, backToRoot, model.operationScope, showTopBar = false,
+                            )
+                            else -> CommonSettingScreen(
+                                selectedCategory, state.catalog, preferences, backToRoot,
+                                change, edit, onOpenTool, showTopBar = false,
+                            )
+                        }
                     }
-                    storageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    catalogError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    (fileMessage ?: message)?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 }
-            }
-            if (search.isBlank() && category == "全部") {
-                item {
-                    ListItem(headlineContent = { Text("账号管理") }, supportingContent = { Text("登录、账号切换与隐私模式") }, modifier = Modifier.clickable(onClick = onAccount))
-                    ListItem(headlineContent = { Text("空降助手") }, modifier = Modifier.clickable { onOpenTool("sponsorBlock") })
-                    ListItem(headlineContent = { Text("弹幕屏蔽规则") }, modifier = Modifier.clickable { onOpenTool("dmBlock") })
-                    ListItem(headlineContent = { Text("WebDAV 设置与同步") }, modifier = Modifier.clickable { onOpenTool("webdavSetting") })
-                    Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { import.launch(arrayOf("application/json", "text/plain")) }) { Text("导入设置") }
-                        TextButton(onClick = { export.launch("PiliPlus-settings.json") }) { Text("导出设置") }
-                        TextButton(onClick = { resetAll = true }) { Text("恢复默认") }
-                    }
-                    HorizontalDivider()
-                }
-            }
-            items(shown, key = { "${it.box}:${it.key}" }) { descriptor ->
-                SettingRow(descriptor, preferences, onChange = { model.set(descriptor, it) }, onEdit = { editing = descriptor })
-            }
-            if (shown.isEmpty() && catalogError == null) item { Text("没有匹配的设置", Modifier.padding(24.dp)) }
-            if (search.isBlank() && category == "全部") item {
-                HorizontalDivider()
-                ListItem(headlineContent = { Text("清空搜索历史") }, modifier = Modifier.clickable { model.clearSearchHistory() })
-                ListItem(headlineContent = { Text("清空本地观看历史") }, modifier = Modifier.clickable { model.clearWatchHistory() })
-                ListItem(headlineContent = { Text("清空本地数据缓存") }, modifier = Modifier.clickable { model.clearCache() })
-                ListItem(headlineContent = { Text("运行日志") }, modifier = Modifier.clickable { onOpenTool("logs") })
-            }
+            } else list(contentModifier)
         }
+        else -> CommonSettingScreen(
+            currentPage, state.catalog, preferences, backToRoot,
+            change, edit, onOpenTool, modifier = modifier,
+        )
     }
-    editing?.let { descriptor -> SettingEditor(descriptor, preferences.value(descriptor.key, descriptor.box) ?: descriptor.defaultValue, onDismiss = { editing = null }, onSave = { model.set(descriptor, it); editing = null }, onReset = { model.reset(descriptor); editing = null }) }
-    if (resetAll) AlertDialog(onDismissRequest = { resetAll = false }, title = { Text("恢复全部设置默认值") }, text = { Text("账号与观看历史将保留。") }, confirmButton = { TextButton(onClick = { model.resetAll(); resetAll = false }) { Text("恢复默认") } }, dismissButton = { TextButton(onClick = { resetAll = false }) { Text("取消") } })
+
+    state.catalog.firstOrNull { settingId(it) == editingId }?.let { descriptor ->
+        SettingEditor(
+            descriptor, preferences.value(descriptor.key, descriptor.box) ?: descriptor.defaultValue,
+            onDismiss = { editingId = null },
+            onSave = { value -> model.set(descriptor, value) { editingId = null } },
+            onReset = { model.reset(descriptor) { editingId = null } },
+        )
+    }
+    pendingSslConfirmation?.let { descriptor ->
+        AlertDialog(
+            onDismissRequest = { pendingSslConfirmation = null },
+            title = { Text("确定禁用 SSL 证书验证？") },
+            text = { Text("禁用容易受到中间人攻击") },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    pendingSslConfirmation = null
+                    model.set(descriptor, JsonPrimitive(true))
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { pendingSslConfirmation = null }) { Text("取消") }
+            },
+        )
+    }
+    accountAction?.let { action ->
+        AccountActionDialog(
+            sessions = model.sessions, repository = model.repository, action = action,
+            onDismiss = { accountAction = null },
+            onNotice = showNotice,
+            onRemoteLoading = { loading ->
+                if (onRemoteLoading != null) onRemoteLoading(loading) else remoteLoading = loading
+            },
+            onLogin = onAccount,
+        )
+    }
+    if (remoteLoading) {
+        AlertDialog(
+            onDismissRequest = {},
+            text = { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() } },
+            confirmButton = {},
+        )
+    }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SettingRow(descriptor: SettingDescriptor, preferences: AppPreferences, onChange: (JsonElement) -> Unit, onEdit: () -> Unit) {
-    val value = preferences.value(descriptor.key, descriptor.box) ?: descriptor.defaultValue
-    val boolean = (value as? JsonPrimitive)?.booleanOrNull ?: false
-    ListItem(
-        headlineContent = { Text(descriptor.label) },
-        supportingContent = { Column { if (descriptor.description.isNotBlank()) Text(descriptor.description); if (descriptor.kind != SettingKind.BOOLEAN) Text(valueLabel(descriptor, value), maxLines = 2) } },
-        trailingContent = if (descriptor.kind == SettingKind.BOOLEAN) { { Switch(checked = boolean, onCheckedChange = { onChange(JsonPrimitive(it)) }) } } else null,
-        modifier = Modifier.clickable { if (descriptor.kind == SettingKind.BOOLEAN) onChange(JsonPrimitive(!boolean)) else onEdit() },
+internal fun SettingsAppBar(title: String, onBack: () -> Unit) {
+    TopAppBar(
+        title = { Text(title) },
+        navigationIcon = {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            }
+        },
+        expandedHeight = 56.dp,
     )
 }
 
-private fun valueLabel(descriptor: SettingDescriptor, value: JsonElement?): String {
-    if (value == null || value == JsonNull) return "默认"
-    val text = (value as? JsonPrimitive)?.content ?: value.toString()
-    if (descriptor.key == "themeMode") return mapOf("0" to "浅色", "1" to "深色", "2" to "跟随系统")[text] ?: text
-    if (descriptor.key == "playRepeat") return mapOf("0" to "播完暂停", "1" to "顺序播放", "2" to "单个循环", "3" to "列表循环", "4" to "自动连播")[text] ?: text
-    return text.ifBlank { "未设置" }
+@Composable
+private fun SettingsRootList(
+    selected: String?,
+    loggedIn: Boolean,
+    onSelect: (String) -> Unit,
+    onSearch: () -> Unit,
+    onSwitchAccount: () -> Unit,
+    onLogout: () -> Unit,
+    error: String?,
+    modifier: Modifier,
+) {
+    LazyColumn(modifier.navigationBarsPadding()) {
+        item {
+            Surface(
+                color = MaterialTheme.colorScheme.inverseOnSurface,
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp)
+                    .clickable(onClick = onSearch),
+            ) {
+                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+                    Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("搜索设置", Modifier.padding(start = 4.dp))
+                }
+            }
+        }
+        error?.let { item { Text(it, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) } }
+        items(settingsRootItems(loggedIn), key = { it.route }) { category ->
+            SettingsRootRow(
+                category.route, category.title, category.subtitle, selected == category.route,
+                onClick = {
+                    when (category.route) {
+                        "switchAccount" -> onSwitchAccount()
+                        "logout" -> onLogout()
+                        else -> onSelect(category.route)
+                    }
+                },
+            )
+        }
+    }
 }
 
 @Composable
-private fun SettingEditor(descriptor: SettingDescriptor, value: JsonElement?, onDismiss: () -> Unit, onSave: (JsonElement) -> Unit, onReset: () -> Unit) {
-    var text by remember(descriptor.key) { mutableStateOf(if (descriptor.kind == SettingKind.TEXT) (value as? JsonPrimitive)?.content.orEmpty() else value?.toString().orEmpty()) }
-    var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(onDismissRequest = onDismiss, title = { Text(descriptor.label) }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (descriptor.description.isNotBlank()) Text(descriptor.description)
-            if (descriptor.key == "themeMode") Text("0：浅色 · 1：深色 · 2：跟随系统")
-            if (descriptor.key == "playRepeat") Text("0：播完暂停 · 1：顺序播放 · 2：单个循环 · 3：列表循环 · 4：自动连播")
-            OutlinedTextField(value = text, onValueChange = { text = it }, modifier = Modifier.fillMaxWidth(), label = { Text(if (descriptor.kind == SettingKind.JSON) "JSON" else "值") }, minLines = if (descriptor.kind == SettingKind.JSON) 3 else 1, maxLines = 8, visualTransformation = if (descriptor.key.contains("password", true)) PasswordVisualTransformation() else VisualTransformation.None, isError = error != null)
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        }
-    }, confirmButton = { TextButton(onClick = {
-        try {
-            val updated = when (descriptor.kind) {
-                SettingKind.TEXT -> JsonPrimitive(text)
-                SettingKind.INTEGER -> JsonPrimitive(BigDecimal(text.trim()).longValueExact())
-                SettingKind.DECIMAL -> JsonPrimitive(text.trim().toDouble().also { require(it.isFinite()) })
-                SettingKind.BOOLEAN -> JsonPrimitive(text.trim().toBooleanStrict())
-                SettingKind.JSON -> Json.parseToJsonElement(text)
+private fun SettingsRootRow(
+    route: String,
+    title: String,
+    subtitle: String? = null,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+) {
+    ListItem(
+        headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        supportingContent = subtitle?.let { { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline) } },
+        leadingContent = { SettingsCategoryIcon(route) },
+        colors = ListItemDefaults.colors(
+            containerColor = if (selected) MaterialTheme.colorScheme.inverseOnSurface else Color.Transparent,
+        ),
+        modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+@Composable
+private fun SettingsCategoryIcon(route: String) {
+    when (route) {
+        "dmSetting" -> SettingsCustomIcon('\uE803')
+        "dynSetting" -> SettingsCustomIcon('\uE80B')
+        "webdavSetting" -> SettingsMdiIcon(0xf164c)
+        else -> Icon(
+            when (route) {
+                "privacySetting" -> Icons.Outlined.PrivacyTip
+                "recommendSetting" -> Icons.Outlined.Explore
+                "videoSetting" -> Icons.Outlined.VideoSettings
+                "playSetting" -> Icons.Outlined.TouchApp
+                "replySetting" -> Icons.Outlined.Comment
+                "styleSetting" -> Icons.Outlined.Style
+                "extraSetting" -> Icons.Outlined.Extension
+                "switchAccount" -> Icons.Outlined.SwitchAccount
+                "logout" -> Icons.Outlined.Logout
+                else -> Icons.Outlined.Info
+            },
+            contentDescription = null,
+        )
+    }
+}
+
+@Composable
+private fun CommonSettingScreen(
+    category: String,
+    catalog: List<SettingDescriptor>,
+    preferences: AppPreferences,
+    onBack: () -> Unit,
+    onChange: (SettingDescriptor, JsonElement) -> Unit,
+    onEdit: (SettingDescriptor) -> Unit,
+    onOpenTool: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    showTopBar: Boolean = true,
+) {
+    Scaffold(
+        modifier = modifier,
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
+        topBar = { if (showTopBar) SettingsAppBar(SettingsCatalog.title(category), onBack) },
+    ) { padding ->
+        androidx.compose.runtime.key(category) {
+            LazyColumn(Modifier.fillMaxSize().padding(padding).navigationBarsPadding()) {
+                settingRows(SettingsCatalog.categoryItems(catalog, category), preferences, onChange, onEdit, onOpenTool)
             }
-            onSave(updated)
-        } catch (_: Exception) { error = "请输入有效的${when (descriptor.kind) { SettingKind.INTEGER -> "整数"; SettingKind.DECIMAL -> "数字"; SettingKind.JSON -> "JSON"; else -> "值" }}" }
-    }) { Text("保存") } }, dismissButton = { Row { TextButton(onClick = onReset) { Text("恢复默认") }; TextButton(onClick = onDismiss) { Text("取消") } } })
+        }
+    }
 }

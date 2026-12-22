@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import android.net.Uri
 import androidx.navigation3.runtime.NavKey
 import java.util.UUID
 import kotlinx.serialization.Serializable
@@ -11,14 +12,21 @@ data class AppRoute(
     val instanceId: String = UUID.randomUUID().toString(),
 ) : NavKey
 
+internal fun routeFromTarget(target: String, arguments: Map<String, String> = emptyMap()): AppRoute {
+    val uri = Uri.parse(target)
+    val query = uri.queryParameterNames.associateWith { uri.getQueryParameter(it).orEmpty() }
+    return AppRoute(canonicalRoute(target), query + arguments)
+}
+
 /** Normalize legacy names; unsupported destinations remain explicit in the native router. */
 fun canonicalRoute(source: String): String = when (source.trimStart('/').substringBefore('?')) {
     "", "root", "main" -> "home"
     "videoV", "video" -> "video"
     "liveRoom", "live" -> "live"
     "setting", "settings", "colorSetting", "fontSetting", "displayModeSetting",
-    "playSpeedSet", "barSetting", "settingsSearch" -> "settings"
+    "playSpeedSet", "settingsSearch" -> "settings"
     "webdavSetting", "webdav" -> "webdav"
+    "about", "aboutPage" -> "about"
     "loginPage", "account", "login" -> "account"
     "mine", "profile" -> "profile"
     "dmBlock", "danmakuBlock" -> "danmakuBlock"

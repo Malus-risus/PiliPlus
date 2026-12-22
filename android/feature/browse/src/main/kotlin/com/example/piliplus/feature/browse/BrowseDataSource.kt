@@ -2,11 +2,17 @@ package com.example.piliplus.feature.browse
 
 /**
  * UI/data boundary. A source must advertise only actions it actually implements.
- * The unfinished adapter fails visibly and supplies no sample content.
+ * Unavailable readers and actions fail visibly and supply no sample content.
  */
 interface BrowseDataSource {
     val capabilities: Set<String> get() = emptySet()
+    val preferences: BrowsePreferences get() = BrowsePreferences()
     suspend fun load(request: BrowseRequest): BrowsePage
+    suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? =
+        item.destination?.let { it to item.arguments }
+    fun sectionIds(request: BrowseRequest): List<String> = emptyList()
+    suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection =
+        throw UnsupportedOperationException("此内容尚未迁移")
     suspend fun perform(action: BrowseAction): BrowseActionResult =
         throw UnsupportedOperationException("此操作尚未迁移")
     companion object {
@@ -24,7 +30,9 @@ data class BrowseRequest(
     val page: Int,
     val cursor: Map<String, String>,
     val currentMid: Long?,
-)
+) {
+    val parameters: Map<String, String> get() = arguments + filters
+}
 
 data class BrowseAction(
     val name: String,

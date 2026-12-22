@@ -1,11 +1,11 @@
 package com.example.piliplus.feature.player
 
-import com.example.piliplus.core.designsystem.AlertDialog
-
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -23,16 +23,16 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
+import com.example.piliplus.core.data.PreferenceBox
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun VideoScreen(
@@ -54,10 +54,19 @@ fun VideoScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId", factory = VideoPlaybackViewModel.factory(repository, preferences.autoPlay))
+    val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
+    val savedSettings by settingsModel.state.collectAsStateWithLifecycle()
+    val resolvedPreferences = preferences.withSettings(savedSettings)
+    val settingsError by settingsModel.error.collectAsStateWithLifecycle()
+    val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
+    val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$bvid-$aid-$episodeId", factory = VideoActionsViewModel.factory(repository))
+    val actions by actionsModel.state.collectAsStateWithLifecycle()
+    val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId", factory = VideoDownloadViewModel.factory(context, repository))
+    val downloadState by downloadModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
     var ownsCurrentMedia by remember(model) { mutableStateOf(model.lastOwnershipToken != null && PlaybackTransport.ownerToken == model.lastOwnershipToken) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val backgroundPlayback = remember(ownershipToken) { BackgroundPlayback() }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var controller by remember { mutableStateOf<MediaController?>(null) }
@@ -65,35 +74,42 @@ fun VideoScreen(
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
     val detail = ui.detail
     var source by remember(bvid, aid, episodeId) { mutableStateOf<PlaybackSource?>(null) }
+    var activeBvid by rememberSaveable(bvid, aid, episodeId) { mutableStateOf(bvid) }
+    var activeEpisodeId by rememberSaveable(bvid, aid, episodeId) { mutableStateOf(episodeId) }
     var selectedCid by rememberSaveable(bvid, aid, episodeId, cid, page) { mutableStateOf(cid ?: 0L) }
-    var quality by remember(bvid, aid, episodeId) { mutableIntStateOf(preferences.videoQuality) }
+    var quality by remember(bvid, aid, episodeId) { mutableIntStateOf(resolvedPreferences.videoQuality) }
+    var audioQuality by remember(bvid, aid, episodeId) { mutableIntStateOf(resolvedPreferences.audioQuality) }
+    var preferredCodecs by remember(bvid, aid, episodeId) { mutableStateOf(resolvedPreferences.preferredCodecs) }
     var reload by remember { mutableIntStateOf(0) }
+    var appliedReload by remember { mutableIntStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    var background by remember { mutableStateOf(preferences.backgroundPlay) }
-    var showDanmaku by remember { mutableStateOf(preferences.showDanmaku) }
-    var danmaku by remember(bvid, aid, selectedCid) { mutableStateOf<List<Danmaku>>(emptyList()) }
+    var background by remember { mutableStateOf(resolvedPreferences.backgroundPlay) }
+    var showDanmaku by remember { mutableStateOf(resolvedPreferences.showDanmaku) }
+    var danmakuSettings by remember { mutableStateOf(false) }
+    var tripling by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0) }
     val segment by remember { derivedStateOf { position / 360_000 + 1 } }
-    val loadedSegments = remember(bvid, aid, selectedCid) { mutableSetOf<Long>() }
     var selectedSubtitle by remember(selectedCid) { mutableIntStateOf(-1) }
-    var subtitleCues by remember(selectedCid) { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var qualityMenu by remember { mutableStateOf(false) }
+    var audioMenu by remember { mutableStateOf(false) }
+    var codecMenu by remember { mutableStateOf(false) }
+    var repeatMenu by remember { mutableStateOf(false) }
     var subtitleMenu by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    var liked by remember(bvid, aid) { mutableStateOf(false) }
-    var showCoin by remember { mutableStateOf(false) }
-    var folders by remember { mutableStateOf<List<JsonObject>?>(null) }
+    var sendOptions by remember { mutableStateOf(false) }
     val related = ui.related
     val progressPreferences = remember(context) { context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val pip = context.activity()?.isInPictureInPictureMode == true
     var expanded by remember { mutableStateOf(false) }
-    val fullPlayer = landscape || pip || expanded
-    val actionBvid = source?.bvid?.takeIf(String::isNotBlank) ?: bvid
-    val episode = detail?.objects("episodes")?.firstOrNull { it.number("id") == episodeId }
+    var landscapeExited by remember { mutableStateOf(false) }
+    val fullPlayer = pip || expanded || landscape && !landscapeExited
+    LaunchedEffect(landscape) { if (!landscape) landscapeExited = false }
+    val actionBvid = source?.bvid?.takeIf(String::isNotBlank) ?: activeBvid
+    val episode = detail?.objects("episodes")?.firstOrNull { it.number("id") == activeEpisodeId }
     val actionAid = detail?.number("aid")?.takeIf { it > 0 } ?: episode?.number("aid") ?: 0
-    val ugc = episodeId == null && actionBvid.isNotBlank()
+    val ugc = activeEpisodeId == null && actionBvid.isNotBlank()
+    val playlist = videoPlaylist(detail, source)
 
     fun action(block: suspend () -> Unit) {
         scope.launch {
@@ -101,6 +117,34 @@ fun VideoScreen(
             catch (exception: Exception) { if (exception is CancellationException) throw exception; snackbar.showSnackbar(exception.message ?: "操作失败") }
         }
     }
+
+    fun selectPlayback(item: VideoPlaylistItem) {
+        activeBvid = item.bvid
+        activeEpisodeId = item.episodeId
+        selectedCid = item.cid
+    }
+    fun movePlayback(direction: Int) {
+        val index = playlist.indexOfFirst { it.cid == source?.cid }
+        val target = adjacentPlaybackIndex(index, playlist.size, direction, resolvedPreferences.repeatMode == 3)
+        if (target != null) selectPlayback(playlist[target])
+        else scope.launch { snackbar.showSnackbar(if (direction < 0) "已经是第一集了" else "已经是最后一集了") }
+    }
+    fun completePlayback() {
+        val player = controller ?: return
+        val media = source ?: return
+        if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || !isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) return
+        val result = playbackCompletion(resolvedPreferences.repeatMode, playlist.indexOfFirst { it.cid == media.cid }, playlist.size, allowRelated = activeEpisodeId == null)
+        when {
+            result.replay -> { if (!player.seekPlaybackPosition(0)) player.seekTo(0, 0); player.play() }
+            result.index != null -> selectPlayback(playlist[result.index])
+            result.related -> {
+                val nextVideo = related.firstOrNull()
+                if (nextVideo != null) selectPlayback(VideoPlaylistItem(nextVideo.text("bvid"), nextVideo.number("cid"), nextVideo.text("title")))
+                else scope.launch { snackbar.showSnackbar("暂无相关视频，停止连播") }
+            }
+        }
+    }
+    val currentCompletion by rememberUpdatedState({ completePlayback() })
 
     DisposableEffect(ownershipToken) {
         model.onPlaybackAttached(ownershipToken)
@@ -133,11 +177,16 @@ fun VideoScreen(
         val player = controller
         val observer = LifecycleEventObserver { _, event ->
             val media = source ?: model.configuredSource
-            if (event == Lifecycle.Event.ON_STOP && !background && context.activity()?.isInPictureInPictureMode != true && player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) player.pause()
+            val owner = player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)
+            if (event == Lifecycle.Event.ON_STOP && backgroundPlayback.stop(player?.isPlaying == true, background, context.activity()?.isInPictureInPictureMode == true, owner)) player?.pause()
+            if (event == Lifecycle.Event.ON_START && backgroundPlayback.start(owner)) player?.play()
         }
         lifecycle.addObserver(observer)
         val listener = object : Player.Listener {
             override fun onPlayerError(exception: PlaybackException) { if (PlaybackTransport.ownerToken == ownershipToken) error = "播放失败：${exception.errorCodeName} · ${exception.message.orEmpty()}" }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && player != null && player.currentMediaItemIndex == player.mediaItemCount - 1) currentCompletion()
+            }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 val media = model.configuredSource
                 if (player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) model.playbackIntent.onPlayWhenReadyChanged(playWhenReady)
@@ -146,25 +195,28 @@ fun VideoScreen(
         player?.addListener(listener)
         onDispose { lifecycle.removeObserver(observer); player?.removeListener(listener) }
     }
-    LaunchedEffect(bvid, aid, episodeId, selectedCid, quality, reload, page, startMs) {
-        model.load(bvid, episodeId, selectedCid, quality, force = reload > 0, page = page, startMs = startMs, initialCid = cid, aid = aid)
+    LaunchedEffect(activeBvid, aid, activeEpisodeId, selectedCid, quality, reload, page, startMs) {
+        model.load(activeBvid, activeEpisodeId, selectedCid, quality, force = reload != appliedReload, page = page, startMs = startMs, initialCid = cid, aid = aid.takeIf { activeBvid == bvid })
+        appliedReload = reload
     }
-    LaunchedEffect(preferences.videoQuality) { quality = preferences.videoQuality }
-    LaunchedEffect(preferences.backgroundPlay) { background = preferences.backgroundPlay }
-    LaunchedEffect(preferences.showDanmaku) { showDanmaku = preferences.showDanmaku }
-    LaunchedEffect(controller, preferences.speed, preferences.repeatMode) {
+    LaunchedEffect(resolvedPreferences.videoQuality) { quality = resolvedPreferences.videoQuality }
+    LaunchedEffect(resolvedPreferences.audioQuality) { audioQuality = resolvedPreferences.audioQuality }
+    LaunchedEffect(resolvedPreferences.preferredCodecs) { preferredCodecs = resolvedPreferences.preferredCodecs }
+    LaunchedEffect(resolvedPreferences.backgroundPlay) { background = resolvedPreferences.backgroundPlay }
+    LaunchedEffect(resolvedPreferences.showDanmaku) { showDanmaku = resolvedPreferences.showDanmaku }
+    LaunchedEffect(controller, resolvedPreferences.speed, resolvedPreferences.repeatMode) {
         val media = source ?: model.configuredSource
         if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || media == null || !isPlaybackMedia(controller?.currentMediaItem?.mediaId, media.downloadId)) return@LaunchedEffect
-        controller?.setPlaybackSpeed(preferences.speed)
-        controller?.repeatMode = if (preferences.repeatMode == 2) Player.REPEAT_MODE_ONE else if (preferences.repeatMode == 3) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        controller?.setPlaybackSpeed(resolvedPreferences.speed)
+        controller?.repeatMode = Player.REPEAT_MODE_OFF
     }
-    LaunchedEffect(controller, ui.source, selectedCid, quality, preferences.audioQuality, preferences.preferredCodecs, reload) {
+    LaunchedEffect(controller, ui.source, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
         val player = controller ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
-        if (PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid) return@LaunchedEffect
+        if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid || media.episodeId != activeEpisodeId || activeEpisodeId == null && activeBvid.isNotBlank() && media.bvid != activeBvid) return@LaunchedEffect
         loading = true; error = null
         try {
-            val configuration = VideoPlaybackConfiguration(media.downloadId, quality, preferences.audioQuality, preferences.preferredCodecs)
+            val configuration = VideoPlaybackConfiguration(media.downloadId, quality, audioQuality, preferredCodecs)
             model.playbackIntent.onConfigurationRequested(configuration)
             val previous = source ?: model.configuredSource
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, previous.downloadId)
@@ -177,7 +229,7 @@ fun VideoScreen(
                 }
             }
             if (PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
-            val (item, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, preferences.audioQuality, preferences.preferredCodecs) }
+            val (item, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
             if (PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
             PlaybackTransport.headers = headers; PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = repository; PlaybackTransport.progressStore = progressStore
             PlaybackTransport.stopAtMs = 0
@@ -196,7 +248,7 @@ fun VideoScreen(
             val warning = if (seekPosition == null) {
                 "缺少分段时长，无法定位到指定时间，将从首段加载"
             } else null
-            player.setPlaybackSpeed(preferences.speed); player.repeatMode = if (preferences.repeatMode == 2) Player.REPEAT_MODE_ONE else if (preferences.repeatMode == 3) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+            player.setPlaybackSpeed(resolvedPreferences.speed); player.repeatMode = Player.REPEAT_MODE_OFF
             source = media
             ownsCurrentMedia = true
             model.onMediaConfigured(media, configuration, positionAccepted = seekPosition != null, playWhenReady = shouldPlay)
@@ -207,23 +259,87 @@ fun VideoScreen(
         finally { loading = false }
     }
     LaunchedEffect(source?.cid, segment, showDanmaku) {
-        val current = source ?: return@LaunchedEffect
-        if (!showDanmaku || segment in loadedSegments) return@LaunchedEffect
-        try {
-            val items = loadDanmaku(repository, current.cid, segment)
-            danmaku = (danmaku + items).distinctBy { Triple(it.id, it.timeMs, it.text) }.sortedBy(Danmaku::timeMs).takeLast(100_000)
-            loadedSegments += segment
-        } catch (exception: Exception) { if (exception is CancellationException) throw exception; snackbar.showSnackbar("弹幕暂时不可用：${exception.message.orEmpty()}") }
+        source?.takeIf { showDanmaku }?.let { model.requestDanmaku(it.cid, segment) }
     }
-    LaunchedEffect(selectedSubtitle, source?.cid) {
-        val track = source?.subtitles?.getOrNull(selectedSubtitle)
-        subtitleCues = emptyList()
-        if (track != null) try {
-            val data = Json.parseToJsonElement(repository.api.raw(track.url).decodeToString()).jsonObject
-            subtitleCues = data.objects("body").map { SubtitleCue((it.decimal("from") * 1000).toLong(), (it.decimal("to") * 1000).toLong(), it.text("content")) }
-        } catch (exception: Exception) { if (exception is CancellationException) throw exception; snackbar.showSnackbar("字幕加载失败：${exception.message.orEmpty()}") }
+    LaunchedEffect(selectedSubtitle, source?.cid) { model.requestSubtitle(source?.subtitles?.getOrNull(selectedSubtitle)) }
+    LaunchedEffect(source?.cid, resolvedPreferences.showSeekPreview) {
+        source?.takeIf { resolvedPreferences.showSeekPreview && it.bvid.isNotBlank() }?.let { model.requestSeekPreview(it.bvid, it.cid) }
     }
-    BackHandler(expanded && !pip) { expanded = false; context.activity()?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    LaunchedEffect(actionBvid, actionAid, ugc) {
+        if (ugc && actionAid > 0) actionsModel.bind(actionBvid, actionAid, detail?.number("copyright", 1)?.toInt() ?: 1)
+    }
+    LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
+    LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
+    LaunchedEffect(actions.sentDanmaku) { actions.sentDanmaku?.let(model::addSentDanmaku) }
+    LaunchedEffect(downloadState.notice) { downloadState.notice?.let { snackbar.showSnackbar(it); downloadModel.clearNotice() } }
+    LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settingsModel.clearError() } }
+    fun changeFullscreen(value: Boolean) { expanded = value; landscapeExited = !value && landscape }
+    BackHandler(fullPlayer && !pip) {
+        changeFullscreen(false)
+        fullscreenExitOrientation(resolvedPreferences.fullscreenMode)?.let { context.activity()?.requestedOrientation = it }
+    }
+
+    @Composable
+    fun streamControls() {
+        Box {
+            val tracks = source?.let { BiliMediaSources.videoTracks(it, quality, preferredCodecs) }.orEmpty()
+            val actualQuality = tracks.firstOrNull()?.id ?: quality
+            TextButton(onClick = { qualityMenu = true }, enabled = source?.video?.isNotEmpty() == true) { Text(source?.qualityNames?.get(actualQuality) ?: "画质 $actualQuality") }
+            DropdownMenu(qualityMenu, { qualityMenu = false }) {
+                (source?.qualityNames?.keys.orEmpty() + source?.video?.map(DashTrack::id).orEmpty()).distinct().sortedDescending().forEach { code ->
+                    DropdownMenuItem(text = { Text(source?.qualityNames?.get(code) ?: code.toString()) }, enabled = source?.video?.any { it.id == code } == true,
+                        onClick = { if (code != actualQuality) quality = code; qualityMenu = false })
+                }
+            }
+        }
+        Box {
+            TextButton(onClick = { audioMenu = true }, enabled = source?.audio?.isNotEmpty() == true) { Text(audioQualityLabel(source?.let { selectAudioTrack(it.audio, audioQuality)?.id } ?: audioQuality)) }
+            DropdownMenu(audioMenu, { audioMenu = false }) {
+                source?.audio?.map(DashTrack::id)?.distinct()?.sortedDescending()?.forEach { code ->
+                    DropdownMenuItem(text = { Text(audioQualityLabel(code)) }, onClick = { audioQuality = code; audioMenu = false })
+                }
+            }
+        }
+        Box {
+            val tracks = source?.let { BiliMediaSources.videoTracks(it, quality, preferredCodecs) }.orEmpty()
+            TextButton(onClick = { codecMenu = true }, enabled = source?.video?.isNotEmpty() == true) { Text(tracks.firstOrNull()?.let(::videoCodecFamily) ?: "编码") }
+            DropdownMenu(codecMenu, { codecMenu = false }) {
+                source?.video?.map(::videoCodecFamily)?.distinct()?.forEach { codec ->
+                    DropdownMenuItem(text = { Text(codec) }, onClick = {
+                        preferredCodecs = listOf(codec) + preferredCodecs.filterNot { it == codec }
+                        settingsModel.set("preferCodecs", JsonArray(preferredCodecs.map(::JsonPrimitive)))
+                        codecMenu = false
+                    })
+                }
+            }
+        }
+        Box {
+            TextButton(onClick = { repeatMenu = true }) { Text(PlaybackRepeatMode.from(resolvedPreferences.repeatMode).label) }
+            DropdownMenu(repeatMenu, { repeatMenu = false }) {
+                PlaybackRepeatMode.entries.forEach { mode ->
+                    DropdownMenuItem(text = { Text(mode.label) }, onClick = { settingsModel.set("playRepeat", JsonPrimitive(mode.ordinal), PreferenceBox.VIDEO); repeatMenu = false })
+                }
+            }
+        }
+        Box {
+            TextButton(onClick = { subtitleMenu = true }, enabled = source?.subtitles?.isNotEmpty() == true) { Text(source?.subtitles?.getOrNull(selectedSubtitle)?.name ?: "字幕") }
+            DropdownMenu(subtitleMenu, { subtitleMenu = false }) {
+                DropdownMenuItem(text = { Text("关闭") }, onClick = { selectedSubtitle = -1; subtitleMenu = false })
+                source?.subtitles?.forEachIndexed { i, track -> DropdownMenuItem(text = { Text(track.name) }, onClick = { selectedSubtitle = i; subtitleMenu = false }) }
+            }
+        }
+        FilterChip(selected = showDanmaku, onClick = { showDanmaku = !showDanmaku; settingsModel.set("enableShowDanmaku", JsonPrimitive(showDanmaku)) }, label = { Text("弹幕") })
+        TextButton(onClick = { danmakuSettings = true }) { Text("弹幕设置") }
+        FilterChip(selected = background, onClick = { background = !background; settingsModel.set("continuePlayInBackground", JsonPrimitive(background)) }, label = { Text("后台播放") })
+        TextButton(onClick = { source?.let { downloadModel.show(it, playlist, resolvedPreferences, savedSettings.bool("cachePlayInfo", true)) } }, enabled = source != null) { Text("缓存") }
+        TextButton(onClick = {
+            source?.let { current ->
+                val start = controller?.takeIf { ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(it.currentMediaItem?.mediaId, current.downloadId) }
+                    ?.let { current.globalPositionMs(it.currentMediaItemIndex, it.currentPosition) }
+                onAudio(current.bvid, current.cid, start)
+            }
+        }, enabled = ugc && source?.audio?.isNotEmpty() == true) { Text("听视频") }
+    }
 
     Scaffold(modifier = modifier, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
         if (!fullPlayer) TopAppBar(title = { Text("播放") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } })
@@ -231,10 +347,17 @@ fun VideoScreen(
         Column(Modifier.fillMaxSize().padding(padding)) {
             val player = controller
             if (player != null && ownsCurrentMedia && activeOwner == ownershipToken) PlayerSurface(player, modifier = if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f),
-                danmaku = danmaku, showDanmaku = showDanmaku, blockedWords = blockedWords, subtitles = subtitleCues, preferences = preferences, ownershipToken = ownershipToken,
-                onPosition = { position = it }, fullscreen = expanded, onFullscreen = { expanded = it }, error = error ?: ui.error, onRetry = { reload++ },
-                onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } })
-            else Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { CircularProgressIndicator() }
+                danmaku = ui.danmaku, showDanmaku = showDanmaku, blockedWords = blockedWords, subtitles = ui.subtitleCues, preferences = resolvedPreferences, ownershipToken = ownershipToken,
+                onPosition = { position = it }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen, error = error ?: ui.error, onRetry = { reload++ },
+                onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } },
+                seekPreview = ui.seekPreview, onSpeed = { settingsModel.set("playSpeedDefault", JsonPrimitive(it), PreferenceBox.VIDEO) },
+                onPrevious = if (playlist.size > 1) ({ movePlayback(-1) }) else null,
+                onNext = if (playlist.size > 1) ({ movePlayback(1) }) else null,
+                interactionActive = tripling, extraControls = { if (fullPlayer) streamControls() })
+            else Box(if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                if (error == null && ui.error == null) CircularProgressIndicator()
+                else Column { Text(error ?: ui.error.orEmpty()); TextButton(onClick = { reload++ }) { Text("重试") } }
+            }
             if (!fullPlayer) LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (loading || ui.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 (error ?: ui.error)?.let { text -> item { Text(text, color = MaterialTheme.colorScheme.error); TextButton(onClick = { reload++ }) { Text("重试") } } }
@@ -245,45 +368,17 @@ fun VideoScreen(
                     Text(detail?.text("desc").orEmpty(), style = MaterialTheme.typography.bodyMedium)
                 }
                 item {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        Box {
-                            val actualQuality = source?.video?.firstOrNull { it.id == quality }?.id ?: source?.video?.maxOfOrNull(DashTrack::id) ?: quality
-                            TextButton(onClick = { qualityMenu = true }, enabled = source?.video?.isNotEmpty() == true) { Text(source?.qualityNames?.get(actualQuality) ?: "清晰度 $actualQuality") }
-                            DropdownMenu(qualityMenu, { qualityMenu = false }) {
-                                (source?.qualityNames?.keys.orEmpty() + source?.video?.map(DashTrack::id).orEmpty()).distinct().sortedDescending().forEach { code ->
-                                    DropdownMenuItem(text = { Text(source?.qualityNames?.get(code) ?: code.toString()) }, onClick = { if (code != actualQuality) quality = code; qualityMenu = false })
-                                }
-                            }
-                        }
-                        Box {
-                            TextButton(onClick = { subtitleMenu = true }, enabled = source?.subtitles?.isNotEmpty() == true) { Text(source?.subtitles?.getOrNull(selectedSubtitle)?.name ?: "字幕") }
-                            DropdownMenu(subtitleMenu, { subtitleMenu = false }) {
-                                DropdownMenuItem(text = { Text("关闭") }, onClick = { selectedSubtitle = -1; subtitleMenu = false })
-                                source?.subtitles?.forEachIndexed { i, track -> DropdownMenuItem(text = { Text(track.name) }, onClick = { selectedSubtitle = i; subtitleMenu = false }) }
-                            }
-                        }
-                        FilterChip(selected = showDanmaku, onClick = { showDanmaku = !showDanmaku }, label = { Text("弹幕") })
-                        Spacer(Modifier.width(8.dp))
-                        FilterChip(selected = background, onClick = { background = !background }, label = { Text("后台播放") })
-                        TextButton(onClick = { action { val current = requireNotNull(source) { "播放流尚未加载" }; OfflineDownloads.enqueue(context, repository, current, quality, preferences.audioQuality, preferences.preferredCodecs); snackbar.showSnackbar("已加入离线下载队列") } }, enabled = source != null) { Text("下载") }
-                        TextButton(onClick = {
-                            source?.let { current ->
-                                val start = controller?.takeIf { ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(it.currentMediaItem?.mediaId, current.downloadId) }
-                                    ?.let { current.globalPositionMs(it.currentMediaItemIndex, it.currentPosition) }
-                                onAudio(current.bvid, current.cid, start)
-                            }
-                        }, enabled = ugc && source?.audio?.isNotEmpty() == true) { Text("听视频") }
-                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { streamControls() }
                 }
                 item {
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TextButton(onClick = { action { repository.api.post("/x/web-interface/archive/like", mapOf("bvid" to actionBvid, "like" to if (liked) 2 else 1)); liked = !liked } }, enabled = ugc) { Text(if (liked) "已点赞" else "点赞") }
-                        TextButton(onClick = { showCoin = true }, enabled = ugc) { Text("投币") }
-                        TextButton(onClick = { action {
-                            val mid = repository.api.get("/x/web-interface/nav").number("mid")
-                            require(mid > 0) { "请先登录" }
-                            folders = repository.api.get("/x/v3/fav/folder/created/list-all", mapOf("up_mid" to mid, "type" to 2, "rid" to actionAid)).objects("list")
-                        } }, enabled = ugc && actionAid > 0) { Text("收藏") }
+                        TripleLikeButton(actions.liked, ugc && !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { tripling = it }
+                        TextButton(onClick = actionsModel::showCoins, enabled = ugc && !actions.busy) { Text("投币") }
+                        Box(Modifier.combinedClickable(
+                            enabled = ugc && actionAid > 0 && !actions.busy,
+                            onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"), savedSettings.long("quickFavId").takeIf { it > 0 }) },
+                            onLongClick = if (savedSettings.bool("enableQuickFav")) ({ actionsModel.showFavorites() }) else null,
+                        ).padding(horizontal = 12.dp, vertical = 12.dp)) { Text("收藏", color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) }
                         TextButton(onClick = { actionAid.takeIf { it > 0 }?.let(onReplies) }, enabled = actionAid > 0) { Text("评论 ${detail?.obj("stat")?.number("reply") ?: 0}") }
                         TextButton(onClick = {
                             val url = if (episodeId != null) "https://www.bilibili.com/bangumi/play/ep$episodeId" else "https://www.bilibili.com/video/$actionBvid"
@@ -293,14 +388,17 @@ fun VideoScreen(
                 }
                 item {
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        OutlinedTextField(value = message, onValueChange = { message = it }, placeholder = { Text("发送弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { action { val current = requireNotNull(source); repository.sendDanmaku(current.cid, message, position, current.bvid); message = ""; snackbar.showSnackbar("弹幕已发送") } }, enabled = message.isNotBlank() && source?.bvid?.isNotBlank() == true) { Text("发送") }
+                        OutlinedTextField(value = actions.message, onValueChange = actionsModel::setMessage, placeholder = { Text("发送弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { sendOptions = !sendOptions }) { Text("样式") }
+                        TextButton(onClick = { source?.let { actionsModel.sendDanmaku(it.cid, position) } }, enabled = actions.message.isNotBlank() && source?.bvid?.isNotBlank() == true && !actions.busy) { Text("发送") }
                     }
                 }
-                val pages = detail?.objects("pages").orEmpty()
-                if (pages.size > 1) item { Text("分P", style = MaterialTheme.typography.titleMedium) }
-                items(pages, key = { "page-${it.number("cid")}" }) { page ->
-                    if (pages.size > 1) OutlinedButton(onClick = { selectedCid = page.number("cid") }, modifier = Modifier.fillMaxWidth()) { Text("P${page.number("page")} ${page.text("part")}${if ((source?.cid ?: selectedCid) == page.number("cid")) " · 正在播放" else ""}") }
+                if (sendOptions) item {
+                    DanmakuSendOptions(actions, actionsModel::setDanmakuMode, actionsModel::setDanmakuFontSize, actionsModel::setDanmakuColor)
+                }
+                if (playlist.size > 1) item { Text(if (activeEpisodeId != null) "选集" else if (detail?.objects("pages").orEmpty().size > 1) "分P" else "合集", style = MaterialTheme.typography.titleMedium) }
+                items(playlist, key = { "playlist-" + it.cid }) { item ->
+                    if (playlist.size > 1) OutlinedButton(onClick = { selectPlayback(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.title + if (source?.cid == item.cid) " · 正在播放" else "") }
                 }
                 if (related.isNotEmpty()) item { Text("相关推荐", style = MaterialTheme.typography.titleMedium) }
                 items(related, key = { "related-${it.text("bvid")}" }) { item ->
@@ -309,11 +407,9 @@ fun VideoScreen(
             }
         }
     }
-    if (showCoin) AlertDialog(onDismissRequest = { showCoin = false }, title = { Text("给视频投币") }, text = { Text("请选择投币数量，提交后将消耗账户硬币。") },
-        confirmButton = { Row { listOf(1, 2).forEach { count -> TextButton(onClick = { showCoin = false; action { repository.api.post("/x/web-interface/coin/add", mapOf("bvid" to actionBvid, "multiply" to count, "select_like" to 0)); snackbar.showSnackbar("已投 $count 枚硬币") } }) { Text("$count 枚") } } } }, dismissButton = { TextButton(onClick = { showCoin = false }) { Text("取消") } })
-    folders?.let { list -> AlertDialog(onDismissRequest = { folders = null }, title = { Text("选择收藏夹") }, text = {
-        LazyColumn { if (list.isEmpty()) item { Text("暂无收藏夹，请先创建收藏夹") }; items(list) { folder -> TextButton(onClick = { folders = null; action {
-            repository.api.post("/x/v3/fav/resource/deal", mapOf("rid" to actionAid, "type" to 2, "add_media_ids" to folder.number("id"), "del_media_ids" to "")); snackbar.showSnackbar("已收藏")
-        } }) { Text(folder.text("title")) } } }
-    }, confirmButton = { TextButton(onClick = { folders = null }) { Text("关闭") } }) }
+    VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settingsModel.set("coinWithLike", JsonPrimitive(it)) }
+    if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settingsModel::saveDanmaku)
+    VideoDownloadDialog(downloadModel, downloadState, source, { settingsModel.set("cachePlayInfo", JsonPrimitive(it)) }) {
+        action { context.startActivity(Intent("com.example.piliplus.SHORTCUT", android.net.Uri.parse("piliplus://download")).setPackage(context.packageName)) }
+    }
 }

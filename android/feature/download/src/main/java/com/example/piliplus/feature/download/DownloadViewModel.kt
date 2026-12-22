@@ -8,6 +8,7 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.offline.Download
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
@@ -26,26 +27,76 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-internal enum class DownloadFilter(val label: String) { ALL("全部"), DOWNLOADING("下载中"), COMPLETED("已完成") }
+internal enum class DownloadFilter(val label: String) { ALL("全部"), DOWNLOADING("正在缓存"), COMPLETED("已缓存") }
 
 /** Combines media URL segments belonging to one CID, not separate video pages. */
 @UnstableApi
 internal data class DownloadGroup(val parts: List<OfflineDownload>) {
     val first: OfflineDownload get() = parts.first()
     val id: String get() = first.groupId
-    val title: String get() = first.groupTitle
+    val title: String get() = first.pageTitle.ifBlank { first.groupTitle }
     val cover: String get() = parts.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
     val durationMs: Long get() = parts.firstOrNull { it.durationMs > 0 }?.durationMs ?: first.progressiveDurationsMs
         .takeIf { it.size == first.partCount && it.all { duration -> duration > 0 } }?.sum() ?: 0
-    val complete: Boolean get() = parts.size == first.partCount && parts.all(OfflineDownload::complete)
+    val complete: Boolean get() = parts.size == first.partCount && parts.sortedBy(OfflineDownload::partIndex).withIndex().all { (index, part) -> part.complete && part.partIndex == index && part.partCount == first.partCount && part.cid == first.cid && part.bvid == first.bvid }
     val failed: Boolean get() = parts.any(OfflineDownload::failed)
-    val paused: Boolean get() = parts.all(OfflineDownload::paused)
+    val paused: Boolean get() = downloadPartsPaused(parts.map(OfflineDownload::state), parts.any(OfflineDownload::globallyPaused))
     val bytes: Long get() = parts.sumOf(OfflineDownload::bytes)
     val totalBytes: Long get() = if (parts.size == first.partCount && parts.all { it.totalBytes > 0 })
         parts.sumOf(OfflineDownload::totalBytes) else -1
-    val percent: Float get() = if (totalBytes > 0) (bytes.toDouble() / totalBytes * 100).toFloat()
-        else (parts.sumOf { it.percent.coerceAtLeast(0f).toDouble() } / first.partCount).toFloat()
+    val percent: Float get() = downloadPercent(bytes, totalBytes, parts.map(OfflineDownload::percent), first.partCount)
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun downloadPartsPaused(states: List<Int>, globallyPaused: Boolean): Boolean {
+    val unfinished = states.filter { it != Download.STATE_COMPLETED }
+    return unfinished.isNotEmpty() && unfinished.all { it == Download.STATE_STOPPED || globallyPaused &&
+        (it == Download.STATE_QUEUED || it == Download.STATE_DOWNLOADING || it == Download.STATE_RESTARTING) }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+internal fun downloadStatus(states: List<Int>, complete: Boolean, globallyPaused: Boolean, busy: Boolean = false, deleting: Boolean = false): String = when {
+    deleting || Download.STATE_REMOVING in states -> "正在删除"
+    busy -> "正在处理下载"
+    complete -> "下载完成"
+    Download.STATE_FAILED in states -> "下载失败"
+    downloadPartsPaused(states, globallyPaused) -> "暂停中"
+    states.all { it == Download.STATE_QUEUED || it == Download.STATE_COMPLETED } -> "等待中"
+    else -> "正在下载"
+}
+
+internal fun downloadPercent(bytes: Long, totalBytes: Long, percentages: List<Float>, partCount: Int): Float =
+    (if (totalBytes > 0) bytes.coerceAtLeast(0).toDouble() / totalBytes * 100
+    else percentages.sumOf { (it.takeIf(Float::isFinite) ?: 0f).coerceIn(0f, 100f).toDouble() } / partCount.coerceAtLeast(1)).toFloat().coerceIn(0f, 100f)
+
+internal fun downloadQualityLabel(quality: Int?, fallback: String): String = when (quality) {
+    127 -> "8K"; 126 -> "杜比视界"; 125 -> "HDR"; 120 -> "4K"; 116 -> "1080P60"; 112 -> "1080P+"
+    80 -> "1080P"; 74 -> "720P60"; 64 -> "720P"; 32 -> "480P"; 16 -> "360P"
+    else -> fallback
+}
+
+@UnstableApi
+internal data class DownloadPageGroup(val id: String, val groups: List<DownloadGroup>) {
+    val first: OfflineDownload get() = groups.first().first
+    val title: String get() = first.videoTitle.ifBlank { first.groupTitle }
+    val cover: String get() = groups.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
+}
+
+@UnstableApi
+internal data class DownloadMediaGroup(val id: String, val pages: List<DownloadPageGroup>) {
+    val first: OfflineDownload get() = pages.first().first
+    val title: String get() = first.collectionTitle.ifBlank { pages.first().title }
+    val cover: String get() = first.collectionCover.ifBlank { pages.first().cover }
+    val groups: List<DownloadGroup> get() = pages.flatMap(DownloadPageGroup::groups)
+}
+
+@UnstableApi
+internal fun downloadMediaGroups(groups: List<DownloadGroup>): List<DownloadMediaGroup> =
+    groups.groupBy { it.first.mediaId }.map { (mediaId, media) ->
+        DownloadMediaGroup(mediaId, media.groupBy { it.first.pageId }.map { (pageId, pages) ->
+            DownloadPageGroup(pageId, pages.sortedBy { it.first.sortKey })
+        })
+    }
 
 internal fun downloadMatchesQuery(query: String, groupTitle: String, partTitles: List<String>): Boolean =
     query.isBlank() || groupTitle.contains(query, ignoreCase = true) || partTitles.any { it.contains(query, ignoreCase = true) }
@@ -70,6 +121,8 @@ private fun downloadTimeText(milliseconds: Long): String {
 @UnstableApi
 internal data class DownloadUiState(
     val groups: List<DownloadGroup> = emptyList(),
+    val mediaId: String? = null,
+    val pageId: String? = null,
     val filter: DownloadFilter = DownloadFilter.ALL,
     val query: String = "",
     val selectionMode: Boolean = false,
@@ -78,16 +131,25 @@ internal data class DownloadUiState(
     val deletingIds: Set<String> = emptySet(),
     val pendingRemoval: List<DownloadGroup> = emptyList(),
     val removing: Boolean = false,
+    val bulkBusy: Boolean = false,
     val progress: Map<String, Long> = emptyMap(),
     val error: String? = null,
 ) {
     val shownGroups: List<DownloadGroup> get() = groups.filter { group ->
-        (filter == DownloadFilter.ALL || if (filter == DownloadFilter.COMPLETED) group.complete else !group.complete) &&
-            downloadMatchesQuery(query, group.title, group.parts.map(OfflineDownload::title))
+        (mediaId == null || group.first.mediaId == mediaId) && (pageId == null || group.first.pageId == pageId) &&
+            (filter == DownloadFilter.ALL || if (filter == DownloadFilter.COMPLETED) group.complete else !group.complete) &&
+            downloadMatchesQuery(query, group.first.videoTitle, group.parts.map { it.pageTitle + " " + it.title })
     }
+    val shownMedia: List<DownloadMediaGroup> get() = downloadMediaGroups(shownGroups)
+    val currentTitle: String? get() = groups.firstOrNull { it.first.pageId == pageId }?.first?.videoTitle
+        ?: groups.firstOrNull { it.first.mediaId == mediaId }?.first?.let { it.collectionTitle.ifBlank { it.videoTitle } }
     val selectableGroups: List<DownloadGroup> get() = shownGroups.filterNot { isBusy(it.id) }
     val allVisibleSelected: Boolean get() = selectableGroups.isNotEmpty() && selectableGroups.all { it.id in selectedIds }
-    fun isBusy(id: String): Boolean = id in busyIds || id in deletingIds || groups.any { it.id == id && it.parts.any { part -> part.state == 5 } }
+    fun isBusy(id: String): Boolean = bulkBusy || id in busyIds || id in deletingIds || groups.any { it.id == id && it.parts.any { part -> part.state == Download.STATE_REMOVING } }
+    fun pruneNavigation(): DownloadUiState = copy(
+        mediaId = mediaId?.takeIf { id -> groups.any { it.first.mediaId == id } },
+        pageId = pageId?.takeIf { id -> groups.any { it.first.pageId == id } },
+    )
     fun pruneSelection(): DownloadUiState = copy(selectedIds = selectedIds.intersect(selectableGroups.map(DownloadGroup::id).toSet()))
 }
 
@@ -99,6 +161,7 @@ internal class DownloadViewModel private constructor(
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(DownloadUiState(
+        mediaId = savedStateHandle[MEDIA], pageId = savedStateHandle[PAGE],
         query = savedStateHandle.get<String>(QUERY).orEmpty(),
         filter = DownloadFilter.entries.firstOrNull { it.name == savedStateHandle.get<String>(FILTER) } ?: DownloadFilter.ALL,
     ))
@@ -112,9 +175,11 @@ internal class DownloadViewModel private constructor(
                 val previous = mutableState.value.groups.map { it.id to (it.first.bvid to it.first.cid) }
                 val ids = groups.map(DownloadGroup::id).toSet()
                 mutableState.update { old ->
-                    old.copy(groups = groups, deletingIds = old.deletingIds.intersect(ids), progress = old.progress.filterKeys { it in ids })
-                        .pruneSelection()
+                    val next = old.copy(groups = groups, deletingIds = old.deletingIds.intersect(ids), progress = old.progress.filterKeys { it in ids })
+                    (if (groups.isNotEmpty() || old.groups.isNotEmpty()) next.pruneNavigation() else next).pruneSelection()
                 }
+                savedStateHandle[MEDIA] = state.value.mediaId
+                savedStateHandle[PAGE] = state.value.pageId
                 if (previous != groups.map { it.id to (it.first.bvid to it.first.cid) }) refreshProgress()
             }
         }
@@ -131,6 +196,29 @@ internal class DownloadViewModel private constructor(
                 delay(1000)
             }
         }
+    }
+
+    fun openMedia(id: String) {
+        savedStateHandle[MEDIA] = id; savedStateHandle[PAGE] = null
+        mutableState.update { it.copy(mediaId = id, pageId = null).pruneSelection() }
+    }
+    fun openPage(id: String) {
+        savedStateHandle[PAGE] = id
+        mutableState.update { it.copy(pageId = id).pruneSelection() }
+    }
+    fun back() {
+        if (state.value.pageId != null) {
+            savedStateHandle[PAGE] = null
+            mutableState.update { it.copy(pageId = null).pruneSelection() }
+        } else {
+            savedStateHandle[MEDIA] = null
+            mutableState.update { it.copy(mediaId = null).pruneSelection() }
+        }
+    }
+    fun toggleGroups(ids: Set<String>, start: Boolean = false) = mutableState.update { old ->
+        val selectable = ids.intersect(old.selectableGroups.map(DownloadGroup::id).toSet())
+        if (old.removing || selectable.isEmpty()) old else old.copy(selectionMode = true,
+            selectedIds = if (!start && selectable.all { it in old.selectedIds }) old.selectedIds - selectable else old.selectedIds + selectable)
     }
 
     fun setQuery(query: String) {
@@ -162,7 +250,7 @@ internal class DownloadViewModel private constructor(
     }
     fun requestRemoval(id: String) = requestRemoval(setOf(id))
     fun requestSelectedRemoval() = requestRemoval(mutableState.value.selectedIds)
-    private fun requestRemoval(ids: Set<String>) {
+    fun requestRemoval(ids: Set<String>) {
         mutableState.update { old ->
             if (old.removing) old else old.copy(pendingRemoval = old.selectableGroups.filter { it.id in ids })
         }
@@ -205,7 +293,7 @@ internal class DownloadViewModel private constructor(
     fun resume(id: String) = groupOperation(id, "无法继续下载") { group ->
         for (entry in group.parts.filterNot(OfflineDownload::complete)) {
             if (entry.failed) OfflineDownloads.retry(context, repository, entry.id)
-            else withContext(Dispatchers.IO) { OfflineDownloads.resume(context, entry.id) }
+            else withContext(Dispatchers.Main.immediate) { OfflineDownloads.resume(context, entry.id) }
         }
     }
     private fun groupOperation(id: String, fallback: String, operation: suspend (DownloadGroup) -> Unit) {
@@ -221,12 +309,24 @@ internal class DownloadViewModel private constructor(
         }
     }
     fun pauseAll() = allOperation("无法暂停下载") { OfflineDownloads.pauseAll(context) }
-    fun resumeAll() = allOperation("无法继续下载") { OfflineDownloads.resumeAll(context) }
-    private fun allOperation(fallback: String, operation: () -> Unit) {
+    fun resumeAll() = allOperation("无法继续下载") {
+        OfflineDownloads.resumeAll(context)
+        for (group in state.value.groups.filterNot(DownloadGroup::complete)) {
+            if (group.id in state.value.deletingIds || group.id in state.value.busyIds) continue
+            for (part in group.parts.filterNot(OfflineDownload::complete)) {
+                if (part.failed) OfflineDownloads.retry(context, repository, part.id)
+                else OfflineDownloads.resume(context, part.id)
+            }
+        }
+    }
+    private fun allOperation(fallback: String, operation: suspend () -> Unit) {
+        if (state.value.bulkBusy) return
+        mutableState.update { it.copy(bulkBusy = true) }
         viewModelScope.launch {
             try { operation() }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { showError(failure, fallback) }
+            finally { mutableState.update { it.copy(bulkBusy = false) } }
         }
     }
 
@@ -252,6 +352,8 @@ internal class DownloadViewModel private constructor(
     }
 
     companion object {
+        private const val MEDIA = "download_media"
+        private const val PAGE = "download_page"
         private const val QUERY = "download_query"
         private const val FILTER = "download_filter"
         fun factory(context: Context, repository: BiliRepository, progressStore: PlaybackProgressStore?): ViewModelProvider.Factory =

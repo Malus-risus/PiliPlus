@@ -14,13 +14,19 @@ import kotlinx.coroutines.launch
 class BrowseViewModel(
     private val source: BrowseDataSource,
     private val route: String,
-    private val arguments: Map<String, String>,
+    arguments: Map<String, String>,
     private val currentMid: Long?,
 ) : ViewModel() {
-    private val mutableState = MutableStateFlow(BrowseState(filters = arguments))
+    private val arguments = arguments.toMap()
+    private val mutableState = MutableStateFlow(BrowseState(filters = arguments.toMap()))
     val state: StateFlow<BrowseState> = mutableState.asStateFlow()
     val capabilities: Set<String> get() = source.capabilities
+    val preferences: BrowsePreferences get() = source.preferences
     private var loadJob: Job? = null
+    private var failedAppend = false
+    private var nextPage = 1
+    private val sectionJobs = mutableMapOf<String, Job>()
+    private val sectionGenerations = mutableMapOf<String, Int>()
     private var generation = 0
     private val mutableNavigation = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
     val navigation: StateFlow<Pair<String, Map<String, String>>?> = mutableNavigation.asStateFlow()
@@ -30,54 +36,182 @@ class BrowseViewModel(
     }
 
     fun filters(values: Map<String, String>) {
-        mutableState.update { it.copy(filters = it.filters + values) }
-        refresh(clear = true)
+        mutableState.update {
+            val changedArea = "area_id" in values || "parent_area_id" in values
+            it.copy(filters = it.filters + values,
+                sections = if (changedArea) it.sections.filterNot { section -> section.id == "liveTags" } else it.sections)
+        }
+        if (route == "liveHome") beginRefresh(clear = false, liveSelection = true)
+        else refresh(clear = true)
     }
 
-    fun refresh(clear: Boolean = false) {
+    fun refresh(clear: Boolean = false) = beginRefresh(clear, liveSelection = false)
+
+    private fun beginRefresh(clear: Boolean, liveSelection: Boolean) {
         loadJob?.cancel()
+        sectionJobs.values.forEach { it.cancel() }
+        sectionJobs.clear()
         generation += 1
+        nextPage = 1
         mutableState.update {
             it.copy(
                 loading = true, loadingMore = false, error = null, page = 1,
                 cursor = emptyMap(), hasMore = true,
                 items = if (clear) emptyList() else it.items,
                 header = if (clear) null else it.header,
+                lastRecommendAt = if (clear) null else it.lastRecommendAt,
+                sections = it.sections.map { section -> section.copy(loading = false) },
             )
         }
-        load(1, emptyMap(), append = false)
+        load(1, emptyMap(), append = false, liveSelection = liveSelection)
+        val request = request(1, emptyMap())
+        source.sectionIds(request).forEach { id ->
+            // LiveController queries the top only on refresh, retaining it during area/tag selection.
+            if (!(liveSelection && id == "liveTop")) loadSection(id, request, append = false)
+        }
     }
 
     fun loadMore() {
         val state = mutableState.value
         if (state.loading || state.loadingMore || !state.hasMore) return
         mutableState.update { it.copy(loadingMore = true, error = null) }
-        load(state.page + 1, state.cursor, append = true)
+        load(nextPage, state.cursor, append = true)
     }
 
-    private fun load(page: Int, cursor: Map<String, String>, append: Boolean) {
+    private fun load(page: Int, cursor: Map<String, String>, append: Boolean, liveSelection: Boolean = false) {
         val requestGeneration = generation
-        val filters = mutableState.value.filters
+        val request = request(page, cursor)
         loadJob = viewModelScope.launch {
             try {
-                val result = source.load(BrowseRequest(route, arguments, filters, page, cursor, currentMid))
+                val result = source.load(request)
                 if (generation != requestGeneration) return@launch
+                failedAppend = false
+                if (result.advancePage) nextPage = page + 1
                 mutableState.update { old ->
-                    val items = if (append) (old.items + result.items).distinctBy { it.kind to it.id } else result.items
+                    val saved = !append && result.endless && result.items.isNotEmpty() &&
+                        preferences.saveLastRecommend && old.items.isNotEmpty()
+                    val items = when {
+                        append && (result.endless || result.retainDuplicates) -> old.items + result.items.map(::snapshotBrowseItem)
+                        append -> (old.items + result.items.map(::snapshotBrowseItem)).distinctBy { it.kind to it.id }
+                        saved -> result.items.map(::snapshotBrowseItem) + if (old.items.size > 200) old.items.take(50) else old.items
+                        else -> result.items.map(::snapshotBrowseItem)
+                    }
                     val noProgress = append && items.size == old.items.size && result.cursor == cursor
                     old.copy(
-                        items = items, header = result.header ?: if (append) old.header else null,
+                        items = items, header = result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
                         loading = false, loadingMore = false, error = null,
-                        page = page, cursor = result.cursor, hasMore = result.hasMore && !noProgress,
+                        page = page, cursor = result.cursor.toMap(),
+                        hasMore = result.hasMore && (result.endless || result.retainDuplicates || !noProgress),
+                        sections = mergeSections(
+                            if (!append && route == "liveHome" && request.parameters["area_id"].isNullOrEmpty() &&
+                                request.parameters["parent_area_id"].isNullOrEmpty())
+                                old.sections.filterNot { it.id in setOf("liveTop", "liveFollow", "liveAreas", "liveTags") }
+                            else old.sections,
+                            result.sections.map { section -> section.copy(refreshVersion =
+                                if (append) old.sections.firstOrNull { it.id == section.id }?.refreshVersion ?: 0
+                                else (old.sections.firstOrNull { it.id == section.id }?.refreshVersion ?: 0) + 1) },
+                        ),
+                        lastRecommendAt = when {
+                            saved && preferences.savedRecommendTip -> result.items.size
+                            append -> old.lastRecommendAt
+                            else -> null
+                        },
+                        endless = result.endless,
+                        liveSelectionVersion = old.liveSelectionVersion + if (liveSelection) 1 else 0,
                     )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                if (generation == requestGeneration) mutableState.update {
-                    it.copy(loading = false, loadingMore = false,
-                        error = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试")
+                if (generation == requestGeneration) {
+                    failedAppend = append
+                    mutableState.update {
+                        it.copy(loading = false, loadingMore = false,
+                            error = if (!append && it.endless && preferences.saveLastRecommend && it.items.isNotEmpty()) null
+                                else failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试")
+                    }
                 }
+            }
+        }
+    }
+
+    fun retry() {
+        if (failedAppend) loadMore() else refresh()
+    }
+
+    private fun request(page: Int, cursor: Map<String, String>) =
+        BrowseRequest(route, arguments.toMap(), mutableState.value.filters.toMap(), page, cursor.toMap(), currentMid)
+
+    fun refreshSection(id: String) {
+        if (id !in source.sectionIds(request(1, emptyMap()))) return
+        loadSection(id, request(1, emptyMap()), append = false)
+    }
+
+    fun loadMoreSection(id: String) {
+        val section = mutableState.value.sections.firstOrNull { it.id == id } ?: return
+        if (section.loading || !section.hasMore) return
+        loadSection(id, request(section.page + 1, mapOf("loaded" to section.items.size.toString())), append = true)
+    }
+
+    private fun loadSection(id: String, request: BrowseRequest, append: Boolean) {
+        sectionJobs[id]?.cancel()
+        val sectionGeneration = (sectionGenerations[id] ?: 0) + 1
+        sectionGenerations[id] = sectionGeneration
+        val requestGeneration = generation
+        mutableState.update { state ->
+            val old = state.sections.firstOrNull { it.id == id } ?: BrowseSection(id)
+            state.copy(sections = mergeSections(state.sections, listOf(old.copy(loading = true, error = null))))
+        }
+        sectionJobs[id] = viewModelScope.launch {
+            try {
+                val result = source.loadSection(id, request)
+                if (generation != requestGeneration || sectionGenerations[id] != sectionGeneration) return@launch
+                mutableState.update { state ->
+                    val old = state.sections.firstOrNull { it.id == id }
+                    val items = if (append) old?.items.orEmpty() + result.items.map(::snapshotBrowseItem)
+                        else result.items.map(::snapshotBrowseItem)
+                    state.copy(sections = mergeSections(
+                        if (id == "liveTop") state.sections.filterNot { it.id in setOf("liveFollow", "liveAreas") }
+                        else state.sections,
+                        listOf(result.copy(items = items, page = request.page, loading = false, error = null,
+                            refreshVersion = (old?.refreshVersion ?: 0) + if (append) 0 else 1))))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation == requestGeneration && sectionGenerations[id] == sectionGeneration) mutableState.update { state ->
+                    state.copy(sections = state.sections.map { section ->
+                        if (section.id == id) section.copy(loading = false,
+                            error = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试")
+                        else section
+                    })
+                }
+            }
+        }
+    }
+
+    private fun mergeSections(old: List<BrowseSection>, updates: List<BrowseSection>): List<BrowseSection> =
+        old.filterNot { section -> updates.any { it.id == section.id } } + updates.map { section ->
+            section.copy(items = section.items.map(::snapshotBrowseItem),
+                filters = section.filters.map { it.copy(values = it.values.toMap()) },
+                timeline = section.timeline.map { it.copy(episodes = it.episodes.map(::snapshotBrowseItem)) })
+        }
+
+    fun open(item: BrowseItem) {
+        if (mutableState.value.busy || item.destination == null) return
+        val selected = snapshotBrowseItem(item)
+        mutableState.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val target = source.resolveDestination(selected, currentMid)
+                mutableState.update { it.copy(busy = false, notice = if (target == null) "视频资源获取失败" else it.notice) }
+                target?.let { mutableNavigation.value = it.first to it.second.toMap() }
+            } catch (cancelled: CancellationException) {
+                mutableState.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(busy = false,
+                    notice = failure.message?.takeIf(String::isNotBlank) ?: "视频资源获取失败") }
             }
         }
     }
@@ -88,12 +222,14 @@ class BrowseViewModel(
             mutableState.update { it.copy(notice = "此操作的数据适配尚未完成") }
             return
         }
+        val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem),
+            values.toMap(), currentMid)
         mutableState.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
             try {
-                val result = source.perform(BrowseAction(name, route, arguments, item, values, currentMid))
+                val result = source.perform(action)
                 mutableState.update { it.copy(busy = false, notice = result.message) }
-                result.navigation?.let { mutableNavigation.value = it }
+                result.navigation?.let { mutableNavigation.value = it.first to it.second.toMap() }
                 if (result.refresh && route != "dynamicEditor") refresh()
             } catch (cancelled: CancellationException) {
                 mutableState.update { it.copy(busy = false) }
