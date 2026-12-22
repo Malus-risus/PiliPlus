@@ -269,7 +269,7 @@ class ControllerStartPositionTest {
         }
         instrumentation.runOnMainSync { controller.addListener(listener); listener.checkState() }
         try {
-            assertTrue("Offline player did not reach state $state", reached.await(TIMEOUT_SECONDS, TimeUnit.SECONDS))
+            compose.waitUntil(TIMEOUT_SECONDS * 1000) { reached.count == 0L }
             instrumentation.runOnMainSync {
                 assertNull("Offline cache playback failed", controller.playerError)
                 assertEquals(state, controller.playbackState)
