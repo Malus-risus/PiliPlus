@@ -113,13 +113,13 @@ internal fun danmakuColor(item: Danmaku, preferences: PlayerPreferences): Int =
 @Composable
 internal fun DanmakuOverlay(entries: List<Danmaku>, positionMs: Long, enabled: Boolean, blockedWords: List<String>, modifier: Modifier = Modifier, preferences: PlayerPreferences = PlayerPreferences(), fullscreen: Boolean = false) {
     if (!enabled || preferences.danmakuArea <= 0) return
-    val typeface = remember(preferences.danmakuFontWeight) {
+    val danmakuTypeface = remember(preferences.danmakuFontWeight) {
         if (android.os.Build.VERSION.SDK_INT >= 28) android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, (preferences.danmakuFontWeight.coerceIn(0, 8) + 1) * 100, false)
         else android.graphics.Typeface.defaultFromStyle(if (preferences.danmakuFontWeight >= 5) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
     }
     val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { typeface = android.graphics.Typeface.DEFAULT_BOLD } }
     val shadow = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.BLACK; style = android.graphics.Paint.Style.STROKE; strokeWidth = 3f; typeface = android.graphics.Typeface.DEFAULT_BOLD } }
-    paint.typeface = typeface; shadow.typeface = typeface
+    paint.typeface = danmakuTypeface; shadow.typeface = danmakuTypeface
     Canvas(modifier.alpha(preferences.danmakuOpacity.coerceIn(0f, 1f))) {
         val scale = (if (fullscreen) preferences.danmakuFullscreenFontScale else preferences.danmakuFontScale).coerceIn(0.5f, 2.5f)
         val rowHeight = 15 * density * scale * preferences.danmakuLineHeight.coerceAtLeast(1f)
