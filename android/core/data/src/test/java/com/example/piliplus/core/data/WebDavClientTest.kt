@@ -1,13 +1,18 @@
 package com.example.piliplus.core.data
 
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.CharacterCodingException
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.Call
@@ -24,7 +29,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 
-/** Run only in GitHub Actions. All requests use this test's loopback server. */
 class WebDavClientTest {
     private lateinit var server: MockWebServer
 
@@ -47,27 +51,6 @@ class WebDavClientTest {
         assertThrows(IllegalArgumentException::class.java) { WebDavPaths.validate(config.copy(uri = "https://example.com/dav/?token=secret")) }
     }
 
-    @Test fun defaultBackupPreservesUnknownSettingsWithoutCopyingConnectionCredentials() {
-        val source = SettingsJsonCodec.decode("""{"setting":{"webdavUri":"https://example.com/dav/","webdavUsername":"user","webdavPassword":"secret","webdavDirectory":"/backup","future":[1,"x"]},"video":{"playSpeedDefault":1.25}}""")
-        val exported = WebDavBackupPolicy.forUpload(source, includeConnection = false)
-        assertTrue(WebDavConfig.keys.none { it in exported.setting })
-        assertEquals(source.setting["future"], exported.setting["future"])
-        assertEquals(source.video, exported.video)
-        assertEquals(exported, SettingsJsonCodec.decode(SettingsJsonCodec.encode(exported)))
-        assertEquals(source, WebDavBackupPolicy.forUpload(source, includeConnection = true))
-    }
-
-    @Test fun restoreKeepsTheLocalConnectionUnlessTheUserIncludesIt() {
-        val current = SettingsJsonCodec.decode("""{"setting":{"webdavUri":"https://local.example/dav/","webdavPassword":"local","themeMode":0},"video":{}}""")
-        val remote = SettingsJsonCodec.decode("""{"setting":{"webdavUri":"https://remote.example/dav/","webdavPassword":"remote","themeMode":1,"future":true},"video":{"playSpeedDefault":1.5}}""")
-        val preserved = WebDavBackupPolicy.forRestore(remote, current, includeConnection = false)
-        assertEquals("local", preserved.string("webdavPassword"))
-        assertEquals("https://local.example/dav/", preserved.string("webdavUri"))
-        assertEquals(ThemeMode.DARK, preserved.themeMode)
-        assertEquals(remote.video, preserved.video)
-        assertEquals("remote", WebDavBackupPolicy.forRestore(remote, current, includeConnection = true).string("webdavPassword"))
-    }
-
     @Test fun unreadableEncryptedPasswordKeepsOtherPreferencesAndDoesNotExposeStalePlaintext() {
         val source = SettingsJsonCodec.decode("""{"setting":{"webdavPassword":"stale","themeMode":1,"future":[1,"x"]},"video":{}}""")
         val read = readWebDavPassword(source.setting, "unreadable") { throw IOException("invalid key") }
@@ -77,7 +60,7 @@ class WebDavClientTest {
         assertEquals(source.setting["future"], read.setting["future"])
     }
 
-    @Test fun checksTheCollectionCreatesParentsAndOverwritesWithPutWithoutDeleting() = runBlocking {
+    @Test fun checksTheCollectionCreatesParentsAndUploadsWithBasicAuth() = runBlocking {
         server.enqueue(response(207, collection("/dav/")))
         repeat(2) { server.enqueue(response(201)) }
         server.enqueue(response(204))
@@ -97,6 +80,21 @@ class WebDavClientTest {
             assertEquals(Credentials.basic("用户", "密码", Charsets.UTF_8), it.headers["Authorization"])
             assertNull(it.headers["Cookie"])
         }
+    }
+
+    @Test fun removeSendsDeleteWithBasicAuthAndPropagatesNon2xxFailure() = runBlocking {
+        server.enqueue(response(204))
+        server.enqueue(response(500))
+        val client = WebDavClient()
+        val config = config("/backup/")
+        client.remove(config)
+        val deleteError = runCatching { client.remove(config) }.exceptionOrNull()
+        assertTrue(deleteError is IOException)
+        val first = server.takeRequest(5, TimeUnit.SECONDS)!!
+        val second = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("DELETE /dav/backup/PiliPlus/piliplus_settings_phone.json HTTP/1.1", first.requestLine)
+        assertEquals("DELETE /dav/backup/PiliPlus/piliplus_settings_phone.json HTTP/1.1", second.requestLine)
+        assertEquals(Credentials.basic("用户", "密码", Charsets.UTF_8), first.headers["Authorization"])
     }
 
     @Test fun acceptsAnExistingDirectoryOnlyAfterItsPropertiesConfirmCollection() = runBlocking {
@@ -145,14 +143,85 @@ class WebDavClientTest {
         assertEquals(1, server.requestCount)
     }
 
-    @Test fun downloadsBomBackupsAndRejectsOversizedAndIncompleteBackups() = runBlocking {
-        server.enqueue(response(200, "\uFEFF" + """{"setting":{"themeMode":1},"video":{}}"""))
-        server.enqueue(response(200, "x".repeat(JsonBackup.MAX_BYTES + 1)))
+    @Test fun webDavAllowsBackupsOverFourMiBWhileLocalJsonDecodeRetainsFourMiBCap() = runBlocking {
+        val largeValue = "a".repeat(JsonBackup.MAX_BYTES + 1024)
+        val largeJson = """{"setting":{"themeMode":1,"large":"$largeValue"},"video":{"playSpeedDefault":1.25}}"""
+        server.enqueue(response(204))
+        server.enqueue(response(200, "\uFEFF" + largeJson))
         server.enqueue(response(200, """{"setting":{"themeMode":0}}"""))
         val client = WebDavClient()
-        assertEquals(ThemeMode.DARK, SettingsJsonCodec.decode(client.download(config())).themeMode)
-        assertTrue(runCatching { client.download(config()) }.exceptionOrNull() is IllegalArgumentException)
-        assertTrue(runCatching { SettingsJsonCodec.decode(client.download(config())) }.exceptionOrNull() is IllegalArgumentException)
+        val config = config("/large/")
+
+        client.upload(config, largeJson)
+        val uploaded = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals(largeJson, uploaded.body!!.utf8())
+
+        val downloaded = client.download(config)
+        val webDavDecoded = SettingsJsonCodec.decodeWebDav(downloaded)
+        assertEquals(ThemeMode.DARK, webDavDecoded.themeMode)
+        assertEquals(JsonPrimitive(largeValue), webDavDecoded.setting["large"])
+        assertEquals(JsonPrimitive(1.25), webDavDecoded.video["playSpeedDefault"])
+
+        val localCapError = runCatching { SettingsJsonCodec.decode(downloaded) }.exceptionOrNull()
+        assertTrue(localCapError is IllegalArgumentException)
+        assertEquals("设置文件超过 4 MB", localCapError!!.message)
+
+        val incomplete = client.download(config)
+        assertTrue(runCatching { SettingsJsonCodec.decodeWebDav(incomplete) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { SettingsJsonCodec.decode(incomplete) }.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test fun downloadRejectsMalformedUtf8BytesStrictly() = runBlocking {
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { socket ->
+            val badPayload = byteArrayOf(0x7B, 0x22, 0xFF.toByte(), 0xFE.toByte(), 0x80.toByte())
+            val serverThread = thread(start = true, isDaemon = true) {
+                runCatching {
+                    socket.accept().use { conn ->
+                        val input = conn.getInputStream()
+                        val headerWindow = ByteArray(4)
+                        var matched = 0
+                        while (matched < 4) {
+                            val b = input.read()
+                            if (b == -1) break
+                            headerWindow[0] = headerWindow[1]
+                            headerWindow[1] = headerWindow[2]
+                            headerWindow[2] = headerWindow[3]
+                            headerWindow[3] = b.toByte()
+                            if (headerWindow[0] == '\r'.code.toByte() &&
+                                headerWindow[1] == '\n'.code.toByte() &&
+                                headerWindow[2] == '\r'.code.toByte() &&
+                                headerWindow[3] == '\n'.code.toByte()
+                            ) {
+                                matched = 4
+                            }
+                        }
+                        val out = conn.getOutputStream()
+                        val headers = "HTTP/1.1 200 OK\r\n" +
+                            "Content-Type: application/json\r\n" +
+                            "Content-Length: ${badPayload.size}\r\n" +
+                            "Connection: close\r\n\r\n"
+                        out.write(headers.toByteArray(Charsets.US_ASCII))
+                        out.write(badPayload)
+                        out.flush()
+                    }
+                }
+            }
+            try {
+                val rawConfig = WebDavConfig(
+                    uri = "http://127.0.0.1:${socket.localPort}/dav/",
+                    username = "u",
+                    password = "p",
+                    directory = "/",
+                )
+                val error = runCatching { WebDavClient().download(rawConfig) }.exceptionOrNull()
+                assertTrue(
+                    "Expected CharacterCodingException on malformed UTF-8, got: $error",
+                    error is CharacterCodingException,
+                )
+            } finally {
+                serverThread.join(5_000)
+            }
+        }
     }
 
     @Test fun cancellationClosesTheCallWhileTheBackupBodyIsStillArriving() = runBlocking {

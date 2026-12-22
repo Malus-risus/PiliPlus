@@ -19,7 +19,7 @@ dependencies {
     api(project(":core:network"))
     api(libs.kotlinx.coroutines.android)
     api(libs.kotlinx.serialization.json)
-    implementation(libs.androidx.datastore.preferences)
+    api(libs.androidx.datastore.preferences)
     implementation(libs.okhttp)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)

@@ -37,6 +37,27 @@ data class AppPreferences(
     fun string(key: String, default: String = "", box: PreferenceBox = PreferenceBox.SETTING): String =
         (value(key, box) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: default
 
+    fun indexList(key: String, count: Int): List<Int>? = (value(key) as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { item -> !item.isString }?.intOrNull }
+        ?.filter { it in 0 until count }?.distinct()
+
+    val navigationTabs: List<Int> get() = indexList("navBarSort", 3)?.takeIf { it.isNotEmpty() } ?: listOf(0, 1, 2)
+    val homeTabs: List<Int> get() = indexList("tabBarSort", 6) ?: listOf(0, 1, 2, 3, 4, 5)
+    val mineTabs: List<Int> get() = indexList("mineTabs", 4) ?: listOf(0)
+    val hideSearchBar: Boolean get() = bool("hideSearchBar", true)
+    val hideTabBar: Boolean get() = bool("hideTabBar", true)
+    val barHideType: Int get() = int("barHideType", 1).takeIf { it in 0..1 } ?: 1
+    val useSideBar: Boolean get() = bool("useSideBar")
+    val hideSideBarLabel: Boolean get() = bool("hideSideBarLabel")
+    val optTabletNav: Boolean get() = bool("optTabletNav", true)
+    val enableMYBar: Boolean get() = bool("enableMYBar", true)
+    val floatingNavBar: Boolean get() = bool("floatingNavBar")
+    val directExitOnBack: Boolean get() = bool("directExitOnBack")
+    val enableSearchWord: Boolean get() = bool("enableSearchWord")
+    val feedBackEnable: Boolean get() = bool("feedBackEnable")
+    val dynamicBadgeMode: Int get() = int("dynamicBadgeMode", 2).takeIf { it in 0..2 } ?: 2
+    val msgBadgeMode: Int get() = int("msgBadgeMode", 2).takeIf { it in 0..2 } ?: 2
+
     val themeMode: ThemeMode get() = ThemeMode.entries.getOrElse(int("themeMode", 2)) { ThemeMode.SYSTEM }
     val dynamicColor: Boolean get() = bool("dynamicColor", true)
     val customColor: Long get() = long("customColor", 0)

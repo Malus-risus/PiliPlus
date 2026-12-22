@@ -1,63 +1,90 @@
 package com.example.piliplus.core.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 class WebDavRepository(private val settings: SettingsRepository) {
-    private val client = WebDavClient()
-    val configuration: Flow<WebDavConfig> = settings.preferences.map { WebDavConfig.from(it) }
-    val ready = settings.ready
-    val storageError = settings.storageError
-    val credentialError = settings.webDavCredentialError
     val currentConfiguration: WebDavConfig get() = WebDavConfig.from(settings.preferences.value)
 
     suspend fun saveConfiguration(config: WebDavConfig): WebDavConfig {
-        val normalized = WebDavPaths.validate(config, allowEmptyUri = true)
-        settings.setWebDavConfig(normalized)
-        return normalized
+        settings.setWebDavConfig(config)
+        return config
     }
 
-    /** Like Flutter init(), checking also creates missing directory components. */
     suspend fun checkConnection(config: WebDavConfig) {
-        client.ensureDirectory(WebDavPaths.validate(config))
+        connect(config, force = true)
     }
 
-    suspend fun backup(includeConnection: Boolean, device: WebDavDevice = WebDavDevice.PHONE): String {
+    suspend fun backup(device: WebDavDevice = WebDavDevice.PHONE) {
         val snapshot = snapshot()
-        val config = WebDavPaths.validate(WebDavConfig.from(snapshot))
-        val data = withContext(Dispatchers.Default) {
-            SettingsJsonCodec.encode(WebDavBackupPolicy.forUpload(snapshot, includeConnection)).also {
-                require(it.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "设置备份超过 4 MiB" }
-            }
+        val configuration = WebDavConfig.from(snapshot)
+        val data = SettingsJsonCodec.encode(snapshot)
+        val connected = try {
+            connect(configuration)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw Failure("备份失败，请检查配置: $error", error)
         }
-        client.ensureDirectory(config)
-        client.upload(config, data, device)
-        return WebDavPaths.file(config, device).toString()
+        try {
+            try {
+                client.remove(connected, device)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Flutter ignores failure to remove the previous file.
+            }
+            client.upload(connected, data, device)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw Failure("备份失败: $error", error)
+        }
     }
 
-    suspend fun restore(includeConnection: Boolean, device: WebDavDevice = WebDavDevice.PHONE): String {
-        val snapshot = snapshot()
-        val config = WebDavPaths.validate(WebDavConfig.from(snapshot))
-        client.ensureDirectory(config)
-        val data = client.download(config, device)
-        val imported = withContext(Dispatchers.Default) { SettingsJsonCodec.decode(data) }
-        currentCoroutineContext().ensureActive()
-        settings.importWebDavSettings(imported, includeConnection)
-        return WebDavPaths.file(config, device).toString()
+    suspend fun restore(device: WebDavDevice = WebDavDevice.PHONE) {
+        val configuration = WebDavConfig.from(snapshot())
+        val connected = try {
+            connect(configuration)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw Failure("恢复失败，请检查配置: $error", error)
+        }
+        try {
+            val data = client.download(connected, device)
+            val imported = withContext(Dispatchers.Default) { SettingsJsonCodec.decodeWebDav(data) }
+            currentCoroutineContext().ensureActive()
+            settings.importWebDavSettings(imported)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            throw Failure("恢复失败: $error", error)
+        }
     }
 
-    fun backupLocation(config: WebDavConfig, device: WebDavDevice = WebDavDevice.PHONE): String? =
-        runCatching { WebDavPaths.file(WebDavPaths.validate(config), device).toString() }.getOrNull()
+    private fun snapshot(): AppPreferences {
+        check(settings.storageError.value == null) { "本地设置未成功读取，请先恢复设置存储" }
+        check(settings.webDavCredentialError.value == null) { settings.webDavCredentialError.value.orEmpty() }
+        return settings.preferences.value
+    }
 
-    private suspend fun snapshot(): AppPreferences {
-        ready.first { it }
-        check(storageError.value == null) { "本地设置未成功读取，请先恢复设置存储" }
-        check(credentialError.value == null) { credentialError.value.orEmpty() }
-        return settings.readSnapshot()
+    private suspend fun connect(config: WebDavConfig, force: Boolean = false): WebDavConfig {
+        val validated = WebDavPaths.validate(config)
+        if (force || cachedConfiguration != config) {
+            client.ensureDirectory(validated)
+            cachedConfiguration = config
+        }
+        return validated
+    }
+
+    class Failure(val notice: String, cause: Throwable) : Exception(notice, cause)
+
+    private companion object {
+        val client = WebDavClient()
+        @Volatile var cachedConfiguration: WebDavConfig? = null
     }
 }

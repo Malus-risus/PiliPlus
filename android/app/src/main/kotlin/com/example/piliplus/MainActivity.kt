@@ -62,6 +62,9 @@ import androidx.savedstate.serialization.SavedStateConfiguration
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.RootFeedbackHost
+import com.example.piliplus.core.designsystem.RootFeedbackState
+import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.feature.account.AccountScreen
 import com.example.piliplus.feature.browse.BrowseRoutes
 import com.example.piliplus.feature.browse.BrowseScreen
@@ -72,9 +75,11 @@ import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.VideoScreen
 import com.example.piliplus.feature.settings.SettingsScreen
 import com.example.piliplus.feature.settings.WebDavScreen
+import com.example.piliplus.feature.settings.WebDavViewModel
 import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ToolsScreen
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import kotlinx.serialization.modules.subclass
@@ -150,11 +155,11 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
         ?: AppRoute("unavailable", mapOf("reason" to "无法识别此链接"))
 }
 
-private data class RootTab(val route: String, val label: String, val tag: String, val icon: ImageVector)
+private data class MainRootDestination(val route: String, val label: String, val tag: String, val icon: ImageVector)
 private val rootTabs = listOf(
-    RootTab("home", "首页", "nav-home", Icons.Default.Home),
-    RootTab("dynamic", "动态", "nav-dynamics", Icons.Default.People),
-    RootTab("profile", "我的", "nav-profile", Icons.Default.AccountCircle),
+    MainRootDestination("home", "首页", "nav-home", Icons.Default.Home),
+    MainRootDestination("dynamic", "动态", "nav-dynamics", Icons.Default.People),
+    MainRootDestination("profile", "我的", "nav-profile", Icons.Default.AccountCircle),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -165,6 +170,10 @@ private fun PiliPlusApp(
     incoming: AppRoute?,
     onIntentConsumed: (String) -> Unit,
 ) {
+    val feedback = rememberRootFeedbackState()
+    LaunchedEffect(feedback) {
+        WebDavViewModel.notices.collect(feedback::showNotice)
+    }
     val configuration = remember {
         SavedStateConfiguration {
             serializersModule = SerializersModule {
@@ -216,12 +225,13 @@ private fun PiliPlusApp(
             entryProvider = entryProvider<NavKey> {
                 entry<AppRoute> { route ->
                     val root = stack.firstOrNull() == route
-                    AppDestination(route, graph, preferences, navigate, back, root, rootTabs[index].route)
+                    AppDestination(route, graph, preferences, navigate, back, root, rootTabs[index].route, feedback)
                 }
             },
         )
         }
     }
+    RootFeedbackHost(feedback, toastOpacity = preferences.toastOpacity) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         contentWindowInsets = if (atRoot) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
@@ -258,6 +268,7 @@ private fun PiliPlusApp(
             modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
         )
     }
+    }
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -270,6 +281,7 @@ private fun AppDestination(
     onBack: () -> Unit,
     root: Boolean,
     rootName: String,
+    feedback: RootFeedbackState,
 ) {
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
     val playerPreferences = remember(preferences) {
@@ -300,8 +312,12 @@ private fun AppDestination(
             onAccount = { navigate("account", emptyMap()) },
             onOpenTool = { navigate(it, emptyMap()) },
         )
-        "webdav" -> WebDavScreen(graph.settings, onBack)
-        "account" -> AccountScreen(graph.sessions, graph.repository, onBack)
+        "webdav" -> WebDavScreen(graph.settings, onBack, graph.operationScope)
+        "account" -> AccountScreen(
+            graph.sessions, graph.repository, onBack,
+            onNotice = feedback::showNotice,
+            onRemoteLoading = feedback::setRemoteLoading,
+        )
         "download" -> DownloadScreen(graph.repository, onBack, progressStore = graph.progress)
         "video" -> {
             val bvid = args["bvid"].orEmpty()

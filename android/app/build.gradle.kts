@@ -71,4 +71,5 @@ dependencies {
     androidTestImplementation(libs.androidx.test.rules)
     androidTestImplementation(libs.androidx.media3.session)
     androidTestImplementation(libs.androidx.media3.exoplayer)
+    androidTestImplementation(libs.okhttp.mockwebserver)
 }

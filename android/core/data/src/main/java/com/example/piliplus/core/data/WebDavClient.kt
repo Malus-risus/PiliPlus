@@ -2,6 +2,8 @@ package com.example.piliplus.core.data
 
 import java.io.IOException
 import java.io.StringReader
+import java.io.InputStreamReader
+import java.nio.charset.CodingErrorAction
 import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.coroutines.resume
@@ -89,7 +91,6 @@ internal class WebDavClient(client: OkHttpClient = OkHttpClient()) {
 
     suspend fun upload(config: WebDavConfig, text: String, device: WebDavDevice = WebDavDevice.PHONE) {
         val bytes = text.toByteArray(Charsets.UTF_8)
-        require(bytes.size <= JsonBackup.MAX_BYTES) { "设置备份超过 4 MiB" }
         val request = request(config, WebDavPaths.file(WebDavPaths.validate(config), device))
             .put(bytes.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         execute(request) { response ->
@@ -101,9 +102,17 @@ internal class WebDavClient(client: OkHttpClient = OkHttpClient()) {
         execute(request(config, WebDavPaths.file(WebDavPaths.validate(config), device)).get().build()) { response ->
             if (response.code != 200) throw httpError(response, "读取设置备份")
             val body = response.body ?: throw IOException("WebDAV 备份响应为空")
-            require(body.contentLength() <= JsonBackup.MAX_BYTES || body.contentLength() < 0) { "设置备份超过 4 MiB" }
-            body.byteStream().use { JsonBackup.readText(it) }
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            InputStreamReader(body.byteStream(), decoder).use { it.readText() }
         }
+
+    suspend fun remove(config: WebDavConfig, device: WebDavDevice = WebDavDevice.PHONE) {
+        execute(request(config, WebDavPaths.file(WebDavPaths.validate(config), device)).delete().build()) { response ->
+            if (response.code !in 200..299) throw httpError(response, "删除设置备份")
+        }
+    }
 
     private suspend fun requireCollection(config: WebDavConfig, directory: HttpUrl) {
         val body = """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""

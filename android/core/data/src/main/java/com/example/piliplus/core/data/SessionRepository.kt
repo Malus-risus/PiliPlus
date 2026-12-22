@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -17,6 +19,7 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -126,13 +129,30 @@ class LoginSession internal constructor() : NetworkSession {
 class SessionRepository(
     context: Context,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val store: DataStore<Preferences> = context.applicationContext.piliSessions,
 ) : NetworkSession {
-    private val store = context.applicationContext.piliSessions
     private val encryptedKey = stringPreferencesKey("encrypted_accounts_v1")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val encryption = AccountEncryption()
     private val mutex = Mutex()
     private val lock = Any()
+    private class AccountToken {
+        var deleted = false
+        var deletionRevision = 0L
+    }
+    private data class TokenSnapshot(
+        val token: AccountToken,
+        val deletionRevision: Long,
+        val deleted: Boolean,
+    )
+    private data class CommitSnapshot(
+        val state: StoredSessions,
+        val loaded: Boolean,
+        val tokens: Map<String, TokenSnapshot>,
+    )
+    private val accountTokens = mutableMapOf<String, AccountToken>()
+    private var visibleMainId: String? = null
     private var state = StoredSessions()
     private var storageLoaded = false
     private val initialized = CompletableDeferred<Unit>()
@@ -152,7 +172,14 @@ class SessionRepository(
             try {
                 val encrypted = store.data.first()[encryptedKey]
                 val loaded = encrypted?.let { json.decodeFromString<StoredSessions>(encryption.decrypt(it)) } ?: StoredSessions()
-                synchronized(lock) { state = loaded; storageLoaded = true; publish() }
+                synchronized(lock) {
+                    state = loaded
+                    accountTokens.clear()
+                    loaded.accounts.forEach { accountTokens[it.id] = AccountToken() }
+                    visibleMainId = loaded.roles[AccountRole.MAIN]
+                    storageLoaded = true
+                    publish()
+                }
             } catch (cancelled: CancellationException) {
                 initialized.completeExceptionally(cancelled)
                 throw cancelled
@@ -185,42 +212,53 @@ class SessionRepository(
     override fun onAuthenticationExpired() { markExpired(AccountRole.MAIN) }
 
     /** Captures the account identity so response cookies cannot cross an account switch. */
-    fun sessionFor(role: AccountRole): NetworkSession {
-        val bound = synchronized(lock) { state.accounts.firstOrNull { it.id == state.roles[role] } }
-        return bindAccount(bound)
+    fun sessionFor(role: AccountRole): NetworkSession = synchronized(lock) {
+        bindAccount(state.accounts.firstOrNull { it.id == state.roles[role] })
     }
 
-    /** Account mutations such as logout must remain bound to their requested identity. */
-    fun sessionForAccount(accountId: String): NetworkSession {
-        val bound = synchronized(lock) { state.accounts.firstOrNull { it.id == accountId } }
-        return bindAccount(bound)
+    /** Account mutations remain bound to the requested account's lifetime. */
+    fun sessionForAccount(accountId: String): NetworkSession = synchronized(lock) {
+        bindAccount(state.accounts.firstOrNull { it.id == accountId })
     }
 
     private fun bindAccount(bound: StoredAccount?): NetworkSession {
         if (bound == null || bound.needsLogin) return GuestSession
         val id = bound.id
+        val token = accountTokens[id]?.takeUnless { it.deleted } ?: return GuestSession
         return object : NetworkSession {
             private val cookies = bound.cookies.mapNotNull(::restoreCookie)
-            override val csrf: String? = cookies.firstOrNull { it.name == "bili_jct" }?.value
-            override val accessKey: String? = bound.accessKey
+            override val csrf: String?
+                get() = if (isActive(id, token)) cookies.firstOrNull { it.name == "bili_jct" }?.value else null
+            override val accessKey: String?
+                get() = if (isActive(id, token)) bound.accessKey else null
             override fun csrfFor(url: String): String? = csrf.takeIf { trustedBiliUrl(url) }
             override fun accessKeyFor(url: String): String? = accessKey.takeIf { trustedBiliUrl(url) }
-            override fun cookieHeader(url: String): String? = headerFor(cookies, url)
+            override fun cookieHeader(url: String): String? =
+                if (isActive(id, token)) headerFor(cookies, url) else GuestSession.cookieHeader(url)
             override fun onCookies(url: String, cookies: List<Cookie>) {
-                if (!trustedBiliUrl(url)) return
+                if (!trustedBiliUrl(url) || !isActive(id, token)) return
                 scope.launch {
                     initialized.await()
-                    try { update { current ->
+                    if (!isActive(id, token)) return@launch
+                    try {
+                        update(expectedAccountId = id, expectedToken = token) { current ->
                             current.copy(accounts = current.accounts.map { account ->
                                 if (account.id != id) account else account.copy(
-                                    cookies = mergeCookies(account.cookies.mapNotNull(::restoreCookie), cookies.filter(::trustedCookie)).map(::encodeCookie),
+                                    cookies = mergeCookies(
+                                        account.cookies.mapNotNull(::restoreCookie),
+                                        cookies.filter(::trustedCookie),
+                                    ).map(::encodeCookie),
                                 )
                             })
-                    } } catch (cancelled: CancellationException) { throw cancelled }
-                    catch (_: Exception) { _storageError.value = "无法保存账号会话更新" }
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        _storageError.value = "无法保存账号会话更新"
+                    }
                 }
             }
-            override fun onAuthenticationExpired() { markExpired(id) }
+            override fun onAuthenticationExpired() { markExpired(id, token) }
         }
     }
 
@@ -237,7 +275,11 @@ class SessionRepository(
             cookies = login.snapshot().map(::encodeCookie),
             accessKey = accessKey, refresh = refresh,
         )
-        val committed = update(recoverUnreadStorage = true) { current ->
+        val committed = update(
+            recoverUnreadStorage = true,
+            renewedAccountIds = setOf(account.id),
+            publishMainSelection = true,
+        ) { current ->
                 val isFirstAccount = current.accounts.isEmpty()
                 current.copy(
                     accounts = current.accounts.filterNot { it.mid == mid } + account,
@@ -254,7 +296,7 @@ class SessionRepository(
 
     suspend fun select(accountId: String?, role: AccountRole = AccountRole.MAIN) {
         initialized.await()
-        update { current ->
+        update(publishMainSelection = role == AccountRole.MAIN) { current ->
                 require(accountId == null || current.accounts.any { it.id == accountId }) { "账号不存在" }
                 current.copy(roles = current.roles + (role to accountId))
         }
@@ -262,9 +304,68 @@ class SessionRepository(
 
     suspend fun selectAll(accountId: String?) {
         initialized.await()
-        update { current ->
+        update(publishMainSelection = true) { current ->
                 require(accountId == null || current.accounts.any { it.id == accountId })
                 current.copy(roles = AccountRole.entries.associateWith { accountId })
+        }
+    }
+
+    /** Confirm the complete role draft in one persisted transaction. */
+    suspend fun selectRoles(roles: Map<AccountRole, String?>) {
+        val selection = roles.toMap()
+        initialized.await()
+        update(publishMainSelection = true) { current ->
+            require(selection.keys == AccountRole.entries.toSet()) { "请选择完整的账号模式" }
+            require(selection.values.all { id -> id == null || current.accounts.any { it.id == id } }) {
+                "所选账号已被移除，请重新选择"
+            }
+            current.copy(roles = selection)
+        }
+    }
+
+    /** Accounts.deleteAll invalidates the account before awaiting its deletion. */
+    suspend fun removeAccounts(accountIds: Set<String>) {
+        val targets = accountIds.toSet()
+        initialized.await()
+        if (targets.isEmpty()) return
+        val shouldRemove = synchronized(lock) {
+            check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+            if (state.accounts.none { it.id in targets } && state.roles.values.none { it in targets }) {
+                false
+            } else {
+                state.accounts.filter { it.id in targets }.forEach { account ->
+                    accountTokens.getOrPut(account.id) { AccountToken() }.apply {
+                        deleted = true
+                        deletionRevision++
+                    }
+                }
+                state = state.copy(roles = state.roles.mapValues { if (it.value in targets) null else it.value })
+                publishRoles()
+                true
+            }
+        }
+        if (!shouldRemove) return
+        // Flutter's started deletion Future survives the settings page being popped.
+        withContext(NonCancellable) {
+            mutex.withLock {
+                val next = synchronized(lock) {
+                    state.copy(
+                        accounts = state.accounts.filterNot { it.id in targets },
+                        roles = state.roles.mapValues { if (it.value in targets) null else it.value },
+                    )
+                }
+                withContext(ioDispatcher) {
+                    val encrypted = encryption.encrypt(json.encodeToString(next))
+                    store.edit { it[encryptedKey] = encrypted }
+                    synchronized(lock) {
+                        state = withoutDeletedRoles(next, accountTokens)
+                        accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
+                        if (visibleMainId in targets) visibleMainId = null
+                        publish()
+                    }
+                    _storageError.value = null
+                }
+            }
         }
     }
 
@@ -272,12 +373,7 @@ class SessionRepository(
         initialized.await()
         val targetId = accountId ?: synchronized(lock) { state.roles[AccountRole.MAIN] }
         if (targetId.isNullOrBlank()) return
-        update { current ->
-                current.copy(
-                    accounts = current.accounts.filterNot { it.id == targetId },
-                    roles = current.roles.mapValues { if (it.value == targetId) null else it.value },
-                )
-        }
+        removeAccounts(setOf(targetId))
     }
 
     fun webViewCookies(role: AccountRole = AccountRole.MAIN): List<String> = synchronized(lock) {
@@ -317,7 +413,11 @@ class SessionRepository(
             val roleList = (source["type"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content.toIntOrNull()?.let(AccountRole.entries::getOrNull) }.orEmpty()
             StoredAccount(mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid", source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie), source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull, source["buvid"]?.jsonPrimitive?.contentOrNull ?: UUID.randomUUID().toString()) to roleList
         }
-        update(recoverUnreadStorage = imported.isNotEmpty()) { current ->
+        update(
+            recoverUnreadStorage = imported.isNotEmpty(),
+            renewedAccountIds = imported.mapTo(mutableSetOf()) { it.first.id },
+            publishMainSelection = imported.any { AccountRole.MAIN in it.second },
+        ) { current ->
                 val accounts = (current.accounts + imported.map { it.first }).associateBy { it.id }.values.toList()
                 val roles = current.roles.toMutableMap()
                 imported.forEach { (account, types) -> types.forEach { roles[it] = account.id } }
@@ -326,46 +426,178 @@ class SessionRepository(
         _storageError.value = null
     }
 
-    private fun markExpired(role: AccountRole) { synchronized(lock) { state.roles[role] }?.let(::markExpired) }
-    private fun markExpired(id: String) {
+    private fun markExpired(role: AccountRole) {
+        val identity = synchronized(lock) {
+            val id = state.roles[role] ?: return@synchronized null
+            val token = accountTokens[id] ?: return@synchronized null
+            (id to token).takeIf { isActiveLocked(id, token) }
+        }
+        identity?.let { (id, token) -> markExpired(id, token) }
+    }
+
+    private fun markExpired(id: String, token: AccountToken) {
+        if (!isActive(id, token)) return
         scope.launch {
             initialized.await()
-            try { update { current -> current.copy(accounts = current.accounts.map { if (it.id == id) it.copy(needsLogin = true) else it }) } }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { _storageError.value = "无法保存账号登录状态" }
+            if (!isActive(id, token)) return@launch
+            try {
+                update(expectedAccountId = id, expectedToken = token) { current ->
+                    current.copy(accounts = current.accounts.map {
+                        if (it.id == id) it.copy(needsLogin = true) else it
+                    })
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _storageError.value = "无法保存账号登录状态"
+            }
         }
     }
 
     private fun publish() {
         val publicAccounts = state.accounts.map { account ->
-            Account(account.id, account.mid, account.name, account.avatarUrl,
-                AccountRole.entries.filterTo(mutableSetOf()) { state.roles[it] == account.id }, account.needsLogin)
+            Account(
+                account.id, account.mid, account.name, account.avatarUrl,
+                AccountRole.entries.filterTo(mutableSetOf()) { state.roles[it] == account.id },
+                account.needsLogin,
+            )
         }
         _accounts.value = publicAccounts
-        _roleAccounts.value = AccountRole.entries.associateWith { role -> publicAccounts.firstOrNull { it.id == state.roles[role] } }
-        _currentAccount.value = _roleAccounts.value[AccountRole.MAIN]
+        publishRoles()
+        val visibleId = visibleMainId
+        val retained = _currentAccount.value
+        _currentAccount.value = if (visibleId != null &&
+            accountTokens[visibleId]?.deleted == true && retained?.id == visibleId) {
+            // LoginUtils.onLogoutMain runs only after account deletion succeeds.
+            retained
+        } else {
+            publicAccounts.firstOrNull { it.id == visibleId }
+        }
+    }
+
+    private fun publishRoles() {
+        _roleAccounts.value = AccountRole.entries.associateWith { role ->
+            val id = state.roles[role]
+            if (id == null || accountTokens[id]?.deleted != false) null
+            else _accounts.value.firstOrNull { it.id == id }
+        }
     }
 
     private suspend fun update(
         recoverUnreadStorage: Boolean = false,
+        renewedAccountIds: Set<String> = emptySet(),
+        publishMainSelection: Boolean = false,
+        expectedAccountId: String? = null,
+        expectedToken: AccountToken? = null,
         transform: (StoredSessions) -> StoredSessions,
     ): StoredSessions = mutex.withLock {
         currentCoroutineContext().ensureActive()
-        val (current, loaded) = synchronized(lock) { state to storageLoaded }
-        require(loaded || recoverUnreadStorage) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
-        val next = transform(current)
-        if (loaded && next == current) return@withLock current
-        currentCoroutineContext().ensureActive()
-        // Finish a started commit even if its screen goes away; disk and public state agree.
-        withContext(Dispatchers.IO + NonCancellable) {
-            val encrypted = encryption.encrypt(json.encodeToString(next))
-            // Persist before publishing: failed writes never announce a successful login.
-            store.edit { it[encryptedKey] = encrypted }
-            synchronized(lock) { state = next; storageLoaded = true; publish() }
-            _storageError.value = null
+        val snapshot = synchronized(lock) {
+            if (expectedToken != null &&
+                (expectedAccountId == null || !isActiveLocked(expectedAccountId, expectedToken))) {
+                null
+            } else {
+                CommitSnapshot(
+                    state, storageLoaded,
+                    accountTokens.mapValues { (_, token) ->
+                        TokenSnapshot(token, token.deletionRevision, token.deleted)
+                    },
+                )
+            }
+        } ?: return@withLock synchronized(lock) { state }
+        require(snapshot.loaded || recoverUnreadStorage) {
+            "账号存储读取失败，请先重新登录或导入有效账号备份"
         }
-        next
+        val next = transform(snapshot.state)
+        val proposedTokens = next.accounts.associate { account ->
+            val previous = snapshot.tokens[account.id]
+            account.id to if (previous == null ||
+                (account.id in renewedAccountIds && previous.deleted)) {
+                AccountToken()
+            } else {
+                previous.token
+            }
+        }
+        val hasFreshToken = proposedTokens.any { (id, token) -> snapshot.tokens[id]?.token !== token }
+        if (snapshot.loaded && next == snapshot.state && !hasFreshToken) {
+            if (publishMainSelection) {
+                synchronized(lock) {
+                    if (!mainProposalWasInvalidatedLocked(next, snapshot.tokens)) {
+                        visibleMainId = state.roles[AccountRole.MAIN]
+                    }
+                    publish()
+                }
+            }
+            return@withLock synchronized(lock) { state }
+        }
+        currentCoroutineContext().ensureActive()
+        // Finish a started commit even if its screen goes away.
+        withContext(ioDispatcher + NonCancellable) {
+            val persisted = synchronized(lock) {
+                withoutDeletedRoles(next, resolveTokensLocked(next, snapshot.tokens, proposedTokens))
+            }
+            val encrypted = encryption.encrypt(json.encodeToString(persisted))
+            store.edit { it[encryptedKey] = encrypted }
+            val committed = synchronized(lock) {
+                val mainInvalidated = mainProposalWasInvalidatedLocked(next, snapshot.tokens)
+                val committedTokens = resolveTokensLocked(next, snapshot.tokens, proposedTokens)
+                state = withoutDeletedRoles(next, committedTokens)
+                accountTokens.clear()
+                accountTokens.putAll(committedTokens)
+                storageLoaded = true
+                if (publishMainSelection && !mainInvalidated) {
+                    visibleMainId = state.roles[AccountRole.MAIN]
+                }
+                publish()
+                state
+            }
+            _storageError.value = null
+            committed
+        }
     }
+
+    private fun isActiveLocked(id: String, token: AccountToken): Boolean =
+        accountTokens[id] === token && !token.deleted
+
+    private fun isActive(id: String, token: AccountToken): Boolean = synchronized(lock) {
+        isActiveLocked(id, token)
+    }
+
+    private fun resolveTokensLocked(
+        next: StoredSessions,
+        captured: Map<String, TokenSnapshot>,
+        proposed: Map<String, AccountToken>,
+    ): Map<String, AccountToken> = next.accounts.associate { account ->
+        val previous = captured[account.id]
+        val current = accountTokens[account.id]
+        val token = if (previous != null &&
+            (current !== previous.token || current?.deletionRevision != previous.deletionRevision)) {
+            current ?: previous.token
+        } else {
+            proposed.getValue(account.id)
+        }
+        account.id to token
+    }
+
+    private fun mainProposalWasInvalidatedLocked(
+        next: StoredSessions,
+        captured: Map<String, TokenSnapshot>,
+    ): Boolean {
+        val id = next.roles[AccountRole.MAIN] ?: return false
+        val previous = captured[id] ?: return false
+        val current = accountTokens[id]
+        return current !== previous.token || current?.deletionRevision != previous.deletionRevision
+    }
+
+    private fun withoutDeletedRoles(
+        sessions: StoredSessions,
+        tokens: Map<String, AccountToken>,
+    ): StoredSessions = sessions.copy(
+        roles = sessions.roles.mapValues { (_, id) ->
+            id?.takeIf { tokens[it]?.deleted == false }
+        },
+    )
+
 }
 
 private object GuestSession : NetworkSession {

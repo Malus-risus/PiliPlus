@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
+import com.example.piliplus.core.designsystem.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -57,6 +59,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.piliplus.core.network.BiliApiClient
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emptyFlow
+
+/** Commands from the original root-tab and Home-tab reselect gestures. */
+enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
+
+/** Image presentation shared with the Home header; account loading remains outside this UI. */
+@Composable
+fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
+    AsyncImage(model = url, contentDescription = null, modifier = modifier.clip(CircleShape), contentScale = ContentScale.Crop)
+}
 
 /**
  * Public integration point. The unimplemented data adapter is explicit.
@@ -73,6 +87,10 @@ fun BrowseScreen(
     modifier: Modifier = Modifier,
     dataSource: BrowseDataSource = BrowseDataSource.Unavailable,
     showTopBar: Boolean = true,
+    showRouteLinks: Boolean = true,
+    showRefreshControl: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    scrollActions: Flow<BrowseScrollAction> = emptyFlow(),
 ) {
     val normalized = BrowseRoutes.normalize(route)
     val factory = remember(normalized, args, currentMid, dataSource) {
@@ -94,6 +112,24 @@ fun BrowseScreen(
     LaunchedEffect(navigation) {
         navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
     }
+    LaunchedEffect(vm, listState, scrollActions) {
+        scrollActions.collect { action ->
+            val atTop = listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+            when {
+                action == BrowseScrollAction.REFRESH || action == BrowseScrollAction.TOP_OR_REFRESH && atTop -> vm.refresh()
+                !atTop -> {
+                    // Match the source's long-distance jump before animating ordinary reselects.
+                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                    val averageHeight = listState.layoutInfo.visibleItemsInfo.takeIf { it.isNotEmpty() }
+                        ?.sumOf { it.size }?.div(listState.layoutInfo.visibleItemsInfo.size) ?: 0
+                    val estimatedOffset = listState.firstVisibleItemIndex.toLong() * averageHeight + (first?.let { -it.offset } ?: 0)
+                    val viewport = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
+                    if (estimatedOffset >= viewport.toLong() * 7 && viewport > 0) listState.scrollToItem(0)
+                    else listState.animateScrollToItem(0)
+                }
+            }
+        }
+    }
     Scaffold(
         modifier = modifier,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -103,10 +139,11 @@ fun BrowseScreen(
             DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
         } else {
             Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                BrowseControls(normalized, args, state, vm, navigate, showTopBar) { prompt = it }
+                BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks, showRefreshControl) { prompt = it }
                 if (state.loading || state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 LazyColumn(
                     modifier = Modifier.weight(1f),
+                    state = listState,
                     contentPadding = PaddingValues(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
@@ -213,6 +250,8 @@ private fun BrowseControls(
     vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
     showTopBar: Boolean,
+    showRouteLinks: Boolean,
+    showRefreshControl: Boolean,
     prompt: (ActionPrompt) -> Unit,
 ) {
     val links = when (route) {
@@ -231,7 +270,7 @@ private fun BrowseControls(
         "dynamic", "topic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
         else -> emptyList()
     }
-    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    if (showRouteLinks && links.isNotEmpty()) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(links) { (target, label) ->
             FilterChip(selected = target == route, onClick = { navigate(target, args.filterKeys { it == "mid" }) }, label = { Text(label) })
         }
@@ -284,7 +323,7 @@ private fun BrowseControls(
         "reply" -> FilterRow(state.filters["sort"] ?: "1", listOf("1" to "按热度", "0" to "按时间")) { vm.filters(mapOf("sort" to it)) }
         "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (showTopBar || showRefreshControl || route in setOf("favorite", "followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showTopBar) {
             Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         } else {
@@ -304,7 +343,7 @@ private fun BrowseControls(
                 prompt(ActionPrompt("clearLater", "移除已看内容？", values = mapOf("clean_type" to "2")))
             }, enabled = "clearLater" in vm.capabilities) { Text("清理已看") }
         }
-        TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
+        if (showRefreshControl) TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
     }
 }
 

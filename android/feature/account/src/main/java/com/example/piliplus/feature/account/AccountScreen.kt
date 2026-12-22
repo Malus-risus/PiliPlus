@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,25 +23,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.example.piliplus.core.designsystem.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.outlined.Cookie
+import androidx.compose.material.icons.outlined.Login
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -52,7 +60,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
@@ -60,6 +67,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.network.BiliRepository
@@ -72,20 +80,28 @@ import kotlinx.coroutines.withContext
 
 private enum class LoginMethod(val title: String) { QR("扫码"), COOKIE("Cookie"), WEB("网页登录") }
 
+@Composable
+private fun rememberAccountModel(sessions: SessionRepository, repository: BiliRepository): AccountViewModel {
+    val factory = remember(sessions, repository) { object : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = AccountViewModel(sessions, repository) as T
+    } }
+    return viewModel(factory = factory)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountScreen(
     sessions: SessionRepository,
     repository: BiliRepository,
     onBack: () -> Unit,
+    onNotice: (String) -> Unit,
+    onRemoteLoading: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val factory = remember(sessions, repository) { object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = AccountViewModel(sessions, repository) as T
-    } }
-    val model: AccountViewModel = viewModel(factory = factory)
+    val model = rememberAccountModel(sessions, repository)
     val state by model.state.collectAsStateWithLifecycle()
+    val actions by model.actions.collectAsStateWithLifecycle()
     val accounts by sessions.accounts.collectAsStateWithLifecycle()
     val roles by sessions.roleAccounts.collectAsStateWithLifecycle()
     val storageError by sessions.storageError.collectAsStateWithLifecycle()
@@ -94,9 +110,21 @@ fun AccountScreen(
     val scope = rememberCoroutineScope()
     var method by remember { mutableStateOf(LoginMethod.COOKIE) }
     var cookie by remember { mutableStateOf("") }
+    LaunchedEffect(state.signedIn) {
+        if (state.signedIn) cookie = ""
+    }
     var exporting by remember { mutableStateOf(false) }
-    var removing by remember { mutableStateOf<String?>(null) }
     var fileMessage by remember { mutableStateOf<String?>(null) }
+    var webLoginGeneration by remember { mutableIntStateOf(0) }
+    var previousMain by remember { mutableStateOf(roles[AccountRole.MAIN]?.id) }
+    LaunchedEffect(roles[AccountRole.MAIN]?.id) {
+        val id = roles[AccountRole.MAIN]?.id
+        if (previousMain != id) {
+            previousMain = id
+            webLoginGeneration++
+            if (method != LoginMethod.WEB) restoreMainCookies(sessions)
+        }
+    }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) scope.launch {
             fileMessage = runCatching {
@@ -135,35 +163,20 @@ fun AccountScreen(
             storageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Text("账号模式", style = MaterialTheme.typography.titleLarge)
             Text("主账号、观看记录、推荐和视频取流可分别使用不同账号或游客。", style = MaterialTheme.typography.bodyMedium)
-            AccountRole.entries.forEach { role ->
-                var expanded by remember(role) { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text("${role.title}：${roles[role]?.name ?: "游客"}")
-                    }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        DropdownMenuItem(text = { Text("游客") }, onClick = { model.select(null, role); expanded = false })
-                        accounts.forEach { account -> DropdownMenuItem(text = { Text("${account.name} · ${account.mid}") }, onClick = { model.select(account.id, role); expanded = false }) }
-                    }
-                }
-            }
+            AccountRole.entries.forEach { role -> Text("${role.title}：${roles[role]?.name ?: "游客"}") }
+            OutlinedButton(onClick = { model.openAction(AccountDialogAction.SWITCH) }, enabled = ready && !state.loading && !actions.loading, modifier = Modifier.fillMaxWidth()) { Text("切换账号") }
             accounts.forEach { account ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(account.name, style = MaterialTheme.typography.titleMedium)
                         Text("UID ${account.mid}")
                         if (account.needsLogin) Text("登录已失效，请重新登录", color = MaterialTheme.colorScheme.error)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { model.selectAll(account.id) }) { Text("应用到全部模式") }
-                            TextButton(onClick = { removing = account.id }) { Text("移除账号") }
-                        }
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }) { Text("导入账号") }
+                TextButton(onClick = { importLauncher.launch(arrayOf("application/json", "text/plain")) }, enabled = !state.loading && !actions.loading) { Text("导入账号") }
                 TextButton(onClick = { exporting = true }, enabled = accounts.isNotEmpty()) { Text("导出账号") }
-                TextButton(onClick = { model.selectAll(null) }) { Text("全部使用游客") }
             }
             HorizontalDivider()
             Text("添加账号", style = MaterialTheme.typography.titleLarge)
@@ -176,37 +189,165 @@ fun AccountScreen(
                     Text("二维码登录暂不可用，请使用 Cookie 或网页登录。")
                 }
                 LoginMethod.COOKIE -> {
-                    OutlinedTextField(value = cookie, onValueChange = { cookie = it }, label = { Text("Cookie") }, supportingText = { Text("粘贴包含 SESSDATA、bili_jct 和 DedeUserID 的 Cookie") }, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 6)
-                    Button(onClick = { model.loginCookie(cookie); cookie = "" }, enabled = ready && cookie.isNotBlank() && !state.loading) { Text("验证并登录") }
+                    Text("使用App端Api实现的功能将不可用", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                    OutlinedTextField(
+                        value = cookie, onValueChange = { cookie = it.filterNot(Char::isWhitespace) },
+                        label = { Text("Cookie") }, leadingIcon = { Icon(Icons.Outlined.Cookie, contentDescription = null) },
+                        trailingIcon = { IconButton(onClick = { cookie = "" }) { Icon(Icons.Filled.Clear, contentDescription = "清空 Cookie") } },
+                        modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 10,
+                    )
+                    OutlinedButton(onClick = { model.loginCookie(cookie) }, enabled = ready && cookie.isNotBlank() && !state.loading && !actions.loading) { Icon(Icons.Outlined.Login, contentDescription = null); Text("登录") }
                 }
-                LoginMethod.WEB -> LoginWebView(sessions, onCookie = model::loginCookie)
+                LoginMethod.WEB -> androidx.compose.runtime.key(webLoginGeneration) { LoginWebView(sessions, onCookie = model::loginCookie, enabled = !actions.loading && !state.loading) }
             }
             if (state.loading) CircularProgressIndicator()
             state.message?.let { Text(it) }
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             fileMessage?.let { Text(it) }
-            if (roles[AccountRole.MAIN] != null) {
-                OutlinedButton(onClick = {
-                    val id = roles[AccountRole.MAIN]?.id ?: return@OutlinedButton
-                    scope.launch {
-                        if (model.logoutCurrent(id).await()) {
-                            if (method == LoginMethod.WEB) {
-                                method = LoginMethod.COOKIE
-                            } else {
-                                val manager = CookieManager.getInstance()
-                                manager.removeAllCookies {
-                                    sessions.webViewCookies().forEach { manager.setCookie("https://www.bilibili.com", it) }
-                                    manager.flush()
-                                }
-                            }
-                        }
-                    }
-                }, enabled = ready && !state.loading, modifier = Modifier.fillMaxWidth()) { Text("退出主账号登录") }
-            }
+            if (accounts.isNotEmpty()) OutlinedButton(onClick = { model.openAction(AccountDialogAction.LOGOUT) }, enabled = ready && !state.loading && !actions.loading, modifier = Modifier.fillMaxWidth()) { Text("退出登录") }
         }
     }
-    removing?.let { id -> AlertDialog(onDismissRequest = { removing = null }, title = { Text("移除账号") }, text = { Text("将移除本机保存的登录凭据，并把使用此账号的模式切换为游客。") }, confirmButton = { TextButton(onClick = { model.logout(id); removing = null }) { Text("移除") } }, dismissButton = { TextButton(onClick = { removing = null }) { Text("取消") } }) }
+    AccountActionContent(model, accounts, onNotice = onNotice, onRemoteLoading = onRemoteLoading, onLogin = { model.dismissAction(); method = LoginMethod.COOKIE })
     if (exporting) AlertDialog(onDismissRequest = { exporting = false }, title = { Text("导出账号") }, text = { Text("账号备份包含登录凭据。请保存到私人位置，避免分享给他人。") }, confirmButton = { TextButton(onClick = { exporting = false; exportLauncher.launch("PiliPlus-accounts.json") }) { Text("选择保存位置") } }, dismissButton = { TextButton(onClick = { exporting = false }) { Text("取消") } })
+}
+
+/** Settings can open the original action directly without navigating to the account page. */
+@Composable
+fun AccountActionDialog(
+    sessions: SessionRepository,
+    repository: BiliRepository,
+    action: AccountDialogAction,
+    onDismiss: () -> Unit,
+    onNotice: (String) -> Unit,
+    onRemoteLoading: (Boolean) -> Unit,
+    onLogin: () -> Unit = {},
+) {
+    val model = rememberAccountModel(sessions, repository)
+    val accounts by sessions.accounts.collectAsStateWithLifecycle()
+    val roles by sessions.roleAccounts.collectAsStateWithLifecycle()
+    val ready by sessions.ready.collectAsStateWithLifecycle()
+    val state by model.actions.collectAsStateWithLifecycle()
+    var opened by remember(action) { mutableStateOf(false) }
+    var previousMain by remember { mutableStateOf(roles[AccountRole.MAIN]?.id) }
+    LaunchedEffect(ready, action) {
+        if (ready && !opened) {
+            model.openAction(action)
+            opened = true
+        }
+    }
+    LaunchedEffect(roles[AccountRole.MAIN]?.id) {
+        val id = roles[AccountRole.MAIN]?.id
+        if (previousMain != id) { previousMain = id; restoreMainCookies(sessions) }
+    }
+    LaunchedEffect(opened, state.action) {
+        if (opened && model.actions.value.action == null) {
+            opened = false
+            onDismiss()
+        }
+    }
+    AccountActionContent(model, accounts, onNotice = onNotice, onRemoteLoading = onRemoteLoading, onLogin = {
+        opened = false
+        onDismiss()
+        onLogin()
+    })
+}
+
+@Composable
+private fun AccountActionContent(
+    model: AccountViewModel,
+    accounts: List<Account>,
+    onNotice: (String) -> Unit,
+    onRemoteLoading: (Boolean) -> Unit,
+    onLogin: () -> Unit,
+) {
+    val state by model.actions.collectAsStateWithLifecycle()
+    when (state.action) {
+        AccountDialogAction.SWITCH -> state.roleDraft?.let { draft ->
+            AlertDialog(
+                onDismissRequest = model::dismissAction,
+                title = {
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            Text("账号切换")
+                            Text("mid为0时使用匿名", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        }
+                        TextButton(onClick = model::toggleRoleDetail, enabled = !state.loading) { Text(if (draft.quick) "详细" else "快速") }
+                        IconButton(onClick = { model.dismissAction(); onLogin() }, enabled = !state.loading) { Icon(Icons.Outlined.Login, contentDescription = "登录") }
+                    }
+                },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (draft.quick) {
+                            AccountRadioOption("0", null, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) }
+                            accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) } }
+                        } else AccountRole.entries.forEach { role ->
+                            Text(role.title, style = MaterialTheme.typography.titleSmall)
+                            AccountRadioOption("0", null, draft.roles[role], !state.loading) { model.selectRoleDraft(it, role) }
+                            accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[role], !state.loading) { model.selectRoleDraft(it, role) } }
+                        }
+                        if (state.loading) CircularProgressIndicator(Modifier.size(24.dp))
+                        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { model.confirmRoles() }, enabled = !state.loading) { Text("确定") } },
+                dismissButton = { TextButton(onClick = model::dismissAction, enabled = !state.loading) { Text("取消") } },
+            )
+        }
+        AccountDialogAction.LOGOUT -> if (!state.logoutConfirmation) {
+            AlertDialog(
+                onDismissRequest = model::dismissAction,
+                title = { Text("选择要登出的账号uid") },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        accounts.forEach { account ->
+                            Row(Modifier.fillMaxWidth().clickable { model.toggleLogoutAccount(account.id) }, verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = account.id in state.logoutSelection, onCheckedChange = { model.toggleLogoutAccount(account.id) })
+                                Text(account.mid.toString())
+                            }
+                        }
+                        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                },
+                confirmButton = { TextButton(onClick = model::confirmLogoutSelection, enabled = state.logoutSelection.isNotEmpty()) { Text("确定") } },
+                dismissButton = { TextButton(onClick = model::dismissAction) { Text("取消") } },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = model::dismissAction,
+                title = { Text("提示") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("确认要退出以下账号登录吗\n\n${state.logoutSelection.joinToString("\n")}")
+                        state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
+                },
+                confirmButton = {
+                    Row {
+                        TextButton(onClick = { model.logoutSelected(remote = false, onNotice = onNotice, onRemoteLoading = onRemoteLoading) }, enabled = !state.loading) { Text("仅登出", color = MaterialTheme.colorScheme.error) }
+                        TextButton(onClick = { model.logoutSelected(remote = true, onNotice = onNotice, onRemoteLoading = onRemoteLoading) }, enabled = !state.loading) { Text("确认") }
+                    }
+                },
+                dismissButton = { TextButton(onClick = model::dismissAction, enabled = !state.loading) { Text("点错了", color = MaterialTheme.colorScheme.outline) } },
+            )
+        }
+        null -> Unit
+    }
+}
+
+@Composable
+private fun AccountRadioOption(label: String, accountId: String?, selected: String?, enabled: Boolean, onSelect: (String?) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { onSelect(accountId) }, verticalAlignment = Alignment.CenterVertically) {
+        RadioButton(selected = selected == accountId, onClick = { onSelect(accountId) }, enabled = enabled)
+        Text(label)
+    }
+}
+
+private fun restoreMainCookies(sessions: SessionRepository) {
+    val manager = CookieManager.getInstance()
+    manager.removeAllCookies {
+        sessions.webViewCookies().forEach { manager.setCookie("https://www.bilibili.com", it) }
+        manager.flush()
+    }
 }
 
 @Composable
@@ -224,7 +365,7 @@ private fun QrCode(url: String) {
 }
 
 @Composable
-private fun LoginWebView(sessions: SessionRepository, onCookie: (String) -> Unit) {
+private fun LoginWebView(sessions: SessionRepository, onCookie: (String) -> Unit, enabled: Boolean = true) {
     val context = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
     var prepared by remember { mutableStateOf(false) }
@@ -260,5 +401,5 @@ private fun LoginWebView(sessions: SessionRepository, onCookie: (String) -> Unit
             loadUrl("https://passport.bilibili.com/login")
         }
     })
-    Button(onClick = { onCookie(CookieManager.getInstance().getCookie("https://www.bilibili.com").orEmpty()) }, enabled = prepared) { Text("已完成网页登录") }
+    Button(onClick = { onCookie(CookieManager.getInstance().getCookie("https://www.bilibili.com").orEmpty()) }, enabled = prepared && enabled) { Text("已完成网页登录") }
 }

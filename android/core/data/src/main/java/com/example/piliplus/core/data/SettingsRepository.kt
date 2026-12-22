@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -38,6 +40,10 @@ object SettingsJsonCodec {
 
     fun decode(text: String): AppPreferences {
         require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "设置文件超过 4 MB" }
+        return decodeWebDav(text)
+    }
+
+    fun decodeWebDav(text: String): AppPreferences {
         val document = json.parseToJsonElement(text.removePrefix("\uFEFF")) as? JsonObject
             ?: throw IllegalArgumentException("设置文件必须为 JSON 对象")
         val setting = document["setting"] as? JsonObject
@@ -89,6 +95,8 @@ class SettingsRepository(
     private val videoKey = stringPreferencesKey("video_json")
     private val webDavPasswordKey = stringPreferencesKey("webdav_password_aes_v1")
     private val webDavEncryption = WebDavCredentialEncryption()
+    private val publicationMutex = Mutex()
+    private var pendingPublication: Preferences? = null
     private val _preferences = MutableStateFlow(AppPreferences())
     val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
     private val _ready = MutableStateFlow(false)
@@ -110,20 +118,23 @@ class SettingsRepository(
                     delay((attempt.coerceAtMost(4L) + 1L) * 1_000L)
                     true
                 }.collect { data ->
-                    try {
-                        _preferences.value = AppPreferences(
-                            readSetting(data), parse(data[videoKey], PreferenceBox.VIDEO),
-                        )
-                        try { migrateWebDavPassword(data) }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { _webDavCredentialError.value = "无法保护 WebDAV 密码，请重新保存配置" }
-                        _storageError.value = null
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        _storageError.value = "读取设置失败，请导入有效的设置备份恢复"
+                    publicationMutex.withLock {
+                        try {
+                            val current = resolvePublication(data)
+                            _preferences.value = AppPreferences(
+                                readSetting(current), parse(current[videoKey], PreferenceBox.VIDEO),
+                            )
+                            try { migrateWebDavPassword(current) }
+                            catch (cancelled: CancellationException) { throw cancelled }
+                            catch (_: Exception) { _webDavCredentialError.value = "无法保护 WebDAV 密码，请重新保存配置" }
+                            _storageError.value = null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            _storageError.value = "读取设置失败，请导入有效的设置备份恢复"
+                        }
+                        _ready.value = true
                     }
-                    _ready.value = true
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -165,47 +176,60 @@ class SettingsRepository(
     }
 
     internal suspend fun setWebDavConfig(config: WebDavConfig) = withContext(Dispatchers.IO) {
-        store.edit { prefs ->
-            val updated = JsonObject(parse(prefs[settingKey]).toMutableMap().apply {
-                put("webdavUri", JsonPrimitive(config.uri))
-                put("webdavUsername", JsonPrimitive(config.username))
-                put("webdavPassword", JsonPrimitive(config.password))
-                put("webdavDirectory", JsonPrimitive(config.directory))
-            })
-            writeSetting(prefs, updated, preservePassword = false)
+        publicationMutex.withLock {
+            val saved = store.edit { prefs ->
+                val updated = JsonObject(parse(prefs[settingKey]).toMutableMap().apply {
+                    put("webdavUri", JsonPrimitive(config.uri))
+                    put("webdavUsername", JsonPrimitive(config.username))
+                    put("webdavPassword", JsonPrimitive(config.password))
+                    put("webdavDirectory", JsonPrimitive(config.directory))
+                })
+                writeSetting(prefs, updated, preservePassword = false)
+            }
+            publishEdited(saved)
         }
     }
 
-    internal suspend fun readSnapshot(): AppPreferences = withContext(Dispatchers.IO) {
-        val prefs = store.data.first()
-        AppPreferences(readSetting(prefs, strictCredentials = true), parse(prefs[videoKey], PreferenceBox.VIDEO))
-    }
-
-    /** The remote payload was validated before this edit; preserve the latest local connection atomically. */
-    internal suspend fun importWebDavSettings(imported: AppPreferences, includeConnection: Boolean) = withContext(Dispatchers.IO) {
-        store.edit { prefs ->
-            val current = AppPreferences(readSetting(prefs, strictCredentials = true))
-            val restored = WebDavBackupPolicy.forRestore(imported, current, includeConnection)
-            writeSetting(prefs, restored.setting, preservePassword = false)
-            prefs[videoKey] = restored.video.toString()
+    /** A validated backup replaces both boxes, including absent connection keys. */
+    internal suspend fun importWebDavSettings(imported: AppPreferences) = withContext(Dispatchers.IO) {
+        publicationMutex.withLock {
+            val saved = store.edit { prefs ->
+                writeSetting(prefs, imported.setting, preservePassword = false)
+                prefs[videoKey] = imported.video.toString()
+            }
+            publishEdited(saved)
         }
     }
 
     /** Validation completes before either box changes; both keys use one transaction. */
     suspend fun importJson(text: String) {
         val imported = withContext(Dispatchers.Default) { SettingsJsonCodec.decode(text) }
-        withContext(Dispatchers.IO) {
-            store.edit {
-                writeSetting(it, imported.setting, preservePassword = false)
-                it[videoKey] = imported.video.toString()
-            }
-        }
+        importWebDavSettings(imported)
     }
 
     fun exportJson(): String = SettingsJsonCodec.encode(preferences.value)
 
     suspend fun resetAll() {
         store.edit { it.remove(settingKey); it.remove(videoKey); it.remove(webDavPasswordKey) }
+    }
+
+    /** Called under publicationMutex after the DataStore transaction succeeds. */
+    private fun publishEdited(data: Preferences) {
+        pendingPublication = data
+        _preferences.value = AppPreferences(readSetting(data), parse(data[videoKey], PreferenceBox.VIDEO))
+        _storageError.value = null
+        _ready.value = true
+    }
+
+    private suspend fun resolvePublication(data: Preferences): Preferences {
+        val pending = pendingPublication ?: return data
+        if (data == pending) {
+            pendingPublication = null
+            return data
+        }
+        val current = store.data.first()
+        pendingPublication = current.takeUnless { it == data }
+        return current
     }
 
     private fun readSetting(prefs: Preferences, strictCredentials: Boolean = false): JsonObject {

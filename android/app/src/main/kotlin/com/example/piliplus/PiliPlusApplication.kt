@@ -45,9 +45,9 @@ class PiliPlusApplication : Application() {
     }
 }
 
-class AppGraph(context: Application, scope: CoroutineScope) {
-    val settings = SettingsRepository(context, scope)
-    val sessions = SessionRepository(context, scope)
+class AppGraph(context: Application, val operationScope: CoroutineScope) {
+    val settings = SettingsRepository(context, operationScope)
+    val sessions = SessionRepository(context, operationScope)
     private val database = PiliDatabase.create(context)
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
