@@ -102,7 +102,8 @@ class RootFeedbackState internal constructor(private val scope: CoroutineScope) 
         }
     }
 
-    private fun showLoading() {
+    @MainThread
+    fun showLoading(message: String = "loading...") {
         val skipOpenAnimation = loadingIsExist
         updateLoadingIsExist(true)
         canDismissLoading = false
@@ -114,6 +115,7 @@ class RootFeedbackState internal constructor(private val scope: CoroutineScope) 
         val fresh = RootLoadingFeedback(
             ++nextLoadingId,
             if (skipOpenAnimation) 1f else 0f,
+            message,
         )
         loading = fresh
         if (!skipOpenAnimation) {
@@ -174,7 +176,7 @@ internal class RootToastFeedback(message: String) {
     var closed = false
 }
 
-internal class RootLoadingFeedback(val id: Long, initialAlpha: Float) {
+internal class RootLoadingFeedback(val id: Long, initialAlpha: Float, val message: String) {
     val alpha = Animatable(initialAlpha)
     var animation: Job? = null
 }

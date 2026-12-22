@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.UiAutomation
 import android.graphics.Point
 import android.graphics.Rect
+import android.os.Build
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
@@ -357,6 +358,19 @@ class RootFeedbackHostTest {
     }
 
     @Test
+    fun resourceLoadingUsesItsMessageWithoutChangingTheNextDefault() {
+        compose.runOnIdle { feedback.showLoading("资源获取中") }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("资源获取中").assertExists()
+        compose.runOnIdle { feedback.setRemoteLoading(false) }
+        compose.mainClock.advanceTimeBy(250)
+        compose.runOnIdle { feedback.setRemoteLoading(true) }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("资源获取中").assertDoesNotExist()
+        compose.onNodeWithText("loading...").assertExists()
+    }
+
+    @Test
     fun loadingPreservesNativeDialogEditorFocusTypingAndImeAboveItsWindow() {
         showAccountDialog()
         focusEditor(compose.onNodeWithTag(DialogInputTag), accountDialogView) {
@@ -482,7 +496,10 @@ class RootFeedbackHostTest {
             visible = ViewCompat.getRootWindowInsets(ownerView)
                 ?.isVisible(WindowInsetsCompat.Type.ime()) == true
         }
-        return visible
+        // Before API 30 a floating dialog can keep its bounds while the IME is visible.
+        return visible || (Build.VERSION.SDK_INT < 30 && withInteractiveWindows { automation ->
+            automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        })
     }
 
     private fun <T> withInteractiveWindows(block: (UiAutomation) -> T): T {

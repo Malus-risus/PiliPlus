@@ -231,12 +231,11 @@ internal class RootFeedbackWindow(
             removeWindow()
             return
         }
-        val applicationToken = rootView.applicationWindowToken ?: return
-        val rootFlags =
-            (rootView.rootView.layoutParams as? WindowManager.LayoutParams)?.flags ?: 0
-        parameters.token = applicationToken
+        // TYPE_APPLICATION needs the Activity token, not the ViewRoot token used for subwindows.
+        val root = rootView.rootView.layoutParams as? WindowManager.LayoutParams ?: return
+        parameters.token = root.token ?: return
         parameters.flags = baseFlags or
-            (rootFlags and WindowManager.LayoutParams.FLAG_SECURE) or
+            (root.flags and WindowManager.LayoutParams.FLAG_SECURE) or
             if (blocksTouches) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         view.layoutDirection = rootView.layoutDirection
         @Suppress("DEPRECATION")

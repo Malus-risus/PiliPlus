@@ -6,7 +6,6 @@ import androidx.compose.animation.core.PathEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
@@ -251,7 +251,7 @@ private fun FloatingRootNavigation(tabs: List<RootTab>, selectedId: Int, onSelec
     Row(
         Modifier.width((86 * tabs.size).dp).height(64.dp)
             .background(colors.surfaceContainer, FloatingNavigationShape)
-            .border(1.dp, border, FloatingNavigationShape).padding(4.dp)
+            .drawBehind { drawFloatingBorder(border) }.padding(4.dp)
             .testTag("root-navigation").selectableGroup(),
     ) {
         tabs.forEach { tab ->

@@ -4,14 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RectF
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlin.math.ceil
-import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -81,6 +81,8 @@ class FloatingNavigationShapeTest {
             val stroked = renderRoundRect(width, height, radius, strokeWidth = scale)
             try {
                 assertEquals(255, alpha(stroked, width / 2f, 0.5f * scale))
+                assertEquals(0, alpha(stroked, width / 2f, ceil(scale)))
+                if (scale == 1.5f) assertTrue(alpha(stroked, width / 2f, 1f) in 1..254)
                 assertEquals(0, alpha(stroked, width / 2f, height / 2f))
             } finally {
                 stroked.recycle()
@@ -94,26 +96,22 @@ class FloatingNavigationShapeTest {
             ceil(height).toInt().coerceAtLeast(1),
             Bitmap.Config.ARGB_8888,
         )
-        val canvas = Canvas(bitmap)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            if (strokeWidth > 0f) {
-                style = Paint.Style.STROKE
-                this.strokeWidth = strokeWidth
-            } else {
-                style = Paint.Style.FILL
-            }
+        if (strokeWidth > 0f) {
+            CanvasDrawScope().draw(
+                Density(strokeWidth), LayoutDirection.Ltr,
+                androidx.compose.ui.graphics.Canvas(bitmap.asImageBitmap()), Size(width, height),
+            ) { drawFloatingBorder(androidx.compose.ui.graphics.Color.White) }
+        } else {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            Canvas(bitmap).drawRoundRect(0f, 0f, width, height, radius, radius, paint)
         }
-        val inset = strokeWidth / 2f
-        val rect = RectF(inset, inset, width - inset, height - inset)
-        val drawRadius = (radius - inset).coerceAtLeast(0f)
-        canvas.drawRoundRect(rect, drawRadius, drawRadius, paint)
         return bitmap
     }
 
     private fun alpha(bitmap: Bitmap, x: Float, y: Float): Int {
-        val px = x.roundToInt().coerceIn(0, bitmap.width - 1)
-        val py = y.roundToInt().coerceIn(0, bitmap.height - 1)
+        // Sample the pixel containing the position. At mdpi, y=0.5 is the center of row zero.
+        val px = x.toInt().coerceIn(0, bitmap.width - 1)
+        val py = y.toInt().coerceIn(0, bitmap.height - 1)
         return Color.alpha(bitmap.getPixel(px, py))
     }
 

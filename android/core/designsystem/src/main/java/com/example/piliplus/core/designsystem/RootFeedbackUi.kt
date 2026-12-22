@@ -129,7 +129,7 @@ private fun BoxScope.LoadingFeedback(loading: RootLoadingFeedback, phases: RootL
         ) {
             FlutterLoadingIndicator(foreground, phases)
             Text(
-                "loading...",
+                loading.message,
                 color = foreground,
                 style = MaterialTheme.typography.bodyMedium,
             )
