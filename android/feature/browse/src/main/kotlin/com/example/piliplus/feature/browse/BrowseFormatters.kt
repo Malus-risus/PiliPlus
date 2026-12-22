@@ -105,16 +105,16 @@ internal fun browsePubdate(
     if (seconds == null || seconds == 0L) return ""
     val minutes = (nowSeconds - seconds) / 60
     if (minutes < 1) return "刚刚"
-    if (minutes < 60) return "$minutes分钟前"
+    if (minutes < 60) return "${minutes}分钟前"
     val hours = minutes / 60
-    if (hours < 24) return "$hours小时前"
+    if (hours < 24) return "${hours}小时前"
     val zone = ZoneId.systemDefault()
     val now = Instant.ofEpochSecond(nowSeconds).atZone(zone)
     val date = Instant.ofEpochSecond(seconds).atZone(zone)
     val days = ChronoUnit.DAYS.between(date.toLocalDate().atStartOfDay(zone).toInstant(),
         now.toLocalDate().atStartOfDay(zone).toInstant())
     if (days == 1L) return "昨天 " + date.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT))
-    if (days < 4) return "$days天前"
+    if (days < 4) return "${days}天前"
     return date.format(DateTimeFormatter.ofPattern(
         if (now.year == date.year) { if (compact) "M-d" else "MM-dd" }
         else if (compact) "yy-M-d" else "yyyy-MM-dd", Locale.ROOT))

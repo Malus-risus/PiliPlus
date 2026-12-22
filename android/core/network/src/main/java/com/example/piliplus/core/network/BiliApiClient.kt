@@ -228,7 +228,7 @@ class BiliApiClient(
         } catch (error: Exception) {
             throw ApiException(if (response.successful) -32700 else response.code, "服务器返回了无效 JSON", cause = error)
         } ?: throw ApiException(if (response.successful) -32700 else response.code, "服务器返回格式错误")
-        val code = (envelope["code"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        val code = (envelope["code"] as? JsonPrimitive)?.takeUnless { it.isString || it is JsonNull }?.content?.takeIf { INTEGER_CODE.matches(it) }?.toIntOrNull()
         if (code == -101) response.request.tag(NetworkSession::class.java)?.onAuthenticationExpired()
         if (!response.successful) {
             throw ApiException(code ?: response.code, envelope.string("message", envelope.string("msg", "HTTP ${response.code}")), envelope)
@@ -251,6 +251,7 @@ class BiliApiClient(
     }
 
     companion object {
+        private val INTEGER_CODE = Regex("^-?\\d+$")
         const val BROWSER_USER_AGENT = "Mozilla/5.0 (Linux; Android 10; SM-G975F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.101 Mobile Safari/537.36"
         const val APP_USER_AGENT = "Mozilla/5.0 BiliDroid/2.0.1 (bbcallen@gmail.com) os/android model/android_hd mobi_app/android_hd build/2001100 channel/master innerVer/2001100 osVer/15 network/2"
     }
