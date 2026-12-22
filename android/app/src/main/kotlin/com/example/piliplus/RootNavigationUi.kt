@@ -135,7 +135,7 @@ internal fun RootAvatar(state: RootHeaderState, onMine: () -> Unit) {
         IconButton(
             onClick = onMine,
             modifier = Modifier.size(38.dp).testTag("home-avatar")
-                .background(MaterialTheme.colorScheme.onInverseSurface, RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.inverseOnSurface, RoundedCornerShape(50))
                 .semantics { contentDescription = "我的" },
         ) {
             Icon(Icons.Default.Person, contentDescription = "点击登录", modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
