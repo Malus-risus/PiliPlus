@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Battery3Bar
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Height
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.InvertColors
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Merge
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.MultitrackAudio
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.OpenInFull
@@ -200,7 +200,7 @@ internal fun SettingLeadingIcon(descriptor: SettingDescriptor, tint: Color = Loc
         "hardwareDecoding" -> Icon(Icons.Outlined.Memory, contentDescription = null, tint = tint)
         "playSpeedDefault" -> Icon(Icons.Outlined.Speed, contentDescription = null, tint = tint)
         "angleDegrees" -> SettingsMdiIcon(0xf0937, tint)
-        "audioNormalization" -> Icon(Icons.Filled.MultitrackAudio, contentDescription = null, tint = tint)
+        "audioNormalization" -> Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = tint)
         "superResolutionType" -> Icon(Icons.Outlined.StayCurrentLandscape, contentDescription = null, tint = tint)
         "autoPlayEnable" -> Icon(Icons.Outlined.MotionPhotosAuto, contentDescription = null, tint = tint)
         "showFsLockBtn" -> Icon(Icons.Outlined.Lock, contentDescription = null, tint = tint)

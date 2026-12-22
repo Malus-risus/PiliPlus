@@ -404,7 +404,9 @@ class BrowseParsersTest {
 
     @Test fun appDisplayNumbersDurationAndCountsUseTheBaselineFormatting() {
         assertEquals(12000L, parseDisplayCount("1.2万播放"))
-        assertEquals(230000000L, parseDisplayCount("2.3亿赞"))
+        // Flutter NumUtils.parseNum truncates the binary double after multiplication.
+        assertEquals(229_999_999L, parseDisplayCount("2.3亿赞"))
+        assertEquals("2.3亿", shortCount(parseDisplayCount("2.3亿赞")))
         assertEquals(0L, parseDisplayCount("-"))
         assertEquals("00:00", browseDuration(0))
         assertEquals("01:02", browseDuration(62))

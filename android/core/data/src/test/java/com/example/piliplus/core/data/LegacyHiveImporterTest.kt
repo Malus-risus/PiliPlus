@@ -217,7 +217,8 @@ class LegacyHiveImporterTest {
             integer(1) to string("cookie"), string("") to string("cookie"),
             string("bad;name") to string("cookie"), string("bad name") to string("cookie"), string("bad\\name") to string("cookie"),
             string("cookie") to string("value; SESSDATA=injected"), string("cookie") to string("value\r\nheader"),
-            string("cookie") to string("非ASCII"),
+            string("cookie") to string("非ASCII"), string("非ASCII") to string("value"),
+            string("bad\u0000name") to string("value"), string("cookie") to string("bad\u007fvalue"),
         )
         for (invalid in invalidCookies) {
             val cookies = listOf(string("DedeUserID") to string("123"), string("SESSDATA") to string("session"), invalid)

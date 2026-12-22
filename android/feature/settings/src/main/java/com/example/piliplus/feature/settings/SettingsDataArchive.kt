@@ -100,7 +100,7 @@ internal class SettingsDataArchive(
                     sql.execSQL("DELETE FROM search_history")
                     searches.forEachIndexed { index, term ->
                         sql.execSQL("INSERT OR REPLACE INTO search_history (term, searchedAt) VALUES (?, ?)",
-                            arrayOf((term as JsonPrimitive).content, System.currentTimeMillis() - index))
+                            arrayOf<Any>((term as JsonPrimitive).content, System.currentTimeMillis() - index))
                     }
                 }
             }
@@ -152,7 +152,7 @@ internal class SettingsDataArchive(
                     val values = columns.map { column ->
                         val value = row.getValue(column) as JsonPrimitive
                         if (value.isString) value.content else value.longOrNull!!
-                    }.toTypedArray()
+                    }.toTypedArray<Any>()
                     sql.execSQL("INSERT OR REPLACE INTO \"$table\" (${columns.joinToString(",") { "\"$it\"" }}) VALUES (${columns.joinToString(",") { "?" }})", values)
                 }
             }

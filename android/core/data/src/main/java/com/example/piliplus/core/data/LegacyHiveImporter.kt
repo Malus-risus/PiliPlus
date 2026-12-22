@@ -177,7 +177,8 @@ object LegacyHiveImporter {
         require(rawCookies != null && rawCookies.all { it.key is String && it.value is String })
         val cookies = rawCookies.entries.associate { it.key as String to it.value as String }
         cookies.forEach { (name, cookie) ->
-            require(name.none { it in "()<>@,;:\"/[]?={} \t" } && '\\' !in name && ';' !in cookie)
+            require(name.isNotEmpty() && name.all { it in '!'..'~' && it !in "()<>@,;:\\\"/[]?={}" })
+            require(cookie.all { it in ' '..'~' && it != ';' })
             Cookie.Builder().name(name).value(cookie).domain("bilibili.com").path("/").secure().build()
         }
         require(!cookies["SESSDATA"].isNullOrBlank())
