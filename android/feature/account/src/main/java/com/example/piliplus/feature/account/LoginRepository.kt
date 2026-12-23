@@ -49,7 +49,7 @@ private val random = SecureRandom()
 
 private fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 private fun randomHex(size: Int) = ByteArray(size).also(random::nextBytes).hex()
-private fun Int.bcd() = ((this / 10) shl 4) or (this % 10)
+private fun Int.bcd(): Byte = (((this / 10) shl 4) or (this % 10)).toByte()
 
 internal fun genDeviceId(time: LocalDateTime, randomBytes: (Int) -> ByteArray): String {
     val bytes = randomBytes(16) + byteArrayOf(
