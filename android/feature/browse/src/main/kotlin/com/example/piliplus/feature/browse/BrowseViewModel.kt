@@ -56,6 +56,8 @@ class BrowseViewModel(
         mutableState.update {
             it.copy(
                 loading = true, loadingMore = false, error = null, page = 1,
+                filters = if (route == "searchResult" && generation > 1) it.filters + ("initialized" to "true")
+                    else it.filters,
                 cursor = emptyMap(), hasMore = true,
                 items = if (clear) emptyList() else it.items,
                 header = if (clear) null else it.header,
@@ -101,11 +103,13 @@ class BrowseViewModel(
                         items = items, header = result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
                         loading = false, loadingMore = false, error = null,
                         page = page, cursor = result.cursor.toMap(),
+                        totalResults = if (append) old.totalResults else result.totalResults,
                         hasMore = result.hasMore && (result.endless || result.retainDuplicates || !noProgress),
                         sections = mergeSections(
                             if (!append && route == "liveHome" && request.parameters["area_id"].isNullOrEmpty() &&
                                 request.parameters["parent_area_id"].isNullOrEmpty())
                                 old.sections.filterNot { it.id in setOf("liveTop", "liveFollow", "liveAreas", "liveTags") }
+                            else if (!append && route == "searchResult") emptyList()
                             else old.sections,
                             result.sections.map { section -> section.copy(refreshVersion =
                                 if (append) old.sections.firstOrNull { it.id == section.id }?.refreshVersion ?: 0
@@ -127,6 +131,7 @@ class BrowseViewModel(
                     failedAppend = append
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false,
+                            items = if (!append && route == "searchResult") emptyList() else it.items,
                             error = if (!append && it.endless && preferences.saveLastRecommend && it.items.isNotEmpty()) null
                                 else failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试")
                     }

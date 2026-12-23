@@ -68,6 +68,7 @@ internal object BiliMediaSources {
                     putString("bvid", source.bvid); putLong("cid", source.cid); putLong("durationMs", source.durationMs); putString("cover", source.cover)
                     source.episodeId?.let { putLong("episodeId", it) }
                     source.seasonId?.let { putLong("seasonId", it) }
+                    source.pugvAid?.let { putLong("pugvAid", it) }
                 }).build())
             .build().withPlaybackTimeline(source.playbackTimeline())
         return item to headers

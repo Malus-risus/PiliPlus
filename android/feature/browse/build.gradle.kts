@@ -17,6 +17,10 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     implementation(project(":core:network"))
+    implementation(project(":core:data"))
+    implementation(project(":feature:tools"))
+    implementation(libs.room.runtime)
+    implementation(libs.room.ktx)
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     // Flutter's Browse reader advertises br,gzip; decode both instead of adding browser headers.

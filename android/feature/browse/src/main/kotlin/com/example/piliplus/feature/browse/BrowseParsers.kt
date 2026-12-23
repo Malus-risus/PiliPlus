@@ -485,29 +485,10 @@ internal object BrowseParsers {
         raw = item,
     )
 
-    fun search(item: JsonObject, type: String): BrowseItem = when (type) {
-        "bili_user" -> member(item)
-        "media_bangumi", "media_ft" -> season(item)
-        "article" -> article(item)
-        "live_room" -> BrowseItem(
-            id = item.str("roomid"),
-            title = plainText(firstText(item.str("title"), "直播")),
-            subtitle = item.str("uname"),
-            cover = secureImage(firstText(item.str("user_cover"), item.str("cover"))),
-            destination = "live",
-            arguments = mapOf("roomId" to item.str("roomid")),
-            raw = item,
-        )
-        else -> video(item)
-    }
+    fun search(item: JsonObject, type: String): BrowseItem = searchItem(item, type)
 
-    fun searchResults(data: JsonObject, type: String): List<BrowseItem> {
-        val results = data.list("result")
-        return if (type == "all") results.flatMap { group ->
-            if (group["data"] is JsonArray) group.list("data").map { search(it, group.str("result_type")) }
-            else listOf(search(group, group.str("type", "video")))
-        } else results.map { search(it, type) }
-    }
+    fun searchResults(data: JsonObject, type: String): List<BrowseItem> =
+        searchGroups(data, type, emptySet()).flatMap { it.items }
 
     private fun contentObject(content: String) = runCatching { json.parseToJsonElement(content) as? JsonObject }.getOrNull()
     fun session(item: JsonObject): BrowseItem {

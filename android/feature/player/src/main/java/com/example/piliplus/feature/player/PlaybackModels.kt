@@ -60,6 +60,7 @@ internal data class PlaybackSource(
     val collectionTitle: String = "",
     val collectionCover: String = "",
     val videoQuality: Int = 0,
+    val pugvAid: Long? = null,
 ) {
     val downloadId: String get() = "${bvid.ifBlank { "ep$episodeId" }}-$cid"
     companion object {
@@ -82,7 +83,8 @@ internal data class PlaybackSource(
                 progressive = progressiveParts.map { https(it.text("url")) },
                 progressiveDurationsMs = progressiveDurations,
                 qualityNames = qualities, subtitles = subtitles, videoQuality = data.number("quality").toInt(),
-                serverPositionMs = if (info.number("last_play_cid") == cid) info.number("last_play_time") else 0,
+                serverPositionMs = data.number("last_play_time",
+                    if (info.number("last_play_cid") == cid) info.number("last_play_time") else 0).coerceAtLeast(0),
             )
         }
     }

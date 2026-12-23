@@ -2,11 +2,26 @@ package com.example.piliplus.feature.tools
 
 import java.net.URI
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import kotlin.math.max
 
 data class DeepLinkTarget(val route: String, val arguments: Map<String, String> = emptyMap())
+
+internal fun String.isMusicId() = matches(Regex("MA[0-9A-Za-z_-]+"))
+
+internal fun musicShareUrl(musicId: String): String {
+    require(musicId.isMusicId())
+    return "https://music.bilibili.com/h5/music-detail?music_id=$musicId"
+}
+
+internal fun musicReplyUri(musicId: String, type: Int, oid: Long, id: Long, root: Long = 0): String {
+    require(type > 0 && oid > 0 && id > 0 && root >= 0)
+    val anchor = if (root > 0) "anchor=$id&" else ""
+    val source = URLEncoder.encode(musicShareUrl(musicId), "UTF-8")
+    return "bilibili://comment/detail/$type/$oid/${root.takeIf { it > 0 } ?: id}/?${anchor}enterUri=$source"
+}
 
 /** Pure JVM parser. Opening links and resolving short-link redirects belong to the Android UI. */
 object DeepLinkParser {
@@ -25,7 +40,14 @@ object DeepLinkParser {
         "playSpeedSet", "barSetting", "webdavSetting", "history", "historySearch", "later", "laterSearch",
         "fav", "favDetail", "favSearch", "download", "loginPage", "account", "member", "liveRoom",
         "dynamicDetail", "articlePage", "articleList", "tools", "webview", "dlna", "sponsorBlock",
-        "danmakuBlock", "liveDmBlockPage", "logs", "rank",
+        "danmakuBlock", "liveDmBlockPage", "logs", "rank", "dmBlock",
+        "dynamic", "dynamics", "profile", "mine", "liveHome", "live", "hot", "zone", "bangumi", "cinema", "pgc",
+        "popularSeries", "popularWeekly", "popularPrecious", "about", "aboutPage", "webdav", "login",
+        "library", "favoriteFolder", "dynTopic", "dynTopicRcmd", "topic", "topicSearch", "vote", "createVote",
+        "memberDynamics", "memberVideos", "videoWeb", "follow", "fan", "following", "fans", "followSearch",
+        "blackListPage", "blacklist", "followGroups", "subscription", "subDetail", "subscriptionDetail",
+        "messages", "message", "replyMe", "atMe", "likeMe", "sysMsg", "msgLikeDetail", "whisper", "whisperDetail",
+        "reply", "replyDetail", "mainReply", "myReply", "article", "dynamicEditor",
     ).associateBy { it.lowercase(Locale.ROOT) }
 
     fun parse(input: String): DeepLinkTarget? = try { parseInternal(input) } catch (_: Exception) { null }
@@ -47,11 +69,12 @@ object DeepLinkParser {
             else -> raw
         }
         val uri = URI(normalized.replace(" ", "%20"))
-        if (uri.userInfo != null) return null
+        if (uri.userInfo != null || uri.port > 65535) return null
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
         val query = query(uri.rawQuery)
         val path = uri.path.orEmpty().trim('/').split('/').filter(String::isNotEmpty)
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
+        if (scheme in setOf("piliplus", "bilibili") && uri.port != -1) return null
         if (scheme == "piliplus") return local(host, path, query)
         if (scheme == "bilibili") return app(host, path, query)
         if (scheme !in setOf("http", "https")) return null
@@ -67,7 +90,7 @@ object DeepLinkParser {
         if (host == "search.bilibili.com") return search(query)
         if (host == "music.bilibili.com") {
             if (path.none { it.contains("music-detail") }) return null
-            return query["music_id"]?.takeIf { it.startsWith("MA") }?.let {
+            return query["music_id"]?.takeIf { it.isMusicId() }?.let {
                 DeepLinkTarget("/musicDetail", mapOf("musicId" to it))
             }
         }
@@ -102,7 +125,7 @@ object DeepLinkParser {
             "watchlater", "watchlaterlist", "later" -> DeepLinkTarget("/later", query)
             "history" -> DeepLinkTarget("/history", query)
             "fav", "favorite", "favorites" -> DeepLinkTarget("/fav", query)
-            "setting", "settings", "barsetting" -> local(parts.first().lowercase(Locale.ROOT), emptyList(), query)
+            "setting", "settings", "barsetting" -> local(parts.first().lowercase(Locale.ROOT), parts.drop(1), query)
             // Passport QR login and other owned web pages remain ordinary browser destinations.
             else -> parts.firstOrNull()?.let { identifier(it, query) } ?: DeepLinkTarget("/webview", mapOf("url" to normalized))
         }
@@ -113,10 +136,21 @@ object DeepLinkParser {
     private fun local(host: String, path: List<String>, query: Map<String, String>): DeepLinkTarget? {
         if (path.isNotEmpty()) return null
         if (host in setOf("root", "main", "home")) return DeepLinkTarget("/", query)
+        if (host == "livearea") return DeepLinkTarget("/liveHome")
         if (host in setOf("watchlater", "watch-later")) return DeepLinkTarget("/later", query)
         if (host in setOf("favorite", "favorites")) return DeepLinkTarget("/fav", query)
         val route = localRoutes[host] ?: return null
         if (route == "barSetting" && query["key"] !in setOf("tabBarSort", "navBarSort")) return null
+        if (route == "musicDetail") return query["musicId"]?.takeIf { it.isMusicId() }
+            ?.let { DeepLinkTarget("/musicDetail", mapOf("musicId" to it)) }
+        if (route == "dlna") {
+            val url = query["url"] ?: query["mediaUrl"] ?: return null
+            if (!httpUrl(url)) return null
+            return DeepLinkTarget("/dlna", buildMap {
+                put("url", url)
+                query["title"]?.let { put("title", it) }
+            })
+        }
         if (route == "webview" && !httpUrl(query["url"] ?: return null)) return null
         return DeepLinkTarget("/$route", query)
     }
@@ -138,12 +172,12 @@ object DeepLinkParser {
         "main" -> if (path.firstOrNull() == "favorite") DeepLinkTarget("/fav", query) else null
         "browser" -> query["url"]?.takeIf(::httpUrl)?.let { DeepLinkTarget("/webview", mapOf("url" to it)) }
         "comment" -> if (path.size >= 4 && path[0] in setOf("detail", "msg_fold")) {
-            comment(mapOf("pageType" to path[1], "oid" to path[2], "root" to path[3]) + query, appLink = true)
+            comment(query + mapOf("pageType" to path[1], "oid" to path[2], "root" to path[3]), appLink = true)
         } else null
         "m.bilibili.com" -> query["topic_id"]?.numeric()?.let { DeepLinkTarget("/dynTopic", mapOf("id" to it)) }
         "music" -> if (path.firstOrNull() == "playlist") favorite(path.lastOrNull()) else null
         "rank" -> DeepLinkTarget("/rank", query)
-        "livearea" -> DeepLinkTarget("/unavailable", mapOf("reason" to "直播目录尚未完成迁移"))
+        "livearea" -> DeepLinkTarget("/liveHome")
         "login" -> DeepLinkTarget("/loginPage")
         "download" -> DeepLinkTarget("/download")
         else -> local(host, path, query)
@@ -219,11 +253,27 @@ object DeepLinkParser {
         val anchor = query["comment_secondary_id"] ?: query["anchor"]
         val args = mapOf("rootRpId" to root, "comment_root_id" to root) +
             (anchor?.numeric()?.let { mapOf("secondRpId" to it, "comment_secondary_id" to it) } ?: emptyMap())
-        return if (query["pageType"] in setOf("11", "16", "17")) {
-            val id = if (appLink && query["pageType"] != "17") {
+        val type = query["pageType"]
+        if (appLink && (type?.toIntOrNull() ?: 0) <= 0) return null
+        return if (type in setOf("11", "12", "17")) {
+            val id = if (appLink && type != "17") {
                 query["enterUri"]?.let { URI(it).path.orEmpty().trim('/').split('/').firstNotNullOfOrNull { part -> part.numeric() } } ?: return null
             } else oid
             dynamic(id, emptyMap()).let { it.copy(arguments = it.arguments + args) }
+        } else if (appLink && type != "1" && type != null) {
+            val source = query["enterUri"]?.removePrefix("enterUri=")?.let { value ->
+                if (value.startsWith("https%3A", true)) URLDecoder.decode(value, "UTF-8") else value
+            }?.takeIf { value ->
+                val uri = URI(value)
+                uri.userInfo == null && (uri.scheme == "bilibili" ||
+                    (uri.scheme == "https" && uri.host?.let(::ownedHost) == true))
+            }
+            DeepLinkTarget("/replyDetail", args + buildMap {
+                put("oid", oid)
+                put("root", root)
+                put("type", type)
+                if (source != null) put("enterUri", source)
+            })
         } else video(null, oid, emptyMap())?.let { it.copy(arguments = it.arguments + args) }
     }
 
@@ -233,8 +283,8 @@ object DeepLinkParser {
     }
 
     private fun progress(query: Map<String, String>): Long? {
-        query["start_progress"]?.toLongOrNull()?.let { return max(0, it) }
-        query["dm_progress"]?.toLongOrNull()?.let { return max(0, max(0, it) - 3_000) }
+        query["start_progress"]?.let { return it.toLongOrNull()?.coerceAtLeast(0) }
+        query["dm_progress"]?.let { return it.toLongOrNull()?.let { ms -> max(0, max(0, ms) - 3_000) } }
         return query["t"]?.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 && it < Long.MAX_VALUE / 1_000.0 }?.times(1_000)?.toLong()
     }
 

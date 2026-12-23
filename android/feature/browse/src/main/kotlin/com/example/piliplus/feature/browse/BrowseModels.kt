@@ -33,6 +33,7 @@ data class BrowsePage(
     val endless: Boolean = false,
     val retainDuplicates: Boolean = false,
     val advancePage: Boolean = true,
+    val totalResults: Int? = null,
 )
 
 data class BrowseState(
@@ -51,12 +52,13 @@ data class BrowseState(
     val lastRecommendAt: Int? = null,
     val endless: Boolean = false,
     val liveSelectionVersion: Int = 0,
+    val totalResults: Int? = null,
 )
 
 object BrowseRoutes {
     val supported = setOf(
         "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome",
-        "popularWeekly", "popularPrecious", "search",
+        "popularWeekly", "popularPrecious", "search", "searchResult", "searchTrending",
         "dynamic", "dynamicDetail", "dynamicEditor", "topic", "topicSearch", "vote",
         "member", "memberVideos", "memberDynamics", "following", "fans", "blacklist",
         "followGroups", "favorite", "favoriteFolder", "later", "history", "message",
@@ -84,7 +86,8 @@ object BrowseRoutes {
         "pgc" -> "番剧与影视"
         "popularWeekly" -> "每周必看"
         "popularPrecious" -> "入站必刷"
-        "search" -> "搜索"
+        "search", "searchResult" -> "搜索"
+        "searchTrending" -> "bilibili热搜"
         "dynamic" -> "动态"
         "dynamicDetail" -> "动态详情"
         "dynamicEditor" -> "发布动态"

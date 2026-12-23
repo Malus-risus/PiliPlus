@@ -64,7 +64,6 @@ internal object ToolsHttp {
         contentType: String? = null,
         followRedirects: Boolean = false,
     ): ToolHttpResponse {
-        val uri = httpUri(url)
         val fullUrl = requestUrl(url, query)
         val body = json?.toString() ?: form?.entries?.joinToString("&") { encode(it.key) + "=" + encode(it.value) } ?: rawBody
         val mediaType = contentType ?: if (json != null) "application/json; charset=utf-8" else "application/x-www-form-urlencoded; charset=utf-8"
@@ -84,7 +83,7 @@ internal object ToolsHttp {
                 override fun onResponse(call: Call, response: Response) {
                     try {
                         val reply = response.use { ToolHttpResponse(it.code, it.body.string(), it.message) }
-                        ToolLog.add("HTTP", method + " " + uri.host + uri.path + " → " + reply.status)
+                        if (reply.status >= 400) ToolLog.add("HTTP", "HTTP ${reply.status}")
                         if (continuation.isActive) continuation.resumeWith(Result.success(reply))
                     } catch (error: Exception) {
                         if (continuation.isActive) continuation.resumeWith(Result.failure(error))

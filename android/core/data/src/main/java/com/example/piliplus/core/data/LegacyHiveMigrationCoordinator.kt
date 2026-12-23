@@ -1,0 +1,124 @@
+package com.example.piliplus.core.data
+
+import android.content.Context
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+
+/** Run before publishing the app graph, while no login or player writes can race the import. */
+class LegacyHiveMigrationCoordinator(
+    context: Context,
+    private val settings: SettingsRepository,
+    private val sessions: SessionRepository,
+    private val history: LocalHistoryRepository,
+) {
+    private val app = context.applicationContext
+
+    suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
+        settings.ready.first { it }
+        sessions.awaitReady()
+        migrateLegacyHive(app.filesDir) { name, data ->
+            when (name) {
+                "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
+                "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
+                "localcache" -> settings.importLegacyPreferences(data.cachedPreferences(), PreferenceBox.SETTING)
+                "account" -> {
+                    // importAccounts permits recovery of unreadable storage only for explicit imports.
+                    check(sessions.storageError.value == null)
+                    val missing = data.missingAccounts(sessions.accounts.value, settings.preferences.value.buvid)
+                    if (missing.isNotEmpty()) sessions.importAccounts(missing.toString())
+                }
+                "historyword" -> history.importLegacySearches(data.searchHistory)
+                "watchprogress" -> {
+                    // OfflineDownloads reads plain CIDs, independently of online BV/account history.
+                    val store = app.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+                    val editor = store.edit()
+                    data.importProgress(store::contains) { key, position -> editor.putLong(key, position) }
+                    check(editor.commit())
+                }
+                else -> error("Unknown migration target")
+            }
+        }
+    }
+}
+
+internal fun LegacyHiveImportResult.importProgress(contains: (String) -> Boolean, put: (String, Long) -> Unit) {
+    val entries = boxes.getValue("watchprogress").entries
+    for ((cid, position) in watchProgress) {
+        val key = cid.toString()
+        // Flutter reads the string key even if an older numeric key still exists.
+        if (!contains(key)) put(key, entries[key] as? Long ?: position)
+    }
+}
+
+internal fun LegacyHiveImportResult.cachedPreferences(): JsonObject = buildJsonObject {
+    val cache = boxes.getValue("localcache").entries
+    (cache["buvid"] as? String)?.let { put("buvid", JsonPrimitive(it)) }
+    (cache["historyPause"] as? Boolean)?.let { put("historyPause", JsonPrimitive(it)) }
+    cache["blackMids"]?.let { ids ->
+        require(ids is Set<*>)
+        put("blackMids", JsonArray(ids.map { id ->
+            require(id is Long)
+            JsonPrimitive(id)
+        }))
+    }
+}
+
+internal fun LegacyHiveImportResult.missingAccounts(existing: List<Account>, buvid: String?): JsonObject {
+    val ids = existing.mapTo(mutableSetOf()) { it.mid }
+    return JsonObject(accounts.filterNot { it.mid in ids }.associate { account ->
+        // A null role on an existing installation is an explicit anonymous selection.
+        account.mid.toString() to account.copy(
+            types = if (ids.isEmpty()) account.types else emptySet(),
+            buvid = account.buvid ?: buvid,
+        ).toJson()
+    })
+}
+
+private val migrationMutex = Mutex()
+
+internal suspend fun migrateLegacyHive(
+    filesDir: File,
+    write: suspend (String, LegacyHiveImportResult) -> Unit,
+): List<LegacyHiveIssue> = migrationMutex.withLock {
+    val directory = File(filesDir, "hive")
+    val issues = mutableListOf<LegacyHiveIssue>()
+    for (name in listOf("setting", "video", "localcache", "account", "historyword", "watchprogress")) {
+        currentCoroutineContext().ensureActive()
+        try {
+            val done = File(filesDir, "legacy-hive-v1.$name")
+            if (done.isFile || !File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
+            val names = if (name == "account") setOf(name, "userinfo") else setOf(name)
+            val data = LegacyHiveImporter.importDirectory(directory, names = names)
+            // A damaged suffix can contain a newer value or a tombstone, including logout.
+            if (data.issues.isNotEmpty()) {
+                issues += data.issues
+                continue
+            }
+            check(name in data.boxes)
+            if (name == "localcache" && issues.any { it.box == "setting" }) continue
+            val pending = File(filesDir, "legacy-hive-v1.$name.pending")
+            check(pending.createNewFile() || (pending.isFile && !Files.isSymbolicLink(pending.toPath())))
+            write(name, data)
+            // Each destination also tolerates a process death between its commit and this marker.
+            Files.move(pending.toPath(), done.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            issues += LegacyHiveIssue(0, "Unable to migrate Hive box", name)
+        }
+    }
+    issues.toList()
+}

@@ -1,41 +1,35 @@
 package com.example.piliplus.feature.settings
 
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.unit.dp
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingDescriptor
-import com.example.piliplus.core.data.SettingKind
-import com.example.piliplus.core.designsystem.AlertDialog
-import java.math.BigDecimal
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
-internal data class SettingChoice(val value: JsonElement, val label: String)
+internal data class SettingChoice(val value: JsonElement, val label: String, val subtitle: String? = null)
 
 internal fun settingChoices(key: String): List<SettingChoice> {
+    if (key == "CDNService") return cdnLabels.map { (id, label) -> SettingChoice(JsonPrimitive(id), label) }
+    val qualities = when (key) {
+        "defaultVideoQa", "defaultVideoQaCellular" -> videoQualities
+        "defaultAudioQa", "defaultAudioQaCellular" -> audioQualities
+        "liveQuality", "liveQualityCellular" -> liveQualities
+        else -> null
+    }
+    if (qualities != null) return qualities.map { (id, label) -> SettingChoice(JsonPrimitive(id), label) }
+    if (key == "videoSync") return listOf(
+        "audio", "display-resample", "display-resample-vdrop", "display-resample-desync", "display-tempo",
+        "display-vdrop", "display-adrop", "display-desync", "desync",
+    ).map { SettingChoice(JsonPrimitive(it), it) }
     val labels = when (key) {
+        "memberTab" -> listOf("默认", "主页", "动态", "投稿", "收藏", "番剧", "课堂", "小店")
+        "pageTransition" -> transitionNames
+        "superResolutionType" -> listOf("禁用", "效率", "画质")
+        "subtitlePreferenceV2" -> listOf("默认不显示字幕", "优先选择非自动生成(ai)字幕",
+            "跳过自动生成(ai)字幕，选择第一个可用字幕", "静音时等同第二项，非静音时等同第三项")
+        "fullScreenMode" -> listOf("按视频方向（默认）", "不改变当前方向", "强制竖屏", "强制横屏",
+            "屏幕长宽比<1.2或为竖屏视频时竖屏，否则横屏", "忽略系统方向锁定，强制按重力转屏（仅安卓）")
         "themeMode" -> listOf("浅色", "深色", "跟随系统")
         "playRepeat" -> listOf("播完暂停", "顺序播放", "单个循环", "列表循环", "自动连播")
         "pgcSkipType" -> listOf("总是跳过", "跳过一次", "手动跳过", "仅显示", "禁用")
@@ -50,7 +44,12 @@ internal fun settingChoices(key: String): List<SettingChoice> {
         "rcmdSource" -> listOf("App 端", "Web 端", "桌面端 / PC")
         else -> emptyList()
     }
-    return labels.mapIndexed { index, label -> SettingChoice(JsonPrimitive(index), label) }
+    return labels.mapIndexed { index, label ->
+        val subtitle = if (key == "rcmdSource" && index == 2) {
+            "沿用公开的网页推荐接口，按哔哩哔哩官方 Windows 客户端首页实际发送的参数组合请求，不涉及私有接口与设备指纹"
+        } else null
+        SettingChoice(JsonPrimitive(index), label, subtitle)
+    }
 }
 
 internal fun valueLabel(descriptor: SettingDescriptor, value: JsonElement?): String {
@@ -66,73 +65,43 @@ internal fun SettingEditor(
     onDismiss: () -> Unit,
     onSave: (JsonElement) -> Unit,
     onReset: () -> Unit,
+    preferences: AppPreferences,
+    onNotice: (String) -> Unit,
+    onSaveFields: (Map<String, JsonElement>, () -> Unit) -> Unit = { fields, done ->
+        fields.values.lastOrNull()?.let(onSave)
+        done()
+    },
+    cdnResults: Map<String, String> = emptyMap(),
 ) {
-    val choices = settingChoices(descriptor.key)
-    if (choices.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            title = { Text(descriptor.label) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                    choices.forEach { choice ->
-                        Row(Modifier.fillMaxWidth().clickable { onSave(choice.value) }, verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = choice.value == value, onClick = { onSave(choice.value) })
-                            Text(choice.label)
-                        }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        )
-        return
+    val key = descriptor.key
+    val slider = sliderSpec(key)
+    when {
+        key == "reduceLuxColor" -> ImageOverlayPicker(value, onDismiss, onSave, onReset)
+        descriptor.model == "getVideoFilterSelectModel" ->
+            FilterSettingDialog(descriptor, value, preferences, onDismiss, onSave, onNotice)
+        multiChoiceLabels(key).isNotEmpty() -> MultiSettingDialog(descriptor, value, onDismiss, onSave)
+        slider != null -> SliderSettingDialog(descriptor, slider, value, preferences, onDismiss, onSave, onReset) {
+            onSaveFields(mapOf(descriptor.key to it), onDismiss)
+        }
+        key == "springDescription" -> SpringSettingDialog(value, onDismiss, onSave, onReset, onNotice)
+        key == "audioNormalization" -> NormalizationDialog(preferences, onDismiss, onSaveFields)
+        key == "enableSystemProxy" -> ProxySettingDialog(preferences, onDismiss) { onSaveFields(it, onDismiss) }
+        key == "@accountDetails" -> AccountDetailsDialog(onDismiss)
+        key == "buvid" -> BuvidSettingDialog(value, onDismiss, onSave)
+        key == "liveCdnUrl" -> LiveCdnDialog(value, onDismiss, onSave, onReset)
+        key == "recommendCardWidth" -> CardWidthDialog(preferences, onDismiss) { fields, done -> onSaveFields(fields, done) }
+        descriptor.model == "getBanWordModel" || key in inputSettingKeys ->
+            InputSettingDialog(descriptor, value, onDismiss, onSave, onReset, onNotice)
+        else -> {
+            val title = if (key == "subtitlePreferenceV2") "字幕选择偏好" else descriptor.label
+            val choices = settingChoices(key)
+            val test = key == "CDNService" && preferences.bool("cdnSpeedTest", true)
+            SettingsRadioDialog(
+                title,
+                if (test) choices.map { it.copy(subtitle = cdnResults[(it.value as JsonPrimitive).content] ?: "---") }
+                else choices,
+                value, onDismiss, onSave,
+            )
+        }
     }
-    var text by rememberSaveable(descriptor.key) {
-        mutableStateOf(if (descriptor.kind == SettingKind.TEXT) (value as? JsonPrimitive)?.content.orEmpty()
-            else value?.takeUnless { it == JsonNull }?.toString().orEmpty())
-    }
-    var error by rememberSaveable(descriptor.key) { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(descriptor.label) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = text, onValueChange = { text = it; error = null },
-                    modifier = Modifier.fillMaxWidth(),
-                    minLines = if (descriptor.kind == SettingKind.JSON) 4 else 1,
-                    maxLines = if (descriptor.kind == SettingKind.JSON) 12 else 4,
-                    keyboardOptions = KeyboardOptions(keyboardType = when (descriptor.kind) {
-                        SettingKind.INTEGER -> KeyboardType.Number
-                        SettingKind.DECIMAL -> KeyboardType.Decimal
-                        else -> KeyboardType.Text
-                    }),
-                    isError = error != null,
-                )
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                try {
-                    val updated = when (descriptor.kind) {
-                        SettingKind.TEXT -> JsonPrimitive(text)
-                        SettingKind.INTEGER -> JsonPrimitive(BigDecimal(text.trim()).longValueExact())
-                        SettingKind.DECIMAL -> JsonPrimitive(text.trim().toDouble().also { require(it.isFinite()) })
-                        SettingKind.BOOLEAN -> JsonPrimitive(text.trim().toBooleanStrict())
-                        SettingKind.JSON -> Json.parseToJsonElement(text)
-                    }
-                    onSave(updated)
-                } catch (errorValue: Exception) {
-                    error = errorValue.message ?: "请输入有效的值"
-                }
-            }) { Text(if (descriptor.kind == SettingKind.TEXT && descriptor.key.startsWith("banWord")) "保存" else "确定") }
-        },
-        dismissButton = {
-            Row {
-                if (descriptor.key in listOf("uiScale", "springDescription")) TextButton(onClick = onReset) { Text("重置") }
-                TextButton(onClick = onDismiss) { Text("取消") }
-            }
-        },
-    )
 }

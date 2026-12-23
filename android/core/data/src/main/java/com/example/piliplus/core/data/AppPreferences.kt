@@ -83,6 +83,10 @@ data class AppPreferences(
     val longPressSpeed: Float get() = double("longPressSpeedDefault", 3.0, PreferenceBox.VIDEO).coerceIn(0.25, 4.0).toFloat()
     val playRepeat: Int get() = int("playRepeat", 0, PreferenceBox.VIDEO)
     val recordSearchHistory: Boolean get() = bool("recordSearchHistory", true)
+    val buvid: String? get() = (value("buvid") as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+    val blackMids: Set<Long> get() = (value("blackMids") as? JsonArray)
+        ?.mapNotNull { (it as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.longOrNull }
+        ?.toSet().orEmpty()
     val saveReply: Boolean get() = bool("saveReply", true)
     val sponsorBlockEnabled: Boolean get() = bool("enableSponsorBlock")
     val sponsorBlockServer: String get() = string("blockServer", "https://bsb.prts.cc")

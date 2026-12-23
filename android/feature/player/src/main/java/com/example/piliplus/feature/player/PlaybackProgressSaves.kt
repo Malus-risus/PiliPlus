@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.player
 
+import android.content.Context
 import java.util.IdentityHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -13,6 +14,12 @@ import kotlinx.coroutines.async
 internal object PlaybackProgressSaves {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tails = IdentityHashMap<PlaybackProgressStore, Job>()
+
+    fun save(context: Context, store: PlaybackProgressStore?, value: PlaybackPosition): Deferred<Unit>? {
+        context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+            .edit().putLong("${value.bvid}-${value.cid}", value.positionMs).apply()
+        return store?.let { save(it, value) }
+    }
 
     fun save(store: PlaybackProgressStore, value: PlaybackPosition): Deferred<Unit> {
         val bound = store.bind()

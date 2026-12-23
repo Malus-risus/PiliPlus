@@ -65,28 +65,44 @@ class BiliRepository(val api: BiliApiClient) {
     suspend fun videoRelation(bvid: String): JsonObject = api.get(BiliEndpoints.videoRelation, mapOf("bvid" to bvid))
     suspend fun videoTags(bvid: String): JsonObject = api.get(BiliEndpoints.videoTags, mapOf("bvid" to bvid))
 
-    suspend fun playUrl(bvid: String, cid: Long, quality: Int = 80, tryLook: Boolean = false): JsonObject =
+    suspend fun playUrl(bvid: String, cid: Long, quality: Int = 80, tryLook: Boolean = false, voiceBalance: Boolean = false): JsonObject =
         api.get(BiliEndpoints.ugcUrl, gaiaParameters() + mapOf(
             "bvid" to bvid, "cid" to cid, "qn" to quality, "fnval" to 4048,
-            "fourk" to 1, "fnver" to 0, "voice_balance" to 0,
+            "fourk" to 1, "fnver" to 0, "voice_balance" to if (voiceBalance) 1 else 0,
             "gaia_source" to "pre-load", "isGaiaAvoided" to true, "web_location" to 1315873,
         ) + if (tryLook) mapOf("try_look" to 1) else emptyMap())
 
     suspend fun playerInfo(bvid: String, cid: Long): JsonObject =
         api.get(BiliEndpoints.playInfo, mapOf("bvid" to bvid, "cid" to cid))
 
-    suspend fun pgcPlayUrl(epId: Long, cid: Long? = null, quality: Int = 80): JsonObject {
+    suspend fun pgcPlayUrl(
+        epId: Long, cid: Long? = null, quality: Int = 80, bvid: String? = null,
+        seasonId: Long? = null, pugv: Boolean = false, voiceBalance: Boolean = false,
+    ): JsonObject {
         val parameters = gaiaParameters() + mapOf(
+            "bvid" to bvid?.takeIf(String::isNotEmpty), "season_id" to seasonId,
             "ep_id" to epId, "cid" to cid, "qn" to quality, "fnval" to 4048,
-            "fourk" to 1, "fnver" to 0, "biz_type" to 1, "scene" to "normal",
-            "from_client" to "BROWSER", "drm_tech_type" to 0, "app_id" to 100,
+            "fourk" to 1, "fnver" to 0, "voice_balance" to if (voiceBalance) 1 else 0,
+            "gaia_source" to "pre-load", "isGaiaAvoided" to true, "web_location" to 1315873,
         )
-        val business = api.get(BiliEndpoints.ogvUrl, parameters, wbi = true)
+        val business = api.get(BiliEndpoints.ogvUrl, parameters + mapOf(
+            "biz_type" to if (pugv) "pugv" else "ogv", "scene" to "normal",
+            "from_client" to "BROWSER", "drm_tech_type" to 0, "app_id" to 100,
+        ), wbi = true)
         val info = business["video_info"] as? JsonObject
-        if (info != null) return JsonObject(info + mapOf("business" to business))
+        if (info != null) {
+            val progress = business.obj("watch_progress")
+            return JsonObject(info + mapOf(
+                "business" to business,
+                "last_play_time" to JsonPrimitive(progress.long("current_watch_progress", progress.long("current_progress"))),
+            ))
+        }
         if (business.obj("arc").boolean("is_drm")) {
-            val fallback = api.get(BiliEndpoints.pgcUrl, parameters, wbi = true)
-            return fallback["video_info"] as? JsonObject ?: fallback
+            val fallback = api.get(if (pugv) BiliEndpoints.pugvUrl else BiliEndpoints.pgcUrl, parameters, wbi = true)
+            val video = if (pugv) fallback else fallback["video_info"] as? JsonObject
+                ?: throw ApiException(-32700, "服务器返回格式错误", fallback)
+            val progress = fallback.obj("play_view_business_info").obj("user_status").obj("watch_progress")
+            return JsonObject(video + ("last_play_time" to JsonPrimitive(progress.long("current_watch_progress"))))
         }
         val reason = business.obj("not_playable_reason")
         throw ApiException(reason.int("code", -1), reason.string("message", "该剧集当前无法播放"), business)
@@ -94,11 +110,12 @@ class BiliRepository(val api: BiliApiClient) {
 
     suspend fun heartbeat(
         bvid: String, cid: Long, playedSeconds: Long,
-        startedAt: Long = System.currentTimeMillis() / 1000,
-        epId: Long? = null, seasonId: Long? = null,
+        epId: Long? = null, seasonId: Long? = null, pugvAid: Long? = null,
     ): JsonObject = api.post(BiliEndpoints.heartBeat, mapOf(
-        "bvid" to bvid, "cid" to cid, "played_time" to playedSeconds,
-        "start_ts" to startedAt, "type" to if (epId == null) 3 else 4, "epid" to epId, "sid" to seasonId,
+        (if (pugvAid != null) "aid" to pugvAid else "bvid" to bvid),
+        "cid" to cid, "played_time" to playedSeconds,
+        "type" to when { pugvAid != null -> 10; epId != null -> 4; else -> 3 },
+        "epid" to epId, "sid" to seasonId,
     ))
 
     suspend fun sendDanmaku(
@@ -215,7 +232,8 @@ class BiliRepository(val api: BiliApiClient) {
         api.get(BiliEndpoints.sessionMsg, mapOf("talker_id" to talkerId, "session_type" to sessionType,
             "size" to 20, "max_seqno" to maxSequence, "build" to 0, "mobi_app" to "web"))
 
-    suspend fun pgcSeason(seasonId: Long? = null, epId: Long? = null): JsonObject = api.get(BiliEndpoints.pgcInfo,
+    suspend fun pgcSeason(seasonId: Long? = null, epId: Long? = null, pugv: Boolean = false): JsonObject = api.get(
+        if (pugv) BiliEndpoints.pugvInfo else BiliEndpoints.pgcInfo,
         mapOf("season_id" to seasonId, "ep_id" to epId))
     suspend fun pgcIndex(page: Int = 1, seasonType: Int = 1, filters: Map<String, Any?> = emptyMap()): JsonObject =
         api.get(BiliEndpoints.pgcIndexResult, filters + mapOf("page" to page, "pagesize" to 21,

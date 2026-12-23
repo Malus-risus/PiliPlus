@@ -1,6 +1,7 @@
 package com.example.piliplus
 
 import android.app.Application
+import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
@@ -35,7 +36,14 @@ class PiliPlusApplication : Application() {
         scope.launch {
             try {
                 _startupError.value = null
-                _graph.value = AppGraph(this@PiliPlusApplication, scope)
+                val created = AppGraph(this@PiliPlusApplication, scope)
+                LegacyHiveMigrationCoordinator(
+                    this@PiliPlusApplication,
+                    created.settings,
+                    created.sessions,
+                    created.history,
+                ).migrate()
+                _graph.value = created
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -48,7 +56,7 @@ class PiliPlusApplication : Application() {
 class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val settings = SettingsRepository(context, operationScope)
     val sessions = SessionRepository(context, operationScope)
-    private val database = PiliDatabase.create(context)
+    val database = PiliDatabase.create(context)
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
     val repository = BiliRepository(api)

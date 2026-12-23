@@ -1,8 +1,11 @@
 package com.example.piliplus.feature.settings
 
 import android.content.Context
+import android.os.Build
+import android.view.Window
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.PreferenceBox
 import com.example.piliplus.core.data.SettingDescriptor
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsCatalog
@@ -12,18 +15,23 @@ import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 internal data class SettingsUiState(
     val catalog: List<SettingDescriptor> = SettingsCatalog.normalize(emptyList()),
     val catalogError: String? = null,
     val message: String? = null,
     val messageId: Long = 0,
+    val display: DisplayModeState = DisplayModeState(),
 )
 
 internal class SettingsViewModel(
@@ -53,11 +61,10 @@ internal class SettingsViewModel(
         }
     }
 
-    fun set(descriptor: SettingDescriptor, value: JsonElement, onSaved: () -> Unit = {}) {
+    private fun save(onSaved: () -> Unit = {}, edit: suspend () -> Unit): Job =
         viewModelScope.launch {
             try {
-                settings.set(descriptor.key, value, descriptor.box)
-                if (descriptor.needReboot) showMessage("重启生效")
+                edit()
                 onSaved()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -65,18 +72,57 @@ internal class SettingsViewModel(
                 showMessage(error.message ?: "设置保存失败")
             }
         }
+
+    fun set(descriptor: SettingDescriptor, value: JsonElement, onSaved: () -> Unit = {}) {
+        save(onSaved) {
+            settings.set(descriptor.key, value, descriptor.box)
+            if (descriptor.needReboot) showMessage("重启生效")
+        }
+    }
+
+    fun setFields(fields: Map<String, JsonElement>, onSaved: () -> Unit = {}) {
+        save(onSaved) {
+            fields.forEach { (key, value) -> settings.set(key, value) }
+        }
     }
 
     fun reset(descriptor: SettingDescriptor, onSaved: () -> Unit = {}) {
-        viewModelScope.launch {
-            try {
-                settings.reset(descriptor.key, descriptor.box)
-                onSaved()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                showMessage(error.message ?: "设置重置失败")
-            }
+        save(onSaved) { settings.reset(descriptor.key, descriptor.box) }
+    }
+
+    fun theme(key: String, value: Number) {
+        save { settings.set(key, JsonPrimitive(value)) }
+    }
+
+    fun dynamicColor(enabled: Boolean) {
+        if (enabled && Build.VERSION.SDK_INT < 31) {
+            showMessage("设备可能不支持动态取色")
+            if (!BuildConfig.DEBUG) return
+        }
+        save { settings.setBoolean("dynamicColor", enabled) }
+    }
+
+    fun changeSpeed(change: SpeedChange, onSaved: () -> Unit = {}) {
+        save(onSaved) {
+            val box = if (change.key == "enableAutoLongPressSpeed") PreferenceBox.SETTING else PreferenceBox.VIDEO
+            if (change.value == null) settings.reset(change.key, box)
+            else settings.set(change.key, change.value, box)
+        }
+    }
+
+    private var displayJob: Job? = null
+
+    fun selectDisplayMode(window: Window, selected: ScreenMode? = null) {
+        displayJob?.cancel()
+        displayJob = save {
+            settings.ready.first { it }
+            val modes = window.screenModes()
+            val preferred = selected ?: modes.restoreMode(settings.preferences.value.string("displayMode"))
+            window.requestMode(preferred)
+            delay(100)
+            val display = window.displayState(modes)
+            mutableState.update { it.copy(display = display) }
+            settings.set("displayMode", JsonPrimitive(display.preferred.storageValue))
         }
     }
 

@@ -73,6 +73,21 @@ object SettingsJsonCodec {
         },
     )
 
+    internal fun mergeLegacyPreferences(
+        native: JsonObject,
+        legacy: JsonObject,
+        hasEncryptedPassword: Boolean,
+    ): JsonObject {
+        // Never pair credentials from one connection with another connection's server.
+        val keepConnection = hasEncryptedPassword || native.keys.any { it.startsWith("webdav") }
+        val missing = legacy.filterKeys { key ->
+            key !in native && !(keepConnection && key.startsWith("webdav")) &&
+                !(key == "rcmdSource" && "appRcmd" in native)
+        }
+        validate(JsonObject(missing), 0)
+        return JsonObject(native + missing)
+    }
+
     private fun validate(element: JsonElement, depth: Int) {
         require(depth <= 32) { "设置 JSON 嵌套层数过多" }
         when (element) {
@@ -161,6 +176,23 @@ class SettingsRepository(
 
     suspend fun setBoolean(key: String, value: Boolean, box: PreferenceBox = PreferenceBox.SETTING) =
         set(key, JsonPrimitive(value), box)
+
+    internal suspend fun importLegacyPreferences(values: JsonObject, box: PreferenceBox) {
+        publicationMutex.withLock {
+            check(storageError.value == null)
+            val saved = store.edit { prefs ->
+                val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
+                val current = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
+                val merged = SettingsJsonCodec.mergeLegacyPreferences(
+                    current, values, box == PreferenceBox.SETTING && prefs[webDavPasswordKey] != null,
+                )
+                if (merged == current) return@edit
+                if (box == PreferenceBox.VIDEO) prefs[target] = merged.toString()
+                else writeSetting(prefs, merged, preservePassword = true)
+            }
+            publishEdited(saved)
+        }
+    }
 
     suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey

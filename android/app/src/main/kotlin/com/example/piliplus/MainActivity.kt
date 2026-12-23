@@ -25,9 +25,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
@@ -36,7 +34,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -82,6 +79,7 @@ import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.feature.account.AccountScreen
+import com.example.piliplus.feature.account.LoginScreen
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
 import com.example.piliplus.feature.browse.BrowseHomeTab
 import com.example.piliplus.feature.browse.BrowsePreferences
@@ -97,6 +95,7 @@ import com.example.piliplus.feature.player.VideoScreen
 import com.example.piliplus.feature.settings.AboutScreen
 import com.example.piliplus.feature.settings.BarSettingScreen
 import com.example.piliplus.feature.settings.SettingsScreen
+import com.example.piliplus.feature.settings.restoreDisplayMode
 import com.example.piliplus.feature.settings.WebDavScreen
 import com.example.piliplus.feature.settings.WebDavViewModel
 import com.example.piliplus.feature.tools.DeepLinkParser
@@ -151,6 +150,9 @@ class MainActivity : ComponentActivity() {
                     if (!settingsReady || !sessionsReady) {
                         StartupScreen(null, piliApplication::initialize)
                     } else {
+                        LaunchedEffect(preferences.string("displayMode")) {
+                            restoreDisplayMode(window, preferences.string("displayMode"))
+                        }
                         PiliPlusApp(appGraph, preferences, requestedRoute) { instanceId ->
                             if (incomingRoute.value?.instanceId == instanceId) incomingRoute.value = null
                         }
@@ -500,18 +502,30 @@ private fun AppDestination(
             graph, preferences, navigate, bars, header, bottomNavigation, scrollActions,
             onMine, onMessage, onTabFeedback,
         )
-        "profile" -> ProfileScreen(graph, navigate)
-        "settings" -> SettingsScreen(
+        "profile" -> MineScreen(
+            graph = graph,
+            navigate = navigate,
+            onBack = onBack,
+            showBackBtn = !root,
+            bars = if (root) bars else null,
+            bottomNavigation = bottomNavigation,
+            header = header,
+            onMessage = onMessage,
+            onNotice = feedback::showNotice,
+            onRemoteLoading = feedback::setRemoteLoading,
+        )
+        "settings", "colorSetting", "fontSetting", "displayModeSetting", "playSpeedSet", "settingsSearch" -> SettingsScreen(
             settings = graph.settings,
             history = graph.history,
             onBack = onBack,
-            onAccount = { navigate("account", emptyMap()) },
+            onAccount = { navigate("loginPage", emptyMap()) },
             onOpenTool = { navigate(it, emptyMap()) },
             sessions = graph.sessions,
             operationScope = graph.operationScope,
             repository = graph.repository,
             onNotice = feedback::showNotice,
             onRemoteLoading = feedback::setRemoteLoading,
+            initialRoute = route.name.takeUnless { it == "settings" },
         )
         "barSetting" -> BarSettingScreen(
             settings = graph.settings, key = args["key"].orEmpty(),
@@ -526,8 +540,38 @@ private fun AppDestination(
             graph.sessions, graph.repository, onBack,
             onNotice = feedback::showNotice,
             onRemoteLoading = feedback::setRemoteLoading,
+            settings = graph.settings,
+            onOpenWebView = { navigate("webview", it) },
         )
-        "download" -> DownloadScreen(graph.repository, onBack, progressStore = graph.progress)
+        "loginPage" -> LoginScreen(
+            sessions = graph.sessions,
+            repository = graph.repository,
+            onBack = onBack,
+            onNotice = feedback::showNotice,
+            settings = graph.settings,
+            onOpenWebView = { navigate("webview", it) },
+            initialPage = args["page"]?.toIntOrNull() ?: 0,
+        )
+        "download" -> DownloadScreen(
+            repository = graph.repository,
+            onBack = onBack,
+            progressStore = graph.progress,
+            feedback = feedback,
+            onOpenVideo = { dl ->
+                navigate("video", buildMap {
+                    if (dl.bvid.isNotBlank()) put("bvid", dl.bvid)
+                    if (dl.cid > 0) put("cid", dl.cid.toString())
+                    dl.episodeId?.let { put("epId", it.toString()) }
+                })
+            },
+            onOpenAudio = { dl ->
+                navigate("audio", buildMap {
+                    if (dl.bvid.isNotBlank()) put("bvid", dl.bvid)
+                    if (dl.cid > 0) put("cid", dl.cid.toString())
+                })
+            },
+            onOpenOwner = { mid, _ -> navigate("member", mapOf("mid" to mid.toString())) },
+        )
         "video" -> {
             val bvid = args["bvid"].orEmpty()
             val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
@@ -568,19 +612,36 @@ private fun AppDestination(
         }
         "audio" -> {
             val bvid = args["bvid"].orEmpty()
+            val oid = args["oid"]?.toLongOrNull()?.takeIf { it > 0 }
+            val memberId = args["mid"]?.toLongOrNull()?.takeIf { it > 0 }
             if (args["itemType"] == "3") {
-                val oid = args["oid"]?.toLongOrNull()?.takeIf { it > 0 }
-                val reason = if (oid != null) "AU 音频播放尚未完成迁移" else "此音频链接缺少有效的 AU 编号"
-                PageNotice("AU 音频", reason, onBack)
+                if (oid == null) PageNotice("AU 音频", "此音频链接缺少有效的 AU 编号", onBack)
+                else AudioScreen(
+                    repository = graph.repository, bvid = bvid, onBack = onBack,
+                    cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
+                    preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
+                    oid = oid, memberId = memberId, onNavigate = navigate,
+                )
             } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
             else AudioScreen(
-                graph.repository, bvid, onBack, cid = args["cid"]?.toLongOrNull(),
-                progressStore = graph.progress, preferences = playerPreferences,
-                startMs = args["startMs"]?.toLongOrNull(),
+                repository = graph.repository, bvid = bvid, onBack = onBack,
+                cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
+                preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
+                onNavigate = navigate,
             )
         }
-        "musicDetail" -> PageNotice("音乐详情", "BGM 音乐详情尚未完成迁移", onBack)
-        "tools", "webview", "dlna", "sponsorBlock", "danmakuBlock", "liveDmBlockPage", "logs" ->
+        "musicDetail", "dlna", "logs" -> ToolsScreen(
+            route = "/" + route.name,
+            args = args,
+            navigate = navigate,
+            cookieHeader = graph.sessions::cookieHeader,
+            webViewCookies = { graph.sessions.webViewCookies() },
+            wbiQuery = { graph.api.signWbi(it) },
+            repository = graph.repository,
+            settings = graph.settings,
+            onBack = onBack,
+        )
+        "tools", "webview", "sponsorBlock", "danmakuBlock", "liveDmBlockPage" ->
             PageFrame(if (route.name == "tools") "工具" else toolTitle(route.name), onBack) {
                 ToolsScreen(
                     route = "/" + route.name,
@@ -589,6 +650,9 @@ private fun AppDestination(
                     cookieHeader = graph.sessions::cookieHeader,
                     webViewCookies = { graph.sessions.webViewCookies() },
                     wbiQuery = { graph.api.signWbi(it) },
+                    repository = graph.repository,
+                    settings = graph.settings,
+                    onBack = onBack,
                 )
             }
         else -> {
@@ -607,46 +671,14 @@ private fun AppDestination(
                         currentMid = account?.mid, showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),
+                        searchSettings = graph.settings,
+                        searchDatabase = graph.database,
+                        searchFeedback = feedback,
                     )
                 }
-                if (root && name == rootName) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending")) browse()
                 else PageFrame(BrowseRoutes.title(name), onBack, browse)
             } else PageNotice("页面", args["reason"] ?: "此页面暂未完成迁移", onBack)
-        }
-    }
-}
-
-private data class ProfileLink(val title: String, val route: String, val tag: String)
-@Composable
-private fun ProfileScreen(graph: AppGraph, navigate: (String, Map<String, String>) -> Unit) {
-    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
-    val links = remember {
-        listOf(
-            ProfileLink("设置", "settings", "profile-settings"),
-            ProfileLink("账号", "account", "profile-account"),
-            ProfileLink("下载管理", "download", "profile-downloads"),
-            ProfileLink("消息", "message", "profile-messages"),
-            ProfileLink("观看历史", "history", "profile-history"),
-            ProfileLink("稍后再看", "later", "profile-later"),
-            ProfileLink("收藏夹", "favorite", "profile-favorites"),
-            ProfileLink("工具", "tools", "profile-tools"),
-        )
-    }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(account?.name ?: "游客", style = MaterialTheme.typography.headlineSmall)
-                Text(account?.let { "UID ${it.mid}" } ?: "登录后管理个人内容")
-            }
-        }
-        items(links, key = ProfileLink::route) { link ->
-            OutlinedCard(
-                onClick = { navigate(link.route, emptyMap()) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag(link.tag),
-            ) { Text(link.title, Modifier.padding(20.dp)) }
         }
     }
 }

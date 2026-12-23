@@ -1,36 +1,40 @@
 package com.example.piliplus.feature.player
 
-import android.content.Context
 import android.content.Intent
-import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.style.TextOverflow
+import coil3.compose.AsyncImage
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -40,7 +44,7 @@ import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonPrimitive
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
 @Composable
 fun AudioScreen(
@@ -52,6 +56,9 @@ fun AudioScreen(
     preferences: PlayerPreferences = PlayerPreferences(),
     modifier: Modifier = Modifier,
     startMs: Long? = null,
+    oid: Long? = null,
+    memberId: Long? = null,
+    onNavigate: ((String, Map<String, String>) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
@@ -60,18 +67,18 @@ fun AudioScreen(
     val wifi = remember(context) { context.playerOnWifi() }
     val audioQuality = saved.int(if (wifi) "defaultAudioQa" else "defaultAudioQaCellular", if (wifi) preferences.audioQuality else 30280)
     val resolvedPreferences = preferences.withSettings(saved)
-    val model: AudioPlaybackViewModel = viewModel(key = "audio-$bvid", factory = AudioPlaybackViewModel.factory(repository))
+    val identity = oid?.let { "au$it-$memberId" } ?: bvid
+    val model: AudioPlaybackViewModel = viewModel(key = "audio-$identity", factory = AudioPlaybackViewModel.factory(repository, settings))
     val ui by model.state.collectAsStateWithLifecycle()
-    val actionsModel: VideoActionsViewModel = viewModel(key = "audio-actions-$bvid", factory = VideoActionsViewModel.factory(repository))
+    val actionsModel: VideoActionsViewModel = viewModel(key = "audio-actions-$identity", factory = VideoActionsViewModel.factory(repository))
     val actions by actionsModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
     var ownsCurrentMedia by remember(model) { mutableStateOf(model.lastOwnershipToken != null && PlaybackTransport.ownerToken == model.lastOwnershipToken) }
     var controller by remember(model) { mutableStateOf<MediaController?>(null) }
-    var activeBvid by rememberSaveable(bvid, cid) { mutableStateOf(bvid) }
-    var selectedCid by rememberSaveable(bvid, cid) { mutableLongStateOf(cid ?: 0) }
+    var activeBvid by rememberSaveable(identity, cid) { mutableStateOf(if (oid == null) bvid else "") }
+    var selectedCid by rememberSaveable(identity, cid) { mutableLongStateOf(oid ?: cid ?: 0) }
     var source by remember(model) { mutableStateOf(model.configuredSource) }
-    var artwork by remember(bvid) { mutableStateOf<ImageBitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var appliedReload by remember { mutableIntStateOf(0) }
@@ -90,16 +97,24 @@ fun AudioScreen(
     var waitForCompletion by rememberSaveable(bvid) { mutableStateOf(false) }
     var timerWaiting by rememberSaveable(bvid) { mutableStateOf(false) }
     var minutes by remember { mutableStateOf("15") }
-    val scope = rememberCoroutineScope()
+    var orderMenu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    var shareDialog by remember { mutableStateOf(false) }
+    var volumeDialog by remember { mutableStateOf(false) }
+    var infoDialog by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
-    val progressPreferences = remember(context) { context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE) }
     val detail = ui.detail
-    val playlist = ui.playlist
+    val playlist = remember(ui.playlist, ui.auPage) {
+        ui.auPage?.items?.map { VideoPlaylistItem("", it.oid, it.detail.text("title")) } ?: ui.playlist
+    }
+
+    fun mediaId(media: PlaybackSource) = if (oid == null) media.downloadId else "au-${media.cid}"
 
     fun ownsPlayer(): Boolean = ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken &&
-        isPlaybackMedia(controller?.currentMediaItem?.mediaId, source?.downloadId.orEmpty())
+        isPlaybackMedia(controller?.currentMediaItem?.mediaId, source?.let(::mediaId).orEmpty())
     fun progress(player: MediaController, media: PlaybackSource): PlaybackPosition? =
-        media.playbackTimeline().progressForPersistence(0, player.currentPosition)?.let {
+        if (oid != null) null else media.playbackTimeline().progressForPersistence(0, player.currentPosition)?.let {
             PlaybackPosition(media.bvid, media.cid, it.positionMs, it.durationMs, media.title, media.cover)
         }
     fun selectPlayback(item: VideoPlaylistItem) { activeBvid = item.bvid; selectedCid = item.cid }
@@ -118,6 +133,7 @@ fun AudioScreen(
     }
     fun navigate(route: String, arguments: Map<String, String>) {
         if (ownsPlayer()) controller?.pause()
+        if (onNavigate != null) return onNavigate(route, arguments)
         val uri = Uri.Builder().scheme("piliplus").authority(route).apply { arguments.forEach { (key, value) -> appendQueryParameter(key, value) } }.build()
         context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(context.packageName))
     }
@@ -129,10 +145,9 @@ fun AudioScreen(
         onDispose {
             controller?.let { player ->
                 val media = source ?: model.configuredSource
-                if (media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) {
+                if (media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(media))) {
                     progress(player, media)?.let { value ->
-                        progressPreferences.edit().putLong("${value.bvid}-${value.cid}", value.positionMs).apply()
-                        progressStore?.let { PlaybackProgressSaves.save(it, value) }
+                        PlaybackProgressSaves.save(context, progressStore, value)
                     }
                     model.playbackIntent.onDetached(player.playWhenReady)
                     if (context.activity()?.isChangingConfigurations != true) { player.pause(); PlaybackTransport.stopAtMs = 0 }
@@ -163,38 +178,41 @@ fun AudioScreen(
         player?.addListener(listener)
         onDispose { player?.removeListener(listener) }
     }
-    LaunchedEffect(activeBvid, selectedCid, preferences.videoQuality, reload) {
-        model.load(activeBvid, selectedCid, preferences.videoQuality, force = reload != appliedReload, startMs = startMs, initialCid = cid)
+    LaunchedEffect(identity, activeBvid, selectedCid, preferences.videoQuality, reload) {
+        if (oid != null) model.loadAu(selectedCid, memberId, startMs, reload != appliedReload)
+        else model.load(activeBvid, selectedCid, preferences.videoQuality, force = reload != appliedReload, startMs = startMs, initialCid = cid)
         appliedReload = reload
-    }
-    LaunchedEffect(ui.artworkBytes) {
-        artwork = ui.artworkBytes?.let { bytes -> withContext(Dispatchers.IO) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } }
     }
     LaunchedEffect(saved.int("audioPlayMode", 1)) { repeat = audioRepeatMode(saved.int("audioPlayMode", 1)) }
     LaunchedEffect(controller, ui.source, ui.loading, audioQuality, reload) {
         val player = controller ?: return@LaunchedEffect
-        val metadata = detail ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || media.bvid != activeBvid || selectedCid > 0 && media.cid != selectedCid) return@LaunchedEffect
+        withContext(Dispatchers.Main.immediate) {
         loading = true; error = null
         try {
             val track = requireNotNull(selectAudioTrack(media.audio, audioQuality)) { "该视频没有独立音频轨道" }
             val previous = source ?: model.configuredSource
-            val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, previous.downloadId)
-            val previousPosition = player.currentPosition.takeIf { previousMatches && previous?.downloadId == media.downloadId }
+            val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(previous))
+            val previousPosition = player.currentPosition.takeIf { previousMatches && previous != null && previous.cid == media.cid && previous.bvid == media.bvid }
             if (previous != null && previousMatches) progress(player, previous)?.let { value ->
-                progressPreferences.edit().putLong("${value.bvid}-${value.cid}", value.positionMs).apply()
-                progressStore?.let { PlaybackProgressSaves.write(it, value) }
+                PlaybackProgressSaves.save(context, progressStore, value)?.await()
             }
             if (PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
-            PlaybackTransport.headers = repository.api.mediaHeaders(track.url, "https://www.bilibili.com/video/${media.bvid}")
-            PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = repository; PlaybackTransport.progressStore = progressStore
-            val item = MediaItem.Builder().setMediaId(media.downloadId).setUri(track.url).setMimeType(MimeTypes.AUDIO_MP4)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(media.title).setArtist(metadata.obj("owner").text("name"))
+            PlaybackTransport.headers = model.audioHeaders(media, track.url)
+            PlaybackTransport.offlineOnly = false
+            PlaybackTransport.repository = repository.takeIf { oid == null }
+            PlaybackTransport.progressStore = progressStore.takeIf { oid == null }
+            val item = MediaItem.Builder().setMediaId(mediaId(media)).setUri(track.url)
+                .setMimeType(track.mime.takeIf { it.startsWith("audio/") })
+                .setMediaMetadata(MediaMetadata.Builder().setTitle(media.title).setArtist(media.ownerName)
                     .setArtworkUri(media.cover.takeIf(String::isNotBlank)?.let(Uri::parse))
-                    .setExtras(android.os.Bundle().apply { putString("bvid", media.bvid); putLong("cid", media.cid); putString("cover", media.cover) }).build())
+                    .setExtras(android.os.Bundle().apply {
+                        if (oid == null) { putString("bvid", media.bvid); putLong("cid", media.cid) }
+                        putString("cover", media.cover)
+                    }).build())
                 .build().withPlaybackTimeline(PlaybackTimeline(declaredDurationMs = media.durationMs))
-            val configuration = VideoPlaybackConfiguration(media.downloadId, 0, audioQuality, emptyList())
+            val configuration = VideoPlaybackConfiguration(mediaId(media), 0, audioQuality, emptyList())
             val shouldPlay = model.playbackIntent.shouldPlay(configuration, player.currentMediaItem?.mediaId.takeIf { ownsCurrentMedia }, player.playWhenReady)
             check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置播放流" }
             player.setPlaybackSpeed(speed); player.repeatMode = Player.REPEAT_MODE_OFF
@@ -205,6 +223,7 @@ fun AudioScreen(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) { error = failure.message ?: "音频播放失败" }
         finally { loading = false }
+        }
     }
     LaunchedEffect(controller, activeOwner, source) {
         val player = controller ?: return@LaunchedEffect
@@ -227,69 +246,235 @@ fun AudioScreen(
         if (waitForCompletion) timerWaiting = true else controller?.pause()
         stopAt = 0
     }
-    LaunchedEffect(detail?.number("aid"), activeBvid) { detail?.number("aid")?.takeIf { it > 0 }?.let { actionsModel.bind(activeBvid, it, detail?.number("copyright", 1)?.toInt() ?: 1) } }
+    LaunchedEffect(detail, ui.au, ui.source) {
+        val aid = ui.au?.oid ?: detail?.number("aid") ?: return@LaunchedEffect
+        if (aid > 0 && ui.source?.bvid == activeBvid) actionsModel.bind(activeBvid, aid,
+            detail?.number("copyright", 1)?.toInt() ?: 1, ui.au, model.listener)
+    }
+    LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
     LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settings.clearError() } }
 
+    val au = ui.au
+    val current = source
+    val owner = detail?.obj("owner")
+    val stat = detail?.obj("stat")
+    val colors = MaterialTheme.colorScheme
+    val modes = listOf(Icons.Default.Pause, Icons.Default.KeyboardDoubleArrowRight, Icons.Default.PlayCircleOutline, Icons.Default.Sync)
     @Composable
     fun information() {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            artwork?.let { Image(it, "视频封面", contentScale = ContentScale.Fit, modifier = Modifier.widthIn(max = 302.dp).fillMaxWidth().height(170.dp)) }
-            Text(detail?.text("title") ?: bvid, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(vertical = 12.dp))
-            source?.pageTitle?.takeIf { it != source?.videoTitle }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            val owner = detail?.obj("owner")
-            TextButton(onClick = { navigate("member", mapOf("mid" to owner?.number("mid").toString())) }, enabled = (owner?.number("mid") ?: 0) > 0) { Text(owner?.text("name").orEmpty()) }
-            Text(detail?.text("desc").orEmpty())
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.Center) {
+            current?.cover?.takeIf(String::isNotBlank)?.let { url ->
+                AsyncImage(https(url), "封面", Modifier.align(Alignment.CenterHorizontally)
+                    .size(if (oid == null) 302.dp else 170.dp, 170.dp).clip(MaterialTheme.shapes.medium)
+                    .clickable { preview = true }, contentScale = ContentScale.Crop)
+            }
+            SelectionContainer { Text(detail?.text("title").orEmpty(), fontSize = 16.sp, lineHeight = 27.sp, modifier = Modifier.padding(vertical = 12.dp)) }
+            current?.pageTitle?.takeIf { it != current.videoTitle }?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (owner != null && owner.text("name").isNotBlank()) {
+                Row(Modifier.clickable(enabled = owner.number("mid") > 0) { navigate("member", mapOf("mid" to owner.number("mid").toString())) },
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    owner.text("face").takeIf(String::isNotBlank)?.let { AsyncImage(https(it), null, Modifier.size(22.dp).clip(CircleShape)) }
+                    Text(owner.text("name"))
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+            if (detail != null) {
+                val id = detail.text("displayedOid").ifBlank { au?.let { "au${it.oid}" } ?: activeBvid }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Headphones, null, Modifier.size(14.dp), tint = colors.outline)
+                    Text(" ${mediaCount(stat?.number("view") ?: 0)}   ${mediaDate(detail.number("pubdate"))}   ", fontSize = 13.sp, color = colors.outline)
+                    Text(id, Modifier.clickable { context.copyPlayerText(id) }, color = colors.secondary, fontSize = 13.sp)
+                }
+                if (detail.text("desc").isNotBlank()) SelectionContainer { Text(detail.text("desc"), Modifier.padding(top = 10.dp)) }
+            }
         }
     }
+
     @Composable
     fun controls() {
         Column {
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                TripleLikeButton(actions.liked, !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { }
-                TextButton(onClick = actionsModel::showCoins, enabled = !actions.busy) { Text("投币") }
-                TextButton(onClick = { actionsModel.showFavorites() }, enabled = !actions.busy) { Text(if (actions.favorited) "已收藏" else "收藏") }
-                TextButton(onClick = { navigate("reply", mapOf("oid" to detail?.number("aid").toString(), "type" to "1")) }, enabled = (detail?.number("aid") ?: 0) > 0) { Text("评论") }
-                TextButton(onClick = { context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${source?.title.orEmpty()} https://www.bilibili.com/video/$activeBvid"), "分享视频")) }) { Text("分享") }
+            if (detail != null && stat != null) Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+                val enabled = !ui.loading && !actions.loading && !actions.busy && actions.aid == (au?.oid ?: detail.number("aid"))
+                fun count(key: String, delta: Int = 0) = mediaCount((stat.number(key) + delta).coerceAtLeast(0))
+                fun changed(flag: String, selected: Boolean) = when {
+                    au == null || stat.flag(flag) == selected -> 0
+                    selected -> 1
+                    else -> -1
+                }
+                @Composable
+                fun RowScope.action(icon: ImageVector, label: String, text: String, active: Boolean = false,
+                    longPress: (() -> Unit)? = null, click: () -> Unit) {
+                    val tint = if (active) colors.primary else colors.onSurfaceVariant
+                    Column(Modifier.weight(1f).fillMaxHeight().combinedClickable(enabled = enabled, onClick = click, onLongClick = longPress),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Icon(icon, label, tint = tint)
+                        Text(text, style = MaterialTheme.typography.labelMedium, color = tint)
+                    }
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    TripleLikeButton(actions.liked, enabled, actions.hasTriple, actionsModel::like, actionsModel::triple,
+                        count("like", changed("hasLike", actions.liked))) {}
+                }
+                action(Icons.Default.MonetizationOn, "投币", count("coin", if (au != null && !stat.flag("hasCoin")) actions.paidCoins else 0),
+                    actions.paidCoins > 0, click = actionsModel::showCoins)
+                val quick = saved.bool("enableQuickFav")
+                action(if (actions.favorited) Icons.Default.Star else Icons.Outlined.StarBorder, "收藏",
+                    count("favorite", changed("hasFav", actions.favorited)), actions.favorited,
+                    if (quick) ({ actionsModel.showFavorites() }) else null) {
+                    actionsModel.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 })
+                }
+                action(Icons.Default.ChatBubbleOutline, "评论", count("reply")) {
+                    navigate("reply", mapOf("oid" to actions.aid.toString(), "type" to if (au == null) "1" else "14"))
+                }
+                action(Icons.Default.Share, "分享", count("share")) { shareDialog = true }
+                if (detail.number("mvAid") > 0 && detail.number("mvCid") > 0) {
+                    action(Icons.Default.PlayCircleOutline, "看MV", "看MV") {
+                        navigate("video", mapOf("aid" to detail.number("mvAid").toString(), "cid" to detail.number("mvCid").toString()))
+                    }
+                }
             }
+            Spacer(Modifier.height(25.dp))
             Slider((seekTarget ?: position).toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()), { seekTarget = it.toLong() },
+                modifier = Modifier.height(16.dp),
                 onValueChangeFinished = { if (ownsPlayer()) seekTarget?.let { controller?.seekPlaybackPosition(it) }; seekTarget = null },
                 valueRange = 0f..duration.coerceAtLeast(1).toFloat(), enabled = ownsPlayer() && duration > 0)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) { Text(formatPlaybackTime(position)); Text(formatPlaybackTime(duration)) }
+            Row(Modifier.fillMaxWidth().height(30.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                if (current != null) {
+                    Text(formatPlaybackTime(seekTarget ?: position), color = colors.outline, fontSize = 13.sp)
+                    Text(formatPlaybackTime(duration), color = colors.outline, fontSize = 13.sp)
+                }
+            }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { repeatDialog = true }) { Text(PlaybackRepeatMode.from(repeat).label) }
-                IconButton(onClick = { movePlayback(-1) }, enabled = ownsPlayer()) { Icon(Icons.Default.SkipPrevious, "上一首") }
-                IconButton(onClick = { if (ownsPlayer()) controller?.let { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_ENDED) it.seekTo(0); it.play() } } }, enabled = ownsPlayer()) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "暂停" else "播放") }
-                IconButton(onClick = { movePlayback(1) }, enabled = ownsPlayer()) { Icon(Icons.Default.SkipNext, "下一首") }
-                TextButton(onClick = { playlistDialog = true }) { Text("播放列表") }
+                IconButton(onClick = { repeatDialog = true }) { Icon(modes[repeat], "播放设置", Modifier.size(26.dp)) }
+                IconButton(onClick = { movePlayback(-1) }, enabled = ownsPlayer()) { Icon(Icons.Default.SkipPrevious, "上一首", Modifier.size(40.dp)) }
+                IconButton(onClick = { if (ownsPlayer()) controller?.let { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_ENDED) it.seekTo(0); it.play() } } }, enabled = ownsPlayer()) {
+                    Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, if (playing) "暂停" else "播放", Modifier.size(40.dp))
+                }
+                IconButton(onClick = { movePlayback(1) }, enabled = ownsPlayer()) { Icon(Icons.Default.SkipNext, "下一首", Modifier.size(40.dp)) }
+                IconButton(onClick = { playlistDialog = true }, enabled = playlist.isNotEmpty()) { Icon(Icons.Default.Menu, "播放列表", Modifier.size(26.dp)) }
             }
             if (buffering) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }
     Scaffold(modifier = modifier, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
-        TopAppBar(title = { Text("听视频") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } },
-            actions = { TextButton(onClick = { timerDialog = true }) { Text(if (stopAt > 0 || timerWaiting) "定时已开启" else "定时关闭") } })
+        TopAppBar(title = {}, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
+            actions = {
+                if (oid != null) Box {
+                    IconButton(onClick = { orderMenu = true }, enabled = au != null && !ui.paging) { Icon(Icons.Default.Sort, "排序", Modifier.size(22.dp)) }
+                    DropdownMenu(orderMenu, { orderMenu = false }) {
+                        listOf("无序", "正序", "倒序", "随机").forEachIndexed { index, text ->
+                            DropdownMenuItem(text = { Text(text, color = if (index == ui.order) colors.primary else colors.onSurface) },
+                                onClick = { orderMenu = false; model.loadPage(false, index) })
+                        }
+                    }
+                }
+                IconButton(onClick = { timerDialog = true }) { Icon(Icons.Default.Schedule, "定时关闭", Modifier.size(22.dp)) }
+                IconButton(onClick = { moreMenu = true }, enabled = ownsPlayer()) { Icon(Icons.Default.MoreVert, "更多", Modifier.size(22.dp)) }
+            })
     }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp).padding(bottom = 30.dp)) {
             if (loading || ui.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            (error ?: ui.error)?.let { Text(it, color = MaterialTheme.colorScheme.error); TextButton(onClick = { reload++ }) { Text("重试") } }
+            (error ?: ui.error)?.let { Text(it, color = colors.error); TextButton(onClick = { reload++ }) { Text("重试") } }
             BoxWithConstraints(Modifier.weight(1f)) {
-                if (maxWidth > maxHeight) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) { Box(Modifier.weight(1f)) { information() }; Box(Modifier.weight(1f)) { controls() } }
-                else Column(Modifier.fillMaxSize()) { Box(Modifier.weight(1f)) { information() }; controls() }
+                if (maxWidth > maxHeight) Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { information() }
+                    Box(Modifier.weight(1f).verticalScroll(rememberScrollState())) { controls() }
+                } else Column(Modifier.fillMaxSize()) { Box(Modifier.weight(1f).padding(bottom = 10.dp)) { information() }; controls() }
             }
         }
     }
     VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settings.set("coinWithLike", JsonPrimitive(it)) }
-    if (playlistDialog) AlertDialog(onDismissRequest = { playlistDialog = false }, title = { Text("播放列表") },
-        text = { LazyColumn(Modifier.fillMaxWidth().heightIn(max = 400.dp)) { items(playlist) { item -> TextButton(onClick = { selectPlayback(item); playlistDialog = false }) { Text(item.title + if (item.cid == source?.cid) " · 正在播放" else "") } } } },
-        confirmButton = { TextButton(onClick = { playlistDialog = false }) { Text("关闭") } })
-    if (repeatDialog) AlertDialog(onDismissRequest = { repeatDialog = false }, title = { Text("播放设置") }, text = {
-        Column {
-            Text("播放倍速 ($speed)")
-            Slider(speed.coerceIn(0.5f, 2f), { speed = it }, onValueChangeFinished = { if (ownsPlayer()) controller?.setPlaybackSpeed(speed) }, valueRange = 0.5f..2f, steps = 14)
-            PlaybackRepeatMode.entries.take(4).forEach { mode -> TextButton(onClick = { repeat = mode.ordinal; settings.set("audioPlayMode", JsonPrimitive(repeat)); repeatDialog = false }) { Text(mode.label) } }
+    if (preview && current != null) PlayerArtwork(current.cover) { preview = false }
+    if (playlistDialog) ModalBottomSheet(onDismissRequest = { playlistDialog = false }) {
+        val listState = rememberLazyListState(playlist.indexOfFirst { it.cid == current?.cid }.coerceAtLeast(0))
+        val page = ui.auPage
+        PullToRefreshBox(isRefreshing = ui.paging && page?.prev != null, onRefresh = { model.loadPage(true) },
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
+        LazyColumn(Modifier.fillMaxWidth(), state = listState) {
+            items(playlist, key = { "${it.bvid}-${it.cid}" }) { item ->
+                val selected = current != null && item.cid == current.cid && item.bvid == current.bvid
+                Row(Modifier.fillMaxWidth().height(45.dp).clickable { if (!selected) selectPlayback(item); playlistDialog = false }
+                    .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (selected) Icon(Icons.Default.Equalizer, "正在播放", Modifier.size(16.dp), tint = colors.primary)
+                    Text(item.title, modifier = Modifier.weight(1f), color = if (selected) colors.primary else colors.onSurface,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                    if (!selected && au != null) IconButton(onClick = { model.removeSong(item.cid) }) { Icon(Icons.Default.Clear, "移除", Modifier.size(18.dp)) }
+                }
+            }
+            if (page?.next != null) item {
+                LaunchedEffect(page.next) { model.loadPage(false) }
+                if (ui.paging) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
         }
-    }, confirmButton = { TextButton(onClick = { repeatDialog = false }) { Text("关闭") } })
+        }
+        HorizontalDivider()
+        TextButton(onClick = { playlistDialog = false }, modifier = Modifier.fillMaxWidth().height(45.dp)) { Text("关闭", color = colors.outline) }
+    }
+    if (repeatDialog) ModalBottomSheet(onDismissRequest = { repeatDialog = false }) {
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("播放倍速($speed)")
+            Slider(speed.coerceIn(0.5f, 2f), { speed = kotlin.math.round(it * 10) / 10 }, onValueChangeFinished = { if (ownsPlayer()) controller?.setPlaybackSpeed(speed) }, valueRange = 0.5f..2f, steps = 14)
+            Text("播放模式")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                PlaybackRepeatMode.entries.take(4).forEach { mode ->
+                    val tint = if (repeat == mode.ordinal) colors.primary else colors.outline
+                    Column(Modifier.clickable {
+                        if (repeat != mode.ordinal) { repeat = mode.ordinal; settings.set("audioPlayMode", JsonPrimitive(repeat)) }
+                        repeatDialog = false
+                    }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(modes[mode.ordinal], null, Modifier.size(40.dp).padding(7.dp), tint = tint)
+                        Text(mode.label, color = tint, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+    if (moreMenu) ModalBottomSheet(onDismissRequest = { moreMenu = false }) {
+        TextButton(onClick = { moreMenu = false; infoDialog = true }) { Text("播放信息") }
+        TextButton(onClick = { moreMenu = false; volumeDialog = true }) { Text("播放器音量: ${((controller?.volume ?: 1f) * 100).toInt()}%") }
+    }
+    if (infoDialog && current != null) AlertDialog(onDismissRequest = { infoDialog = false }, title = { Text("播放信息") },
+        text = { val track = selectAudioTrack(current.audio, audioQuality)
+            Text(listOfNotNull(track?.codecs, track?.mime, track?.bandwidth?.takeIf { it > 0 }?.let { "${it / 1000} kbps" },
+                formatPlaybackTime(duration)).filter(String::isNotBlank).joinToString("\n")) },
+        confirmButton = { TextButton(onClick = { infoDialog = false }) { Text("关闭") } })
+    if (volumeDialog) {
+        var volume by remember { mutableFloatStateOf(controller?.volume ?: 1f) }
+        AlertDialog(onDismissRequest = { volumeDialog = false }, title = { Text("播放器音量: ${(volume * 100).toInt()}%") },
+            text = { Slider(volume, { volume = it; if (ownsPlayer()) controller?.volume = it }) },
+            confirmButton = { TextButton(onClick = { volumeDialog = false }) { Text("确定") } })
+    }
+    if (shareDialog && current != null) {
+        val url = au?.url ?: "https://www.bilibili.com/video/$activeBvid"
+        androidx.compose.ui.window.Dialog(onDismissRequest = { shareDialog = false }) {
+            Surface(shape = MaterialTheme.shapes.extraLarge) {
+                Column(Modifier.padding(12.dp)) {
+                    TextButton(onClick = { shareDialog = false; context.copyPlayerText(url) }) { Text("复制链接") }
+                    TextButton(onClick = {
+                        shareDialog = false
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(url)), null))
+                    }) { Text("其它app打开") }
+                    TextButton(onClick = { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }) { Text("分享视频") }
+                    TextButton(onClick = { shareDialog = false; actionsModel.showRepost() }) { Text("分享至动态") }
+                }
+            }
+        }
+    }
+    if (actions.repost != null && current != null) ModalBottomSheet(onDismissRequest = { actionsModel.editRepost(null) }) {
+        Column(Modifier.fillMaxWidth().padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("分享至动态", Modifier.weight(1f))
+                Button(onClick = actionsModel::repost, enabled = !actions.busy) { Text("发布") }
+            }
+            OutlinedTextField(actions.repost.orEmpty(), actionsModel::editRepost, Modifier.fillMaxWidth(), placeholder = { Text("说点什么吧") },
+                enabled = !actions.busy, minLines = 3)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AsyncImage(https(current.cover), null, Modifier.size(60.dp), contentScale = ContentScale.Crop)
+                Text("@${current.ownerName}\n${current.title}", Modifier.padding(start = 12.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
     if (timerDialog) AlertDialog(onDismissRequest = { timerDialog = false }, title = { Text("定时关闭") }, text = {
         Column {
             Row { listOf(15, 30, 45, 60).forEach { value -> TextButton(onClick = { minutes = value.toString() }) { Text("$value") } } }

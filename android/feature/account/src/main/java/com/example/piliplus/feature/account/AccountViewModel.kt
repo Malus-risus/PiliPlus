@@ -59,9 +59,11 @@ class AccountViewModel(
     private var mutation: Job? = null
     private var successfulLogins = 0
 
-    fun generateQr() {
-        cancelPolling()
-        _state.value = LoginUiState(message = "二维码登录暂不可用，请使用 Cookie 或网页登录。")
+    private val _cookieDraft = MutableStateFlow("")
+    internal val cookieDraft = _cookieDraft.asStateFlow()
+
+    internal fun editCookie(text: String) {
+        _cookieDraft.value = text.filterNot(Char::isWhitespace)
     }
 
     fun loginCookie(cookieHeader: String) {
@@ -83,6 +85,7 @@ class AccountViewModel(
         if ((profile["isLogin"] as? JsonPrimitive)?.content == "false") throw IllegalStateException("账号会话无效，请重新登录")
         val account = sessions.completeLogin(pending, profile, accessKey, refresh)
         _actions.value = AccountActionState()
+        _cookieDraft.value = ""
         _state.value = LoginUiState(message = "已登录 ${account.name}", signedIn = true, successfulLogins = ++successfulLogins)
     }
 

@@ -24,6 +24,16 @@ class OfflineDownloadMetadataTest {
         assertEquals("ep1-42", offlinePageId("", null, "ep1-42"))
     }
 
+    @Test fun courseRetriesCanDistinguishPugvFromRegularEpisodes() {
+        val course = PlaybackSource("", 22, episodeId = 12, seasonId = 34, pugvAid = 56, title = "课程",
+            durationMs = 20_000, video = emptyList(), audio = emptyList())
+        val metadata = offlineDownloadMetadata(course, 80, 30280, emptyList(), 0, 1)
+        assertEquals(56L, metadata.number("pugvAid"))
+        assertEquals(12L, metadata.number("episodeId"))
+        assertEquals(34L, metadata.number("seasonId"))
+        assertFalse("pugvAid" in offlineDownloadMetadata(course.copy(pugvAid = null), 80, 30280, emptyList(), 0, 1))
+    }
+
     @Test fun progressiveMetadataRetainsTheActualServerQuality() {
         val response = Json.parseToJsonElement("""{"quality":64,"timelength":20000,"durl":[{"url":"https://media.invalid/video.mp4","length":20000}]}""").jsonObject
         val source = PlaybackSource.parse("BV1fixture", 42, "Video", "", response, buildJsonObject {})

@@ -1,5 +1,6 @@
 package com.example.piliplus.core.data
 
+import androidx.room.withTransaction
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -8,7 +9,7 @@ import kotlinx.coroutines.flow.map
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalHistoryRepository(
-    database: PiliDatabase,
+    private val database: PiliDatabase,
     private val sessions: SessionRepository,
     private val settings: SettingsRepository,
 ) {
@@ -35,9 +36,17 @@ class LocalHistoryRepository(
 
     suspend fun delete(bvid: String, cid: Long) = dao.delete(playbackAccountId(), bvid, cid)
     suspend fun clear() = dao.clear(playbackAccountId())
+
+    internal suspend fun importLegacySearches(terms: List<String>) {
+        if (terms.isEmpty()) return
+        database.withTransaction {
+            dao.importSearches(legacySearchRecords(terms, dao.oldestSearchTime() ?: System.currentTimeMillis()))
+        }
+    }
+
     suspend fun addSearch(term: String) {
-        if (settings.preferences.value.recordSearchHistory && term.isNotBlank()) {
-            dao.saveSearch(SearchHistory(term.trim().take(256), System.currentTimeMillis()))
+        if (settings.preferences.value.recordSearchHistory && term.isNotEmpty()) {
+            dao.saveSearch(SearchHistory(term, System.currentTimeMillis()))
         }
     }
     suspend fun deleteSearch(term: String) = dao.deleteSearch(term)
@@ -55,3 +64,8 @@ class LocalHistoryRepository(
     )
     suspend fun clearCache() = local.clearCache()
 }
+
+internal fun legacySearchRecords(terms: List<String>, before: Long): List<SearchHistory> =
+    terms.distinct().mapIndexed { index, term ->
+        SearchHistory(term, Math.subtractExact(before, index + 1L))
+    }

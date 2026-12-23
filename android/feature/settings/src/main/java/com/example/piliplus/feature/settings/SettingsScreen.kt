@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -51,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,6 +94,7 @@ fun SettingsScreen(
     onNotice: ((String) -> Unit)? = null,
     onRemoteLoading: ((Boolean) -> Unit)? = null,
     onClearLogs: (() -> Unit)? = null,
+    initialRoute: String? = null,
 ) {
     val context = LocalContext.current
     val factory = remember(context.applicationContext, settings, sessions, operationScope, repository) {
@@ -110,13 +113,25 @@ fun SettingsScreen(
     val accounts by model.sessions.accounts.collectAsStateWithLifecycle()
     val isPortrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
     var selectedCategory by rememberSaveable { mutableStateOf("privacySetting") }
-    var page by rememberSaveable { mutableStateOf<String?>(null) }
+    val startSearch = initialRoute?.removePrefix("/") == SETTINGS_SEARCH_ROUTE
+    var page by rememberSaveable { mutableStateOf(SETTINGS_SEARCH_ROUTE.takeIf { startSearch }) }
+    var detail by rememberSaveable { mutableStateOf(settingsDetailRoute(initialRoute)) }
+    val pages = rememberSaveableStateHolder()
     var editingId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingSslConfirmation by remember { mutableStateOf<SettingDescriptor?>(null) }
     var accountAction by rememberSaveable { mutableStateOf<AccountDialogAction?>(null) }
     var remoteLoading by remember { mutableStateOf(false) }
-    val navigation = SettingsNavigationState(selectedCategory, page)
-    val backToRoot: () -> Unit = { page = navigation.back().page }
+    val navigation = SettingsNavigationState(selectedCategory, page, detail)
+    val backToRoot: () -> Unit = {
+        if (settingsDetailRoute(initialRoute) != null || (startSearch && detail == null)) {
+            onBack()
+        } else {
+            (detail ?: page)?.let(pages::removeState)
+            val next = navigation.back()
+            detail = next.detail
+            page = next.page
+        }
+    }
     val showNotice: (String) -> Unit = onNotice ?: { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
     val change: (SettingDescriptor, JsonElement) -> Unit = { descriptor, value ->
         if (descriptor.key == "badCertificateCallback" && value == JsonPrimitive(true)) {
@@ -128,6 +143,10 @@ fun SettingsScreen(
         val next = navigation.open(route, isPortrait)
         selectedCategory = next.selectedCategory
         page = next.page
+        detail = next.detail
+    }
+    val openTool: (String) -> Unit = { route ->
+        if (settingsDetailRoute(route) != null) open(route) else onOpenTool(route)
     }
     LaunchedEffect(state.messageId) {
         state.message?.let {
@@ -135,15 +154,20 @@ fun SettingsScreen(
             model.consumeMessage(state.messageId)
         }
     }
-    BackHandler(enabled = page != null, onBack = backToRoot)
+    BackHandler(enabled = page != null || detail != null, onBack = backToRoot)
 
-    when (val currentPage = page) {
+    pages.SaveableStateProvider(detail ?: page ?: "settings") {
+    when (val currentPage = detail ?: page) {
+        COLOR_ROUTE -> ColorSelectScreen(preferences, model, backToRoot, modifier)
+        FONT_ROUTE -> FontSizeSelectScreen(settings, backToRoot, showNotice, modifier, onRemoteLoading)
+        DISPLAY_ROUTE -> DisplayModeScreen(model, backToRoot, modifier)
+        SPEED_ROUTE -> PlaySpeedSetScreen(PlaySpeedState.from(preferences), model, backToRoot, modifier)
         SETTINGS_SEARCH_ROUTE -> SettingsSearchScreen(
-            state.catalog, preferences, backToRoot, change, edit, onOpenTool, modifier,
+            state.catalog, preferences, backToRoot, change, edit, openTool, modifier,
         )
         ABOUT_ROUTE -> AboutScreen(
             settings = settings, sessions = model.sessions, history = history, onBack = backToRoot,
-            onOpenTool = onOpenTool, onClearLogs = onClearLogs, modifier = modifier,
+            onOpenTool = openTool, onClearLogs = onClearLogs, modifier = modifier,
         )
         "webdavSetting" -> WebDavScreen(
             settings, backToRoot, model.operationScope, modifier = modifier,
@@ -178,7 +202,7 @@ fun SettingsScreen(
                     Box(Modifier.weight(1f).fillMaxHeight()) {
                         when (selectedCategory) {
                             ABOUT_ROUTE -> AboutScreen(
-                                settings, model.sessions, history, backToRoot, onOpenTool, onClearLogs,
+                                settings, model.sessions, history, backToRoot, openTool, onClearLogs,
                                 showTopBar = false,
                             )
                             "webdavSetting" -> WebDavScreen(
@@ -186,7 +210,7 @@ fun SettingsScreen(
                             )
                             else -> CommonSettingScreen(
                                 selectedCategory, state.catalog, preferences, backToRoot,
-                                change, edit, onOpenTool, showTopBar = false,
+                                change, edit, openTool, showTopBar = false,
                             )
                         }
                     }
@@ -195,16 +219,27 @@ fun SettingsScreen(
         }
         else -> CommonSettingScreen(
             currentPage, state.catalog, preferences, backToRoot,
-            change, edit, onOpenTool, modifier = modifier,
+            change, edit, openTool, modifier = modifier,
         )
+    }
     }
 
     state.catalog.firstOrNull { settingId(it) == editingId }?.let { descriptor ->
         SettingEditor(
-            descriptor, preferences.value(descriptor.key, descriptor.box) ?: descriptor.defaultValue,
+            descriptor, settingValue(descriptor, preferences),
             onDismiss = { editingId = null },
-            onSave = { value -> model.set(descriptor, value) { editingId = null } },
-            onReset = { model.reset(descriptor) { editingId = null } },
+            onSave = { value -> model.set(descriptor, value) {
+                editingId = null
+                if (descriptor.key == "reduceLuxColor") model.showMessage("设置成功")
+                if (descriptor.model == "getBanWordModel") model.showMessage("已保存")
+            } },
+            onReset = { model.reset(descriptor) {
+                editingId = null
+                if (descriptor.key == "reduceLuxColor") model.showMessage("设置成功")
+            } },
+            preferences = preferences,
+            onNotice = showNotice,
+            onSaveFields = { fields, done -> model.setFields(fields, done) },
         )
     }
     pendingSslConfirmation?.let { descriptor ->
@@ -245,9 +280,10 @@ fun SettingsScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsAppBar(title: String, onBack: () -> Unit) {
+internal fun SettingsAppBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
     TopAppBar(
         title = { Text(title) },
+        actions = actions,
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -279,7 +315,7 @@ private fun SettingsRootList(
                 Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
                     Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("搜索设置", Modifier.padding(start = 4.dp))
+                    Text(" 搜索", Modifier.padding(start = 0.dp))
                 }
             }
         }

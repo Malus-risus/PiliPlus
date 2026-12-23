@@ -4,15 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.BiliEndpoints
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.*
 
 internal fun JsonObject.flag(key: String): Boolean =
     (get(key) as? JsonPrimitive)?.booleanOrNull ?: (number(key) != 0L)
@@ -53,6 +52,7 @@ internal data class VideoActionsState(
     val danmakuColor: Int = 0xffffff,
     val sentDanmaku: Danmaku? = null,
     val notice: String? = null,
+    val au: AuItem? = null,
 ) {
     val hasTriple: Boolean get() = liked && paidCoins > 0 && favorited
     val loggedIn: Boolean get() = accountMid > 0
@@ -64,17 +64,22 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
     val state = mutableState.asStateFlow()
     private var loadJob: Job? = null
     private var actionJob: Job? = null
+    private var listener: AudioListenerRepository? = null
 
-    fun bind(bvid: String, aid: Long, copyright: Int) {
-        if (bvid == state.value.bvid && aid == state.value.aid) return
+    fun bind(bvid: String, aid: Long, copyright: Int, au: AuItem? = null, audio: AudioListenerRepository? = null) {
+        if (bvid == state.value.bvid && aid == state.value.aid && au == state.value.au) return
         loadJob?.cancel(); actionJob?.cancel()
-        mutableState.value = VideoActionsState(bvid = bvid, aid = aid, copyright = copyright)
+        listener = audio
+        val stat = au?.detail?.obj("stat")
+        mutableState.value = VideoActionsState(bvid = bvid, aid = aid, copyright = copyright, au = au,
+            liked = stat?.flag("hasLike") == true, favorited = stat?.flag("hasFav") == true,
+            paidCoins = if (stat?.flag("hasCoin") == true) 2 else 0)
         loadJob = viewModelScope.launch {
             try {
                 val account = repository.nav()
                 val mid = account.number("mid")
                 mutableState.update { it.copy(accountMid = mid, balance = account["money"]?.let { _ -> account.decimal("money") }) }
-                if (mid > 0) {
+                if (mid > 0 && au == null) {
                     val relation = repository.videoRelation(bvid)
                     mutableState.update { it.copy(liked = relation.flag("like"), paidCoins = relation.number("coin").toInt(), favorited = relation.flag("favorite")) }
                 }
@@ -99,8 +104,11 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
     fun like() = action {
         val current = state.value
         val liked = !current.liked
-        repository.likeVideo(current.bvid, liked)
-        mutableState.update { it.copy(liked = liked, notice = if (liked) "点赞成功" else "取消赞") }
+        val message = if (current.au != null) requireNotNull(listener).like(current.au, liked) else {
+            repository.likeVideo(current.bvid, liked)
+            if (liked) "点赞成功" else "取消赞"
+        }
+        mutableState.update { it.copy(liked = liked, notice = message.takeIf(String::isNotEmpty)) }
     }
 
     fun showCoins() {
@@ -115,7 +123,8 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
         dismissCoins()
         action {
             val current = state.value
-            repository.coinVideo(current.bvid, count, alsoLike)
+            if (current.au != null) requireNotNull(listener).coin(current.au, count, alsoLike)
+            else repository.coinVideo(current.bvid, count, alsoLike)
             mutableState.update { it.copy(
                 paidCoins = it.paidCoins + count, liked = it.liked || alsoLike,
                 balance = it.balance?.minus(count), notice = "投币成功",
@@ -126,25 +135,36 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
         if (state.value.hasTriple) { notice("已三连"); return }
         action {
             val current = state.value
-            val response = repository.triple(current.bvid)
-            val paid = if (response.flag("coin") && current.paidCoins == 0) 2 else current.paidCoins
+            val response = if (current.au == null) repository.triple(current.bvid) else null
+            val coinOk = response?.flag("coin") ?: requireNotNull(listener).triple(requireNotNull(current.au))
+            val paid = if (coinOk && current.paidCoins == 0) 2 else current.paidCoins
             mutableState.update { it.copy(
-                liked = it.liked || response.flag("like"), favorited = it.favorited || response.flag("fav"),
+                liked = it.liked || response?.flag("like") != false, favorited = it.favorited || response?.flag("fav") != false,
                 paidCoins = paid, balance = it.balance?.minus(paid - current.paidCoins),
                 notice = if (paid > 0) "三连成功" else "投币失败",
             ) }
         }
     }
 
+    private suspend fun folders(current: VideoActionsState) =
+        if (current.au == null) repository.favoriteFolderChoices(current.accountMid, current.aid)
+        else repository.api.get(BiliEndpoints.favFolder, mapOf("up_mid" to current.accountMid, "rid" to current.au.oid, "type" to 12))
+
+    private suspend fun favorite(current: VideoActionsState, add: List<Long>, remove: List<Long>) {
+        if (current.au == null) repository.favorite(current.aid, add, remove)
+        else repository.api.post(BiliEndpoints.favVideo, mapOf("resources" to "${current.au.oid}:12",
+            "add_media_ids" to add.joinToString(","), "del_media_ids" to remove.joinToString(","), "platform" to "web"))
+    }
+
     fun showFavorites(quick: Boolean = false, quickId: Long? = null) = action {
         val current = state.value
-        val folders = repository.favoriteFolderChoices(current.accountMid, current.aid).objects("list")
+        val folders = folders(current).objects("list")
             .map { FavoriteChoice(it.number("id"), it.text("title"), it.number("fav_state") == 1L) }
         val original = folders.filter(FavoriteChoice::selected).map(FavoriteChoice::id).toSet()
         if (quick) {
             val target = folders.firstOrNull { it.id == quickId } ?: folders.firstOrNull()
             requireNotNull(target) { "暂无收藏夹" }
-            repository.favorite(current.aid, if (current.favorited) emptyList() else listOf(target.id), if (current.favorited) original.toList() else emptyList())
+            favorite(current, if (current.favorited) emptyList() else listOf(target.id), if (current.favorited) original.toList() else emptyList())
             mutableState.update { it.copy(favorited = !current.favorited, notice = if (current.favorited) "取消收藏成功" else "收藏成功") }
         } else mutableState.update { it.copy(folders = folders, originalFolderIds = original, selectedFolderIds = original) }
     }
@@ -157,7 +177,7 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
     fun confirmFavorites() = action {
         val current = state.value
         val changes = favoriteChanges(current.originalFolderIds, current.selectedFolderIds)
-        repository.favorite(current.aid, changes.added, changes.removed)
+        favorite(current, changes.added, changes.removed)
         val favorited = current.selectedFolderIds.isNotEmpty()
         mutableState.update { it.copy(folders = null, favorited = favorited, notice = if (favorited) "收藏成功" else "取消收藏成功") }
     }
@@ -169,12 +189,13 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
         val current = state.value
         require(current.folderTitle.isNotBlank()) { "请输入收藏夹标题" }
         repository.addFavoriteFolder(current.folderTitle.trim(), isPrivate = current.privateFolder)
-        val folders = repository.favoriteFolderChoices(current.accountMid, current.aid).objects("list")
+        val folders = folders(current).objects("list")
             .map { FavoriteChoice(it.number("id"), it.text("title"), it.number("fav_state") == 1L) }
         mutableState.update { it.copy(createFolder = false, folders = folders, notice = "新建成功") }
     }
 
     fun setMessage(message: String) = mutableState.update { it.copy(message = message) }
+
     fun setDanmakuMode(mode: Int) = mutableState.update { if (mode in listOf(1, 4, 5)) it.copy(danmakuMode = mode) else it }
     fun setDanmakuFontSize(size: Int) = mutableState.update { if (size in listOf(18, 25)) it.copy(danmakuFontSize = size) else it }
     fun setDanmakuColor(color: Int) = mutableState.update { if (color in 0..0xffffff) it.copy(danmakuColor = color) else it }

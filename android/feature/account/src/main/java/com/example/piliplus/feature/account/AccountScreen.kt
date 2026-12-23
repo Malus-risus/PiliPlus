@@ -1,7 +1,6 @@
 package com.example.piliplus.feature.account
 
 import android.content.Intent
-import android.graphics.Bitmap
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
@@ -9,13 +8,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -55,15 +51,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -76,9 +69,8 @@ import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.SessionRepository
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliRepository
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.MultiFormatWriter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,6 +96,8 @@ fun AccountScreen(
     onNotice: (String) -> Unit,
     onRemoteLoading: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    settings: SettingsRepository? = null,
+    onOpenWebView: ((Map<String, String>) -> Unit)? = null,
 ) {
     val model = rememberAccountModel(sessions, repository)
     val state by model.state.collectAsStateWithLifecycle()
@@ -115,13 +109,17 @@ fun AccountScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var method by rememberSaveable { mutableStateOf(LoginMethod.COOKIE) }
-    var cookie by rememberSaveable { mutableStateOf("") }
-    var clearedLogin by rememberSaveable { mutableIntStateOf(0) }
-    LaunchedEffect(state.successfulLogins) {
-        if (state.signedIn && state.successfulLogins != clearedLogin) {
-            cookie = ""
-            clearedLogin = state.successfulLogins
-        }
+    val cookie by model.cookieDraft.collectAsStateWithLifecycle()
+    var loginPage by rememberSaveable { mutableIntStateOf(-1) }
+    var reopenSwitch by rememberSaveable { mutableStateOf(false) }
+    if (loginPage >= 0) {
+        LoginScreen(sessions, repository, onBack = {
+            loginPage = -1
+            if (reopenSwitch) model.openAction(AccountDialogAction.SWITCH)
+            reopenSwitch = false
+        }, onNotice = onNotice, modifier = modifier, settings = settings, onOpenWebView = onOpenWebView,
+            initialPage = loginPage)
+        return
     }
     var exporting by remember { mutableStateOf(false) }
     var fileMessage by remember { mutableStateOf<String?>(null) }
@@ -162,9 +160,6 @@ fun AccountScreen(
             }
         }
     }
-    LaunchedEffect(method, ready) {
-        if (ready && method == LoginMethod.QR) model.generateQr() else model.cancelPolling()
-    }
     DisposableEffect(model) { onDispose { model.cancelPolling() } }
 
     Scaffold(modifier = modifier, topBar = { TopAppBar(title = { Text("账号管理") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }) }) { padding ->
@@ -189,21 +184,26 @@ fun AccountScreen(
                 TextButton(onClick = { exporting = true }, enabled = accounts.isNotEmpty()) { Text("导出账号") }
             }
             HorizontalDivider()
-            Text("添加账号", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("添加账号", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = { loginPage = 0 }, enabled = ready && !state.loading && !actions.loading) {
+                    Text("密码 / 短信")
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LoginMethod.entries.forEach { item -> FilterChip(selected = method == item, onClick = { method = item }, label = { Text(if (item == LoginMethod.QR) "扫码（暂不可用）" else item.title) }, enabled = item != LoginMethod.QR) }
+                LoginMethod.entries.forEach { item ->
+                    FilterChip(selected = method == item, onClick = {
+                        if (item == LoginMethod.QR) loginPage = 2 else method = item
+                    }, label = { Text(item.title) }, enabled = ready && !state.loading && !actions.loading)
+                }
             }
             when (method) {
-                LoginMethod.QR -> {
-                    state.qrUrl?.let { QrCode(it) }
-                    Text("二维码登录暂不可用，请使用 Cookie 或网页登录。")
-                }
-                LoginMethod.COOKIE -> {
+                LoginMethod.QR, LoginMethod.COOKIE -> {
                     Text("使用App端Api实现的功能将不可用", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                     OutlinedTextField(
-                        value = cookie, onValueChange = { cookie = it.filterNot(Char::isWhitespace) },
+                        value = cookie, onValueChange = model::editCookie,
                         label = { Text("Cookie") }, leadingIcon = { Icon(Icons.Outlined.Cookie, contentDescription = null) },
-                        trailingIcon = { IconButton(onClick = { cookie = "" }) { Icon(Icons.Filled.Clear, contentDescription = "清空 Cookie") } },
+                        trailingIcon = { IconButton(onClick = { model.editCookie("") }) { Icon(Icons.Filled.Clear, contentDescription = "清空 Cookie") } },
                         modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 10,
                     )
                     OutlinedButton(onClick = { model.loginCookie(cookie) }, enabled = ready && cookie.isNotBlank() && !state.loading && !actions.loading) { Icon(Icons.Outlined.Login, contentDescription = null); Text("登录") }
@@ -217,7 +217,7 @@ fun AccountScreen(
             if (accounts.isNotEmpty()) OutlinedButton(onClick = { model.openAction(AccountDialogAction.LOGOUT) }, enabled = ready && !state.loading && !actions.loading, modifier = Modifier.fillMaxWidth()) { Text("退出登录") }
         }
     }
-    AccountActionContent(model, accounts, onNotice = onNotice, onRemoteLoading = onRemoteLoading, onLogin = { model.dismissAction(); method = LoginMethod.COOKIE })
+    AccountActionContent(model, accounts, onNotice = onNotice, onRemoteLoading = onRemoteLoading, onLogin = { reopenSwitch = true; loginPage = 0 })
     if (exporting) AlertDialog(onDismissRequest = { exporting = false }, title = { Text("导出账号") }, text = { Text("账号备份包含登录凭据。请保存到私人位置，避免分享给他人。") }, confirmButton = { TextButton(onClick = { exporting = false; exportLauncher.launch("PiliPlus-accounts.json") }) { Text("选择保存位置") } }, dismissButton = { TextButton(onClick = { exporting = false }) { Text("取消") } })
 }
 
@@ -380,20 +380,6 @@ private fun restoreMainCookies(sessions: SessionRepository) {
     manager.removeAllCookies {
         sessions.webViewCookies().forEach { manager.setCookie("https://www.bilibili.com", it) }
         manager.flush()
-    }
-}
-
-@Composable
-private fun QrCode(url: String) {
-    val bitmap by produceState<Bitmap?>(null, url) {
-        value = withContext(Dispatchers.Default) {
-            val matrix = MultiFormatWriter().encode(url, BarcodeFormat.QR_CODE, 512, 512)
-            val pixels = IntArray(512 * 512) { index -> if (matrix[index % 512, index / 512]) android.graphics.Color.BLACK else android.graphics.Color.WHITE }
-            Bitmap.createBitmap(pixels, 512, 512, Bitmap.Config.ARGB_8888)
-        }
-    }
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        bitmap?.let { Image(it.asImageBitmap(), contentDescription = "哔哩哔哩登录二维码", modifier = Modifier.size(256.dp).background(Color.White)) }
     }
 }
 

@@ -153,6 +153,7 @@ class SessionRepository(
     )
     private val accountTokens = mutableMapOf<String, AccountToken>()
     private var visibleMainId: String? = null
+    private val temporaryRoles = mutableMapOf<AccountRole, String?>()
     private var state = StoredSessions()
     private var storageLoaded = false
     private val initialized = CompletableDeferred<Unit>()
@@ -212,8 +213,11 @@ class SessionRepository(
     override fun onAuthenticationExpired() { markExpired(AccountRole.MAIN) }
 
     /** Captures the account identity so response cookies cannot cross an account switch. */
+    private fun effectiveRoleIdLocked(role: AccountRole): String? =
+        if (role in temporaryRoles) temporaryRoles[role] else state.roles[role]
+
     fun sessionFor(role: AccountRole): NetworkSession = synchronized(lock) {
-        bindAccount(state.accounts.firstOrNull { it.id == state.roles[role] })
+        bindAccount(state.accounts.firstOrNull { it.id == effectiveRoleIdLocked(role) })
     }
 
     /** Account mutations remain bound to the requested account's lifetime. */
@@ -294,9 +298,18 @@ class SessionRepository(
         )
     }
 
+    /** Override a role in memory for the current process without persisting to disk. */
+    fun selectTemporarily(accountId: String?, role: AccountRole) {
+        synchronized(lock) {
+            require(accountId == null || state.accounts.any { it.id == accountId }) { "账号不存在" }
+            temporaryRoles[role] = accountId
+            publishRoles()
+        }
+    }
+
     suspend fun select(accountId: String?, role: AccountRole = AccountRole.MAIN) {
         initialized.await()
-        update(publishMainSelection = role == AccountRole.MAIN) { current ->
+        update(publishMainSelection = role == AccountRole.MAIN, clearTemporaryRoles = setOf(role)) { current ->
                 require(accountId == null || current.accounts.any { it.id == accountId }) { "账号不存在" }
                 current.copy(roles = current.roles + (role to accountId))
         }
@@ -304,7 +317,7 @@ class SessionRepository(
 
     suspend fun selectAll(accountId: String?) {
         initialized.await()
-        update(publishMainSelection = true) { current ->
+        update(publishMainSelection = true, clearTemporaryRoles = AccountRole.entries.toSet()) { current ->
                 require(accountId == null || current.accounts.any { it.id == accountId })
                 current.copy(roles = AccountRole.entries.associateWith { accountId })
         }
@@ -314,7 +327,7 @@ class SessionRepository(
     suspend fun selectRoles(roles: Map<AccountRole, String?>) {
         val selection = roles.toMap()
         initialized.await()
-        update(publishMainSelection = true) { current ->
+        update(publishMainSelection = true, clearTemporaryRoles = AccountRole.entries.toSet()) { current ->
             require(selection.keys == AccountRole.entries.toSet()) { "请选择完整的账号模式" }
             require(selection.values.all { id -> id == null || current.accounts.any { it.id == id } }) {
                 "所选账号已被移除，请重新选择"
@@ -340,6 +353,7 @@ class SessionRepository(
                     }
                 }
                 state = state.copy(roles = state.roles.mapValues { if (it.value in targets) null else it.value })
+                temporaryRoles.entries.removeAll { it.value in targets }
                 publishRoles()
                 true
             }
@@ -477,7 +491,7 @@ class SessionRepository(
 
     private fun publishRoles() {
         _roleAccounts.value = AccountRole.entries.associateWith { role ->
-            val id = state.roles[role]
+            val id = effectiveRoleIdLocked(role)
             if (id == null || accountTokens[id]?.deleted != false) null
             else _accounts.value.firstOrNull { it.id == id }
         }
@@ -487,6 +501,7 @@ class SessionRepository(
         recoverUnreadStorage: Boolean = false,
         renewedAccountIds: Set<String> = emptySet(),
         publishMainSelection: Boolean = false,
+        clearTemporaryRoles: Set<AccountRole> = emptySet(),
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
         transform: (StoredSessions) -> StoredSessions,
@@ -520,9 +535,10 @@ class SessionRepository(
         }
         val hasFreshToken = proposedTokens.any { (id, token) -> snapshot.tokens[id]?.token !== token }
         if (snapshot.loaded && next == snapshot.state && !hasFreshToken) {
-            if (publishMainSelection) {
+            if (publishMainSelection || clearTemporaryRoles.isNotEmpty()) {
                 synchronized(lock) {
-                    if (!mainProposalWasInvalidatedLocked(next, snapshot.tokens)) {
+                    clearTemporaryRoles.forEach(temporaryRoles::remove)
+                    if (publishMainSelection && !mainProposalWasInvalidatedLocked(next, snapshot.tokens)) {
                         visibleMainId = state.roles[AccountRole.MAIN]
                     }
                     publish()
@@ -542,6 +558,7 @@ class SessionRepository(
                 val mainInvalidated = mainProposalWasInvalidatedLocked(next, snapshot.tokens)
                 val committedTokens = resolveTokensLocked(next, snapshot.tokens, proposedTokens)
                 state = withoutDeletedRoles(next, committedTokens)
+                clearTemporaryRoles.forEach(temporaryRoles::remove)
                 accountTokens.clear()
                 accountTokens.putAll(committedTokens)
                 storageLoaded = true

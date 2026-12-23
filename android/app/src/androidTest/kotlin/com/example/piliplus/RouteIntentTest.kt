@@ -132,7 +132,7 @@ class RouteIntentTest {
             ),
         )
 
-        assertEquals("search", route.name)
+        assertEquals("searchResult", route.name)
         assertEquals(mapOf("keyword" to "初音+test"), route.arguments)
     }
 
@@ -160,7 +160,7 @@ class RouteIntentTest {
             mapOf("hintText" to "override"),
         )
 
-        assertEquals("search", route.name)
+        assertEquals("searchResult", route.name)
         assertEquals(
             mapOf("keyword" to "初音+test%2B", "hintText" to "override", "empty" to ""),
             route.arguments,

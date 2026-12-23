@@ -103,8 +103,16 @@ fun BrowseScreen(
     listState: LazyListState = rememberLazyListState(),
     scrollActions: Flow<BrowseScrollAction> = emptyFlow(),
     showHomeTabs: Boolean = showRouteLinks,
+    searchSettings: com.example.piliplus.core.data.SettingsRepository? = null,
+    searchDatabase: com.example.piliplus.core.data.PiliDatabase? = null,
+    searchFeedback: com.example.piliplus.core.designsystem.RootFeedbackState? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
+    if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
+        BrowseSearchScreen(normalized, args, navigate, api, currentMid, dataSource, modifier,
+            searchSettings, searchDatabase, searchFeedback)
+        return
+    }
     val source = remember(api, dataSource) {
         if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api)) else dataSource
     }
@@ -341,13 +349,13 @@ private fun BrowseControls(
             FilterChip(selected = target == route, onClick = { navigate(target, args.filterKeys { it == "mid" }) }, label = { Text(label) })
         }
     }
-    val searchable = route in setOf("search", "favoriteFolder", "later", "history", "memberVideos", "following", "topicSearch")
+    val searchable = route in setOf("favoriteFolder", "later", "history", "memberVideos", "following", "topicSearch")
     if (searchable) {
         var query by rememberSaveable(route, args["keyword"]) { mutableStateOf(args["keyword"].orEmpty()) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 query, { query = it }, Modifier.weight(1f),
-                label = { Text(if (route == "search") "搜索视频、番剧、用户" else "关键词") },
+                label = { Text("关键词") },
                 singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { vm.filters(mapOf("keyword" to query.trim())) }),
             )
@@ -355,20 +363,6 @@ private fun BrowseControls(
         }
     }
     when (route) {
-        "search" -> {
-            FilterRow(state.filters["type"] ?: "all", listOf(
-                "all" to "综合", "video" to "视频", "media_bangumi" to "番剧",
-                "media_ft" to "影视", "live_room" to "直播", "bili_user" to "用户", "article" to "专栏",
-            )) { vm.filters(mapOf("type" to it)) }
-            if ((state.filters["type"] ?: "all") in setOf("all", "video")) {
-                FilterRow(state.filters["order"] ?: "totalrank", listOf(
-                    "totalrank" to "综合排序", "click" to "最多播放", "pubdate" to "最新发布", "dm" to "最多弹幕",
-                )) { vm.filters(mapOf("order" to it)) }
-                FilterRow(state.filters["duration"] ?: "0", listOf(
-                    "0" to "全部时长", "1" to "10分钟以下", "2" to "10–30分钟", "3" to "30–60分钟", "4" to "60分钟以上",
-                )) { vm.filters(mapOf("duration" to it)) }
-            }
-        }
         "dynamic" -> FilterRow(state.filters["type"] ?: "all", listOf("all" to "全部", "video" to "视频")) { vm.filters(mapOf("type" to it)) }
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",

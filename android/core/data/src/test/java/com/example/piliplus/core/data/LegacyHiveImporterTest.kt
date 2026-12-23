@@ -8,6 +8,11 @@ import java.math.BigInteger
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -17,6 +22,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -401,6 +407,172 @@ class LegacyHiveImporterTest {
         assertFalse(closed)
         val failing = object : InputStream() { override fun read(): Int = throw IOException("private detail") }
         assertEquals("Unable to read box", LegacyHiveReader.read(failing).issues.single().reason)
+    }
+
+    @Test fun startupUsesSupportHiveOnlyAndRetriesOnlyUncommittedBoxes() = runBlocking {
+        val files = temporary.newFolder("files")
+        val writes = mutableListOf<String>()
+        files.resolve("setting.hive").writeBytes(frame("ignored", integer(1)))
+        assertTrue(migrateLegacyHive(files) { name, _ -> writes += name }.isEmpty())
+        val hive = files.resolve("hive").apply { mkdir() }
+        hive.resolve("setting.hive").writeBytes(frame("themeMode", integer(1)))
+        hive.resolve("video.hive").writeBytes(frame("playRepeat", integer(4)))
+        hive.resolve("account.hive").writeBytes(frame("123", account(123, 0, 3)))
+        hive.resolve("userinfo.hive").writeBytes(frame("userInfoCache", fields(4, 4 to integer(123), 12 to string("昵称"))))
+        hive.resolve("historyword.hive").writeBytes(frame("cacheList", typed(9, stringList("原词", "旧词"))))
+        hive.resolve("watchprogress.hive").writeBytes(frame("42", integer(0)))
+        hive.resolve("reply.hive").writeBytes(byteArrayOf(1))
+        hive.resolve("setting.hivec").writeBytes(byteArrayOf(1))
+        val before = hive.listFiles()!!.associate { it.name to it.readBytes() }
+        val issues = migrateLegacyHive(files) { name, data ->
+            writes += name
+            when (name) {
+                "setting" -> assertEquals(ThemeMode.DARK, data.preferences.themeMode)
+                "video" -> throw IOException("private detail")
+                "account" -> assertEquals("昵称", data.accounts.single().name)
+                "historyword" -> assertEquals(listOf("原词", "旧词"), data.searchHistory)
+                "watchprogress" -> assertEquals(0L, data.watchProgress.single().positionMs)
+                else -> throw AssertionError(name)
+            }
+        }
+        assertEquals(listOf("setting", "video", "account", "historyword", "watchprogress"), writes)
+        assertEquals("video", issues.single().box)
+        assertFalse(issues.toString().contains("private detail"))
+        writes.clear()
+        assertTrue(migrateLegacyHive(files) { name, data ->
+            writes += name
+            assertEquals(4, data.preferences.playRepeat)
+        }.isEmpty())
+        assertEquals(listOf("video"), writes)
+        assertTrue(migrateLegacyHive(files) { _, _ -> throw AssertionError("Replayed committed data") }.isEmpty())
+        assertEquals(before.keys, hive.listFiles()!!.map { it.name }.toSet())
+        before.forEach { (name, bytes) -> assertArrayEquals(bytes, hive.resolve(name).readBytes()) }
+    }
+
+    @Test fun damagedLogoutCannotReviveAnAccountAndOtherBoxesCanFinish() = runBlocking {
+        val files = temporary.newFolder("files")
+        val hive = files.resolve("hive").apply { mkdir() }
+        val accounts = hive.resolve("account.hive")
+        val login = frame("123", account(123, 0))
+        val logout = frame("123", null)
+        accounts.writeBytes(login + logout.dropLast(1).toByteArray())
+        hive.resolve("historyword.hive").writeBytes(frame("cacheList", typed(9, stringList("旧词"))))
+        val searches = mutableListOf<String>()
+        val issues = migrateLegacyHive(files) { name, data ->
+            assertEquals("historyword", name)
+            searches += data.searchHistory
+        }
+        assertEquals("account", issues.single().box)
+        assertFalse(issues.toString().contains("session-cookie"))
+        assertEquals(listOf("旧词"), searches)
+        searches.clear()
+        accounts.writeBytes(login + logout)
+        val retried = mutableListOf<String>()
+        assertTrue(migrateLegacyHive(files) { name, data ->
+            retried += name
+            assertTrue(data.accounts.isEmpty())
+            searches += data.searchHistory
+        }.isEmpty())
+        assertEquals(listOf("account"), retried)
+        assertTrue(searches.isEmpty())
+    }
+
+    @Test fun cancellationAfterWriteAndConcurrentRestartsPreserveNativeValues() {
+        val files = temporary.newFolder("files")
+        val hive = files.resolve("hive").apply { mkdir() }
+        hive.resolve("watchprogress.hive").writeBytes(
+            frame("42", integer(0)) + frame(42L, integer(1)) + frame("43", integer(75)) + frame("44", integer(123_456)),
+        )
+        val progress = mutableMapOf("43" to 0L, "BV1-42" to 99L)
+        assertThrows(CancellationException::class.java) {
+            runBlocking {
+                migrateLegacyHive(files) { _, data ->
+                    data.importProgress(progress::containsKey) { key, ms -> progress[key] = ms }
+                    throw CancellationException()
+                }
+            }
+        }
+        assertEquals(mapOf("43" to 0L, "BV1-42" to 99L, "42" to 0L, "44" to 123_456L), progress)
+        progress["44"] = 2L
+        var retries = 0
+        runBlocking {
+            List(2) {
+                async {
+                    migrateLegacyHive(files) { _, data ->
+                        retries++
+                        yield()
+                        data.importProgress(progress::containsKey) { key, ms -> progress[key] = ms }
+                    }
+                }
+            }.awaitAll().forEach { assertTrue(it.isEmpty()) }
+        }
+        assertEquals(1, retries)
+        assertEquals(2L, progress["44"])
+    }
+
+    @Test fun nativePreferencesWinEvenWhenNullOrUsingLegacyKeysAndConnectionsCannotMix() {
+        val source = SettingsJsonCodec.decode("""
+            {"setting":{"themeMode":1,"rcmdSource":2,"unknown":"legacy","newKey":[1,true],
+            "webdavUri":"https://legacy.invalid","webdavPassword":"synthetic"},"video":{"playRepeat":4,"cacheVideoFit":2}}
+        """.trimIndent())
+        val native = SettingsJsonCodec.decode("""
+            {"setting":{"themeMode":0,"appRcmd":false,"unknown":null,"webdavUri":"https://native.invalid"},
+            "video":{"playRepeat":0}}
+        """.trimIndent())
+        val merged = SettingsJsonCodec.mergeLegacyPreferences(native.setting, source.setting, false)
+        assertEquals(JsonObject(native.setting + ("newKey" to source.setting.getValue("newKey"))), merged)
+        assertEquals(merged, SettingsJsonCodec.mergeLegacyPreferences(merged, source.setting, false))
+        val video = SettingsJsonCodec.mergeLegacyPreferences(native.video, source.video, false)
+        assertEquals(JsonPrimitive(0), video["playRepeat"])
+        assertEquals(JsonPrimitive(2), video["cacheVideoFit"])
+        val empty = JsonObject(emptyMap())
+        assertEquals(source.setting, SettingsJsonCodec.mergeLegacyPreferences(empty, source.setting, false))
+        val encrypted = SettingsJsonCodec.mergeLegacyPreferences(empty, source.setting, true)
+        assertFalse(encrypted.containsKey("webdavPassword"))
+        assertFalse(encrypted.containsKey("webdavUri"))
+    }
+
+    @Test fun missingAccountsPreserveExistingCredentialsAndAnonymousRoleAssignments() {
+        val cookies = typed(40, map(string("DedeUserID") to string("456"), string("SESSDATA") to string("session")))
+        val data = LegacyHiveImporter.importBoxes(mapOf(
+            "account" to frame("123", account(123, 0, 3)) +
+                frame("456", fields(9, 0 to cookies, 3 to typed(10, uint32(1) + typed(42, byteArrayOf(1))))),
+        ))
+        val fresh = data.missingAccounts(emptyList(), "fallback")
+        assertEquals(JsonPrimitive("buvid"), fresh.getValue("123").jsonObject["buvid"])
+        assertEquals(JsonPrimitive("fallback"), fresh.getValue("456").jsonObject["buvid"])
+        assertEquals(JsonArray(listOf(JsonPrimitive(1))), fresh.getValue("456").jsonObject["type"])
+        val existing = Account("123", 123, "native", roles = setOf(AccountRole.MAIN))
+        val missing = data.missingAccounts(listOf(existing), null)
+        assertEquals(setOf("456"), missing.keys)
+        assertEquals(JsonArray(emptyList()), missing.getValue("456").jsonObject["type"])
+        assertTrue(data.missingAccounts(listOf(existing, Account("456", 456, "saved")), null).isEmpty())
+    }
+
+    @Test fun localCacheOnlySuppliesPersistedPreferencesAndOlderBuvidIsAFallback() {
+        val data = LegacyHiveImporter.importBoxes(mapOf(
+            "localcache" to frame("blackMids", typed(43, intList(42, 42, 6_000_000_000))) +
+                frame("buvid", string("cache")) + frame("historyPause", typed(3, byteArrayOf(1))) +
+                frame("mixinKey", string("temporary")),
+        ))
+        val cached = data.cachedPreferences()
+        val prefs = AppPreferences(SettingsJsonCodec.mergeLegacyPreferences(JsonObject(mapOf("buvid" to JsonPrimitive("new"))), cached, false))
+        assertEquals("new", prefs.buvid)
+        assertEquals("cache", AppPreferences(cached).buvid)
+        assertEquals(setOf(42L, 6_000_000_000L), prefs.blackMids)
+        assertTrue(prefs.bool("historyPause"))
+        assertNull(prefs.value("mixinKey"))
+        assertTrue(AppPreferences().blackMids.isEmpty())
+        assertNull(AppPreferences().buvid)
+    }
+
+    @Test fun historyKeepsFullTermsAndNewestOccurrenceBelowAllNativeRows() {
+        val original = "  " + "搜索".repeat(150) + " "
+        val terms = listOf(original, "重复", "旧词", "重复") + List(60) { "term-$it" }
+        val imported = legacySearchRecords(terms, 1000)
+        assertEquals(terms.distinct(), imported.map { it.term })
+        assertEquals(999L, imported.first().searchedAt)
+        assertTrue(imported.zipWithNext().all { (first, second) -> first.searchedAt > second.searchedAt })
     }
 
     private fun account(mid: Long, vararg roles: Int): ByteArray = fields(

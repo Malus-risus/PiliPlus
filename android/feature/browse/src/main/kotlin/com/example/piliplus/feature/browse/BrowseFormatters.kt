@@ -16,25 +16,7 @@ internal fun parseDisplayCount(text: String): Long {
     return (value * multiplier).toLong()
 }
 
-internal fun browseAvToBv(aid: Long): String {
-    require(aid in 0..2_251_799_813_685_247L) { "视频 aid 无效" }
-    val alphabet = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
-    val result = "BV1000000000".toCharArray()
-    var index = result.lastIndex
-    var value = ((1L shl 51) or aid) xor 23_442_827_791_579L
-    while (value > 0) {
-        result[index--] = alphabet[(value % 58).toInt()]
-        value /= 58
-    }
-    fun swap(first: Int, second: Int) {
-        val before = result[first]
-        result[first] = result[second]
-        result[second] = before
-    }
-    swap(3, 9)
-    swap(4, 7)
-    return result.concatToString()
-}
+internal fun browseAvToBv(aid: Long): String = com.example.piliplus.core.network.avToBv(aid)
 
 internal fun browseIsVerticalFromUri(value: String): Boolean {
     val query = runCatching { URI(value).rawQuery }.getOrNull() ?: return false
@@ -62,6 +44,8 @@ internal fun browseUrlDestination(value: String): Pair<String, Map<String, Strin
     if (scheme == "bilibili") {
         val id = Regex("""\d+""").find(path)?.value
         when (host) {
+            "cheese" -> if (id != null) return "video" to mapOf("videoType" to "pugv",
+                (if ("/ep/" in path || "/ep$id" in path) "epid" else "seasonId") to id)
             "pgc" -> if (id != null) return "video" to mapOf(
                 (if ("/ep/" in path) "epid" else "seasonId") to id)
             "bangumi" -> if (id != null && path.startsWith("/season")) return "video" to mapOf("seasonId" to id)
@@ -77,8 +61,12 @@ internal fun browseUrlDestination(value: String): Pair<String, Map<String, Strin
     }
     if (scheme !in setOf("https", "http") || host.isBlank()) return null
     if (bili) {
-        Regex("""/bangumi/play/(ss|ep)(\d+)""").find(path)?.let {
-            return "video" to mapOf((if (it.groupValues[1] == "ss") "seasonId" else "epid") to it.groupValues[2])
+        Regex("""/(bangumi|cheese)/play/(ss|ep)(\d+)""").find(path)?.let {
+            val (type, kind, id) = it.destructured
+            return "video" to buildMap {
+                put(if (kind == "ss") "seasonId" else "epid", id)
+                if (type == "cheese") put("videoType", "pugv")
+            }
         }
         Regex("""/video/(BV[0-9A-Za-z]+|av\d+)""").find(path)?.groupValues?.get(1)?.let {
             return "video" to if (it.startsWith("av")) mapOf("aid" to it.removePrefix("av"))

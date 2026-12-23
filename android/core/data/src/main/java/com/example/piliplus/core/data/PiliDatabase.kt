@@ -46,8 +46,12 @@ interface HistoryDao {
     suspend fun delete(accountId: String, bvid: String, cid: Long)
     @Query("DELETE FROM watch_history WHERE accountId = :accountId")
     suspend fun clear(accountId: String)
-    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC LIMIT 50")
+    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC")
     fun searchHistory(): Flow<List<SearchHistory>>
+    @Query("SELECT MIN(searchedAt) FROM search_history")
+    suspend fun oldestSearchTime(): Long?
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun importSearches(records: List<SearchHistory>)
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveSearch(record: SearchHistory)
     @Query("DELETE FROM search_history WHERE term = :term")

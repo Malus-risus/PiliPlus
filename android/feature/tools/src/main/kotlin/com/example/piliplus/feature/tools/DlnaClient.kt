@@ -26,8 +26,8 @@ data class DlnaDevice(val id: String, val name: String, val location: String, va
 data class DlnaPosition(val durationMs: Long, val positionMs: Long)
 
 /** SSDP MediaRenderer discovery and UPnP AVTransport control, without a Flutter engine. */
-class DlnaClient(context: Context) {
-    private val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+class DlnaClient(context: Context?) {
+    private val wifi = context?.applicationContext?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
     suspend fun discover(searchSeconds: Int = 20, onDevices: (List<DlnaDevice>) -> Unit = {}): List<DlnaDevice> = withContext(Dispatchers.IO) {
         require(searchSeconds in 1..20)
@@ -65,7 +65,7 @@ class DlnaClient(context: Context) {
                                             }
                                         }
                                     } catch (cancelled: CancellationException) { throw cancelled }
-                                    catch (error: Exception) { ToolLog.add("DLNA", "设备描述读取失败: ${error.message}") }
+                                    catch (error: Exception) { ToolLog.report("DLNA", "设备描述读取失败", error) }
                                 }
                             } catch (_: SocketTimeoutException) {
                                 // Recheck cancellation and the Flutter baseline's 20-second deadline.
@@ -80,10 +80,21 @@ class DlnaClient(context: Context) {
         }
     }
 
+    internal suspend fun transfer(previous: DlnaDevice?, device: DlnaDevice, mediaUrl: String, title: String) {
+        if (previous?.id == device.id) return
+        ToolsHttp.httpUri(mediaUrl)
+        if (previous != null) {
+            try { pause(previous) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { ToolLog.report("DLNA", "暂停投屏失败", error) }
+        }
+        setMedia(device, mediaUrl, title)
+        play(device)
+    }
+
     suspend fun setMedia(device: DlnaDevice, mediaUrl: String, title: String) {
         ToolsHttp.httpUri(mediaUrl)
         soap(device, "SetAVTransportURI", mapOf("CurrentURI" to mediaUrl, "CurrentURIMetaData" to mediaMetadata(mediaUrl, title)))
-        ToolLog.add("DLNA", "已设置投屏媒体: ${device.name}")
     }
     suspend fun play(device: DlnaDevice) { soap(device, "Play", mapOf("Speed" to "1")) }
     suspend fun pause(device: DlnaDevice) { soap(device, "Pause") }
@@ -105,7 +116,7 @@ class DlnaClient(context: Context) {
             val response = ToolsHttp.request(device.controlUrl, method = "POST", rawBody = body, contentType = "text/xml; charset=utf-8",
                 headers = mapOf("SOAPAction" to "\"${device.serviceType}#$action\""))
             val values = xmlLeafValues(response.body)
-            check(response.status in 200..299 && values["errorCode"] == null) { values["errorDescription"] ?: "投屏设备返回 HTTP ${response.status}" }
+            check(response.status in 200..299 && values["errorCode"] == null && "faultcode" !in values && "faultstring" !in values && "Fault" !in values) { values["errorDescription"] ?: "投屏设备返回 HTTP ${response.status}" }
             return values
         }
 

@@ -77,12 +77,48 @@ class DeepLinkParserTest {
         assertEquals(DeepLinkTarget("/liveRoom", mapOf("roomId" to "456")), DeepLinkParser.parse("bilibili://live/456"))
         assertEquals("789", DeepLinkParser.parse("https://www.bilibili.com/read/cv789")!!.arguments["cvid"])
     }
-    @Test fun liveAreaReportsUnmigratedDirectory() {
-        val expected = DeepLinkTarget("/unavailable", mapOf("reason" to "直播目录尚未完成迁移"))
+    @Test fun liveAreaOpensStandaloneDirectoryWithoutApplyingAreaFilters() {
+        val expected = DeepLinkTarget("/liveHome")
         listOf("bilibili://livearea", "bilibili://livearea?parent_area_id=9&area_id=123").forEach { link ->
             assertEquals(link, expected, DeepLinkParser.parse(link))
         }
     }
+    @Test fun localAliasesSurviveIntentParserHandoff() {
+        for (name in listOf("dynamic", "dynamics", "profile", "mine", "liveHome", "about", "follow",
+            "subscription", "replyMe", "search", "download", "videoV", "webdavSetting", "favoriteFolder")) {
+            assertEquals(DeepLinkTarget("/$name", mapOf("q" to "a+b")), DeepLinkParser.parse("piliplus://$name?q=a%2Bb"))
+        }
+        assertEquals(DeepLinkTarget("/"), DeepLinkParser.parse("piliplus://home"))
+        for (link in listOf("piliplus://unknown", "piliplus://mine/extra", "piliplus://user@dynamic", "piliplus://mine:73"))
+            assertNull(link, DeepLinkParser.parse(link))
+    }
+
+    @Test fun musicQrOpensTheThreadAndPreservesSourceAndSecondaryAnchor() {
+        val url = musicReplyUri("MA001234", 47, 33, 99, 44)
+        val target = DeepLinkParser.parseSharedText("分享 $url")!!
+        assertEquals("/replyDetail", target.route)
+        assertEquals("47", target.arguments["type"])
+        assertEquals("33", target.arguments["oid"])
+        assertEquals("44", target.arguments["root"])
+        assertEquals("99", target.arguments["secondRpId"])
+        assertEquals(musicShareUrl("MA001234"), target.arguments["enterUri"])
+        val legacy = musicReplyUri("MA001234", 47, 33, 44).replace("enterUri=", "enterUri=enterUri=")
+        assertEquals(musicShareUrl("MA001234"), DeepLinkParser.parse(legacy)!!.arguments["enterUri"])
+        assertEquals("/dynamicDetail", DeepLinkParser.parse("bilibili://comment/detail/12/33/44/?enterUri=bilibili://following/detail/67")!!.route)
+        assertEquals("/replyDetail", DeepLinkParser.parse("bilibili://comment/detail/16/33/44/")!!.route)
+        assertNull(DeepLinkParser.parse("bilibili://comment/detail/47/33/44/?enterUri=javascript:alert(1)")!!.arguments["enterUri"])
+    }
+
+    @Test fun localToolDestinationsValidateAndDecodeOnce() {
+        val url = "https://example.test/a?token=a%2Bb&foo=1"
+        assertEquals(mapOf("url" to url, "title" to "初音+"), DeepLinkParser.parse(
+            "piliplus://dlna?url=" + URLEncoder.encode(url, "UTF-8") + "&title=初音%2B")!!.arguments)
+        assertEquals(DeepLinkParser.parse(musicShareUrl("MA123")), DeepLinkParser.parse("piliplus://musicDetail?musicId=MA123"))
+        for (link in listOf("piliplus://musicDetail", "piliplus://musicDetail?musicId=MA%26x", "piliplus://dlna?url=file:///a",
+            "piliplus://dlna?url=https://u:p@example.test", "https://www.bilibili.com/barSetting/extra?key=navBarSort"))
+            assertNull(link, DeepLinkParser.parse(link))
+    }
+
     @Test fun commentLinkKeepsDynamicCommentAnchor() {
         val target = DeepLinkParser.parse("bilibili://comment/detail/17/832703053858603029/238686570016?anchor=238686628816")!!
         assertEquals("/dynamicDetail", target.route)

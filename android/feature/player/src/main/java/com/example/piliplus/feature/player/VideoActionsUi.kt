@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun TripleLikeButton(
     liked: Boolean, enabled: Boolean, hasTriple: Boolean,
-    onLike: () -> Unit, onTriple: () -> Unit, onTripling: (Boolean) -> Unit,
+    onLike: () -> Unit, onTriple: () -> Unit, label: String = "点赞", onTripling: (Boolean) -> Unit,
 ) {
     var holding by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(if (holding) 1f else 0f, tween(if (holding) 1200 else 400), label = "三连")
@@ -101,7 +101,7 @@ internal fun TripleLikeButton(
             Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp, null,
                 tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text("点赞", style = MaterialTheme.typography.labelMedium)
+        Text(label, style = MaterialTheme.typography.labelMedium)
     }
 }
 

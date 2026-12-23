@@ -16,7 +16,7 @@ import java.io.StringReader
 
 /** Wire fields mirror lib/grpc/bilibili/community/service/dm/v1.pb.dart. Unknown fields are skipped. */
 internal object DanmakuCodec {
-    private class Reader(private val bytes: ByteArray) {
+    internal class Reader(private val bytes: ByteArray) {
         var position = 0
         val finished get() = position >= bytes.size
         fun varint(): Long {
@@ -61,7 +61,7 @@ internal object DanmakuCodec {
                     else -> element.skip(field and 7)
                 }
             }
-            if (content.isNotBlank() && mode in 1..6) entries += Danmaku(id, progress, mode, color, content, size, weight)
+            if (content.isNotBlank() && mode in 1..7) entries += Danmaku(id, progress, mode, color, content, size, weight)
             require(entries.size <= 100_000) { "弹幕分段过大" }
         }
         return entries.sortedBy(Danmaku::timeMs)
@@ -74,7 +74,7 @@ internal object DanmakuCodec {
                 val fields = parser.getAttributeValue(null, "p").orEmpty().split(',')
                 val text = parser.nextText()
                 val mode = fields.getOrNull(1)?.toIntOrNull() ?: 1
-                if (text.isNotBlank() && mode in 1..6) entries += Danmaku(
+                if (text.isNotBlank() && mode in 1..7) entries += Danmaku(
                     fields.getOrNull(7)?.toLongOrNull() ?: entries.size.toLong(),
                     ((fields.firstOrNull()?.toDoubleOrNull() ?: 0.0) * 1000).toLong(), mode,
                     fields.getOrNull(3)?.toIntOrNull() ?: 0xffffff, text, fields.getOrNull(2)?.toIntOrNull() ?: 25,
@@ -97,14 +97,19 @@ internal suspend fun loadDanmaku(repository: BiliRepository, cid: Long, segment:
     }
 }
 
-internal fun danmakuDuration(item: Danmaku, preferences: PlayerPreferences): Long =
-    if (!preferences.danmakuStaticToScroll && item.mode in 4..5) preferences.danmakuStaticDurationMs else preferences.danmakuDurationMs
+internal fun danmakuDuration(item: Danmaku, preferences: PlayerPreferences): Long = when {
+    item.mode == 7 -> specialDanmaku(item.text)?.duration ?: 0L
+    !preferences.danmakuStaticToScroll && item.mode in 4..5 -> preferences.danmakuStaticDurationMs
+    else -> preferences.danmakuDurationMs
+}
 
-internal fun danmakuVisible(item: Danmaku, positionMs: Long, blockedWords: List<String>, preferences: PlayerPreferences): Boolean {
+internal fun danmakuVisible(item: Danmaku, positionMs: Long, blockedWords: List<String>, preferences: PlayerPreferences,
+    special: SpecialDanmaku? = if (item.mode == 7) specialDanmaku(item.text) else null): Boolean {
     val type = when (item.mode) { 4 -> 4; 5 -> 5; 7 -> 7; else -> 2 }
+    val duration = if (type == 7) special?.duration ?: return false else danmakuDuration(item, preferences)
     return preferences.danmakuArea > 0 && type !in preferences.danmakuBlockTypes &&
-        item.timeMs >= 0 && positionMs >= item.timeMs && item.weight >= preferences.danmakuWeight && positionMs - item.timeMs in 0 until danmakuDuration(item, preferences) &&
-        blockedWords.none { it.isNotBlank() && item.text.contains(it, ignoreCase = true) }
+        item.timeMs >= 0 && positionMs >= item.timeMs && item.weight >= preferences.danmakuWeight && positionMs - item.timeMs in 0 until duration &&
+        blockedWords.none { it.isNotBlank() && (special?.content ?: item.text).contains(it, ignoreCase = true) }
 }
 
 internal fun danmakuColor(item: Danmaku, preferences: PlayerPreferences): Int =
@@ -113,6 +118,9 @@ internal fun danmakuColor(item: Danmaku, preferences: PlayerPreferences): Int =
 @Composable
 internal fun DanmakuOverlay(entries: List<Danmaku>, positionMs: Long, enabled: Boolean, blockedWords: List<String>, modifier: Modifier = Modifier, preferences: PlayerPreferences = PlayerPreferences(), fullscreen: Boolean = false) {
     if (!enabled || preferences.danmakuArea <= 0) return
+    val specials = remember(entries) {
+        entries.mapNotNull { item -> if (item.mode == 7) specialDanmaku(item.text)?.let { item to it } else null }
+    }
     val danmakuTypeface = remember(preferences.danmakuFontWeight) {
         if (android.os.Build.VERSION.SDK_INT >= 28) android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, (preferences.danmakuFontWeight.coerceIn(0, 8) + 1) * 100, false)
         else android.graphics.Typeface.defaultFromStyle(if (preferences.danmakuFontWeight >= 5) android.graphics.Typeface.BOLD else android.graphics.Typeface.NORMAL)
@@ -125,7 +133,8 @@ internal fun DanmakuOverlay(entries: List<Danmaku>, positionMs: Long, enabled: B
         val rowHeight = 15 * density * scale * preferences.danmakuLineHeight.coerceAtLeast(1f)
         val lanes = (size.height * preferences.danmakuArea.coerceIn(0f, 1f) / rowHeight).toInt().coerceAtLeast(1)
         val drawn = Array(3) { LongArray(lanes) { Long.MIN_VALUE } }
-        entries.asSequence().filter { danmakuVisible(it, positionMs, blockedWords, preferences) }
+        shadow.strokeWidth = preferences.danmakuStrokeWidth.coerceAtLeast(0f) * density
+        entries.asSequence().filter { it.mode != 7 && danmakuVisible(it, positionMs, blockedWords, preferences) }
             .take(if (preferences.danmakuMassive) 600 else 120).forEach { item ->
                 val duration = danmakuDuration(item, preferences).coerceAtLeast(1)
                 val elapsed = (positionMs - item.timeMs).toFloat() / duration
@@ -135,7 +144,6 @@ internal fun DanmakuOverlay(entries: List<Danmaku>, positionMs: Long, enabled: B
                 if (!preferences.danmakuMassive && occupied[lane] != Long.MIN_VALUE && (kind != 0 || item.timeMs - occupied[lane] < 900)) return@forEach
                 occupied[lane] = item.timeMs
                 paint.textSize = 15 * density * scale
-                shadow.strokeWidth = preferences.danmakuStrokeWidth.coerceAtLeast(0f) * density
                 shadow.textSize = paint.textSize
                 paint.color = danmakuColor(item, preferences)
                 val width = paint.measureText(item.text)
@@ -145,5 +153,10 @@ internal fun DanmakuOverlay(entries: List<Danmaku>, positionMs: Long, enabled: B
                 val y = if (mode == 4) size.height - (lane + 1) * rowHeight else (lane + 1) * rowHeight
                 drawIntoCanvas { canvas -> canvas.nativeCanvas.drawText(item.text, x, y, shadow); canvas.nativeCanvas.drawText(item.text, x, y, paint) }
             }
+        for ((item, special) in specials) {
+            if (danmakuVisible(item, positionMs, blockedWords, preferences, special)) drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawSpecialDanmaku(item, special, positionMs - item.timeMs, size.width, size.height, paint, shadow)
+            }
+        }
     }
 }

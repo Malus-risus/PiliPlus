@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -81,7 +82,6 @@ class PiliPlaybackService : MediaSessionService() {
         serviceScope.launch {
             var ticks = 0
             var startedMediaId: String? = null
-            var startedAt = System.currentTimeMillis() / 1000
             while (isActive) {
                 delay(5000)
                 val current = session?.player ?: continue
@@ -95,18 +95,18 @@ class PiliPlaybackService : MediaSessionService() {
                 if (bvid.isBlank() || cid <= 0) continue
                 val playbackId = "$bvid-$cid"
                 if (playbackId != startedMediaId) {
-                    startedMediaId = playbackId; startedAt = System.currentTimeMillis() / 1000; ticks = 0
+                    startedMediaId = playbackId; ticks = 0
                 }
                 val progress = item.progressForPersistence(current.currentPosition, current.duration) ?: continue
                 val playingAtSnapshot = current.isPlaying
                 val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
-                getSharedPreferences("playback-progress", Context.MODE_PRIVATE).edit().putLong("$bvid-$cid", position.positionMs).apply()
                 try {
-                    PlaybackTransport.progressStore?.let { PlaybackProgressSaves.write(it, position) }
+                    PlaybackProgressSaves.save(this@PiliPlaybackService, PlaybackTransport.progressStore, position)?.await()
                     if (++ticks % 6 == 0 && playingAtSnapshot) PlaybackTransport.repository?.heartbeat(
-                        bvid, cid, position.positionMs / 1000, startedAt,
+                        bvid, cid, position.positionMs / 1000,
                         epId = extras.getLong("episodeId").takeIf { it > 0 },
                         seasonId = extras.getLong("seasonId").takeIf { it > 0 },
+                        pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },
                     )
                 } catch (error: Exception) { if (error is kotlinx.coroutines.CancellationException) throw error }
             }
@@ -125,15 +125,17 @@ class PiliPlaybackService : MediaSessionService() {
 }
 
 @UnstableApi
-internal suspend fun mediaController(context: Context): MediaController = suspendCancellableCoroutine { continuation ->
-    val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PiliPlaybackService::class.java))).buildAsync()
-    continuation.invokeOnCancellation { MediaController.releaseFuture(future) }
-    future.addListener({
-        try {
-            val controller = future.get()
-            if (continuation.isActive) continuation.resume(controller) else controller.release()
-        } catch (error: Exception) { if (continuation.isActive) continuation.resumeWithException(error) }
-    }, ContextCompat.getMainExecutor(context))
+internal suspend fun mediaController(context: Context): MediaController = withContext(Dispatchers.Main.immediate) {
+    suspendCancellableCoroutine { continuation ->
+        val future = MediaController.Builder(context, SessionToken(context, ComponentName(context, PiliPlaybackService::class.java))).buildAsync()
+        continuation.invokeOnCancellation { MediaController.releaseFuture(future) }
+        future.addListener({
+            try {
+                val controller = future.get()
+                if (continuation.isActive) continuation.resume(controller) else controller.release()
+            } catch (error: Exception) { if (continuation.isActive) continuation.resumeWithException(error) }
+        }, ContextCompat.getMainExecutor(context))
+    }
 }
 
 internal fun Context.activity(): Activity? = when (this) {

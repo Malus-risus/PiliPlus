@@ -303,7 +303,7 @@ internal fun BrowseFeedList(
 
 /** HttpError keeps the baseline illustration, selectable message and tonal retry button. */
 @Composable
-private fun BrowseFeedError(
+internal fun BrowseFeedError(
     message: String? = null, modifier: Modifier = Modifier, onRetry: () -> Unit,
 ) {
     val density = LocalDensity.current
@@ -326,7 +326,7 @@ private fun BrowseFeedError(
 
 /** The baseline shimmer moves from -0.5 to 1.5 over 1000 ms over the cover and text bars. */
 @Composable
-private fun BrowseFeedSkeleton(horizontal: Boolean, modifier: Modifier) {
+internal fun BrowseFeedSkeleton(horizontal: Boolean, modifier: Modifier, type: String = "") {
     val shimmer = rememberInfiniteTransition(label = "browse-skeleton")
     val phase by shimmer.animateFloat(-.5f, 1.5f,
         infiniteRepeatable(tween(1000, easing = LinearEasing)), label = "browse-skeleton-phase")
@@ -340,9 +340,18 @@ private fun BrowseFeedSkeleton(horizontal: Boolean, modifier: Modifier) {
             end = Offset(size.width * (phase + 1), size.height * .95f),
         ), blendMode = BlendMode.SrcAtop)
     }
-    if (horizontal) {
+    if (type == "bili_user") {
+        Row(skeleton.padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(42.dp).clip(CircleShape).background(color))
+            Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(Modifier.width(100.dp).height(13.dp).background(color))
+                Box(Modifier.width(150.dp).height(11.dp).background(color))
+            }
+        }
+    } else if (horizontal) {
         Row(skeleton.padding(horizontal = 12.dp, vertical = 5.dp)) {
-            Box(Modifier.width(160.dp).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(color))
+            val pgc = type == "media_bangumi" || type == "media_ft"
+            Box(Modifier.width(if (pgc) 111.dp else 160.dp).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(color))
             Column(Modifier.weight(1f).fillMaxHeight().padding(start = 10.dp, top = 4.dp, end = 6.dp, bottom = 4.dp)) {
                 Box(Modifier.width(200.dp).height(13.dp).background(color))
                 Spacer(Modifier.height(5.dp))
@@ -609,8 +618,9 @@ private fun VerticalFeedCard(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HorizontalFeedCard(
-    item: BrowseItem, navigate: (String, Map<String, String>) -> Unit, modifier: Modifier, onCover: () -> Unit,
+internal fun HorizontalFeedCard(
+    item: BrowseItem, navigate: (String, Map<String, String>) -> Unit, modifier: Modifier,
+    search: Boolean = false, onCover: () -> Unit,
 ) {
     val season = item.kind == BrowseKind.Season
     val metadata = item.metadata
@@ -633,12 +643,13 @@ private fun HorizontalFeedCard(
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(item.title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(if (search) searchTitle(item.raw.str("title")) else androidx.compose.ui.text.AnnotatedString(item.title),
+                Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = .3.sp)
             Text(if (season) item.subtitle else listOf(browsePubdate(metadata.pubdate), metadata.ownerName)
                 .filter(String::isNotEmpty).joinToString("  "), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.outline, fontSize = 12.sp, lineHeight = 12.sp)
-            FeedStats(metadata, follows = season)
+            if (!search || item.destination != "liveRoom") FeedStats(metadata, follows = season)
         }
     }
 }
@@ -681,7 +692,7 @@ private fun BrowseMoreButton(text: String = "查看更多", onClick: () -> Unit)
 }
 
 @Composable
-private fun FeedBadge(
+internal fun FeedBadge(
     text: String, modifier: Modifier = Modifier, gray: Boolean = false,
     secondary: Boolean = false, outlined: Boolean = false,
 ) {

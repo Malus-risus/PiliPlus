@@ -9,6 +9,13 @@ import kotlin.math.ceil
 internal const val ABOUT_ROUTE = "about"
 internal const val SETTINGS_SEARCH_ROUTE = "settingsSearch"
 internal const val SETTINGS_LEFT_FRACTION = 0.4f
+internal const val COLOR_ROUTE = "colorSetting"
+internal const val FONT_ROUTE = "fontSetting"
+internal const val DISPLAY_ROUTE = "displayModeSetting"
+internal const val SPEED_ROUTE = "playSpeedSet"
+
+internal fun settingsDetailRoute(route: String?): String? =
+    route?.removePrefix("/")?.takeIf { it == COLOR_ROUTE || it == FONT_ROUTE || it == DISPLAY_ROUTE || it == SPEED_ROUTE }
 
 internal fun settingsRootItems(loggedIn: Boolean): List<SettingCategory> = buildList {
     addAll(SettingsCatalog.categories)
@@ -21,8 +28,9 @@ internal fun settingsRootItems(loggedIn: Boolean): List<SettingCategory> = build
 internal data class SettingsNavigationState(
     val selectedCategory: String = "privacySetting",
     val page: String? = null,
+    val detail: String? = null,
 ) {
-    fun isSplit(isPortrait: Boolean): Boolean = !isPortrait && page == null
+    fun isSplit(isPortrait: Boolean): Boolean = !isPortrait && page == null && detail == null
 
     fun title(isPortrait: Boolean): String = when {
         page == SETTINGS_SEARCH_ROUTE -> "搜索设置"
@@ -32,12 +40,13 @@ internal data class SettingsNavigationState(
     }
 
     fun open(route: String, isPortrait: Boolean): SettingsNavigationState {
+        settingsDetailRoute(route)?.let { return copy(detail = it) }
         require(route == ABOUT_ROUTE || SettingsCatalog.categories.any { it.route == route })
         return if (isPortrait) copy(page = route) else copy(selectedCategory = route)
     }
 
     fun search(): SettingsNavigationState = copy(page = SETTINGS_SEARCH_ROUTE)
-    fun back(): SettingsNavigationState = copy(page = null)
+    fun back(): SettingsNavigationState = if (detail != null) copy(detail = null) else copy(page = null)
 }
 
 /** Configuration and the switch have separate actions, as in Flutter's SplitModel. */
@@ -59,10 +68,13 @@ internal fun searchSettings(
     catalog: List<SettingDescriptor>,
     query: String,
     preferences: AppPreferences,
+    device: SettingsDevice = SettingsDevice(),
 ): List<SettingDescriptor> {
     if (query.isEmpty()) return emptyList()
     return settingsSearchOrder.flatMap { SettingsCatalog.categoryItems(catalog, it) }.filter {
-        val subtitle = if (it.model == "PopupModel") null else settingSubtitle(it, preferences, settingValue(it, preferences))
-        it.label.contains(query, ignoreCase = true) || subtitle?.contains(query, ignoreCase = true) == true
+        val subtitle = if (it.model == "PopupModel") null
+            else settingSubtitle(it, preferences, settingValue(it, preferences, device), device)
+        (it.key != "autoPiP" || device.pip) &&
+            (it.label.contains(query, ignoreCase = true) || subtitle?.contains(query, ignoreCase = true) == true)
     }
 }

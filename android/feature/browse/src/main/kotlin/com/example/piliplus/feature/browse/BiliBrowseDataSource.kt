@@ -6,6 +6,7 @@ import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.core.network.int
+import com.example.piliplus.core.network.resolveEpisode
 import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -17,7 +18,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
- * Home, Rank/Zone and popular readers from Flutter revision 72422c23d816e7d0b227f43f8917b04a1e2c2dd2.
+ * Home, Rank/Zone, search and popular readers from Flutter revision 72422c23d816e7d0b227f43f8917b04a1e2c2dd2.
  * Requests reuse the host's role-bound session and WBI/app signers.
  */
 class BiliBrowseDataSource(
@@ -39,23 +40,10 @@ class BiliBrowseDataSource(
         val seasonId = args["seasonId"]?.toLongOrNull()?.takeIf { it > 0 }
         val epId = (args["epId"] ?: args["epid"])?.toLongOrNull()?.takeIf { it > 0 }
         if (seasonId != null || epId != null) {
-            val data = requireNotNull(readData(BiliEndpoints.pgcInfo,
-                mapOf("season_id" to seasonId, "ep_id" to epId), field = "result"))
-            val episodes = objectList(data, "episodes").orEmpty()
-            val sections = objectList(data, "section").orEmpty().map { objectList(it, "episodes").orEmpty() }
-            val progress = optionalObject(data, "user_status")?.let { optionalObject(it, "progress") }
-            val preferred = epId ?: progress?.let { optionalNumber(it, "last_ep_id") }
-            val episode = preferred?.let { id -> (episodes + sections.flatten()).firstOrNull { optionalNumber(it, "ep_id") == id } }
-                ?: episodes.firstOrNull() ?: sections.firstOrNull()?.firstOrNull()
-                ?: throw ApiException(-32700, "剧集为空", data)
-            val selectedEp = optionalNumber(episode, "ep_id") ?: throw ApiException(-32700, "剧集编号缺失", episode)
-            val cid = optionalNumber(episode, "cid") ?: throw ApiException(-32700, "剧集 cid 缺失", episode)
-            val bvid = optionalText(episode, "bvid") ?: throw ApiException(-32700, "剧集 bvid 缺失", episode)
-            return "video" to (args + mapOf(
-                "epId" to selectedEp.toString(), "epid" to selectedEp.toString(), "cid" to cid.toString(), "bvid" to bvid,
-                "seasonId" to (optionalNumber(data, "season_id") ?: seasonId)?.toString().orEmpty(),
-                "cover" to optionalText(episode, "cover").orEmpty(), "title" to optionalText(episode, "title").orEmpty(),
-            ))
+            val pugv = args["videoType"] == "pugv" || args["isPgc"] == "false"
+            val data = requireNotNull(readData(if (pugv) BiliEndpoints.pugvInfo else BiliEndpoints.pgcInfo,
+                mapOf("season_id" to seasonId, "ep_id" to epId), field = if (pugv) "data" else "result"))
+            return "video" to data.resolveEpisode(args)
         }
         val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
         val bvid = args["bvid"]?.takeIf(String::isNotEmpty) ?: aid?.let(::browseAvToBv)
@@ -110,6 +98,37 @@ class BiliBrowseDataSource(
             "pgc", "bangumi", "cinema" -> loadPgc(request)
             "popularWeekly" -> loadWeekly(request.parameters)
             "popularPrecious" -> popularPrecious(request.page)
+            "searchTrending" -> {
+                val full = request.parameters["limit"] != "10"
+                val data = requireNotNull(readData(BiliEndpoints.searchTrending, mapOf("limit" to if (full) 30 else 10)))
+                searchKeywords(data, full)
+            }
+            "searchRecommend" -> searchKeywords(requireNotNull(readData(BiliEndpoints.searchRecommend, mapOf(
+                "build" to 8430300, "channel" to "master", "version" to "8.43.0", "c_locale" to "zh_CN",
+                "mobi_app" to "android", "platform" to "android", "s_locale" to "zh_CN", "from" to 2,
+            ))), full = false)
+            "searchSuggest" -> {
+                val term = requireNotNull(request.parameters["term"])
+                val data = requireNotNull(readData(BiliEndpoints.searchSuggest, mapOf(
+                    "term" to term, "highlight" to 0, "spmid" to 333.1365, "web_location" to 333.1365,
+                ), wbi = true))
+                BrowsePage(BrowseParsers.objects(data.obj("result"), "tag").mapNotNull { entry ->
+                    val word = entry.str("term").takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                    BrowseItem(word, entry.str("name", word), kind = BrowseKind.Text)
+                })
+            }
+            "searchResult" -> {
+                val query = searchQuery(request)
+                val type = query.getValue("search_type").toString()
+                val origin = "https://search.bilibili.com"
+                val keyword = searchRefererKeyword(query.getValue("keyword").toString())
+                val data = requireNotNull(readData(
+                    if (type == "all") BiliEndpoints.searchAll else BiliEndpoints.searchByType, query,
+                    wbi = true, extraHeaders = mapOf("User-Agent" to PC_USER_AGENT, "Origin" to origin,
+                        "Referer" to "$origin/$type?keyword=$keyword"),
+                ))
+                searchResultPage(data, type, preferences.blackMids)
+            }
             else -> BrowseDataSource.Unavailable.load(request)
         }
     }
@@ -297,6 +316,7 @@ class BiliBrowseDataSource(
         appHeaders: Boolean = false, live: Boolean = false, field: String = "data", nullable: Boolean = false,
         relationPage: Boolean = false,
         accountMid: Long? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
     ): JsonObject? {
         val envelope = reader.get(path, parameters = { bound, url ->
             if (accountMid != null) {
@@ -307,7 +327,7 @@ class BiliBrowseDataSource(
             if (relationPage && accountMetadata(bound, url).loggedIn) values + ("relation_page" to 1)
             else values
         }, wbi = wbi, appSigned = appSigned,
-            headers = { bound, url -> headers(accountMetadata(bound, url), app = appHeaders, live = live) })
+            headers = { bound, url -> headers(accountMetadata(bound, url), app = appHeaders, live = live) + extraHeaders })
         checkCode(envelope)
         val data = envelope[field]
         if (nullable && (data == null || data == JsonNull)) return null

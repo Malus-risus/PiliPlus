@@ -3,6 +3,7 @@ package com.example.piliplus.core.data
 import java.io.File
 import java.io.IOException
 import java.math.BigInteger
+import java.nio.file.Files
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -71,22 +72,27 @@ object LegacyHiveImporter {
         "reply" to "reply.hive",
     )
 
-    fun importDirectory(directory: File, base: AppPreferences = AppPreferences()): LegacyHiveImportResult {
+    fun importDirectory(
+        directory: File,
+        base: AppPreferences = AppPreferences(),
+        names: Set<String> = BOX_FILES.keys,
+    ): LegacyHiveImportResult {
         val boxes = linkedMapOf<String, LegacyHiveBox>()
         val issues = mutableListOf<LegacyHiveIssue>()
-        if (!directory.isDirectory) {
+        if (!directory.isDirectory || Files.isSymbolicLink(directory.toPath())) {
             issues += LegacyHiveIssue(0, "Hive directory does not exist")
             return importParsed(boxes, base, issues)
         }
         for ((name, filename) in BOX_FILES) {
+            if (name !in names) continue
             val file = File(directory, filename)
             if (!file.exists()) continue
-            if (!file.isFile || file.length() > LegacyHiveReader.MAX_BOX_BYTES) {
+            if (!file.isFile || Files.isSymbolicLink(file.toPath()) || file.length() > LegacyHiveReader.MAX_BOX_BYTES) {
                 issues += LegacyHiveIssue(0, "Not a regular box file or box exceeds the import size limit", name)
                 continue
             }
             try {
-                boxes[name] = file.inputStream().use { LegacyHiveReader.read(it) }
+                boxes[name] = file.inputStream().buffered().use { LegacyHiveReader.read(it) }
             } catch (_: IOException) {
                 issues += LegacyHiveIssue(0, "Unable to read box file", name)
             } catch (_: SecurityException) {

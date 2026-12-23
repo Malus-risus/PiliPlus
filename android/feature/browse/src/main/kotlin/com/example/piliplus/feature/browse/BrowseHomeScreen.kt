@@ -45,7 +45,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 
 internal val browseHomeFeedRoutes = setOf("home", "hot", "zone", "pgc", "bangumi", "cinema", "liveHome")
-private val browseTabAnimation = tween<Float>(300, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f))
+internal val browseTabAnimation = tween<Float>(300, easing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f))
 
 internal fun browseInitialHomeTab(tabs: List<BrowseHomeTab>, args: Map<String, String>): Int {
     val target = args["homeTab"] ?: args["tab"]

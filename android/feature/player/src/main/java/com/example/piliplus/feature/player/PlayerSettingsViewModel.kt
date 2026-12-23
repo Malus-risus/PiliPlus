@@ -10,6 +10,9 @@ import com.example.piliplus.core.data.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -63,6 +66,21 @@ internal fun PlayerPreferences.withSettings(saved: AppPreferences, live: Boolean
 internal class PlayerSettingsViewModel(context: Context) : ViewModel() {
     private val settings = SettingsRepository(context.applicationContext, viewModelScope)
     val state = settings.preferences
+    val ready = settings.ready
+    private val deviceLock = Mutex()
+
+    suspend fun audioBuvid(): String = deviceLock.withLock {
+        ready.first { it }
+        settings.storageError.value?.let { throw IllegalStateException(it) }
+        state.value.string("buvid").ifBlank {
+            val hex = ByteArray(16).also(java.security.SecureRandom()::nextBytes)
+                .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }.uppercase()
+            val value = "XY${hex[2]}${hex[12]}${hex[22]}$hex"
+            settings.set("buvid", JsonPrimitive(value))
+            state.first { it.string("buvid").isNotEmpty() }
+            value
+        }
+    }
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
 
