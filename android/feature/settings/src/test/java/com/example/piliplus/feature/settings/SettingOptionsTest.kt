@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.settings
 
+import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -121,5 +122,48 @@ class SettingOptionsTest {
         assertEquals(listOf(7L, 9L), folders.map { it.id })
         assertEquals(listOf("默认", "稍后再看"), folders.map { it.title })
         assertTrue(parseFavoriteFolders(JsonObject(emptyMap())).isEmpty())
+    }
+
+    @Test
+    fun buvidTargetsIncludeGlobalAndLoggedInAccountsInOrder() {
+        val accounts = listOf(
+            Account(id = "100", mid = 100L, name = "A"),
+            Account(id = "200", mid = 200L, name = "B"),
+        )
+        val targets = buvidTargets("global", accounts, mapOf("100" to "one"))
+        assertEquals(listOf(null, "100", "200"), targets.map { it.accountId })
+        assertEquals(listOf(0L, 100L, 200L), targets.map { it.mid })
+        assertEquals(listOf("global", "one", ""), targets.map { it.buvid })
+    }
+
+    @Test
+    fun accountBuvidExportParsingDropsMissingAndMalformedValues() {
+        val exported = """{"100":{"buvid":"abc","cookies":{"SESSDATA":"secret"}},"200":{"buvid":null},"300":{},"400":{"buvid":""}}"""
+        assertEquals(mapOf("100" to "abc"), parseAccountBuvids(exported))
+        assertEquals(emptyMap<String, String>(), parseAccountBuvids("not json"))
+        assertEquals(emptyMap<String, String>(), parseAccountBuvids("[]"))
+    }
+
+    @Test
+    fun buvidUpdatesKeepOnlyNonEmptyFieldsLikeFlutter() {
+        val targets = listOf(
+            BuvidTarget(null, 0L, "global"),
+            BuvidTarget("100", 100L, ""),
+            BuvidTarget("200", 200L, "account"),
+        )
+        assertEquals(listOf(null, "200"), buvidUpdates(targets).map { it.accountId })
+    }
+
+    @Test
+    fun buvidInputFilterAndGeneratorMatchFlutter() {
+        assertEquals("Abc-09_x", filterBuvidInput(" Abc-09_x中文! "))
+        val bytes = ByteArray(16) { it.toByte() }
+        val generated = buvidFromRandomBytes(bytes)
+        val hex = "000102030405060708090A0B0C0D0E0F"
+        assertEquals("XY${hex[2]}${hex[12]}${hex[22]}$hex", generated)
+        assertEquals(37, generated.length)
+        assertTrue(generated.all { it in '0'..'9' || it in 'A'..'F' || it == 'X' || it == 'Y' })
+        assertEquals("XY" + "0".repeat(35), buvidFromRandomBytes(ByteArray(16)))
+        assertThrows(IllegalArgumentException::class.java) { buvidFromRandomBytes(ByteArray(15)) }
     }
 }

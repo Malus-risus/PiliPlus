@@ -1,0 +1,271 @@
+package com.example.piliplus.feature.browse
+
+import androidx.compose.ui.graphics.Color
+import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.util.ArrayDeque
+import java.util.Collections
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class FansMedalTest {
+    private val dispatcher = StandardTestDispatcher()
+
+    @Before fun setUp() { Dispatchers.setMain(dispatcher) }
+    @After fun tearDown() { Dispatchers.resetMain() }
+
+    private class Fixture(vararg bodies: String) {
+        private val responses = ArrayDeque(bodies.toList())
+        val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
+        private val session = object : NetworkSession by AnonymousSession {
+            override val csrf: String = "test-csrf"
+            override fun csrfFor(url: String): String = csrf
+            override fun cookieHeader(url: String): String = "DedeUserID=42; SESSDATA=test-cookie"
+        }
+        private val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val body = synchronized(responses) { responses.removeFirst() }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val repository = BiliRepository(BiliApiClient(session = session, client = client, clock = { 1702204169L }))
+
+        fun form(request: Request): Map<String, String> {
+            val body = request.body as FormBody
+            return (0 until body.size).associate { body.name(it) to body.value(it) }
+        }
+    }
+
+    private fun panel(
+        total: Int = 40,
+        hasMore: Boolean = true,
+        vararg items: String = arrayOf(
+            medalJson(101, 501, "主播甲", 1),
+            medalJson(102, 502, "主播乙", 0),
+        ),
+    ): String = """{"code":0,"data":{"special_list":[${items.first()}],"list":[${items.drop(1).joinToString(",")}],"total_number":$total,"page_info":{"has_more":$hasMore}}}"""
+
+    private fun medalJson(id: Long, ruid: Long, name: String, wearing: Int, roomId: Long? = null): String {
+        val room = roomId?.let { ""","room_id":$it""" }.orEmpty()
+        return """{"medal":{"intimacy":1000,"next_intimacy":2000,"today_feed":100,"day_limit":300,"wearing_status":$wearing},"anchor_info":{"nick_name":"$name","ruid":$ruid$room},"uinfo_medal":{"id":$id,"ruid":$ruid,"name":"勋章$id","level":12,"v2_medal_color_start":"#11223344","v2_medal_color_text":"#FFFFFF"}}"""
+    }
+
+    private fun item(id: Long, wearing: Int = 0, roomId: Long? = null) =
+        FansMedalParser.item(Json.parseToJsonElement(medalJson(id, 500 + id, "主播$id", wearing, roomId)).jsonObject)
+
+    @Test fun panelParsesSpecialListThenListAndPaginationMetadata() {
+        val data = Json.parseToJsonElement(
+            """{"special_list":[${medalJson(1, 10, "置顶", 1)}],"list":[${medalJson(2, 20, "普通", 0)}],"total_number":2,"page_info":{"has_more":false}}""",
+        ).jsonObject
+        val page = FansMedalParser.page(data)
+        assertEquals(listOf(1L, 2L), page.items.map { it.id })
+        assertEquals("置顶", page.items[0].anchorName)
+        assertEquals(1, page.items[0].medal.wearingStatus)
+        assertEquals(2, page.totalNumber)
+        assertEquals(false, page.hasMore)
+        assertEquals(12, page.items[0].level)
+        assertEquals("#11223344", page.items[0].colorStart)
+    }
+
+    @Test fun panelDefaultsMissingFieldsAndRejectsMalformedItems() {
+        val data = Json.parseToJsonElement(
+            """{"list":[{"medal":{},"anchor_info":{"nick_name":"主播"},"uinfo_medal":{"id":9,"name":"牌子"}}]}""",
+        ).jsonObject
+        val page = FansMedalParser.page(data)
+        assertEquals(9L, page.items.single().id)
+        assertEquals(0, page.items.single().medal.intimacy)
+        assertEquals(0, page.items.single().medal.wearingStatus)
+        assertNull(page.totalNumber)
+        assertNull(page.hasMore)
+        assertTrue(runCatching { FansMedalParser.page(Json.parseToJsonElement("""{"list":[{"medal":{}}]}""").jsonObject) }.isFailure)
+    }
+
+    @Test fun wearSendsBaselineFormAndClearsPreviousWearingMedal() = runTest(dispatcher) {
+        val fixture = Fixture(panel(), """{"code":0,"data":{}}""")
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        val target = model.state.value.items[1]
+        model.wear(target)
+        advanceUntilIdle()
+        assertEquals(BiliEndpoints.fansMedalPanel, fixture.requests[0].url.encodedPath)
+        assertEquals("1", fixture.requests[0].url.queryParameter("page"))
+        assertEquals("20", fixture.requests[0].url.queryParameter("page_size"))
+        val request = fixture.requests[1]
+        assertEquals(BiliEndpoints.wearFansMedal, request.url.encodedPath)
+        val form = fixture.form(request)
+        assertEquals("102", form["medal_id"])
+        assertEquals("0", form["target_id"])
+        assertEquals("0", form["room_id"])
+        assertEquals("test-csrf", form["csrf"])
+        assertEquals("test-csrf", form["csrf_token"])
+        assertEquals(0, model.state.value.items[0].medal.wearingStatus)
+        assertEquals(1, model.state.value.items[1].medal.wearingStatus)
+    }
+
+    @Test fun takeOffSendsBaselineFormAndUpdatesLocalStatus() = runTest(dispatcher) {
+        val fixture = Fixture(panel(), """{"code":0,"data":{}}""")
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        val target = model.state.value.items[0]
+        model.takeOff(target)
+        advanceUntilIdle()
+        val request = fixture.requests[1]
+        assertEquals(BiliEndpoints.takeOffFansMedal, request.url.encodedPath)
+        val form = fixture.form(request)
+        assertEquals("0", form["target_id"])
+        assertEquals("0", form["room_id"])
+        assertFalse(form.containsKey("medal_id"))
+        assertEquals("test-csrf", form["csrf"])
+        assertEquals("test-csrf", form["csrf_token"])
+        assertEquals(0, model.state.value.items[0].medal.wearingStatus)
+    }
+
+    @Test fun deleteSendsMedalIdAndRemovesLocalItem() = runTest(dispatcher) {
+        val fixture = Fixture(panel(), """{"code":0,"data":{}}""")
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        val target = model.state.value.items[0]
+        model.delete(target)
+        advanceUntilIdle()
+        val request = fixture.requests[1]
+        assertEquals(BiliEndpoints.delFansMedal, request.url.encodedPath)
+        val form = fixture.form(request)
+        assertEquals("101", form["medal_id"])
+        assertEquals("test-csrf", form["csrf"])
+        assertEquals("test-csrf", form["csrf_token"])
+        assertEquals(listOf(102L), model.state.value.items.map { it.id })
+    }
+
+    @Test fun deleteConfirmationRequiresCheckAndHonorsCancelAction() = runTest(dispatcher) {
+        val fixture = Fixture(panel(), """{"code":0,"data":{}}""")
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        val target = model.state.value.items[0]
+        model.requestDelete(target)
+        assertNotNull(model.state.value.pendingDelete)
+        model.confirmDelete()
+        assertNotNull(model.state.value.pendingDelete)
+        model.setDeleteChecked(true)
+        model.confirmDelete()
+        assertNull(model.state.value.pendingDelete)
+        assertNotNull(model.state.value.pendingDeleteSnackbar)
+        model.resolveDeleteSnackbar(cancelled = true)
+        advanceUntilIdle()
+        assertEquals(1, fixture.requests.size)
+        assertEquals(2, model.state.value.items.size)
+        model.requestDelete(target)
+        model.setDeleteChecked(true)
+        model.confirmDelete()
+        model.resolveDeleteSnackbar(cancelled = false)
+        advanceUntilIdle()
+        assertEquals(BiliEndpoints.delFansMedal, fixture.requests[1].url.encodedPath)
+        assertEquals(listOf(102L), model.state.value.items.map { it.id })
+    }
+
+    @Test fun paginationAppendsNextPageAndStopsAtTotal() = runTest(dispatcher) {
+        val fixture = Fixture(
+            panel(total = 3, hasMore = true),
+            """{"code":0,"data":{"list":[${medalJson(103, 503, "主播丙", 0)}],"total_number":3,"page_info":{"has_more":false}}}""",
+        )
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals("2", fixture.requests[1].url.queryParameter("page"))
+        assertEquals("20", fixture.requests[1].url.queryParameter("page_size"))
+        assertEquals(listOf(101L, 102L, 103L), model.state.value.items.map { it.id })
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(2, fixture.requests.size)
+    }
+
+    @Test fun appendFailurePreservesItemsAndAllowsRetry() = runTest(dispatcher) {
+        val fixture = Fixture(
+            panel(total = 3, hasMore = true),
+            """{"code":-500,"message":"暂时失败"}""",
+            """{"code":0,"data":{"list":[${medalJson(103, 503, "主播丙", 0)}],"total_number":3,"page_info":{"has_more":false}}}""",
+        )
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(2, model.state.value.items.size)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals("2", fixture.requests[2].url.queryParameter("page"))
+        assertEquals(3, model.state.value.items.size)
+    }
+
+    @Test fun settingsLoadAndEditUseBaselineConfigKeys() = runTest(dispatcher) {
+        val fixture = Fixture(
+            panel(),
+            """{"code":0,"data":{"configs":{"close_space_medal":{"status":1},"only_show_wearing":{"status":0}}}}""",
+            """{"code":0,"data":{}}""",
+            """{"code":0,"data":{}}""",
+        )
+        val model = FansMedalViewModel(fixture.repository)
+        advanceUntilIdle()
+        model.openSettings()
+        advanceUntilIdle()
+        assertEquals(BiliEndpoints.liveConfigPlugs, fixture.requests[1].url.encodedPath)
+        assertTrue(model.state.value.showSettings)
+        assertTrue(model.state.value.config!!.closeSpaceMedal)
+        model.setWallShowAll(false)
+        advanceUntilIdle()
+        assertEquals(2, fixture.requests.size)
+        assertTrue(model.state.value.notice!!.contains("需先开启"))
+        model.clearNotice()
+        model.setPublicSpace(false)
+        advanceUntilIdle()
+        val edit = fixture.requests[2]
+        assertEquals(BiliEndpoints.liveEditPlugs, edit.url.encodedPath)
+        val form = fixture.form(edit)
+        assertEquals("close_space_medal", form["key"])
+        assertEquals("1", form["status"])
+        assertFalse(model.state.value.config!!.closeSpaceMedal)
+        model.setWallShowAll(false)
+        advanceUntilIdle()
+        val wall = fixture.form(fixture.requests[3])
+        assertEquals("only_show_wearing", wall["key"])
+        assertEquals("1", wall["status"])
+    }
+
+    @Test fun medalNavigationUsesRoomIdAndFallsBackToMemberSpace() {
+        assertEquals("live" to mapOf("roomId" to "777"), fansMedalDestination(item(1, roomId = 777)))
+        assertEquals("member" to mapOf("mid" to "501"), fansMedalDestination(item(1)))
+        assertNull(fansMedalDestination(item(1).copy(ruid = 0)))
+    }
+
+    @Test fun medalColorsFollowBaselineArgbAndFallback() {
+        assertEquals(Color(17, 34, 51, 68), parseFansMedalColor("#11223344", medalBackground = true))
+        assertEquals(Color(0xFFAABBCC), parseFansMedalColor("#AABBCC", medalBackground = false))
+        assertNotNull(parseFansMedalColor("bad", medalBackground = true))
+    }
+}

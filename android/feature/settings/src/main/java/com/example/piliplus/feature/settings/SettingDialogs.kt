@@ -50,7 +50,6 @@ import com.example.piliplus.core.data.SettingKind
 import com.example.piliplus.core.designsystem.AlertDialog
 import java.math.BigDecimal
 import java.util.Locale
-import java.util.UUID
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -607,26 +606,60 @@ internal fun AccountDetailsDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-internal fun BuvidSettingDialog(value: JsonElement?, onDismiss: () -> Unit, onSave: (JsonElement) -> Unit) {
-    var text by rememberSaveable { mutableStateOf((value as? JsonPrimitive)?.content.orEmpty()) }
+internal fun BuvidSettingDialog(
+    value: JsonElement?,
+    onDismiss: () -> Unit,
+    onSave: (JsonElement) -> Unit,
+    targets: List<BuvidTarget> = emptyList(),
+    onSaveBuvid: ((List<BuvidTarget>) -> Unit)? = null,
+) {
+    val initial = remember(value, targets) {
+        targets.ifEmpty { listOf(BuvidTarget(null, 0L, (value as? JsonPrimitive)?.content.orEmpty())) }
+    }
+    var texts by rememberSaveable(initial) { mutableStateOf(initial.map { it.buvid }) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("buvid") },
         text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it.filter { ch -> ch.isLetterOrDigit() || ch == '-' || ch == '_' }.take(128) },
-                label = { Text("mid: 0") },
-                trailingIcon = {
-                    IconButton(onClick = { text = UUID.randomUUID().toString().replace("-", "").uppercase() }) {
-                        Icon(Icons.Outlined.Casino, contentDescription = "随机")
-                    }
-                },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                initial.forEachIndexed { index, target ->
+                    OutlinedTextField(
+                        value = texts.getOrElse(index) { target.buvid },
+                        onValueChange = { next ->
+                            val filtered = filterBuvidInput(next)
+                            texts = texts.mapIndexed { currentIndex, current ->
+                                if (currentIndex == index) filtered else current
+                            }
+                        },
+                        label = { Text("mid: ${target.mid}") },
+                        trailingIcon = {
+                            IconButton(onClick = {
+                                texts = texts.mapIndexed { currentIndex, current ->
+                                    if (currentIndex == index) generateBuvid() else current
+                                }
+                            }) {
+                                Icon(Icons.Outlined.Casino, contentDescription = "随机")
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
         },
-        confirmButton = { TextButton(onClick = { onSave(JsonPrimitive(text)) }) { Text("确定") } },
+        confirmButton = {
+            TextButton(onClick = {
+                val updated = initial.mapIndexed { index, target ->
+                    target.copy(buvid = texts.getOrElse(index) { target.buvid })
+                }
+                val saveBuvid = onSaveBuvid
+                if (saveBuvid != null) saveBuvid(updated)
+                else onSave(JsonPrimitive(updated.firstOrNull { it.accountId == null }?.buvid.orEmpty()))
+            }) { Text("确定") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
     )
 }

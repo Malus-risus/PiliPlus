@@ -35,6 +35,7 @@ internal data class SettingsUiState(
     val messageId: Long = 0,
     val display: DisplayModeState = DisplayModeState(),
     val quickFavFolders: List<FavoriteFolder>? = null,
+    val buvidTargets: List<BuvidTarget> = emptyList(),
 )
 
 internal class SettingsViewModel(
@@ -91,6 +92,41 @@ internal class SettingsViewModel(
 
     fun reset(descriptor: SettingDescriptor, onSaved: () -> Unit = {}) {
         save(onSaved) { settings.reset(descriptor.key, descriptor.box) }
+    }
+
+    fun refreshBuvidTargets(onReady: () -> Unit = {}) {
+        viewModelScope.launch {
+            try {
+                settings.ready.first { it }
+                sessions.awaitReady()
+                val exported = runCatching { sessions.exportAccounts() }.getOrDefault("{}")
+                val targets = buvidTargets(
+                    globalBuvid = settings.preferences.value.string("buvid"),
+                    accounts = sessions.accounts.value,
+                    accountBuvids = parseAccountBuvids(exported),
+                )
+                mutableState.update { it.copy(buvidTargets = targets) }
+                onReady()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showMessage(error.message ?: "读取 buvid 失败")
+                onReady()
+            }
+        }
+    }
+
+    fun saveBuvid(targets: List<BuvidTarget>, onSaved: () -> Unit = {}) {
+        save(onSaved) {
+            val updates = buvidUpdates(targets)
+            updates.firstOrNull { it.accountId == null }?.let { target ->
+                settings.set("buvid", JsonPrimitive(target.buvid))
+            }
+            updates.forEach { target ->
+                val accountId = target.accountId ?: return@forEach
+                sessions.setAccountBuvid(accountId, target.buvid)
+            }
+        }
     }
 
     fun theme(key: String, value: Number) {

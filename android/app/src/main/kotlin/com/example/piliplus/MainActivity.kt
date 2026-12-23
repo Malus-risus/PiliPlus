@@ -88,6 +88,17 @@ import com.example.piliplus.feature.browse.BrowseRecommendSource
 import com.example.piliplus.feature.browse.BrowseRoutes
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseScrollAction
+import com.example.piliplus.feature.browse.BubbleScreen
+import com.example.piliplus.feature.browse.CreateFavScreen
+import com.example.piliplus.feature.browse.EditProfileScreen
+import com.example.piliplus.feature.browse.FansMedalScreen
+import com.example.piliplus.feature.browse.FollowRelationExtraScreen
+import com.example.piliplus.feature.browse.MatchInfoScreen
+import com.example.piliplus.feature.browse.MemberGuardScreen
+import com.example.piliplus.feature.browse.MemberSearchScreen
+import com.example.piliplus.feature.browse.MemberSeasonSeriesScreen
+import com.example.piliplus.feature.browse.SpaceSettingScreen
+import com.example.piliplus.feature.browse.UpowerRankScreen
 import com.example.piliplus.feature.download.DownloadScreen
 import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.LiveRoomScreen
@@ -645,6 +656,64 @@ private fun AppDestination(
                 onNavigate = navigate,
             )
         }
+        "memberSearch" -> {
+            val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
+            if (mid == null) PageNotice("空间搜索", "缺少有效的用户编号", onBack)
+            else MemberSearchScreen(graph.repository, mid, args["uname"].orEmpty(), onBack, navigate)
+        }
+        "createFav" -> CreateFavScreen(
+            repository = graph.repository,
+            mediaId = (args["mediaId"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 },
+            onBack = onBack,
+            onNotice = feedback::showNotice,
+        )
+        "editProfile" -> EditProfileScreen(graph.repository, onBack, onNotice = feedback::showNotice)
+        "spaceSetting" -> SpaceSettingScreen(graph.repository, onBack, onNotice = feedback::showNotice)
+        "matchInfo" -> {
+            val cid = (args["cid"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 }
+            if (cid == null) PageNotice("赛事详情", "缺少有效的赛事编号", onBack)
+            else MatchInfoScreen(graph.repository, cid, onBack, navigate)
+        }
+        "followed", "sameFollowing" -> {
+            val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
+            if (mid == null) PageNotice("关注关系", "缺少有效的用户编号", onBack)
+            else FollowRelationExtraScreen(
+                repository = graph.repository,
+                sameFollowing = route.name == "sameFollowing",
+                mid = mid,
+                name = args["name"].orEmpty(),
+                onBack = onBack,
+                navigate = navigate,
+                onNotice = feedback::showNotice,
+            )
+        }
+        "upowerRank" -> {
+            val upMid = (args["mid"] ?: args["upMid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
+            if (upMid == null) PageNotice("充电排行", "缺少有效的 UP 主编号", onBack)
+            else UpowerRankScreen(
+                repository = graph.repository,
+                upMid = upMid,
+                privilegeType = args["privilegeType"]?.toIntOrNull(),
+                onBack = onBack,
+                navigate = navigate,
+            )
+        }
+        "ssWeb" -> {
+            val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
+            if (mid == null) PageNotice("合集与列表", "缺少有效的用户编号", onBack)
+            else MemberSeasonSeriesScreen(graph.repository, mid, onBack, navigate)
+        }
+        "memberGuard" -> {
+            val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
+            if (mid == null) PageNotice("大航海", "缺少有效的用户编号", onBack)
+            else MemberGuardScreen(graph.repository, mid, onBack, navigate)
+        }
+        "bubble" -> {
+            val id = args["id"]?.toLongOrNull()?.takeIf { it > 0 }
+            if (id == null) PageNotice("社区动态", "缺少有效的社区编号", onBack)
+            else BubbleScreen(graph.repository, id, onBack, navigate, onNotice = feedback::showNotice)
+        }
+        "fansMedal" -> FansMedalScreen(graph.repository, onBack, navigate, onNotice = feedback::showNotice)
         "musicDetail", "dlna", "logs" -> ToolsScreen(
             route = "/" + route.name,
             args = args,

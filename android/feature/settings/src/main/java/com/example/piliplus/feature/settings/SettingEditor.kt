@@ -1,10 +1,14 @@
 package com.example.piliplus.feature.settings
 
 import androidx.compose.runtime.Composable
+import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingDescriptor
+import java.security.SecureRandom
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 internal data class SettingChoice(val value: JsonElement, val label: String, val subtitle: String? = null)
@@ -58,6 +62,50 @@ internal fun valueLabel(descriptor: SettingDescriptor, value: JsonElement?): Str
     return ((value as? JsonPrimitive)?.content ?: value.toString()).ifEmpty { "未设置" }
 }
 
+internal data class BuvidTarget(
+    val accountId: String?,
+    val mid: Long,
+    val buvid: String,
+)
+
+internal fun buvidTargets(
+    globalBuvid: String,
+    accounts: List<Account>,
+    accountBuvids: Map<String, String>,
+): List<BuvidTarget> =
+    listOf(BuvidTarget(null, 0L, globalBuvid)) + accounts.map { account ->
+        BuvidTarget(account.id, account.mid, accountBuvids[account.id].orEmpty())
+    }
+
+internal fun parseAccountBuvids(exported: String): Map<String, String> {
+    val root = runCatching { Json.parseToJsonElement(exported) as? JsonObject }.getOrNull() ?: return emptyMap()
+    return root.mapNotNull { (accountId, element) ->
+        val buvid = ((element as? JsonObject)?.get("buvid") as? JsonPrimitive)
+            ?.takeIf { it.isString }
+            ?.content
+            ?.takeIf { it.isNotEmpty() }
+            ?: return@mapNotNull null
+        accountId to buvid
+    }.toMap()
+}
+
+internal fun buvidUpdates(targets: List<BuvidTarget>): List<BuvidTarget> =
+    targets.filter { it.buvid.isNotEmpty() }
+
+internal fun filterBuvidInput(value: String): String =
+    value.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
+
+internal fun buvidFromRandomBytes(bytes: ByteArray): String {
+    require(bytes.size == 16) { "buvid 随机字节长度必须为 16" }
+    val hex = bytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }.uppercase()
+    return "XY${hex[2]}${hex[12]}${hex[22]}$hex"
+}
+
+private val buvidRandom = SecureRandom()
+
+internal fun generateBuvid(): String =
+    buvidFromRandomBytes(ByteArray(16).also(buvidRandom::nextBytes))
+
 @Composable
 internal fun SettingEditor(
     descriptor: SettingDescriptor,
@@ -72,6 +120,8 @@ internal fun SettingEditor(
         done()
     },
     cdnResults: Map<String, String> = emptyMap(),
+    buvidTargets: List<BuvidTarget> = emptyList(),
+    onSaveBuvid: ((List<BuvidTarget>) -> Unit)? = null,
 ) {
     val key = descriptor.key
     val slider = sliderSpec(key)
@@ -88,7 +138,13 @@ internal fun SettingEditor(
         key == "checkDynamic" -> DynamicPeriodDialog(preferences, onDismiss, onSaveFields, onNotice)
         key == "enableSystemProxy" -> ProxySettingDialog(preferences, onDismiss) { onSaveFields(it, onDismiss) }
         key == "@accountDetails" -> AccountDetailsDialog(onDismiss)
-        key == "buvid" -> BuvidSettingDialog(value, onDismiss, onSave)
+        key == "buvid" -> BuvidSettingDialog(
+            value = value,
+            onDismiss = onDismiss,
+            onSave = onSave,
+            targets = buvidTargets,
+            onSaveBuvid = onSaveBuvid,
+        )
         key == "liveCdnUrl" -> LiveCdnDialog(value, onDismiss, onSave, onReset)
         key == "recommendCardWidth" -> CardWidthDialog(preferences, onDismiss) { fields, done -> onSaveFields(fields, done) }
         descriptor.model == "getBanWordModel" || key in inputSettingKeys ->

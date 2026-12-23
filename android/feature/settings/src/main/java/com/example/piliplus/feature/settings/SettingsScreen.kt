@@ -139,7 +139,11 @@ fun SettingsScreen(
             pendingSslConfirmation = descriptor
         } else model.set(descriptor, value)
     }
-    val edit: (SettingDescriptor) -> Unit = { editingId = settingId(it) }
+    val edit: (SettingDescriptor) -> Unit = { descriptor ->
+        if (descriptor.key == "buvid") {
+            model.refreshBuvidTargets { editingId = settingId(descriptor) }
+        } else editingId = settingId(descriptor)
+    }
     val open: (String) -> Unit = { route ->
         val next = navigation.open(route, isPortrait)
         selectedCategory = next.selectedCategory
@@ -247,6 +251,8 @@ fun SettingsScreen(
             preferences = preferences,
             onNotice = showNotice,
             onSaveFields = { fields, done -> model.setFields(fields, done) },
+            buvidTargets = state.buvidTargets,
+            onSaveBuvid = { targets -> model.saveBuvid(targets) { editingId = null } },
         )
     }
     state.quickFavFolders?.let { folders ->
