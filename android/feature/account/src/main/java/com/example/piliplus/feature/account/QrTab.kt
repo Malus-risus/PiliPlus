@@ -11,6 +11,7 @@ import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -22,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -67,7 +69,10 @@ internal fun QrTab(state: LoginState, model: LoginViewModel, onNotice: (String) 
         }
     }
     when {
-        qr != null -> Image(qr.image, "哔哩哔哩登录二维码", Modifier.size(200.dp), filterQuality = FilterQuality.None)
+        qr != null -> Image(
+            qr.image, "哔哩哔哩登录二维码",
+            Modifier.size(200.dp).background(Color.White).padding(8.dp), filterQuality = FilterQuality.None,
+        )
         state.qrError != null -> {
             Spacer(Modifier.height(40.dp))
             Image(painterResource(R.drawable.login_http_error), null, Modifier.height(200.dp).aspectRatio(716.4612f / 606.00222f))
@@ -88,7 +93,8 @@ internal fun QrTab(state: LoginState, model: LoginViewModel, onNotice: (String) 
     Spacer(Modifier.height(10.dp))
     Text(state.status, color = MaterialTheme.colorScheme.secondaryFixedDim)
     Text(qr?.url.orEmpty(), Modifier.clickable(enabled = qr != null) {
-        val clip = ClipData.newPlainText("登录二维码", qr?.url.orEmpty())
+        val url = qr?.url ?: return@clickable
+        val clip = ClipData.newPlainText("登录二维码", url)
         clip.description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
         onNotice("已复制到剪贴板，可粘贴至已登录的app私信处发送，然后点击已发送的链接打开")

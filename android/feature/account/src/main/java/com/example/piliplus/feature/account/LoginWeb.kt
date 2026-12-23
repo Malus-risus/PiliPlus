@@ -68,7 +68,7 @@ private fun WebView.configureLoginBrowser() {
     settings.allowFileAccess = false
     settings.allowContentAccess = false
     settings.setGeolocationEnabled(false)
-    settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+    settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
     settings.userAgentString = BiliApiClient.BROWSER_USER_AGENT
     settings.cacheMode = WebSettings.LOAD_NO_CACHE
     CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -99,10 +99,13 @@ internal fun GeetestDialog(captcha: Captcha, result: (CaptchaAnswer?, Boolean) -
                                 if (url != CAPTCHA_PAGE || view.url != CAPTCHA_PAGE) return true
                                 val answer = if (message == "success") runCatching {
                                     val data = JSONObject(defaultValue.orEmpty())
-                                    CaptchaAnswer(data.getString("geetest_challenge"), data.getString("geetest_validate"),
-                                        data.getString("geetest_seccode"))
+                                    CaptchaAnswer(data.optString("geetest_challenge"), data.optString("geetest_validate"),
+                                        data.optString("geetest_seccode"))
                                 }.getOrNull() else null
-                                view.post { result(answer, message != "close" && answer == null) }
+                                when {
+                                    message == "close" -> view.post { result(null, false) }
+                                    answer != null -> view.post { result(answer, false) }
+                                }
                                 return true
                             }
                         }

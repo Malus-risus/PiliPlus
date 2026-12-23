@@ -1,9 +1,14 @@
 package com.example.piliplus.feature.settings
 
 import com.example.piliplus.core.data.AppPreferences
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingOptionsTest {
@@ -66,6 +71,55 @@ class SettingOptionsTest {
         assertEquals(29, sliderSpec("uiScale")!!.steps)
         assertEquals(null, sliderSpec("springDescription"))
     }
+
+    @Test
+    fun settingsDialogRoutesCatchOnlyInPageDialogs() {
+        assertEquals("systemProxySetting", settingsDialogRoute("/systemProxySetting"))
+        assertEquals("dynamicPeriodSetting", settingsDialogRoute("dynamicPeriodSetting"))
+        assertEquals("quickFavSetting", settingsDialogRoute("quickFavSetting"))
+        assertNull(settingsDetailRoute("systemProxySetting"))
+        assertNull(settingsDialogRoute("sponsorBlock"))
+    }
+
+    @Test
+    fun springSuffixAndValidationMatchFlutter() {
+        assertEquals("s", springSuffix(physical = false, index = 0))
+        assertEquals("", springSuffix(physical = false, index = 1))
+        assertEquals("", springSuffix(physical = true, index = 0))
+        val values = springValue(listOf("1", "438.64908449286037", "41.88790204786391"))
+        assertEquals(3, values.size)
+        assertEquals(1.0, (values[0] as JsonPrimitive).content.toDouble(), 0.0)
+        assertThrows(IllegalArgumentException::class.java) { springValue(listOf("0", "1", "1")) }
+        assertThrows(IllegalArgumentException::class.java) { springValue(listOf("1", "0", "1")) }
+        assertThrows(IllegalArgumentException::class.java) { springValue(listOf("1", "1", "-1")) }
+        assertThrows(IllegalArgumentException::class.java) { springValue(listOf("NaN", "1", "1")) }
+    }
+
+    @Test
+    fun normalizationDialogOpensFallbackOnlyForLoudnorm() {
+        assertEquals("fallbackNormalization", normalizationKey(true))
+        assertEquals("audioNormalization", normalizationKey(false))
+        assertEquals(listOf("0", "1", "2", "custom", "3"), normalizationValues("custom", fallback = false))
+        assertEquals(listOf("0", "1", "3"), normalizationValues("0", fallback = true))
+        assertEquals("自定义参数", normalizationOptionTitle("3"))
+        assertEquals("预设 loudnorm", normalizationOptionTitle("2"))
+        assertTrue(normalizationNeedsFallback("2", fallback = false))
+        assertTrue(normalizationNeedsFallback("loudnorm=I=-16", fallback = false, customInput = true))
+        assertFalse(normalizationNeedsFallback("loudnorm=I=-16", fallback = true, customInput = true))
+        assertFalse(normalizationNeedsFallback("dynaudnorm=g=5", fallback = false, customInput = true))
+    }
+
+    @Test
+    fun favoriteFolderResponseParsingKeepsOrderAndDropsMalformedRows() {
+        val data = JsonObject(mapOf("list" to JsonArray(listOf(
+            JsonObject(mapOf("id" to JsonPrimitive(7L), "title" to JsonPrimitive("默认"))),
+            JsonObject(mapOf("id" to JsonPrimitive(0), "title" to JsonPrimitive("无效"))),
+            JsonObject(mapOf("title" to JsonPrimitive("缺少id"))),
+            JsonObject(mapOf("id" to JsonPrimitive(9L), "title" to JsonPrimitive("稍后再看"))),
+        ))))
+        val folders = parseFavoriteFolders(data)
+        assertEquals(listOf(7L, 9L), folders.map { it.id })
+        assertEquals(listOf("默认", "稍后再看"), folders.map { it.title })
+        assertTrue(parseFavoriteFolders(JsonObject(emptyMap())).isEmpty())
+    }
 }
-
-

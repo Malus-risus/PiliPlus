@@ -22,6 +22,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.IOException
 import java.net.URLDecoder
 import java.security.KeyPairGenerator
+import java.time.LocalDateTime
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -257,6 +258,20 @@ class LoginInstrumentedTest {
         assertFalse(model.state.value.done)
     }
 
+    @Test fun deviceIdMatchesFlutterBcdPayloadAndChecksum() {
+        val first = ByteArray(16) { (it * 7 + 3).toByte() }
+        val last = ByteArray(8) { (0xF0 + it).toByte() }
+        val id = genDeviceId(LocalDateTime.of(2026, 12, 21, 20, 24, 18)) { size ->
+            if (size == 16) first else last
+        }
+        val payload = first + byteArrayOf(0x20, 0x26, 0x12, 0x21, 0x20, 0x24, 0x18) + last
+        val expected = payload.joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') } +
+            ((payload.sumOf { it.toInt() and 255 } and 255).toString(16)).padStart(2, '0')
+        assertEquals(64, id.length)
+        assertEquals(expected, id)
+        assertEquals("e9", id.takeLast(2))
+    }
+
     @Test fun passwordUsesSaltedRsaAndOnlyRetriesAfterManualVerification() {
         val attempts = AtomicInteger()
         respond {
@@ -276,7 +291,10 @@ class LoginInstrumentedTest {
         val fields = form(login)
         assertEquals("android_hd", fields["mobi_app"])
         assertEquals("2001100", fields["build"])
-        assertEquals(64, fields.getValue("device_id").length)
+        val deviceId = fields.getValue("device_id")
+        assertEquals(64, deviceId.length)
+        assertEquals(deviceId.takeLast(2),
+            (deviceId.dropLast(2).chunked(2).sumOf { it.toInt(16) and 255 } and 255).toString(16).padStart(2, '0'))
         assertTrue(fields.getValue("sign").isNotEmpty())
         val rsa = Cipher.getInstance("RSA/ECB/PKCS1Padding")
         rsa.init(Cipher.DECRYPT_MODE, keys.private)

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.avToBv
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -57,10 +58,24 @@ data class PlayerPreferences(
     val danmakuFixedVelocity: Boolean = false,
     val danmakuMassive: Boolean = false,
     val danmakuFontWeight: Int = 5,
+    val voiceBalance: Boolean = false,
 )
 
 internal fun isPlaybackMedia(mediaId: String?, downloadId: String): Boolean =
     downloadId.isNotBlank() && (mediaId == downloadId || mediaId?.startsWith("$downloadId-") == true)
+
+private fun JsonObject.pgcEpisodes(): List<JsonObject> =
+    objects("episodes") + objects("section").flatMap { it.objects("episodes") }
+
+private fun JsonObject.findPgcEpisode(episodeId: Long?, pugv: Boolean, aidHint: Long? = null): JsonObject? {
+    val episodes = pgcEpisodes()
+    if (episodeId != null) return episodes.firstOrNull { episode ->
+        if (pugv) episode.number("id") == episodeId
+        else episode.number("ep_id") == episodeId || episode.number("id") == episodeId
+    }
+    if (pugv && aidHint != null) episodes.firstOrNull { it.number("aid") == aidHint }?.let { return it }
+    return episodes.firstOrNull()
+}
 
 internal data class VideoPlaybackConfiguration(
     val mediaId: String,
@@ -146,29 +161,94 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
 
     fun onPlaybackAttached(token: String) { lastOwnershipToken = token }
 
-    fun load(bvid: String, episodeId: Long?, cid: Long, quality: Int, force: Boolean = false, page: Int? = null, startMs: Long? = null, initialCid: Long? = cid, aid: Long? = null) {
+    private suspend fun loadPgcSeason(
+        seasonId: Long?, episodeId: Long?, pugv: Boolean, allowFallback: Boolean,
+    ): Pair<JsonObject, Boolean> {
+        var firstError: Exception? = null
+        val first = try {
+            repository.pgcSeason(seasonId = seasonId, epId = episodeId, pugv = pugv)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            firstError = error
+            null
+        }
+        val firstIsPugv = pugv || first?.findPgcEpisode(episodeId, pugv, null)?.text("from") == "pugv"
+        if (first != null && (firstIsPugv || first.findPgcEpisode(episodeId, false, null) != null || episodeId == null || !allowFallback)) {
+            return first to firstIsPugv
+        }
+        if (!allowFallback) throw firstError ?: IllegalStateException("剧集为空")
+        val fallback = try {
+            repository.pgcSeason(seasonId = seasonId, epId = episodeId, pugv = true)
+        } catch (error: Exception) {
+            if (error is CancellationException) throw error
+            if (first != null) return first to firstIsPugv
+            throw firstError ?: error
+        }
+        if (episodeId != null && fallback.findPgcEpisode(episodeId, true) == null) {
+            if (first != null) return first to firstIsPugv
+            throw firstError ?: IllegalStateException("剧集为空")
+        }
+        return fallback to true
+    }
+
+    fun load(
+        bvid: String, episodeId: Long?, cid: Long, quality: Int, force: Boolean = false, page: Int? = null,
+        startMs: Long? = null, initialCid: Long? = cid, aid: Long? = null,
+        seasonId: Long? = null, pugvAid: Long? = null, pugv: Boolean? = null, voiceBalance: Boolean = false,
+    ) {
         initialPosition.capture(startMs)
         request?.cancel()
         request = viewModelScope.launch {
             mutableState.update { it.copy(loading = true, error = null) }
             try {
-                val key = "$bvid-$aid-$episodeId"
-                val metadata = state.value.detail?.takeIf { !force && key == metadataKey }
-                    ?: if (episodeId != null) repository.api.get("/pgc/view/web/season", mapOf("ep_id" to episodeId)) else repository.video(bvid, aid)
+                val seasonHint = seasonId?.takeIf { it > 0 }
+                val knownPugv = episodeId != null && state.value.source?.pugvAid != null
+                val seasonRequest = episodeId != null || pugv == true || pugvAid != null
+                val initialPugv = pugv == true || pugvAid != null || (pugv == null && knownPugv)
+                val allowFallback = pugv == null && pugvAid == null && !knownPugv
+                val key = "$bvid-$aid-$episodeId-$seasonHint-${pugv ?: pugvAid != null}-${pugvAid ?: 0}"
+                val cached = state.value.detail?.takeIf { !force && key == metadataKey }
+                var pugvMode = initialPugv
+                val metadata = if (cached != null) cached else if (seasonRequest) {
+                    val loaded = loadPgcSeason(seasonHint, episodeId, initialPugv, allowFallback)
+                    pugvMode = loaded.second
+                    loaded.first
+                } else repository.video(bvid, aid)
                 mutableState.update { it.copy(detail = metadata) }
                 metadataKey = key
-                val episode = metadata.objects("episodes").firstOrNull { it.number("id") == episodeId }
+                val episode = if (seasonRequest) metadata.findPgcEpisode(
+                    episodeId, pugvMode || episodeId == null && pugvAid == null && pugv == null,
+                    pugvAid ?: aid,
+                ) else null
                 val requestedPage = page.takeIf { episodeId == null }
                 initialPosition.bindTarget(selectVideoCid(metadata, initialCid ?: 0, requestedPage, episode?.number("cid")))
                 val selected = selectVideoCid(metadata, cid, requestedPage, episode?.number("cid"))
                 require(selected > 0) { "视频信息缺少分P标识，无法请求播放流" }
-                val actualBvid = episode?.text("bvid")?.takeIf(String::isNotBlank)
-                    ?: metadata.text("bvid").takeIf(String::isNotBlank) ?: bvid
-                require(episodeId != null || actualBvid.isNotBlank()) { "视频信息缺少 BV 编号，无法请求播放流" }
+                val resolvedEpisodeId = episodeId ?: episode?.let { it.number("id").takeIf { id -> id > 0 } ?: it.number("ep_id").takeIf { id -> id > 0 } }
+                val episodeAid = episode?.number("aid")?.takeIf { it > 0 }
+                val resolvedPugvAid = if (pugvMode) {
+                    episodeAid ?: pugvAid?.takeIf { it > 0 } ?: metadata.number("aid").takeIf { it > 0 } ?: aid?.takeIf { it > 0 }
+                } else null
+                val episodeBvid = episode?.text("bvid")?.takeIf(String::isNotBlank)
+                val convertedBvid = if (pugvMode) resolvedPugvAid?.let(::avToBv) else null
+                val actualBvid = episodeBvid ?: convertedBvid
+                    ?: metadata.text("bvid").takeIf(String::isNotBlank)
+                    ?: bvid.takeIf(String::isNotBlank)
+                    ?: ""
+                require(resolvedEpisodeId != null || actualBvid.isNotBlank()) { "视频信息缺少 BV 编号，无法请求播放流" }
+                val resolvedSeasonId = seasonHint ?: metadata.number("season_id").takeIf { it > 0 } ?: episode?.number("season_id")?.takeIf { it > 0 }
                 val (playUrl, info) = coroutineScope {
                     val stream = async {
-                        try { if (episodeId == null) repository.playUrl(actualBvid, selected, quality) else repository.pgcPlayUrl(episodeId, selected, quality) }
-                        catch (error: Exception) {
+                        try {
+                            if (resolvedEpisodeId == null) repository.playUrl(actualBvid, selected, quality, voiceBalance = voiceBalance)
+                            else repository.pgcPlayUrl(
+                                resolvedEpisodeId, selected, quality,
+                                bvid = actualBvid.takeIf(String::isNotBlank),
+                                seasonId = resolvedSeasonId,
+                                pugv = pugvMode,
+                                voiceBalance = voiceBalance,
+                            )
+                        } catch (error: Exception) {
                             if (error is CancellationException) throw error
                             playbackIntent.onPlayUrlUnavailable()
                             throw error
@@ -177,19 +257,24 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
                     val info = async { try { repository.playerInfo(actualBvid, selected) } catch (error: Exception) { if (error is CancellationException) throw error; buildJsonObject {} } }
                     stream.await() to info.await()
                 }
-                val title = if (episodeId == null) metadata.text("title", actualBvid)
-                    else listOf(metadata.text("title"), episode?.let { it.text("long_title", it.text("title")) }.orEmpty()).filter(String::isNotBlank).joinToString(" · ").ifBlank { "番剧 ep$episodeId" }
+                val title = if (resolvedEpisodeId == null) metadata.text("title", actualBvid)
+                    else listOf(metadata.text("title"), episode?.let { it.text("long_title", it.text("title")) }.orEmpty()).filter(String::isNotBlank).joinToString(" · ").ifBlank { "番剧 ep$resolvedEpisodeId" }
                 val cover = episode?.text("cover")?.takeIf(String::isNotBlank) ?: metadata.text("pic", metadata.text("cover"))
                 val part = metadata.objects("pages").firstOrNull { it.number("cid") == selected }
                 val collection = metadata.obj("ugc_season")
-                val media = PlaybackSource.parse(actualBvid, selected, title, cover, playUrl, info, episodeId, metadata.number("season_id").takeIf { it > 0 }).copy(
+                val episodeIndex = metadata.pgcEpisodes().indexOfFirst { item ->
+                    if (pugvMode) item.number("id") == resolvedEpisodeId
+                    else item.number("ep_id") == resolvedEpisodeId || item.number("id") == resolvedEpisodeId
+                }
+                val media = PlaybackSource.parse(actualBvid, selected, title, cover, playUrl, info, resolvedEpisodeId, resolvedSeasonId).copy(
                     videoTitle = metadata.text("title", title),
                     pageTitle = episode?.let { it.text("long_title", it.text("title")) }.orEmpty().ifBlank { part?.text("part").orEmpty().ifBlank { title } },
-                    sortKey = part?.number("page")?.toInt() ?: metadata.objects("episodes").indexOfFirst { it.number("id") == episodeId }.coerceAtLeast(0),
+                    sortKey = part?.number("page")?.toInt() ?: episodeIndex.coerceAtLeast(0),
                     ownerName = metadata.obj("owner").text("name", metadata.obj("up_info").text("uname")),
                     collectionId = collection.number("id").takeIf { it > 0 },
                     collectionTitle = collection.text("title"),
                     collectionCover = collection.text("cover"),
+                    pugvAid = resolvedPugvAid,
                 )
                 val streamData = (playUrl["video_info"] as? JsonObject) ?: playUrl
                 val noDash = streamData["dash"].let { it == null || it == JsonNull }

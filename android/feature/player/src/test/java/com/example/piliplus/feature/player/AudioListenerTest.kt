@@ -8,6 +8,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
 import okhttp3.OkHttpClient
+import okio.Buffer
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -52,6 +53,76 @@ class AudioListenerTest {
         fun durl(url: String) = auSource(item, ListenerMessage(stream(listenerProto(4 to listenerProto(1 to listenerProto(2 to 20000, 6 to url))))))
         assertEquals(20000L, durl("https://music.invalid/1.mp3").durationMs)
         assertThrows(IllegalArgumentException::class.java) { durl("file:///private") }
+    }
+
+    @Test fun requestsMatchListenerProtoBytesAndHeaders() = runBlocking {
+        val captured = CopyOnWriteArrayList<Pair<String, ByteArray>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val method = request.url.pathSegments.last()
+            assertEquals("gzip", request.header("grpc-encoding"))
+            assertEquals("gzip,identity", request.header("gzip-accept-encoding"))
+            assertEquals(BiliApiClient.APP_USER_AGENT, request.header("User-Agent"))
+            assertEquals("CAE=", request.header("x-bili-network-bin"))
+            assertEquals("11111111111111111111111111111111:1111111111111111:0:0", request.header("x-bili-trace-id"))
+            captured += method to Buffer().also { request.body!!.writeTo(it) }.readByteArray()
+            val data = when (method) {
+                "Playlist" -> listenerProto(2 to 1, 3 to 1, 4 to song(300), 4 to song(301))
+                "PlayURL" -> stream(listenerProto(4 to listenerProto(1 to listenerProto(6 to "https://music.invalid/audio.mp3"))))
+                "ThumbUp", "CoinAdd" -> listenerProto(1 to "ok")
+                "TripleLike" -> listenerProto(3 to 1)
+                else -> error(method)
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200).message("OK")
+                .header("grpc-status", "0").body(listenerFrame(data).toResponseBody()).build()
+        }.build()
+        val api = BiliApiClient(client = client)
+        val repository = AudioListenerRepository(api) { "test-device" }
+        val item = repository.playlist(300, null, 1).items.first()
+        repository.play(300, 300)
+        repository.like(item, true)
+        repository.like(item, false)
+        repository.coin(item, 2, true)
+        repository.coin(item, 2, false)
+        assertTrue(repository.triple(item))
+
+        val expectedItem = byteArrayOf(10, 9, 8, 3, 24, -84, 2, 34, 2, -84, 2)
+        val expectedPlaylist = byteArrayOf(
+            8, 3, 16, -84, 2, 26, 9, 8, 3, 24, -84, 2, 34, 2, -84, 2,
+            42, 9, 8, 80, 24, -48, 31, 32, 2, 40, 1, 58, 2, 8, 1, 66, 2, 8, 20,
+        )
+        val expectedPlay = byteArrayOf(
+            10, 9, 8, 3, 24, -84, 2, 34, 2, -84, 2,
+            18, 9, 8, 80, 24, -48, 31, 32, 2, 40, 1,
+        )
+        assertArrayEquals(listenerFrame(expectedPlaylist), captured.single { it.first == "Playlist" }.second)
+        assertArrayEquals(listenerFrame(expectedPlay), captured.single { it.first == "PlayURL" }.second)
+        val likes = captured.filter { it.first == "ThumbUp" }.map { it.second }
+        assertEquals(2, likes.size)
+        assertArrayEquals(listenerFrame(expectedItem + byteArrayOf(16, 0)), likes[0])
+        assertArrayEquals(listenerFrame(expectedItem + byteArrayOf(16, 1)), likes[1])
+        val coins = captured.filter { it.first == "CoinAdd" }.map { it.second }
+        assertEquals(2, coins.size)
+        assertArrayEquals(listenerFrame(expectedItem + byteArrayOf(16, 2, 24, 1)), coins[0])
+        assertArrayEquals(listenerFrame(expectedItem + byteArrayOf(16, 2, 24, 0)), coins[1])
+        assertArrayEquals(listenerFrame(expectedItem), captured.single { it.first == "TripleLike" }.second)
+    }
+
+    @Test fun repeatedPartsAndFirstPlayerInfoArePreserved() {
+        val item = listenerProto(
+            1 to listenerProto(1 to 3, 3 to 300),
+            2 to listenerProto(2 to "song", 3 to "//cover.invalid/300"),
+            3 to listenerProto(1 to 300, 2 to 301, 3 to "part one"),
+            3 to listenerProto(1 to 300, 2 to 302, 3 to "part two"),
+        )
+        val page = auPage(ListenerMessage(listenerProto(4 to item)))
+        val au = page.items.single()
+        assertEquals(301L, au.subId)
+        assertEquals(listOf("part one", "part two"), au.detail.objects("parts").map { it.text("title") })
+        val info = listenerProto(4 to listenerProto(1 to listenerProto(2 to 20000, 6 to "https://first.invalid/a"), 1 to listenerProto(2 to 30000, 6 to "https://second.invalid/b")))
+        val media = auSource(au, ListenerMessage(listenerProto(4 to listenerProto(1 to 300, 2 to info))))
+        assertEquals(20000L, media.durationMs)
+        assertEquals("https://first.invalid/a", media.audio.single().url)
     }
 
     @Test fun switchingSongsReusesPlaylistAndNeverRequestsAVideo() = runBlocking {

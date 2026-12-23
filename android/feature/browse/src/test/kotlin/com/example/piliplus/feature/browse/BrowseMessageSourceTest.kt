@@ -1,0 +1,148 @@
+package com.example.piliplus.feature.browse
+
+import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.util.ArrayDeque
+import java.util.Collections
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowseMessageSourceTest {
+    private class Fixture(vararg bodies: String) {
+        private val responses = ArrayDeque(bodies.toList())
+        val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
+        private val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request(); requests += request
+            val body = if (request.url.encodedPath == "/x/web-interface/nav") WBI_KEYS else synchronized(responses) { responses.removeFirst() }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toByteArray().toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        private val session = object : NetworkSession by AnonymousSession {
+            override val csrf: String = "main-csrf"
+            override fun csrfFor(url: String): String = csrf
+            override fun cookieHeader(url: String): String = "DEDEUSERID=42; SESSDATA=main-cookie"
+        }
+        val source = BrowseMessageSource(BiliRepository(BiliApiClient(session = session, client = client, clock = { 1702204169L })))
+        fun api(): List<Request> = requests.filter { it.url.encodedPath != "/x/web-interface/nav" }
+    }
+
+    private fun request(route: String, args: Map<String, String> = emptyMap(), filters: Map<String, String> = emptyMap(),
+        page: Int = 1, cursor: Map<String, String> = emptyMap(), mid: Long? = 42L) = BrowseRequest(route, args, filters, page, cursor, mid)
+    private fun form(request: Request): Map<String, String> = (request.body as? FormBody)?.let { body ->
+        (0 until body.size).associate { body.name(it) to body.value(it) }
+    }.orEmpty()
+    private fun json(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
+
+    @Test fun routesAndCapabilitiesAreExact() {
+        val fixture = Fixture()
+        assertEquals(setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList"), fixture.source.routes)
+        assertEquals(setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession"), fixture.source.capabilities)
+    }
+
+    @Test fun messageFeedsAndSystemNoticesUseRepositoryEndpointsAndCursors() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"cursor":{"is_end":false,"id":7,"time":1700},"items":[{"id":11,"user":{"nickname":"甲","avatar":"//i/a.jpg"},"item":{"source_content":"评论","native_uri":"https://b/1"}}]}}""",
+            """{"code":0,"data":{"cursor":{"is_end":true},"items":[]}}""",
+            """{"code":0,"data":{"latest":{"items":[{"id":21,"users":[{"nickname":"乙"}],"item":{"title":"赞了视频"}}]},"total":{"cursor":{"is_end":true,"id":9,"time":1800},"items":[]}}}""",
+            """{"code":0,"data":[{"id":31,"cursor":500,"title":"系统","content":"{\"web\":\"通知内容\"}"}]}""",
+        )
+        val first = fixture.source.load("message", request("message", filters = mapOf("type" to "reply")))
+        val second = fixture.source.load("message", request("message", filters = mapOf("type" to "reply"), page = 2, cursor = first.cursor))
+        val like = fixture.source.load("message", request("message", filters = mapOf("type" to "like")))
+        val sys = fixture.source.load("message", request("message", filters = mapOf("type" to "sys")))
+        val sent = fixture.api()
+        assertEquals("/x/msgfeed/reply", sent[0].url.encodedPath); assertEquals("/x/msgfeed/reply", sent[1].url.encodedPath)
+        assertEquals("7", sent[1].url.queryParameter("id")); assertEquals("1700", sent[1].url.queryParameter("reply_time"))
+        assertEquals("/x/msgfeed/like", sent[2].url.encodedPath); assertEquals("/x/sys-msg/query_notify_list", sent[3].url.encodedPath)
+        assertEquals("https://b/1", first.items.single().arguments["url"]); assertEquals(mapOf("id" to "7", "time" to "1700"), first.cursor)
+        assertTrue(first.hasMore); assertFalse(second.hasMore); assertEquals("21", like.items.single().id)
+        assertEquals("通知内容", sys.items.single().content); assertEquals(mapOf("cursor" to "500"), sys.cursor); assertTrue(sys.hasMore)
+    }
+
+    @Test fun whisperListAndDetailUseSessionEndpointsAndCursors() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"has_more":1,"session_list":[{"talker_id":99,"account_info":{"name":"对方","face":"//i/f.jpg"},"last_msg":{"content":"{\"content\":\"你好\"}"},"unread_count":2,"session_ts":1700}]}}""",
+            """{"code":0,"data":{"has_more":1,"min_seqno":3,"messages":[{"msg_key":8,"msg_seqno":3,"sender_uid":42,"msg_type":1,"content":"{\"content\":\"我发的\"}"}]}}""",
+        )
+        val list = fixture.source.load("whisper", request("whisper"))
+        val detail = fixture.source.load("whisperDetail", request("whisperDetail", mapOf("talkerId" to "99"), cursor = mapOf("max_seqno" to "9")))
+        val sent = fixture.api(); val session = list.items.single()
+        assertEquals("/session_svr/v1/session_svr/get_sessions", sent[0].url.encodedPath)
+        assertEquals("/svr_sync/v1/svr_sync/fetch_session_msgs", sent[1].url.encodedPath)
+        assertEquals("99", sent[1].url.queryParameter("talker_id")); assertEquals("9", sent[1].url.queryParameter("max_seqno"))
+        assertEquals("99", session.arguments["talkerId"]); assertEquals("你好", session.content)
+        assertEquals(mapOf("begin_ts" to "1700"), list.cursor); assertTrue(list.hasMore)
+        assertEquals("我", detail.items.single().title); assertEquals("我发的", detail.items.single().content)
+        assertEquals(mapOf("max_seqno" to "3"), detail.cursor); assertTrue(detail.hasMore)
+    }
+
+    @Test fun replyAndArticleRoutesUseBaselineParsersAndEndpoints() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"cursor":{"is_end":false,"pagination_reply":{"next_offset":"next"}},"top_replies":[{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"置顶"},"like":1,"rcount":2}],"replies":[{"rpid_str":"11","member":{"uname":"乙"},"content":{"message":"评论"},"like":0,"rcount":0}]}}""",
+            """{"code":0,"data":{"page":{"count":3},"root":{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"根"}},"replies":[{"rpid_str":"12","root_str":"10","member":{"uname":"丙"},"content":{"message":"子评论"},"like":0,"rcount":0}]}}""",
+            """{"code":0,"data":{"title":"专栏标题","origin_image_urls":["//i/a.jpg"],"content":"正文"}}""",
+            """{"code":0,"data":{"list":{"id":7,"name":"文集"},"articles":[{"id":88,"title":"篇一","summary":"摘要","image_urls":["//i/b.jpg"]}]}}""",
+        )
+        val page = fixture.source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1"), filters = mapOf("sort" to "0")))
+        val detail = fixture.source.load("replyDetail", request("replyDetail", mapOf("oid" to "123", "type" to "1", "root" to "10")))
+        val article = fixture.source.load("article", request("article", mapOf("id" to "cv88")))
+        val list = fixture.source.load("articleList", request("articleList", mapOf("id" to "rl7")))
+        val sent = fixture.api()
+        assertEquals("/x/v2/reply", sent[0].url.encodedPath); assertEquals("0", sent[0].url.queryParameter("sort"))
+        assertEquals("/x/v2/reply/reply", sent[1].url.encodedPath); assertEquals("10", sent[1].url.queryParameter("root"))
+        assertEquals("/x/article/viewinfo", sent[2].url.encodedPath); assertEquals("/x/article/list/web/articles", sent[3].url.encodedPath)
+        assertEquals(listOf("10", "11"), page.items.map { it.id }); assertEquals("next", page.cursor["offset"]); assertTrue(page.hasMore)
+        assertEquals(listOf("10", "12"), detail.items.map { it.id }); assertEquals("10", detail.items.last().arguments["root"])
+        assertEquals("专栏标题", article.items.single().title); assertEquals("https://i/a.jpg", article.items.single().cover)
+        assertEquals("篇一", list.items.single().title); assertEquals("88", list.items.single().arguments["id"])
+    }
+
+    @Test fun replyAndWhisperActionsUseRealPayloads() = runBlocking {
+        val fixture = Fixture(OK, OK, OK, OK, OK)
+        val reply = BrowseItem("55", "评论", arguments = mapOf("oid" to "123", "type" to "1", "root" to "55"), raw = json("""{"rpid_str":"55","action":0,"member":{"mid":"42"}}"""))
+        assertEquals("发送成功", fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "123", "type" to "1"), reply, mapOf("message" to "回复", "parent" to "55", "root" to "55"), 42L)).message)
+        assertEquals("点赞成功", fixture.source.perform(BrowseAction("likeReply", "reply", emptyMap(), reply, currentMid = 42L)).message)
+        assertEquals("删除成功", fixture.source.perform(BrowseAction("deleteReply", "reply", emptyMap(), reply, currentMid = 42L)).message)
+        assertEquals("发送成功", fixture.source.perform(BrowseAction("sendMessage", "whisperDetail", mapOf("talkerId" to "99"), values = mapOf("message" to "你好"), currentMid = 42L)).message)
+        assertEquals("删除成功", fixture.source.perform(BrowseAction("deleteSession", "whisper", emptyMap(), BrowseItem("99", "对方", arguments = mapOf("talkerId" to "99")), currentMid = 42L)).message)
+        val sent = fixture.api(); val add = form(sent[0]); val like = form(sent[1]); val send = sent[3]; val remove = form(sent[4])
+        assertEquals("/x/v2/reply/add", sent[0].url.encodedPath); assertEquals("55", add["root"]); assertEquals("55", add["parent"])
+        assertEquals("/x/v2/reply/action", sent[1].url.encodedPath); assertEquals("1", like["action"])
+        assertEquals("/x/v2/reply/del", sent[2].url.encodedPath); assertEquals("55", form(sent[2])["rpid"])
+        assertEquals("/web_im/v1/web_im/send_msg", send.url.encodedPath); assertEquals("42", send.url.queryParameter("w_sender_uid"))
+        assertEquals("99", send.url.queryParameter("w_receiver_id")); assertTrue(send.url.queryParameter("w_rid") != null)
+        assertEquals("42", json(form(send)["msg"]!!).getValue("sender_uid").jsonPrimitive.content)
+        assertEquals("你好", json(json(form(send)["msg"]!!).getValue("content").jsonPrimitive.content).getValue("content").jsonPrimitive.content)
+        assertEquals("/session_svr/v1/session_svr/remove_session", sent[4].url.encodedPath); assertEquals("99", remove["talker_id"])
+    }
+
+    @Test fun invalidAndUnsupportedCallsFailBeforeNetwork() = runBlocking {
+        val fixture = Fixture()
+        assertTrue(runCatching { fixture.source.load("articleList", request("articleList")) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { fixture.source.load("home", request("home")) }.exceptionOrNull() is UnsupportedOperationException)
+        assertTrue(runCatching { fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "1"), values = mapOf("message" to " "))) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { fixture.source.perform(BrowseAction("delete", "reply", emptyMap())) }.exceptionOrNull() is UnsupportedOperationException)
+        assertTrue(fixture.requests.isEmpty())
+    }
+
+    private companion object {
+        const val WBI_KEYS = """{"code":0,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}"""
+        const val OK = """{"code":0,"data":{}}"""
+    }
+}

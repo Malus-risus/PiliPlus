@@ -52,11 +52,15 @@ fun VideoScreen(
     onAudio: (String, Long, Long?) -> Unit = { _, _, _ -> },
     preferences: PlayerPreferences = PlayerPreferences(),
     modifier: Modifier = Modifier,
+    seasonId: Long? = null,
+    pugvAid: Long? = null,
+    pugv: Boolean? = null,
 ) {
     val context = LocalContext.current
     val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
     val savedSettings by settingsModel.state.collectAsStateWithLifecycle()
-    val resolvedPreferences = preferences.withSettings(savedSettings)
+    val savedVoiceBalance = (savedSettings.value("audioNormalization") as? JsonPrimitive)?.contentOrNull?.let { it != "0" }
+    val resolvedPreferences = preferences.withSettings(savedSettings).copy(voiceBalance = savedVoiceBalance ?: preferences.voiceBalance)
     val settingsError by settingsModel.error.collectAsStateWithLifecycle()
     val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
     val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$bvid-$aid-$episodeId", factory = VideoActionsViewModel.factory(repository))
@@ -130,17 +134,19 @@ fun VideoScreen(
         else scope.launch { snackbar.showSnackbar(if (direction < 0) "已经是第一集了" else "已经是最后一集了") }
     }
     fun completePlayback() {
-        val player = controller ?: return
-        val media = source ?: return
-        if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || !isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) return
-        val result = playbackCompletion(resolvedPreferences.repeatMode, playlist.indexOfFirst { it.cid == media.cid }, playlist.size, allowRelated = activeEpisodeId == null)
-        when {
-            result.replay -> { if (!player.seekPlaybackPosition(0)) player.seekTo(0, 0); player.play() }
-            result.index != null -> selectPlayback(playlist[result.index])
-            result.related -> {
-                val nextVideo = related.firstOrNull()
-                if (nextVideo != null) selectPlayback(VideoPlaylistItem(nextVideo.text("bvid"), nextVideo.number("cid"), nextVideo.text("title")))
-                else scope.launch { snackbar.showSnackbar("暂无相关视频，停止连播") }
+        runOnMain {
+            val player = controller ?: return@runOnMain
+            val media = source ?: return@runOnMain
+            if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || !isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) return@runOnMain
+            val result = playbackCompletion(resolvedPreferences.repeatMode, playlist.indexOfFirst { it.cid == media.cid }, playlist.size, allowRelated = activeEpisodeId == null)
+            when {
+                result.replay -> { if (!player.seekPlaybackPosition(0)) player.seekTo(0, 0); player.play() }
+                result.index != null -> selectPlayback(playlist[result.index])
+                result.related -> {
+                    val nextVideo = related.firstOrNull()
+                    if (nextVideo != null) selectPlayback(VideoPlaylistItem(nextVideo.text("bvid"), nextVideo.number("cid"), nextVideo.text("title")))
+                    else scope.launch { snackbar.showSnackbar("暂无相关视频，停止连播") }
+                }
             }
         }
     }
@@ -150,53 +156,65 @@ fun VideoScreen(
         model.onPlaybackAttached(ownershipToken)
         PlaybackTransport.ownerToken = ownershipToken
         onDispose {
-            val player = controller
-            val current = source ?: model.configuredSource
-            if (player != null && current != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, current.downloadId)) {
-                val wasPlaying = player.playWhenReady
-                current.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
-                    val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
-                    progressPreferences.edit().putLong("${current.bvid}-${current.cid}", value.positionMs).apply()
-                    progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
+            runOnMain {
+                val player = controller
+                val current = source ?: model.configuredSource
+                if (player != null && current != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, current.downloadId)) {
+                    val wasPlaying = player.playWhenReady
+                    current.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
+                        val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
+                        progressPreferences.edit().putLong("${current.bvid}-${current.cid}", value.positionMs).apply()
+                        progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
+                    }
+                    if (!background && context.activity()?.isInPictureInPictureMode != true) player.pause()
+                    model.playbackIntent.onDetached(wasPlaying)
                 }
-                if (!background && context.activity()?.isInPictureInPictureMode != true) player.pause()
-                model.playbackIntent.onDetached(wasPlaying)
+                player?.release()
             }
-            player?.release()
         }
     }
     LaunchedEffect(reload) {
         if (controller != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
-        try {
-            val connected = mediaController(context)
-            if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
+        withContext(Dispatchers.Main.immediate) {
+            try {
+                val connected = mediaController(context)
+                if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
+            }
+            catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "播放器连接失败" }
         }
-        catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "播放器连接失败" }
     }
     DisposableEffect(controller, lifecycle, background) {
         val player = controller
         val observer = LifecycleEventObserver { _, event ->
-            val media = source ?: model.configuredSource
-            val owner = player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)
-            if (event == Lifecycle.Event.ON_STOP && backgroundPlayback.stop(player?.isPlaying == true, background, context.activity()?.isInPictureInPictureMode == true, owner)) player?.pause()
-            if (event == Lifecycle.Event.ON_START && backgroundPlayback.start(owner)) player?.play()
+            runOnMain {
+                val media = source ?: model.configuredSource
+                val owner = player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)
+                if (event == Lifecycle.Event.ON_STOP && backgroundPlayback.stop(player?.isPlaying == true, background, context.activity()?.isInPictureInPictureMode == true, owner)) player?.pause()
+                if (event == Lifecycle.Event.ON_START && backgroundPlayback.start(owner)) player?.play()
+            }
         }
         lifecycle.addObserver(observer)
         val listener = object : Player.Listener {
-            override fun onPlayerError(exception: PlaybackException) { if (PlaybackTransport.ownerToken == ownershipToken) error = "播放失败：${exception.errorCodeName} · ${exception.message.orEmpty()}" }
+            override fun onPlayerError(exception: PlaybackException) {
+                runOnMain { if (PlaybackTransport.ownerToken == ownershipToken) error = "播放失败：${exception.errorCodeName} · ${exception.message.orEmpty()}" }
+            }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && player != null && player.currentMediaItemIndex == player.mediaItemCount - 1) currentCompletion()
+                runOnMain {
+                    if (playbackState == Player.STATE_ENDED && player != null && player.currentMediaItemIndex == player.mediaItemCount - 1) currentCompletion()
+                }
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                val media = model.configuredSource
-                if (player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) model.playbackIntent.onPlayWhenReadyChanged(playWhenReady)
+                runOnMain {
+                    val media = model.configuredSource
+                    if (player != null && media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) model.playbackIntent.onPlayWhenReadyChanged(playWhenReady)
+                }
             }
         }
-        player?.addListener(listener)
-        onDispose { lifecycle.removeObserver(observer); player?.removeListener(listener) }
+        runOnMain { player?.addListener(listener) }
+        onDispose { runOnMain { lifecycle.removeObserver(observer); player?.removeListener(listener) } }
     }
-    LaunchedEffect(activeBvid, aid, activeEpisodeId, selectedCid, quality, reload, page, startMs) {
-        model.load(activeBvid, activeEpisodeId, selectedCid, quality, force = reload != appliedReload, page = page, startMs = startMs, initialCid = cid, aid = aid.takeIf { activeBvid == bvid })
+    LaunchedEffect(activeBvid, aid, activeEpisodeId, selectedCid, quality, reload, page, startMs, seasonId, pugvAid, pugv, resolvedPreferences.voiceBalance) {
+        model.load(activeBvid, activeEpisodeId, selectedCid, quality, force = reload != appliedReload, page = page, startMs = startMs, initialCid = cid, aid = aid.takeIf { activeBvid == bvid }, seasonId = seasonId, pugvAid = pugvAid, pugv = pugv, voiceBalance = resolvedPreferences.voiceBalance)
         appliedReload = reload
     }
     LaunchedEffect(resolvedPreferences.videoQuality) { quality = resolvedPreferences.videoQuality }
@@ -205,16 +223,18 @@ fun VideoScreen(
     LaunchedEffect(resolvedPreferences.backgroundPlay) { background = resolvedPreferences.backgroundPlay }
     LaunchedEffect(resolvedPreferences.showDanmaku) { showDanmaku = resolvedPreferences.showDanmaku }
     LaunchedEffect(controller, resolvedPreferences.speed, resolvedPreferences.repeatMode) {
-        val media = source ?: model.configuredSource
-        if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || media == null || !isPlaybackMedia(controller?.currentMediaItem?.mediaId, media.downloadId)) return@LaunchedEffect
-        controller?.setPlaybackSpeed(resolvedPreferences.speed)
-        controller?.repeatMode = Player.REPEAT_MODE_OFF
+        withContext(Dispatchers.Main.immediate) {
+            val media = source ?: model.configuredSource
+            if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || media == null || !isPlaybackMedia(controller?.currentMediaItem?.mediaId, media.downloadId)) return@withContext
+            controller?.setPlaybackSpeed(resolvedPreferences.speed)
+            controller?.repeatMode = Player.REPEAT_MODE_OFF
+        }
     }
     LaunchedEffect(controller, ui.source, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
-        val player = controller ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid || media.episodeId != activeEpisodeId || activeEpisodeId == null && activeBvid.isNotBlank() && media.bvid != activeBvid) return@LaunchedEffect
         withContext(Dispatchers.Main.immediate) {
+        val player = controller ?: return@withContext
         loading = true; error = null
         try {
             val configuration = VideoPlaybackConfiguration(media.downloadId, quality, audioQuality, preferredCodecs)
@@ -229,9 +249,9 @@ fun VideoScreen(
                     progressStore?.let { PlaybackProgressSaves.write(it, old) }
                 }
             }
-            if (PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
+            if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             val (item, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
-            if (PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
+            if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             PlaybackTransport.headers = headers; PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = repository; PlaybackTransport.progressStore = progressStore
             PlaybackTransport.stopAtMs = 0
             val resume = model.resolveStartPosition(previousPosition, media)
@@ -335,10 +355,12 @@ fun VideoScreen(
         FilterChip(selected = background, onClick = { background = !background; settingsModel.set("continuePlayInBackground", JsonPrimitive(background)) }, label = { Text("后台播放") })
         TextButton(onClick = { source?.let { downloadModel.show(it, playlist, resolvedPreferences, savedSettings.bool("cachePlayInfo", true)) } }, enabled = source != null) { Text("缓存") }
         TextButton(onClick = {
-            source?.let { current ->
-                val start = controller?.takeIf { ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(it.currentMediaItem?.mediaId, current.downloadId) }
-                    ?.let { current.globalPositionMs(it.currentMediaItemIndex, it.currentPosition) }
-                onAudio(current.bvid, current.cid, start)
+            runOnMain {
+                source?.let { current ->
+                    val start = controller?.takeIf { ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(it.currentMediaItem?.mediaId, current.downloadId) }
+                        ?.let { current.globalPositionMs(it.currentMediaItemIndex, it.currentPosition) }
+                    onAudio(current.bvid, current.cid, start)
+                }
             }
         }, enabled = ugc && source?.audio?.isNotEmpty() == true) { Text("听视频") }
     }

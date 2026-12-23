@@ -3,6 +3,8 @@ package com.example.piliplus.core.data
 import java.io.ByteArrayInputStream
 import java.nio.charset.CharacterCodingException
 
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -73,5 +75,49 @@ class SettingsJsonCodecTest {
         val valid = "{\"setting\":{\"unknown\":\"\uFFFD\"},\"video\":{}}"
         val loaded = JsonBackup.readText(ByteArrayInputStream(valid.toByteArray(Charsets.UTF_8)))
         assertEquals("\uFFFD", SettingsJsonCodec.decode(loaded).string("unknown"))
+    }
+    @Test fun setAllValidationRejectsInvalidKeysValuesAndDeepJson() {
+        assertThrows(IllegalArgumentException::class.java) {
+            validateSettingEntries(mapOf(" " to JsonPrimitive(1)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateSettingEntries(mapOf("k".repeat(129) to JsonPrimitive(1)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateSettingEntries(mapOf("themeMode" to JsonPrimitive(3)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateSettingEntries(mapOf("maxCacheSize" to JsonPrimitive(-1)))
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateSettingEntries(mapOf("nested" to JsonObject(mapOf(" " to JsonPrimitive(1)))))
+        }
+        var deep: JsonElement = JsonPrimitive("leaf")
+        repeat(32) { index -> deep = JsonObject(mapOf("level$index" to deep)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            validateSettingEntries(mapOf("deep" to deep))
+        }
+        validateSettingEntries(mapOf("themeMode" to JsonPrimitive(2), "nested" to JsonArray(listOf(JsonPrimitive(1)))))
+    }
+    @Test fun setAllMergeAppliesEveryEntryAndPreservesUnrelatedSettings() {
+        val current = JsonObject(mapOf(
+            "themeMode" to JsonPrimitive(0),
+            "unknown" to JsonArray(listOf(JsonPrimitive("keep"))),
+            "webdavPassword" to JsonPrimitive("old"),
+        ))
+        val entries = linkedMapOf<String, JsonElement>(
+            "themeMode" to JsonPrimitive(2),
+            "buvid" to JsonPrimitive("custom"),
+            "webdavPassword" to JsonPrimitive("new"),
+        )
+        val merged = mergeSettingEntries(current, entries)
+        assertEquals(JsonPrimitive(2), merged["themeMode"])
+        assertEquals(JsonPrimitive("custom"), merged["buvid"])
+        assertEquals(JsonPrimitive("new"), merged["webdavPassword"])
+        assertEquals(current["unknown"], merged["unknown"])
+        assertEquals(JsonPrimitive(0), current["themeMode"])
+        assertThrows(IllegalArgumentException::class.java) {
+            mergeSettingEntries(current, mapOf("buvid" to JsonPrimitive("new"), "themeMode" to JsonPrimitive(3)))
+        }
     }
 }

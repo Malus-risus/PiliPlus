@@ -13,9 +13,17 @@ internal const val COLOR_ROUTE = "colorSetting"
 internal const val FONT_ROUTE = "fontSetting"
 internal const val DISPLAY_ROUTE = "displayModeSetting"
 internal const val SPEED_ROUTE = "playSpeedSet"
+internal const val QUICK_FAV_ROUTE = "quickFavSetting"
+internal const val DYNAMIC_PERIOD_ROUTE = "dynamicPeriodSetting"
+internal const val PROXY_ROUTE = "systemProxySetting"
 
 internal fun settingsDetailRoute(route: String?): String? =
     route?.removePrefix("/")?.takeIf { it == COLOR_ROUTE || it == FONT_ROUTE || it == DISPLAY_ROUTE || it == SPEED_ROUTE }
+
+internal fun settingsDialogRoute(route: String?): String? =
+    route?.removePrefix("/")?.takeIf {
+        it == QUICK_FAV_ROUTE || it == DYNAMIC_PERIOD_ROUTE || it == PROXY_ROUTE
+    }
 
 internal fun settingsRootItems(loggedIn: Boolean): List<SettingCategory> = buildList {
     addAll(SettingsCatalog.categories)

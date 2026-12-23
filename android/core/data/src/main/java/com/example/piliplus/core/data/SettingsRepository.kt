@@ -88,6 +88,10 @@ object SettingsJsonCodec {
         return JsonObject(native + missing)
     }
 
+    internal fun validateEntries(entries: Map<String, JsonElement>) {
+        validate(JsonObject(entries), 0)
+    }
+
     private fun validate(element: JsonElement, depth: Int) {
         require(depth <= 32) { "设置 JSON 嵌套层数过多" }
         when (element) {
@@ -99,6 +103,35 @@ object SettingsJsonCodec {
             is JsonPrimitive -> Unit
         }
     }
+}
+
+internal fun validateSettingValue(key: String, value: JsonElement) {
+    val primitive = value as? JsonPrimitive ?: return
+    val number = primitive.content.toDoubleOrNull()
+    if (number != null) {
+        require(number.isFinite()) { "设置值必须是有限数字" }
+        when (key) {
+            "themeMode" -> require(number in 0.0..2.0 && number % 1.0 == 0.0) { "主题模式应为 0、1 或 2" }
+            "playRepeat" -> require(number in 0.0..4.0 && number % 1.0 == 0.0) { "播放顺序应为 0 至 4" }
+            "textScale", "uiScale" -> require(number in 0.6..2.5) { "缩放比例应为 0.6 至 2.5" }
+            "playSpeedDefault", "longPressSpeedDefault" -> require(number in 0.25..4.0) { "倍速应为 0.25 至 4" }
+            "danmakuOpacity", "danmakuShowArea", "subtitleBgOpaticy" -> require(number in 0.0..1.0) { "比例应为 0 至 1" }
+            "bufferSize", "bufferSec", "liveBufferSize", "liveBufferSec", "maxCacheSize" -> require(number >= 0) { "设置值不可为负数" }
+        }
+    }
+}
+
+internal fun validateSettingEntries(entries: Map<String, JsonElement>) {
+    entries.forEach { (key, value) ->
+        require(key.isNotBlank() && key.length <= 128)
+        validateSettingValue(key, value)
+    }
+    SettingsJsonCodec.validateEntries(entries)
+}
+
+internal fun mergeSettingEntries(current: JsonObject, entries: Map<String, JsonElement>): JsonObject {
+    validateSettingEntries(entries)
+    return JsonObject(current + entries)
 }
 
 class SettingsRepository(
@@ -162,7 +195,7 @@ class SettingsRepository(
 
     suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) {
         require(key.isNotBlank() && key.length <= 128)
-        validateValue(key, value)
+        validateSettingValue(key, value)
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         withContext(Dispatchers.IO) {
             store.edit { prefs ->
@@ -170,6 +203,24 @@ class SettingsRepository(
                 val updated = JsonObject(source.toMutableMap().apply { put(key, value) })
                 if (box == PreferenceBox.SETTING) writeSetting(prefs, updated, preservePassword = true)
                 else prefs[target] = updated.toString()
+            }
+        }
+    }
+
+    suspend fun setAll(entries: Map<String, JsonElement>, box: PreferenceBox = PreferenceBox.SETTING) {
+        val values = entries.toMap()
+        if (values.isEmpty()) return
+        validateSettingEntries(values)
+        val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
+        withContext(Dispatchers.IO) {
+            publicationMutex.withLock {
+                val saved = store.edit { prefs ->
+                    val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
+                    val updated = mergeSettingEntries(source, values)
+                    if (box == PreferenceBox.SETTING) writeSetting(prefs, updated, preservePassword = true)
+                    else prefs[target] = updated.toString()
+                }
+                publishEdited(saved)
             }
         }
     }
@@ -305,21 +356,5 @@ class SettingsRepository(
         val document = text?.let { SettingsJsonCodec.json.parseToJsonElement(it).jsonObject }
             ?: JsonObject(emptyMap())
         return if (box == PreferenceBox.SETTING) SettingsJsonCodec.migrateLegacySetting(document) else document
-    }
-
-    private fun validateValue(key: String, value: JsonElement) {
-        val primitive = value as? JsonPrimitive ?: return
-        val number = primitive.content.toDoubleOrNull()
-        if (number != null) {
-            require(number.isFinite()) { "设置值必须是有限数字" }
-            when (key) {
-                "themeMode" -> require(number in 0.0..2.0 && number % 1.0 == 0.0) { "主题模式应为 0、1 或 2" }
-                "playRepeat" -> require(number in 0.0..4.0 && number % 1.0 == 0.0) { "播放顺序应为 0 至 4" }
-                "textScale", "uiScale" -> require(number in 0.6..2.5) { "缩放比例应为 0.6 至 2.5" }
-                "playSpeedDefault", "longPressSpeedDefault" -> require(number in 0.25..4.0) { "倍速应为 0.25 至 4" }
-                "danmakuOpacity", "danmakuShowArea", "subtitleBgOpaticy" -> require(number in 0.0..1.0) { "比例应为 0 至 1" }
-                "bufferSize", "bufferSec", "liveBufferSize", "liveBufferSec", "maxCacheSize" -> require(number >= 0) { "设置值不可为负数" }
-            }
-        }
     }
 }

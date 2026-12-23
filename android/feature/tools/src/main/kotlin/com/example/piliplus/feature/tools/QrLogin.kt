@@ -194,6 +194,7 @@ fun QrLoginPanel(sessions: SessionRepository, repository: BiliRepository, onSign
             TextButton(onClick = {
                 val uri = Uri.parse("bilibili://browser").buildUpon().appendQueryParameter("url", state.url).build()
                 runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("tv.danmaku.bili")) }
+                    .recoverCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                     .onFailure { context.notice("没有能够打开此链接的应用") }
             }, enabled = state.url.isNotEmpty()) { Icon(Icons.Outlined.OpenInBrowser, null); Text("其他应用打开") }
         }

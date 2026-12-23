@@ -5,12 +5,14 @@ import android.os.Build
 import android.view.Window
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.PreferenceBox
 import com.example.piliplus.core.data.SettingDescriptor
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsCatalog
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -32,6 +34,7 @@ internal data class SettingsUiState(
     val message: String? = null,
     val messageId: Long = 0,
     val display: DisplayModeState = DisplayModeState(),
+    val quickFavFolders: List<FavoriteFolder>? = null,
 )
 
 internal class SettingsViewModel(
@@ -82,7 +85,7 @@ internal class SettingsViewModel(
 
     fun setFields(fields: Map<String, JsonElement>, onSaved: () -> Unit = {}) {
         save(onSaved) {
-            fields.forEach { (key, value) -> settings.set(key, value) }
+            settings.setAll(fields)
         }
     }
 
@@ -128,6 +131,25 @@ internal class SettingsViewModel(
 
     fun showMessage(message: String) {
         mutableState.update { it.copy(message = message, messageId = it.messageId + 1) }
+    }
+
+    fun openQuickFav() {
+        val account = sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin } ?: return
+        viewModelScope.launch {
+            try {
+                val response = repository.api.get(BiliEndpoints.favFolder, mapOf("up_mid" to account.mid))
+                val folders = parseFavoriteFolders(response)
+                if (folders.isNotEmpty()) mutableState.update { it.copy(quickFavFolders = folders) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                showMessage(error.message ?: error.toString())
+            }
+        }
+    }
+
+    fun dismissQuickFav() {
+        mutableState.update { it.copy(quickFavFolders = null) }
     }
 
     fun consumeMessage(messageId: Long) {

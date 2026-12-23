@@ -78,6 +78,7 @@ fun AudioScreen(
     var controller by remember(model) { mutableStateOf<MediaController?>(null) }
     var activeBvid by rememberSaveable(identity, cid) { mutableStateOf(if (oid == null) bvid else "") }
     var selectedCid by rememberSaveable(identity, cid) { mutableLongStateOf(oid ?: cid ?: 0) }
+    var selectedSubId by rememberSaveable(identity, cid) { mutableLongStateOf(if (oid != null && cid != null && cid != oid) cid else 0) }
     var source by remember(model) { mutableStateOf(model.configuredSource) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
@@ -109,7 +110,8 @@ fun AudioScreen(
         ui.auPage?.items?.map { VideoPlaylistItem("", it.oid, it.detail.text("title")) } ?: ui.playlist
     }
 
-    fun mediaId(media: PlaybackSource) = if (oid == null) media.downloadId else "au-${media.cid}"
+    fun mediaId(media: PlaybackSource) = if (oid == null) media.downloadId
+        else if (selectedSubId > 0) "au-${media.cid}-$selectedSubId" else "au-${media.cid}"
 
     fun ownsPlayer(): Boolean = ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken &&
         isPlaybackMedia(controller?.currentMediaItem?.mediaId, source?.let(::mediaId).orEmpty())
@@ -117,7 +119,7 @@ fun AudioScreen(
         if (oid != null) null else media.playbackTimeline().progressForPersistence(0, player.currentPosition)?.let {
             PlaybackPosition(media.bvid, media.cid, it.positionMs, it.durationMs, media.title, media.cover)
         }
-    fun selectPlayback(item: VideoPlaylistItem) { activeBvid = item.bvid; selectedCid = item.cid }
+    fun selectPlayback(item: VideoPlaylistItem) { activeBvid = item.bvid; selectedCid = item.cid; selectedSubId = 0 }
     fun movePlayback(direction: Int) {
         val index = playlist.indexOfFirst { it.cid == source?.cid && it.bvid == source?.bvid }
         val next = adjacentPlaybackIndex(index, playlist.size, direction, cycle = false)
@@ -157,12 +159,14 @@ fun AudioScreen(
         }
     }
     LaunchedEffect(reload) {
-        if (controller != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
-        try {
-            val connected = mediaController(context)
-            if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "播放器连接失败" }
+        withContext(Dispatchers.Main.immediate) {
+            if (controller != null || PlaybackTransport.ownerToken != ownershipToken) return@withContext
+            try {
+                val connected = mediaController(context)
+                if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "播放器连接失败" }
+        }
     }
     DisposableEffect(controller) {
         val player = controller
@@ -178,13 +182,13 @@ fun AudioScreen(
         player?.addListener(listener)
         onDispose { player?.removeListener(listener) }
     }
-    LaunchedEffect(identity, activeBvid, selectedCid, preferences.videoQuality, reload) {
-        if (oid != null) model.loadAu(selectedCid, memberId, startMs, reload != appliedReload)
+    LaunchedEffect(identity, activeBvid, selectedCid, preferences.videoQuality, reload, selectedSubId) {
+        if (oid != null) model.loadAu(selectedCid, memberId, startMs, reload != appliedReload, selectedSubId.takeIf { it > 0 })
         else model.load(activeBvid, selectedCid, preferences.videoQuality, force = reload != appliedReload, startMs = startMs, initialCid = cid)
         appliedReload = reload
     }
     LaunchedEffect(saved.int("audioPlayMode", 1)) { repeat = audioRepeatMode(saved.int("audioPlayMode", 1)) }
-    LaunchedEffect(controller, ui.source, ui.loading, audioQuality, reload) {
+    LaunchedEffect(controller, ui.source, ui.loading, audioQuality, reload, selectedSubId) {
         val player = controller ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || media.bvid != activeBvid || selectedCid > 0 && media.cid != selectedCid) return@LaunchedEffect
@@ -226,25 +230,30 @@ fun AudioScreen(
         }
     }
     LaunchedEffect(controller, activeOwner, source) {
-        val player = controller ?: return@LaunchedEffect
-        if (!ownsPlayer()) return@LaunchedEffect
-        playing = player.isPlaying
-        while (isActive && ownsPlayer()) {
-            position = player.currentPlaybackPositionMs() ?: 0
-            duration = player.completePlaybackDurationMs()
-            delay(100)
+        withContext(Dispatchers.Main.immediate) {
+            val player = controller ?: return@withContext
+            if (!ownsPlayer()) return@withContext
+            playing = player.isPlaying
+            while (isActive && ownsPlayer()) {
+                position = player.currentPlaybackPositionMs() ?: 0
+                duration = player.completePlaybackDurationMs()
+                delay(100)
+            }
         }
     }
     LaunchedEffect(controller, source, stopAt, activeOwner, waitForCompletion) {
-        if (!ownsPlayer()) return@LaunchedEffect
-        PlaybackTransport.stopAtMs = if (waitForCompletion) 0 else stopAt
-        if (stopAt <= 0) return@LaunchedEffect
-        val deadline = stopAt
-        delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
-        if (!ownsPlayer()) return@LaunchedEffect
-        PlaybackTransport.stopAtMs = 0
-        if (waitForCompletion) timerWaiting = true else controller?.pause()
-        stopAt = 0
+        withContext(Dispatchers.Main.immediate) {
+            val player = controller ?: return@withContext
+            if (!ownsPlayer()) return@withContext
+            PlaybackTransport.stopAtMs = if (waitForCompletion) 0 else stopAt
+            if (stopAt <= 0) return@withContext
+            val deadline = stopAt
+            delay((deadline - System.currentTimeMillis()).coerceAtLeast(0))
+            if (!ownsPlayer()) return@withContext
+            PlaybackTransport.stopAtMs = 0
+            if (waitForCompletion) { if (player.isPlaying) timerWaiting = true } else player.pause()
+            stopAt = 0
+        }
     }
     LaunchedEffect(detail, ui.au, ui.source) {
         val aid = ui.au?.oid ?: detail?.number("aid") ?: return@LaunchedEffect
@@ -370,7 +379,7 @@ fun AudioScreen(
                     }
                 }
                 IconButton(onClick = { timerDialog = true }) { Icon(Icons.Default.Schedule, "定时关闭", Modifier.size(22.dp)) }
-                IconButton(onClick = { moreMenu = true }, enabled = ownsPlayer()) { Icon(Icons.Default.MoreVert, "更多", Modifier.size(22.dp)) }
+                IconButton(onClick = { moreMenu = true }, enabled = ownsPlayer() || (oid == null && detail != null)) { Icon(Icons.Default.MoreVert, "更多", Modifier.size(22.dp)) }
             })
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(horizontal = 20.dp).padding(bottom = 30.dp)) {
@@ -394,12 +403,33 @@ fun AudioScreen(
         LazyColumn(Modifier.fillMaxWidth(), state = listState) {
             items(playlist, key = { "${it.bvid}-${it.cid}" }) { item ->
                 val selected = current != null && item.cid == current.cid && item.bvid == current.bvid
-                Row(Modifier.fillMaxWidth().height(45.dp).clickable { if (!selected) selectPlayback(item); playlistDialog = false }
-                    .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (selected) Icon(Icons.Default.Equalizer, "正在播放", Modifier.size(16.dp), tint = colors.primary)
-                    Text(item.title, modifier = Modifier.weight(1f), color = if (selected) colors.primary else colors.onSurface,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                    if (!selected && au != null) IconButton(onClick = { model.removeSong(item.cid) }) { Icon(Icons.Default.Clear, "移除", Modifier.size(18.dp)) }
+                val auItem = ui.auPage?.items?.firstOrNull { it.oid == item.cid }
+                val parts = auItem?.detail?.objects("parts").orEmpty()
+                Column(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().height(45.dp).clickable { if (!selected || selectedSubId > 0) selectPlayback(item); playlistDialog = false }
+                        .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (selected) Icon(Icons.Default.Equalizer, "正在播放", Modifier.size(16.dp), tint = colors.primary)
+                        Text(item.title, modifier = Modifier.weight(1f), color = if (selected) colors.primary else colors.onSurface,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                        if (!selected && au != null) IconButton(onClick = { model.removeSong(item.cid) }) { Icon(Icons.Default.Clear, "移除", Modifier.size(18.dp)) }
+                    }
+                    if (parts.size > 1) parts.forEach { part ->
+                        val partSubId = part.number("subId")
+                        val partSelected = selected && (if (selectedSubId > 0) selectedSubId == partSubId else auItem?.subId == partSubId)
+                        Row(Modifier.fillMaxWidth().height(45.dp).clickable {
+                            if (!partSelected) {
+                                activeBvid = item.bvid
+                                selectedCid = item.cid
+                                selectedSubId = partSubId
+                            }
+                            playlistDialog = false
+                        }.padding(start = 48.dp, end = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (partSelected) Icon(Icons.Default.Equalizer, "正在播放", Modifier.size(16.dp), tint = colors.primary)
+                            Text(part.text("title").ifBlank { item.title }, modifier = Modifier.weight(1f),
+                                color = if (partSelected) colors.primary else colors.onSurfaceVariant,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                        }
+                    }
                 }
             }
             if (page?.next != null) item {
@@ -431,6 +461,23 @@ fun AudioScreen(
         }
     }
     if (moreMenu) ModalBottomSheet(onDismissRequest = { moreMenu = false }) {
+        if (oid == null) {
+            val ugcAid = detail?.number("aid")?.takeIf { it > 0 } ?: actions.aid.takeIf { it > 0 }
+            if (ugcAid != null) TextButton(onClick = {
+                moreMenu = false
+                navigate("webview", mapOf("url" to "https://www.bilibili.com/appeal/?avid=$ugcAid"))
+            }) { Text("举报") }
+            val detailBvid = current?.bvid?.takeIf(String::isNotBlank) ?: activeBvid
+            val detailCid = current?.cid?.takeIf { it > 0 } ?: selectedCid
+            if (detailBvid.isNotBlank() || ugcAid != null) TextButton(onClick = {
+                moreMenu = false
+                navigate("video", buildMap {
+                    if (detailBvid.isNotBlank()) put("bvid", detailBvid)
+                    ugcAid?.let { put("aid", it.toString()) }
+                    if (detailCid > 0) put("cid", detailCid.toString())
+                })
+            }) { Text("跳转详情") }
+        }
         TextButton(onClick = { moreMenu = false; infoDialog = true }) { Text("播放信息") }
         TextButton(onClick = { moreMenu = false; volumeDialog = true }) { Text("播放器音量: ${((controller?.volume ?: 1f) * 100).toInt()}%") }
     }
@@ -480,8 +527,11 @@ fun AudioScreen(
             Row { listOf(15, 30, 45, 60).forEach { value -> TextButton(onClick = { minutes = value.toString() }) { Text("$value") } } }
             OutlinedTextField(minutes, { minutes = it }, label = { Text("分钟") }, singleLine = true)
             Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(waitForCompletion, { waitForCompletion = it }); Text("等待当前音频播放结束") }
-            TextButton(onClick = { stopAt = 0; timerWaiting = false; timerDialog = false }) { Text("取消定时") }
+            TextButton(onClick = { stopAt = 0; timerWaiting = false; PlaybackTransport.stopAtMs = 0; timerDialog = false }) { Text("取消定时") }
         }
-    }, confirmButton = { TextButton(onClick = { stopAt = System.currentTimeMillis() + requireNotNull(minutes.toIntOrNull()) * 60_000L; timerWaiting = false; timerDialog = false }, enabled = minutes.toIntOrNull()?.let { it > 0 } == true) { Text("确定") } },
+    }, confirmButton = { TextButton(onClick = {
+        val deadline = System.currentTimeMillis() + requireNotNull(minutes.toIntOrNull()) * 60_000L
+        stopAt = deadline; timerWaiting = false; PlaybackTransport.stopAtMs = if (waitForCompletion) 0 else deadline; timerDialog = false
+    }, enabled = minutes.toIntOrNull()?.let { it > 0 } == true) { Text("确定") } },
         dismissButton = { TextButton(onClick = { timerDialog = false }) { Text("取消") } })
 }

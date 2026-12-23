@@ -76,6 +76,7 @@ import com.example.piliplus.feature.account.AccountActionDialog
 import com.example.piliplus.feature.account.AccountDialogAction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,7 +147,12 @@ fun SettingsScreen(
         detail = next.detail
     }
     val openTool: (String) -> Unit = { route ->
-        if (settingsDetailRoute(route) != null) open(route) else onOpenTool(route)
+        when (settingsDialogRoute(route)) {
+            PROXY_ROUTE -> state.catalog.firstOrNull { it.key == "enableSystemProxy" }?.let { editingId = settingId(it) }
+            DYNAMIC_PERIOD_ROUTE -> state.catalog.firstOrNull { it.key == "checkDynamic" }?.let { editingId = settingId(it) }
+            QUICK_FAV_ROUTE -> model.openQuickFav()
+            else -> if (settingsDetailRoute(route) != null) open(route) else onOpenTool(route)
+        }
     }
     LaunchedEffect(state.messageId) {
         state.message?.let {
@@ -230,16 +236,30 @@ fun SettingsScreen(
             onDismiss = { editingId = null },
             onSave = { value -> model.set(descriptor, value) {
                 editingId = null
-                if (descriptor.key == "reduceLuxColor") model.showMessage("设置成功")
+                if (descriptor.key in setOf("reduceLuxColor", "springDescription")) model.showMessage("设置成功")
                 if (descriptor.model == "getBanWordModel") model.showMessage("已保存")
             } },
             onReset = { model.reset(descriptor) {
                 editingId = null
                 if (descriptor.key == "reduceLuxColor") model.showMessage("设置成功")
+                if (descriptor.key == "springDescription") model.showMessage("重置成功，重启生效")
             } },
             preferences = preferences,
             onNotice = showNotice,
             onSaveFields = { fields, done -> model.setFields(fields, done) },
+        )
+    }
+    state.quickFavFolders?.let { folders ->
+        QuickFavDialog(
+            folders,
+            preferences.long("quickFavId").takeIf { it > 0 },
+            onDismiss = model::dismissQuickFav,
+            onSelect = { id ->
+                model.dismissQuickFav()
+                model.setFields(
+                    mapOf<String, JsonElement>("quickFavId" to if (id == null) JsonNull else JsonPrimitive(id)),
+                ) { showNotice("设置成功") }
+            },
         )
     }
     pendingSslConfirmation?.let { descriptor ->

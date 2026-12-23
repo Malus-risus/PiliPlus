@@ -77,7 +77,7 @@ internal fun BrowserScreen(args: Map<String, String>, navigate: (String, Map<Str
     val initial = remember(args["url"]) { runCatching { browserInitialUrl(args["url"] ?: "https://www.bilibili.com") } }
     val history = rememberSaveable(args["url"]) { Bundle() }
     var address by rememberSaveable(args["url"]) { mutableStateOf(initial.getOrDefault(args["url"].orEmpty())) }
-    var title by remember { mutableStateOf(address) }
+    var title by remember(args["pageTitle"], address) { mutableStateOf(args["pageTitle"]?.takeIf(String::isNotBlank) ?: address) }
     var progress by remember { mutableStateOf(100) }
     var error by remember { mutableStateOf(initial.exceptionOrNull()?.message.orEmpty()) }
     var external by remember { mutableStateOf<String?>(null) }

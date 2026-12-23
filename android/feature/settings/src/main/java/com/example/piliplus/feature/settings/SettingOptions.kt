@@ -3,7 +3,11 @@ package com.example.piliplus.feature.settings
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.BiliEndpoints
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
 
 internal val accountModeDetails = with(BiliEndpoints) {
     listOf(
@@ -154,6 +158,23 @@ internal fun normalizationTitle(config: String) = when (config) {
     else -> config
 }
 
+internal fun normalizationKey(fallback: Boolean) =
+    if (fallback) "fallbackNormalization" else "audioNormalization"
+
+internal fun normalizationValues(current: String, fallback: Boolean): List<String> =
+    (listOf("0", "1") + (if (fallback) emptyList() else listOf("2")) + listOf(current, "3")).distinct()
+
+internal fun normalizationOptionTitle(config: String) =
+    if (config == "3") "自定义参数" else normalizationTitle(config)
+
+private val loudnormPattern = Regex("loudnorm=([^,]+)")
+
+internal fun normalizationNeedsFallback(
+    config: String,
+    fallback: Boolean,
+    customInput: Boolean = false,
+): Boolean = if (customInput) !fallback && loudnormPattern.containsMatchIn(config) else config == "2"
+
 internal fun filterSuffix(key: String, preferences: AppPreferences) = when (key) {
     "minLikeRatioForRecommend" -> "%"
     "minDurationForRcmd", "fastForBackwardDuration" -> "s"
@@ -175,4 +196,24 @@ internal fun filterChoices(key: String, current: Long, suffix: String): List<Set
     } + SettingChoice(JsonPrimitive(-1), "自定义")
 }
 
+internal data class FavoriteFolder(val id: Long, val title: String)
 
+internal fun parseFavoriteFolders(data: JsonObject): List<FavoriteFolder> =
+    (data["list"] as? JsonArray)?.mapNotNull { item ->
+        val folder = item as? JsonObject ?: return@mapNotNull null
+        val id = (folder["id"] as? JsonPrimitive)?.longOrNull?.takeIf { it > 0 } ?: return@mapNotNull null
+        val title = (folder["title"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+        FavoriteFolder(id, title)
+    }.orEmpty()
+
+internal fun springSuffix(physical: Boolean, index: Int): String =
+    if (!physical && index == 0) "s" else ""
+
+internal fun springValue(fields: List<String>): JsonArray {
+    val parsed = fields.map(String::toDouble)
+    require(parsed.size == 3 && parsed.all(Double::isFinite)) { "弹簧参数格式错误" }
+    require(parsed[0] > 0.0 && parsed[1] > 0.0 && parsed[2] >= 0.0) {
+        "弹簧参数必须满足 mass > 0、stiffness > 0、damping >= 0"
+    }
+    return JsonArray(parsed.map { JsonPrimitive(it) })
+}

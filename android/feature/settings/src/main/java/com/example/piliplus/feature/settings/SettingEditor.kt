@@ -85,6 +85,7 @@ internal fun SettingEditor(
         }
         key == "springDescription" -> SpringSettingDialog(value, onDismiss, onSave, onReset, onNotice)
         key == "audioNormalization" -> NormalizationDialog(preferences, onDismiss, onSaveFields)
+        key == "checkDynamic" -> DynamicPeriodDialog(preferences, onDismiss, onSaveFields, onNotice)
         key == "enableSystemProxy" -> ProxySettingDialog(preferences, onDismiss) { onSaveFields(it, onDismiss) }
         key == "@accountDetails" -> AccountDetailsDialog(onDismiss)
         key == "buvid" -> BuvidSettingDialog(value, onDismiss, onSave)

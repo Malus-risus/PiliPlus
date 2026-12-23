@@ -33,8 +33,15 @@ import androidx.media3.session.MediaController
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
+
+internal fun runOnMain(block: () -> Unit) {
+    val main = android.os.Looper.getMainLooper()
+    if (android.os.Looper.myLooper() == main) block() else android.os.Handler(main).post { block() }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
@@ -83,42 +90,51 @@ fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit 
     LaunchedEffect(landscape) { if (!landscape) landscapeExited = false }
     val chatScroll = rememberLazyListState()
 
-    fun ownsPlayer(): Boolean = PlaybackTransport.ownerToken == ownershipToken && configuredMediaId != null &&
+    fun ownsPlayer(): Boolean = android.os.Looper.myLooper() == android.os.Looper.getMainLooper() &&
+        PlaybackTransport.ownerToken == ownershipToken && configuredMediaId != null &&
         controller?.currentMediaItem?.mediaId == configuredMediaId
 
     DisposableEffect(ownershipToken) {
         PlaybackTransport.ownerToken = ownershipToken
         onDispose {
-            if (!background && context.activity()?.isInPictureInPictureMode != true && ownsPlayer()) controller?.pause()
-            controller?.release()
+            runOnMain {
+                if (!background && context.activity()?.isInPictureInPictureMode != true && ownsPlayer()) controller?.pause()
+                controller?.release()
+            }
         }
     }
     LaunchedEffect(reload) {
         if (controller != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
-        try {
-            val connected = mediaController(context)
-            if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "播放器连接失败" }
+        withContext(Dispatchers.Main.immediate) {
+            try {
+                val connected = mediaController(context)
+                if (PlaybackTransport.ownerToken == ownershipToken) controller = connected else connected.release()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "播放器连接失败" }
+        }
     }
     DisposableEffect(controller, lifecycle, background, available) {
         val player = controller
         val observer = LifecycleEventObserver { _, event ->
-            val owner = ownsPlayer()
-            if (event == Lifecycle.Event.ON_STOP && backgroundPlayback.stop(player?.isPlaying == true, background, context.activity()?.isInPictureInPictureMode == true, owner)) player?.pause()
-            if (event == Lifecycle.Event.ON_START && backgroundPlayback.start(owner)) player?.play()
+            runOnMain {
+                val owner = ownsPlayer()
+                if (event == Lifecycle.Event.ON_STOP && backgroundPlayback.stop(player?.isPlaying == true, background, context.activity()?.isInPictureInPictureMode == true, owner)) player?.pause()
+                if (event == Lifecycle.Event.ON_START && backgroundPlayback.start(owner)) player?.play()
+            }
         }
         val listener = object : Player.Listener {
             override fun onPlayerError(exception: PlaybackException) {
-                if (!ownsPlayer()) return
-                error = "直播播放失败 ${exception.errorCodeName}"
-                val current = available.getOrNull(cdn)
-                val next = available.indices.firstOrNull { it > cdn && available[it].key == current?.key }
-                if (next != null) cdn = next
+                runOnMain {
+                    if (!ownsPlayer()) return@runOnMain
+                    error = "直播播放失败 ${exception.errorCodeName}"
+                    val current = available.getOrNull(cdn)
+                    val next = available.indices.firstOrNull { it > cdn && available[it].key == current?.key }
+                    if (next != null) cdn = next
+                }
             }
         }
-        lifecycle.addObserver(observer); player?.addListener(listener)
-        onDispose { lifecycle.removeObserver(observer); player?.removeListener(listener) }
+        lifecycle.addObserver(observer); runOnMain { player?.addListener(listener) }
+        onDispose { runOnMain { lifecycle.removeObserver(observer); player?.removeListener(listener) } }
     }
     LaunchedEffect(roomId, quality, reload, preferredStream, onlyAudio) {
         error = null; showErrorDialog = true
@@ -133,19 +149,21 @@ fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit 
         val player = controller ?: return@LaunchedEffect
         val selected = stream ?: return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
-        error = null
-        try {
-            PlaybackTransport.headers = repository.api.mediaHeaders(selected.uri, "https://live.bilibili.com/$realRoomId")
-            PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = null; PlaybackTransport.progressStore = null; PlaybackTransport.stopAtMs = 0
-            val item = MediaItem.Builder().setMediaId("live-$realRoomId").setUri(selected.uri)
-                .setMimeType(if (selected.format == "flv") "video/x-flv" else MimeTypes.APPLICATION_M3U8)
-                .setMediaMetadata(MediaMetadata.Builder().setTitle(ui.title.ifBlank { "直播间 $realRoomId" }).build()).build()
-            check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置直播流" }
-            player.setPlaybackSpeed(1f); player.repeatMode = Player.REPEAT_MODE_OFF
-            player.setMediaItem(item); configuredMediaId = item.mediaId
-            player.prepare(); player.play()
-        } catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { error = failure.message ?: "直播播放失败" }
+        withContext(Dispatchers.Main.immediate) {
+            error = null
+            try {
+                PlaybackTransport.headers = repository.api.mediaHeaders(selected.uri, "https://live.bilibili.com/$realRoomId")
+                PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = null; PlaybackTransport.progressStore = null; PlaybackTransport.stopAtMs = 0
+                val item = MediaItem.Builder().setMediaId("live-$realRoomId").setUri(selected.uri)
+                    .setMimeType(if (selected.format == "flv") "video/x-flv" else MimeTypes.APPLICATION_M3U8)
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(ui.title.ifBlank { "直播间 $realRoomId" }).build()).build()
+                check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置直播流" }
+                player.setPlaybackSpeed(1f); player.repeatMode = Player.REPEAT_MODE_OFF
+                player.setMediaItem(item); configuredMediaId = item.mediaId
+                player.prepare(); player.play()
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { error = failure.message ?: "直播播放失败" }
+        }
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settings.clearError() } }

@@ -28,10 +28,16 @@ class BiliBrowseDataSource(
     clockSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
+    private val dynamicSource = BrowseDynamicSource(repository)
+    private val memberSource = BrowseMemberSource(repository)
+    private val librarySource = BrowseLibrarySource(repository)
+    private val messageSource = BrowseMessageSource(repository)
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
     override val preferences: BrowsePreferences get() = preferenceProvider()
-    override val capabilities: Set<String> = setOf("addLater")
+    override val capabilities: Set<String> = setOf("addLater") +
+        dynamicSource.capabilities + memberSource.capabilities +
+        librarySource.capabilities + messageSource.capabilities
 
     /** PageUtils.viewPgc / VideoCardV.pushDetail resolve the actual episode/CID before navigation. */
     override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? {
@@ -69,6 +75,12 @@ class BiliBrowseDataSource(
     }
 
     override suspend fun perform(action: BrowseAction): BrowseActionResult {
+        when (action.name) {
+            in dynamicSource.capabilities -> return dynamicSource.perform(action)
+            in memberSource.capabilities -> return memberSource.perform(action)
+            in librarySource.capabilities -> return librarySource.perform(action)
+            in messageSource.capabilities -> return messageSource.perform(action)
+        }
         if (action.name != "addLater") return super.perform(action)
         val item = requireNotNull(action.item) { "视频标识缺失" }
         val aid = item.arguments["aid"]?.takeIf(String::isNotEmpty)
@@ -129,6 +141,10 @@ class BiliBrowseDataSource(
                 ))
                 searchResultPage(data, type, preferences.blackMids)
             }
+            in dynamicSource.routes -> dynamicSource.load(route, request)
+            in memberSource.routes -> memberSource.load(route, request)
+            in librarySource.routes -> librarySource.load(route, request)
+            in messageSource.routes -> messageSource.load(route, request)
             else -> BrowseDataSource.Unavailable.load(request)
         }
     }

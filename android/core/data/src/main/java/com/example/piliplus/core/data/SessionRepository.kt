@@ -68,24 +68,50 @@ data class Account(
 )
 
 @Serializable
-private data class StoredAccount(
+internal data class StoredAccount(
     val mid: Long,
     val name: String,
     val avatarUrl: String = "",
     val cookies: List<String>,
     val accessKey: String? = null,
     val refresh: String? = null,
-    val buvid: String = UUID.randomUUID().toString().uppercase(),
+    val buvid: String? = UUID.randomUUID().toString().uppercase(),
     val needsLogin: Boolean = false,
 ) {
     val id: String get() = mid.toString()
 }
 
 @Serializable
-private data class StoredSessions(
+internal data class StoredSessions(
     val accounts: List<StoredAccount> = emptyList(),
     val roles: Map<AccountRole, String?> = AccountRole.entries.associateWith { null },
 )
+
+internal fun normalizeAccountBuvid(buvid: String?): String? = buvid?.takeIf { it.isNotBlank() }
+
+internal fun StoredSessions.withAccountBuvid(accountId: String, buvid: String?): StoredSessions {
+    require(accounts.any { it.id == accountId }) { "账号不存在" }
+    val normalized = normalizeAccountBuvid(buvid)
+    return copy(accounts = accounts.map { account ->
+        if (account.id == accountId) account.copy(buvid = normalized) else account
+    })
+}
+
+internal fun temporaryRoleSelection(
+    current: Map<AccountRole, String?>,
+    accounts: List<StoredAccount>,
+    accountId: String?,
+    role: AccountRole,
+): Map<AccountRole, String?> {
+    require(accountId == null || accounts.any { it.id == accountId }) { "账号不存在" }
+    return current + (role to accountId)
+}
+
+internal fun effectiveRoleId(
+    role: AccountRole,
+    persisted: Map<AccountRole, String?>,
+    temporary: Map<AccountRole, String?>,
+): String? = if (role in temporary) temporary[role] else persisted[role]
 
 /** A separate ephemeral jar is mandatory when adding a second account. */
 class LoginSession internal constructor() : NetworkSession {
@@ -214,7 +240,7 @@ class SessionRepository(
 
     /** Captures the account identity so response cookies cannot cross an account switch. */
     private fun effectiveRoleIdLocked(role: AccountRole): String? =
-        if (role in temporaryRoles) temporaryRoles[role] else state.roles[role]
+        effectiveRoleId(role, state.roles, temporaryRoles)
 
     fun sessionFor(role: AccountRole): NetworkSession = synchronized(lock) {
         bindAccount(state.accounts.firstOrNull { it.id == effectiveRoleIdLocked(role) })
@@ -298,11 +324,17 @@ class SessionRepository(
         )
     }
 
+    suspend fun setAccountBuvid(accountId: String, buvid: String?) {
+        initialized.await()
+        update { current -> current.withAccountBuvid(accountId, buvid) }
+    }
+
     /** Override a role in memory for the current process without persisting to disk. */
     fun selectTemporarily(accountId: String?, role: AccountRole) {
         synchronized(lock) {
-            require(accountId == null || state.accounts.any { it.id == accountId }) { "账号不存在" }
-            temporaryRoles[role] = accountId
+            val updated = temporaryRoleSelection(temporaryRoles, state.accounts, accountId, role)
+            temporaryRoles.clear()
+            temporaryRoles.putAll(updated)
             publishRoles()
         }
     }

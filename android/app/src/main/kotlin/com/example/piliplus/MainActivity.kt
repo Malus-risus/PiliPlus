@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -95,6 +96,7 @@ import com.example.piliplus.feature.player.VideoScreen
 import com.example.piliplus.feature.settings.AboutScreen
 import com.example.piliplus.feature.settings.BarSettingScreen
 import com.example.piliplus.feature.settings.SettingsScreen
+import com.example.piliplus.feature.settings.loadAppFontFamily
 import com.example.piliplus.feature.settings.restoreDisplayMode
 import com.example.piliplus.feature.settings.WebDavScreen
 import com.example.piliplus.feature.settings.WebDavViewModel
@@ -136,6 +138,11 @@ class MainActivity : ComponentActivity() {
                     ThemeMode.DARK -> true
                     ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 }
+                val appFontName = preferences.string("appFont")
+                var appFontFamily by remember { mutableStateOf<FontFamily?>(null) }
+                LaunchedEffect(appFontName) {
+                    appFontFamily = if (appFontName.isEmpty()) null else loadAppFontFamily(applicationContext, appFontName)
+                }
                 PiliPlusTheme(
                     darkTheme = dark,
                     dynamicColor = preferences.dynamicColor,
@@ -146,6 +153,7 @@ class MainActivity : ComponentActivity() {
                     schemeVariant = preferences.int("schemeVariant", 10).takeIf { it in 0..20 } ?: 10,
                     uiScale = preferences.double("uiScale", 1.0).toFloat(),
                     defaultTextScale = preferences.textScale,
+                    fontFamily = appFontFamily,
                 ) {
                     if (!settingsReady || !sessionsReady) {
                         StartupScreen(null, piliApplication::initialize)
@@ -588,6 +596,13 @@ private fun AppDestination(
                 startMs = args["startMs"]?.toLongOrNull(),
                 progressStore = graph.progress,
                 preferences = playerPreferences,
+                seasonId = args["seasonId"]?.toLongOrNull()?.takeIf { it > 0 },
+                pugvAid = aid.takeIf { args["videoType"] == "pugv" || args["isPgc"] == "false" },
+                pugv = when {
+                    args["videoType"] == "pugv" || args["isPgc"] == "false" -> true
+                    args["videoType"] == "pgc" || args["isPgc"] == "true" -> false
+                    else -> null
+                },
                 onBack = onBack,
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },

@@ -40,6 +40,8 @@ internal class ListenerMessage(bytes: ByteArray) {
     fun bytes(key: Int) = fields[key].orEmpty().filterIsInstance<ByteArray>()
     fun text(key: Int) = bytes(key).lastOrNull()?.decodeToString().orEmpty()
     fun child(key: Int) = bytes(key).lastOrNull()?.let(::ListenerMessage)
+    fun children(key: Int) = bytes(key).map(::ListenerMessage)
+    fun firstChild(key: Int) = bytes(key).firstOrNull()?.let(::ListenerMessage)
     fun subId(): Long {
         val packed = bytes(4).firstOrNull { it.isNotEmpty() } ?: return number(4)
         return DanmakuCodec.Reader(packed).varint()
@@ -126,7 +128,20 @@ internal fun auPage(reply: ListenerMessage): AuPage {
         val owner = value.child(4)
         val stats = value.child(5)
         val mv = value.child(11)
-        val subId = item.subId().takeIf { it > 0 } ?: value.child(3)?.number(2)?.takeIf { it > 0 } ?: oid
+        val partMessages = value.children(3)
+        val firstPart = partMessages.firstOrNull()
+        val parts = partMessages.mapNotNull { part ->
+            val partSubId = part.number(2)
+            if (partSubId <= 0) return@mapNotNull null
+            buildJsonObject {
+                put("oid", part.number(1).takeIf { it > 0 } ?: oid)
+                put("subId", partSubId)
+                put("title", part.text(3))
+                put("duration", part.number(4))
+                put("page", part.number(5))
+            }
+        }
+        val subId = item.subId().takeIf { it > 0 } ?: firstPart?.number(2)?.takeIf { it > 0 } ?: oid
         AuItem(oid, subId, buildJsonObject {
             put("title", arc.text(2)); put("pic", https(arc.text(3))); put("desc", arc.text(4))
             put("duration", arc.number(5)); put("pubdate", arc.number(8)); put("displayedOid", arc.text(9))
@@ -139,6 +154,7 @@ internal fun auPage(reply: ListenerMessage): AuPage {
                     .forEachIndexed { index, name -> put(name, stats?.number(index + 1)) }
             }
             if (mv != null) { put("mvAid", mv.number(3)); put("mvCid", mv.subId()) }
+            if (parts.isNotEmpty()) put("parts", buildJsonArray { parts.forEach { add(it) } })
         })
     }
     return AuPage(items, pagination?.text(2)?.takeIf { it.isNotBlank() && reply.number(2) == 0L },
@@ -146,9 +162,9 @@ internal fun auPage(reply: ListenerMessage): AuPage {
 }
 
 internal fun auSource(item: AuItem, reply: ListenerMessage): PlaybackSource {
-    val info = reply.child(4)?.child(2) ?: error(reply.text(3).ifBlank { "无法获取播放地址" })
+    val info = reply.firstChild(4)?.child(2) ?: error(reply.text(3).ifBlank { "无法获取播放地址" })
     val dash = info.child(5)
-    val durl = info.child(4)?.child(1)
+    val durl = info.child(4)?.firstChild(1)
     val tracks = (dash?.bytes(3)?.map(::ListenerMessage) ?: listOfNotNull(durl)).mapNotNull { audio ->
         val urlKey = if (dash != null) 2 else 6
         val urls = (listOf(audio.text(urlKey)) + audio.bytes(urlKey + 1).map { it.decodeToString() })

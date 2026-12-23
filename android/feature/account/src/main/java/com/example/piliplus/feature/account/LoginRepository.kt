@@ -20,7 +20,6 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.spec.X509EncodedKeySpec
 import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 import java.util.UUID
 import javax.crypto.Cipher
 import kotlinx.coroutines.CancellationException
@@ -50,10 +49,19 @@ private val random = SecureRandom()
 
 private fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 private fun randomHex(size: Int) = ByteArray(size).also(random::nextBytes).hex()
+private fun Int.bcd() = ((this / 10) shl 4) or (this % 10)
+
+internal fun genDeviceId(time: LocalDateTime, randomBytes: (Int) -> ByteArray): String {
+    val bytes = randomBytes(16) + byteArrayOf(
+        (time.year / 100).bcd(), (time.year % 100).bcd(), time.monthValue.bcd(),
+        time.dayOfMonth.bcd(), time.hour.bcd(), time.minute.bcd(), time.second.bcd(),
+    ) + randomBytes(8)
+    val check = ((bytes.sumOf { it.toInt() and 255 } and 255).toString(16)).padStart(2, '0')
+    return bytes.hex() + check
+}
+
 private val deviceId by lazy {
-    val time = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
-    val bytes = randomHex(16) + time + randomHex(8)
-    bytes + (bytes.chunked(2).sumOf { it.toInt(16) } and 255).toString(16).padStart(2, '0')
+    genDeviceId(LocalDateTime.now()) { size -> ByteArray(size).also(random::nextBytes) }
 }
 
 internal suspend fun loginBuvid(settings: SettingsRepository?): String {

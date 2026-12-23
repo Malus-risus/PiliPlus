@@ -26,12 +26,16 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -343,25 +347,33 @@ internal fun SpringSettingDialog(
     onReset: () -> Unit,
     onNotice: (String) -> Unit,
 ) {
-    val initial = (value as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull }
+    val initial = (value as? JsonArray)?.mapNotNull {
+        (it as? JsonPrimitive)?.takeUnless(JsonPrimitive::isString)?.doubleOrNull
+    }?.takeIf { it.size == 3 && it.all(Double::isFinite) }
         ?: listOf(1.0, 438.64908449286037, 41.88790204786391)
     var physical by rememberSaveable { mutableStateOf(true) }
-    var fields by rememberSaveable { mutableStateOf(initial.take(3).map { it.toString() }) }
+    var fields by rememberSaveable { mutableStateOf(initial.map { it.toString() }) }
     fun physicalToDuration() {
         val mass = fields[0].toDouble()
         val stiffness = fields[1].toDouble()
         val damping = fields[2].toDouble()
+        require(listOf(mass, stiffness, damping).all(Double::isFinite))
+        require(mass > 0.0 && stiffness > 0.0 && damping >= 0.0)
         val duration = sqrt(4 * Math.PI * Math.PI * mass / stiffness)
         val ratio = damping / (2.0 * sqrt(mass * stiffness))
         val bounce = if (ratio < 1.0) 1.0 - ratio else 1.0 / ratio - 1.0
+        require(duration.isFinite() && bounce.isFinite())
         fields = listOf(duration.toString(), bounce.toString())
     }
     fun durationToPhysical() {
         val duration = fields[0].toDouble()
-        val bounce = fields[1].toDouble().coerceIn(-1.0, 1.0)
+        val bounce = fields[1].toDouble()
+        require(duration.isFinite() && duration > 0.0 && bounce.isFinite())
+        val clamped = bounce.coerceIn(-1.0, 1.0)
         val stiffness = 4 * Math.PI * Math.PI / duration.pow(2)
-        val ratio = if (bounce > 0) 1.0 - bounce else 1.0 / (bounce + 1.0)
+        val ratio = if (clamped > 0) 1.0 - clamped else 1.0 / (clamped + 1.0)
         val damping = 2 * sqrt(stiffness) * ratio
+        require(stiffness.isFinite() && damping.isFinite())
         fields = listOf("1", stiffness.toString(), damping.toString())
     }
     AlertDialog(
@@ -380,6 +392,7 @@ internal fun SpringSettingDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val labels = if (physical) listOf("mass", "stiffness", "damping") else listOf("duration", "bounce")
                 labels.forEachIndexed { index, label ->
+                    val suffix = springSuffix(physical, index)
                     OutlinedTextField(
                         value = fields.getOrElse(index) { "" },
                         onValueChange = { next ->
@@ -387,6 +400,7 @@ internal fun SpringSettingDialog(
                             fields = fields.toMutableList().apply { if (index < size) set(index, filtered) }
                         },
                         label = { Text(label) },
+                        suffix = if (suffix.isEmpty()) null else { { Text(suffix) } },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.fillMaxWidth(),
@@ -398,9 +412,7 @@ internal fun SpringSettingDialog(
             TextButton(onClick = {
                 runCatching {
                     if (!physical) durationToPhysical()
-                    val parsed = fields.map(String::toDouble)
-                    require(parsed.size == 3 && parsed.all(Double::isFinite))
-                    JsonArray(parsed.map { JsonPrimitive(it) })
+                    springValue(fields)
                 }.onSuccess(onSave).onFailure { onNotice(it.message ?: it.toString()) }
             }) { Text("确定") }
         },
@@ -419,27 +431,34 @@ internal fun NormalizationDialog(
     onDismiss: () -> Unit,
     onSaveFields: (Map<String, JsonElement>, () -> Unit) -> Unit,
 ) {
-    val current = preferences.string("audioNormalization", "0")
+    var fallback by rememberSaveable { mutableStateOf(false) }
     var custom by rememberSaveable { mutableStateOf(false) }
     var customText by rememberSaveable { mutableStateOf("") }
-    val values = listOf("0", "1", "2", "3")
+    val customFocus = remember { FocusRequester() }
+    LaunchedEffect(custom) { if (custom) customFocus.requestFocus() }
+    val key = normalizationKey(fallback)
+    val current = preferences.string(key, "0")
+    val values = normalizationValues(current, fallback)
     if (!custom) {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text("音量均衡") },
+            title = { Text(if (fallback) "服务器无loudnorm配置时使用" else "音量均衡") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                     values.forEach { value ->
                         Row(Modifier.fillMaxWidth().clickable {
                             if (value == "3") {
-                                customText = if (current == "0" || current == "1" || current == "2") "" else current
+                                customText = ""
                                 custom = true
                             } else {
-                                onSaveFields(mapOf("audioNormalization" to JsonPrimitive(value)), onDismiss)
+                                val openFallback = normalizationNeedsFallback(value, fallback)
+                                onSaveFields(mapOf(key to JsonPrimitive(value))) {
+                                    if (openFallback) fallback = true else onDismiss()
+                                }
                             }
                         }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             RadioButton(selected = current == value, onClick = null)
-                            Text(normalizationTitle(value), Modifier.padding(start = 8.dp))
+                            Text(normalizationOptionTitle(value), Modifier.padding(start = 8.dp))
                         }
                     }
                 }
@@ -454,17 +473,91 @@ internal fun NormalizationDialog(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("等同于 --lavfi-complex=\"[aid1] 参数 [ao]\"")
-                    OutlinedTextField(customText, { customText = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        customText,
+                        { customText = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().focusRequester(customFocus),
+                    )
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    onSaveFields(mapOf("audioNormalization" to JsonPrimitive(customText)), onDismiss)
+                    val param = customText
+                    val openFallback = normalizationNeedsFallback(param, fallback, customInput = true)
+                    onSaveFields(mapOf(key to JsonPrimitive(param))) {
+                        custom = false
+                        customText = ""
+                        if (openFallback) fallback = true else onDismiss()
+                    }
                 }) { Text("确定") }
             },
             dismissButton = { TextButton(onClick = { custom = false }) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
         )
     }
+}
+
+@Composable
+internal fun DynamicPeriodDialog(
+    preferences: AppPreferences,
+    onDismiss: () -> Unit,
+    onSaveFields: (Map<String, JsonElement>, () -> Unit) -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    var text by rememberSaveable { mutableStateOf(preferences.int("dynamicPeriod", 5).toString()) }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("检查周期") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.filter(Char::isDigit) },
+                suffix = { Text("min") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val value = text.toIntOrNull()
+                if (value == null) onNotice("FormatException: Invalid number")
+                else onSaveFields(mapOf("dynamicPeriod" to JsonPrimitive(value)), onDismiss)
+            }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
+    )
+}
+
+@Composable
+internal fun QuickFavDialog(
+    folders: List<FavoriteFolder>,
+    selectedId: Long?,
+    onDismiss: () -> Unit,
+    onSelect: (Long?) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("选择默认收藏夹") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                folders.forEach { folder ->
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(folder.id == selectedId, role = Role.RadioButton) { checked ->
+                            onSelect(if (checked) folder.id else null)
+                        }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected = folder.id == selectedId, onClick = null)
+                        Text(folder.title, Modifier.padding(start = 8.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+    )
 }
 
 @Composable

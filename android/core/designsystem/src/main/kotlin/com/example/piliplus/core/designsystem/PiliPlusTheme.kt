@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -33,6 +34,7 @@ fun PiliPlusTheme(
     schemeVariant: Int = DefaultPiliSchemeVariant,
     uiScale: Float = 1f,
     defaultTextScale: Float = textScale,
+    fontFamily: FontFamily? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -50,7 +52,9 @@ fun PiliPlusTheme(
         piliSurfaceColors(baseColors, darkTheme, pureBlack)
     }
     val biliColors = remember(darkTheme) { piliColors(darkTheme) }
-    val typography = remember(fontWeightIndex) { piliTypography(fontWeightIndex) }
+    val typography = remember(fontWeightIndex, fontFamily) {
+        piliTypography(fontWeightIndex).withFontFamily(fontFamily)
+    }
     val baseDensity = LocalDensity.current
     val density = remember(baseDensity.density, defaultTextScale, uiScale) {
         piliThemeDensity(baseDensity, defaultTextScale, uiScale)
@@ -104,6 +108,27 @@ internal fun piliTypography(fontWeightIndex: Int, base: Typography = Typography(
         labelLarge = base.labelLarge.copy(fontWeight = weight),
         labelMedium = base.labelMedium.copy(fontWeight = weight),
         labelSmall = base.labelSmall.copy(fontWeight = weight),
+    )
+}
+
+internal fun Typography.withFontFamily(fontFamily: FontFamily?): Typography {
+    if (fontFamily == null) return this
+    return copy(
+        displayLarge = displayLarge.copy(fontFamily = fontFamily),
+        displayMedium = displayMedium.copy(fontFamily = fontFamily),
+        displaySmall = displaySmall.copy(fontFamily = fontFamily),
+        headlineLarge = headlineLarge.copy(fontFamily = fontFamily),
+        headlineMedium = headlineMedium.copy(fontFamily = fontFamily),
+        headlineSmall = headlineSmall.copy(fontFamily = fontFamily),
+        titleLarge = titleLarge.copy(fontFamily = fontFamily),
+        titleMedium = titleMedium.copy(fontFamily = fontFamily),
+        titleSmall = titleSmall.copy(fontFamily = fontFamily),
+        bodyLarge = bodyLarge.copy(fontFamily = fontFamily),
+        bodyMedium = bodyMedium.copy(fontFamily = fontFamily),
+        bodySmall = bodySmall.copy(fontFamily = fontFamily),
+        labelLarge = labelLarge.copy(fontFamily = fontFamily),
+        labelMedium = labelMedium.copy(fontFamily = fontFamily),
+        labelSmall = labelSmall.copy(fontFamily = fontFamily),
     )
 }
 

@@ -1,0 +1,510 @@
+package com.example.piliplus.feature.browse
+
+import com.example.piliplus.core.network.ApiException
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import java.util.concurrent.ThreadLocalRandom
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
+
+internal class BrowseDynamicSource(private val repository: BiliRepository) {
+    val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
+    val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote")
+
+    suspend fun load(route: String, request: BrowseRequest): BrowsePage {
+        require(request.page > 0)
+        return when (BrowseRoutes.normalize(route)) {
+            "dynamic" -> loadDynamic(request)
+            "dynamicDetail" -> loadDynamicDetail(request)
+            "topic" -> loadTopic(request)
+            "topicSearch" -> loadTopicSearch(request)
+            "vote" -> loadVote(request)
+            "dynamicEditor" -> BrowsePage(emptyList())
+            else -> throw UnsupportedOperationException("此内容尚未迁移")
+        }
+    }
+
+    suspend fun perform(action: BrowseAction): BrowseActionResult = when (action.name) {
+        "likeDynamic" -> likeDynamic(action)
+        "deleteDynamic" -> deleteDynamic(action)
+        "publishDynamic" -> publishDynamic(action)
+        "vote" -> vote(action)
+        "createVote" -> createVote(action)
+        else -> throw UnsupportedOperationException("此操作尚未迁移")
+    }
+
+    private suspend fun loadDynamic(request: BrowseRequest): BrowsePage {
+        val type = request.parameters["type"]?.trim().orEmpty().ifBlank { "all" }
+        require(type in DYNAMIC_TYPES) { "无效的动态类型" }
+        val hostMid = if (type == "up") optionalPositiveLong(request.parameters, "hostMid", "host_mid", "mid") else null
+        require(type != "up" || hostMid != null) { "UP 标识缺失" }
+        var offset = request.cursor["offset"].orEmpty()
+        val seen = mutableSetOf<String>()
+        while (true) {
+            val data = try {
+                repository.dynamicFeed(offset = offset, type = type, hostMid = hostMid)
+            } catch (error: ApiException) {
+                if (error.code == 4101132) throw ApiException(error.code, "没有数据", error.payload, error)
+                throw error
+            }
+            val items = BrowseParsers.objects(data, "items").map(BrowseParsers::dynamic)
+            val previousCursor = if (offset.isBlank()) request.cursor else mapOf("offset" to offset)
+            val page = BrowsePaging.page(data, items, request.page, pageSize = 20, previousCursor = previousCursor)
+            if (data.flag("load_next") != true || items.isNotEmpty()) {
+                val total = data.str("total").toLongOrNull()?.takeIf { it >= 0L && it <= Int.MAX_VALUE.toLong() }?.toInt()
+                return if (total == null) page else page.copy(totalResults = total)
+            }
+            val next = data.str("offset")
+            if (next.isBlank() || next == offset || !seen.add(next)) return page.copy(hasMore = false)
+            offset = next
+        }
+    }
+
+    private suspend fun loadDynamicDetail(request: BrowseRequest): BrowsePage {
+        val args = request.arguments
+        val id = firstText(
+            args["id"].orEmpty(), args["dynId"].orEmpty(), args["dyn_id"].orEmpty(), args["id_str"].orEmpty(),
+        ).trim()
+        val data = if (id.isNotBlank()) {
+            repository.dynamicDetail(id)
+        } else {
+            val rid = firstText(args["rid"].orEmpty(), args["ridStr"].orEmpty()).trim()
+            require(rid.isNotBlank()) { "动态标识缺失" }
+            val type = args["type"]?.trim().orEmpty()
+            repository.api.get(
+                BiliEndpoints.dynamicDetail,
+                buildMap<String, Any?> {
+                    put("timezone_offset", -480)
+                    put("rid", rid)
+                    if (type.isNotBlank()) put("type", type)
+                    put("features", DYNAMIC_DETAIL_FEATURES)
+                    put("gaia_source", "Athena")
+                    put("web_location", "333.1330")
+                    put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1330"}""")
+                    repository.api.session.csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
+                },
+            )
+        }
+        val item = (data["item"] as? JsonObject)
+            ?: data.takeIf { it["id_str"] != null || it["modules"] != null }
+            ?: throw ApiException(-32700, "浏览响应 item 格式错误", data)
+        return BrowsePage(items = listOf(BrowseParsers.dynamic(item)), hasMore = false)
+    }
+
+    private suspend fun loadTopic(request: BrowseRequest): BrowsePage {
+        val args = request.arguments
+        val topicId = firstText(args["id"].orEmpty(), args["topicId"].orEmpty(), args["topic_id"].orEmpty()).trim()
+        require(topicId.isNotBlank()) { "话题标识缺失" }
+        val sortBy = request.parameters["sort_by"]?.trim().orEmpty().ifBlank { "0" }
+            .toIntOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException("无效的排序方式")
+        val offset = request.cursor["offset"].orEmpty().trim()
+        val header = if (request.page == 1 && offset.isBlank()) loadTopicTop(topicId) else null
+        val parameters = buildMap<String, Any?> {
+            put("topic_id", topicId)
+            put("sort_by", sortBy)
+            if (offset.isNotBlank()) put("offset", offset)
+            put("page_size", 20)
+            put("source", "Web")
+            put("features", BiliRepository.DYNAMIC_FEATURES)
+        }
+        val data = repository.api.get(BiliEndpoints.topicFeed, parameters)
+        val list = when (val value = data["topic_card_list"]) {
+            null, JsonNull -> return BrowsePage(emptyList(), header = header)
+            is JsonObject -> value
+            else -> throw ApiException(-32700, "浏览响应 topic_card_list 格式错误", data)
+        }
+        val items = BrowseParsers.objects(list, "items").mapNotNull(::topicFeedItem)
+        return BrowsePaging.page(list, items, request.page, previousCursor = request.cursor).copy(header = header)
+    }
+
+    private suspend fun loadTopicTop(topicId: String): BrowseItem? {
+        val data = repository.api.get(BiliEndpoints.topicTop, mapOf("topic_id" to topicId, "source" to "Web"))
+        val details = when (val value = data["top_details"]) {
+            null, JsonNull -> return null
+            is JsonObject -> value
+            else -> throw ApiException(-32700, "浏览响应 top_details 格式错误", data)
+        }
+        val topic = details["topic_item"] as? JsonObject ?: return null
+        return BrowseParsers.topic(topic)
+    }
+
+    private fun topicFeedItem(entry: JsonObject): BrowseItem? {
+        (entry["dynamic_card_item"] as? JsonObject)?.let { return BrowseParsers.dynamic(it) }
+        val fold = entry["fold_card_item"] as? JsonObject
+        if (fold != null) {
+            return BrowseItem(
+                id = firstText(fold.str("fold_desc"), fold.str("fold_count"), "fold") + ":" + fold.str("fold_count"),
+                title = fold.str("fold_desc"),
+                kind = BrowseKind.Text,
+                raw = entry,
+            )
+        }
+        return entry.str("topic_type").takeIf(String::isNotBlank)?.let {
+            BrowseItem(id = it, title = it, kind = BrowseKind.Text, raw = entry)
+        }
+    }
+
+    private suspend fun loadTopicSearch(request: BrowseRequest): BrowsePage {
+        val keyword = firstText(request.parameters["keyword"].orEmpty(), request.parameters["keywords"].orEmpty()).trim()
+        if (keyword.isBlank()) {
+            val data = repository.api.get(
+                BiliEndpoints.dynTopicRcmd,
+                mapOf("source" to "Web", "page_size" to 25, "web_location" to 333.1365),
+            )
+            return BrowsePage(BrowseParsers.objects(data, "topic_items").map(BrowseParsers::topic))
+        }
+        val page = request.page
+        val offset = request.cursor["offset"]?.trim()?.toIntOrNull() ?: (20 * (page - 1))
+        val parameters = buildMap<String, Any?> {
+            put("keywords", keyword)
+            put("content", request.parameters["content"].orEmpty())
+            if (page == 1) {
+                put("page_size", 20)
+                put("page_num", 1)
+            } else {
+                put("offset", offset)
+            }
+            put("web_location", 333.1365)
+        }
+        val data = repository.api.get(BiliEndpoints.topicPubSearch, parameters)
+        val items = BrowseParsers.objects(data, "topic_items").map(BrowseParsers::topic)
+        val hasMore = data.obj("page_info").flag("has_more") ?: items.isNotEmpty()
+        val next = if (hasMore) mapOf("offset" to (offset + 20).toString()) else emptyMap()
+        return BrowsePage(items = items, cursor = next, hasMore = hasMore)
+    }
+    private suspend fun loadVote(request: BrowseRequest): BrowsePage {
+        val args = request.arguments
+        val voteId = firstText(args["id"].orEmpty(), args["voteId"].orEmpty(), args["vote_id"].orEmpty()).trim()
+            .ifBlank { request.parameters["voteId"].orEmpty() }.trim()
+        require(voteId.isNotBlank()) { "投票标识缺失" }
+        val data = repository.api.get(BiliEndpoints.voteInfo, mapOf("vote_id" to voteId))
+        val voteInfo = data["vote_info"] as? JsonObject ?: throw ApiException(-32700, "无效的投票id", data)
+        val resolvedId = voteInfo.str("vote_id")
+        if (resolvedId.isBlank()) throw ApiException(-32700, "无效的投票id", data)
+        val options = BrowseParsers.objects(voteInfo, "options")
+        val items = options.map { voteOptionItem(it, resolvedId) }
+        val header = BrowseItem(
+            id = resolvedId,
+            title = voteInfo.str("title"),
+            subtitle = voteInfo.str("desc"),
+            content = voteInfo.str("desc"),
+            kind = BrowseKind.Vote,
+            raw = voteInfo,
+        )
+        return BrowsePage(items = items, header = header, hasMore = false)
+    }
+
+    private fun voteOptionItem(option: JsonObject, voteId: String): BrowseItem {
+        val optionId = firstText(option.str("opt_idx"), option.str("id"))
+        val image = secureImage(option.str("img_url"))
+        return BrowseItem(
+            id = optionId,
+            title = option.str("opt_desc"),
+            subtitle = option.str("cnt"),
+            cover = image,
+            kind = BrowseKind.Vote,
+            arguments = mapOf("id" to optionId, "voteId" to voteId),
+            raw = option,
+        )
+    }
+
+    private suspend fun likeDynamic(action: BrowseAction): BrowseActionResult {
+        val id = dynamicId(action)
+        val currentLiked = action.item?.raw?.obj("modules")?.obj("module_stat")?.obj("like")?.flag("status") == true
+        val rawUp = action.values["up"]?.trim()
+        val liked = when (rawUp?.lowercase()) {
+            null, "" -> !currentLiked
+            "1", "true" -> true
+            "0", "2", "false" -> false
+            else -> throw IllegalArgumentException("无效的点赞状态")
+        }
+        repository.likeDynamic(id, liked)
+        return BrowseActionResult(if (liked) "点赞成功" else "取消赞")
+    }
+
+    private suspend fun deleteDynamic(action: BrowseAction): BrowseActionResult {
+        repository.removeDynamic(dynamicId(action))
+        return BrowseActionResult("删除成功")
+    }
+
+    private suspend fun vote(action: BrowseAction): BrowseActionResult {
+        val voteId = voteId(action)
+        val rawVotes = action.values["votes"] ?: action.arguments["votes"] ?: ""
+        val votes = rawVotes.split(',').map { part ->
+            part.trim().toIntOrNull() ?: throw IllegalArgumentException("投票选项格式错误")
+        }
+        require(votes.isNotEmpty() && votes.distinct().size == votes.size) { "投票选项格式错误" }
+        val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
+        val csrf = repository.api.session.csrf.orEmpty()
+        require(csrf.isNotBlank()) { "账号未登录" }
+        val anonymous = parseFlag(action.values["anonymous"] ?: action.arguments["anonymous"], "无效的匿名状态")
+        val dynamicId = optionalLong(
+            firstText(action.values["dynamicId"].orEmpty(), action.arguments["dynamicId"].orEmpty(),
+                action.arguments["dynamic_id"].orEmpty()),
+            "动态标识格式错误",
+        ) ?: 0L
+        val body = buildJsonObject {
+            put("vote_id", JsonPrimitive(voteId))
+            put("votes", JsonArray(votes.map { JsonPrimitive(it) }))
+            put("voter_uid", JsonPrimitive(mid))
+            put("status", JsonPrimitive(if (anonymous) 1 else 0))
+            put("op_bit", JsonPrimitive(0))
+            put("dynamic_id", JsonPrimitive(dynamicId))
+            put("csrf_token", csrf)
+            put("csrf", csrf)
+        }
+        val data = repository.api.postJson(BiliEndpoints.doVote, body, parameters = mapOf("csrf" to csrf))
+        val voteInfo = data["vote_info"] as? JsonObject ?: throw ApiException(-32700, "浏览响应 vote_info 格式错误", data)
+        if (voteInfo.str("vote_id").isBlank()) throw ApiException(-32700, "浏览响应 vote_info 格式错误", data)
+        return BrowseActionResult("投票成功")
+    }
+
+    private suspend fun createVote(action: BrowseAction): BrowseActionResult {
+        val values = action.values
+        val args = action.arguments
+        val title = firstText(values["title"].orEmpty(), args["title"].orEmpty()).trim()
+        require(title.isNotBlank()) { "投票标题不能为空" }
+        val options = firstText(values["options"].orEmpty(), args["options"].orEmpty())
+            .lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        require(options.size >= 2) { "投票选项不能少于2项" }
+        require(options.size <= 20) { "投票选项不能超过20项" }
+        val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
+        val type = firstText(values["type"].orEmpty(), args["type"].orEmpty()).trim().ifBlank { "0" }
+            .toIntOrNull()?.takeIf { it == 0 || it == 1 } ?: throw IllegalArgumentException("无效的投票类型")
+        val choiceCount = firstText(
+            values["choice_cnt"].orEmpty(), values["choiceCnt"].orEmpty(),
+            args["choice_cnt"].orEmpty(), args["choiceCnt"].orEmpty(),
+        ).trim().ifBlank { "1" }.toIntOrNull()?.takeIf { it in 1..options.size }
+            ?: throw IllegalArgumentException("无效的投票选项数量")
+        val duration = firstText(values["duration"].orEmpty(), args["duration"].orEmpty()).trim()
+            .ifBlank { DEFAULT_VOTE_DURATION_SECONDS.toString() }.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IllegalArgumentException("无效的投票时长")
+        val existingVote = firstText(
+            values["voteId"].orEmpty(), values["vote_id"].orEmpty(),
+            args["voteId"].orEmpty(), args["vote_id"].orEmpty(),
+        ).trim().takeIf(String::isNotBlank)?.let {
+            it.toLongOrNull()?.takeIf { value -> value > 0 } ?: throw IllegalArgumentException("无效的投票id")
+        }
+        val csrf = repository.api.session.csrf.orEmpty()
+        val voteInfo = buildJsonObject {
+            put("title", title)
+            put("desc", firstText(values["desc"].orEmpty(), args["desc"].orEmpty()))
+            put("type", JsonPrimitive(type))
+            put("choice_cnt", JsonPrimitive(choiceCount))
+            put("duration", JsonPrimitive(duration))
+            put("options", JsonArray(options.map { option ->
+                buildJsonObject {
+                    put("opt_desc", option)
+                    put("img_url", "")
+                }
+            }))
+            put("only_fans_level", JsonPrimitive(0))
+            put("vote_publisher", JsonPrimitive(mid))
+            existingVote?.let { put("vote_id", JsonPrimitive(it)) }
+        }
+        val body = buildJsonObject { put("vote_info", voteInfo) }
+        val data = repository.api.postJson(
+            if (existingVote == null) BiliEndpoints.createVote else BiliEndpoints.updateVote,
+            body,
+            parameters = mapOf("csrf" to csrf),
+        )
+        val resolvedId = firstText(data.str("vote_id"), data.str("id")).trim().ifBlank {
+            existingVote?.toString().orEmpty()
+        }
+        if (resolvedId.isBlank()) throw ApiException(-32700, "浏览响应 vote_id 格式错误", data)
+        val draft = (action.values + action.arguments).toMutableMap().apply {
+            listOf("options", "desc", "type", "choice_cnt", "choiceCnt", "duration").forEach(::remove)
+            put("voteId", resolvedId)
+            put("voteTitle", title)
+            if (action.arguments.containsKey("title")) put("title", action.arguments["title"].orEmpty())
+        }
+        return BrowseActionResult(
+            if (existingVote == null) "创建成功" else "更新成功",
+            refresh = false,
+            navigation = "dynamicEditor" to draft,
+        )
+    }
+
+    private suspend fun publishDynamic(action: BrowseAction): BrowseActionResult {
+        val text = pick(action, "text", "rawText").trim()
+        require(text.isNotBlank()) { "动态内容不能为空" }
+        val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
+        val title = pick(action, "title").trim()
+        val topicId = pick(action, "topicId", "topic_id").trim()
+        val topicName = pick(action, "topicName", "topic_name")
+        val voteId = pick(action, "voteId", "vote_id").trim()
+        val voteTitle = pick(action, "voteTitle", "vote_title")
+        val privatePost = parseFlag(pick(action, "private", "privatePost", "private_pub"), "无效的可见范围")
+        val closeComments = parseFlag(pick(action, "closeComments", "close_comment"), "无效的评论设置")
+        val editId = pick(action, "id", "dynId", "dyn_id").trim().takeIf(String::isNotBlank)
+        val repostId = pick(action, "repostId", "repost_id", "dynIdStr").trim().takeIf(String::isNotBlank)
+        val rid = pick(action, "rid", "ridStr").trim().takeIf(String::isNotBlank)
+        val dynType = pick(action, "dynType", "dyn_type")
+        val scene = if (editId != null) {
+            if (repostId != null) 4 else 1
+        } else if (rid != null) {
+            5
+        } else if (repostId != null) {
+            4
+        } else {
+            1
+        }
+        val uploadId = "${if (editId == null && rid != null) 0 else mid}_" +
+            "${System.currentTimeMillis() / 1000}_${ThreadLocalRandom.current().nextInt(1000, 10000)}"
+        val body = dynamicRequestBody(
+            text = text, title = title, topicId = topicId, topicName = topicName, voteId = voteId,
+            voteTitle = voteTitle, privatePost = privatePost, closeComments = closeComments, scene = scene, uploadId = uploadId,
+            dynId = editId, repostId = repostId, rid = rid, dynType = dynType, edit = editId != null,
+        )
+        val csrf = repository.api.session.csrf.orEmpty()
+        val parameters = if (editId != null) {
+            buildMap<String, Any?> {
+                put("platform", "web")
+                put("csrf", csrf)
+                put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1368"}""")
+                put("w_dyn_req.upload_id", uploadId)
+                put("w_dyn_req.meta", """{"app_meta":{"from":"create.dynamic.web","mobi_app":"web"}}""")
+            }
+        } else {
+            buildMap<String, Any?> {
+                put("platform", "web")
+                put("csrf", csrf)
+                put("x-bili-device-req-json", """{"platform": "web", "device": "pc"}""")
+                put("x-bili-web-req-json", """{"spm_id": "333.999"}""")
+            }
+        }
+        repository.api.postJson(
+            if (editId == null) BiliEndpoints.createDynamic else BiliEndpoints.editDyn,
+            body,
+            parameters = parameters,
+            wbi = editId != null,
+        )
+        return BrowseActionResult("发布成功", refresh = false)
+    }
+
+    private fun dynamicRequestBody(
+        text: String, title: String, topicId: String, topicName: String, voteId: String,
+        voteTitle: String, privatePost: Boolean, closeComments: Boolean, scene: Int, uploadId: String,
+        dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean,
+    ): JsonObject = buildJsonObject {
+        val contents = buildList<JsonObject> {
+            add(buildJsonObject {
+                put("raw_text", text)
+                put("type", JsonPrimitive(1))
+                put("biz_id", "")
+            })
+            if (voteId.isNotBlank()) {
+                add(buildJsonObject {
+                    put("raw_text", voteTitle)
+                    put("type", JsonPrimitive(4))
+                    put("biz_id", voteId)
+                })
+                add(buildJsonObject {
+                    put("raw_text", " ")
+                    put("type", JsonPrimitive(1))
+                    put("biz_id", "")
+                })
+            }
+        }
+        val content = buildJsonObject {
+            put("contents", JsonArray(contents))
+            if (title.isNotBlank()) put("title", title)
+        }
+        val option = buildJsonObject {
+            if (privatePost) put("private_pub", JsonPrimitive(1))
+            if (closeComments) put("close_comment", JsonPrimitive(1))
+        }
+        val topic = topicId.takeIf(String::isNotBlank)?.let { raw ->
+            val id = raw.toLongOrNull() ?: throw IllegalArgumentException("话题标识格式错误")
+            buildJsonObject {
+                put("id", JsonPrimitive(id))
+                put("name", topicName)
+                put("from_source", "dyn.web.list")
+                put("from_topic_id", JsonPrimitive(0))
+            }
+        }
+        val meta = buildJsonObject {
+            putJsonObject("app_meta") {
+                put("from", "create.dynamic.web")
+                put("mobi_app", "web")
+            }
+        }
+        val dynReq = buildJsonObject {
+            put("content", content)
+            if (privatePost || closeComments) put("option", option)
+            put("scene", JsonPrimitive(scene))
+            put("upload_id", uploadId)
+            put("meta", meta)
+            topic?.let { put("topic", it) }
+        }
+        put("dyn_req", dynReq)
+        if (edit) put("dyn_id_str", requireNotNull(dynId))
+        if (repostId != null || rid != null) {
+            putJsonObject("web_repost_src") {
+                repostId?.let { put("dyn_id_str", it) }
+                if (rid != null) {
+                    putJsonObject("revs_id") {
+                        put("dyn_type", dynType)
+                        put("rid", rid)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dynamicId(action: BrowseAction): String {
+        val fromItem = action.item?.let { firstText(it.arguments["id"].orEmpty(), it.id) }.orEmpty()
+        val id = firstText(fromItem, action.arguments["id"].orEmpty(), action.values["id"].orEmpty()).trim()
+        require(id.isNotBlank()) { "动态标识缺失" }
+        return id
+    }
+
+    private fun voteId(action: BrowseAction): Long {
+        val raw = firstText(
+            action.arguments["id"].orEmpty(), action.arguments["voteId"].orEmpty(),
+            action.arguments["vote_id"].orEmpty(), action.values["voteId"].orEmpty(),
+            action.values["vote_id"].orEmpty(),
+        ).trim()
+        require(raw.isNotBlank()) { "投票标识缺失" }
+        return raw.toLongOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException("无效的投票id")
+    }
+
+    private fun pick(action: BrowseAction, vararg keys: String): String {
+        for (key in keys) {
+            if (action.values.containsKey(key)) return action.values[key].orEmpty()
+            if (action.arguments.containsKey(key)) return action.arguments[key].orEmpty()
+        }
+        return ""
+    }
+
+    private fun parseFlag(value: String?, error: String): Boolean = when (value?.trim()?.lowercase(java.util.Locale.ROOT)) {
+        null, "", "0", "false" -> false
+        "1", "true" -> true
+        else -> throw IllegalArgumentException(error)
+    }
+
+    private fun optionalPositiveLong(values: Map<String, String>, vararg keys: String): Long? {
+        val raw = keys.firstNotNullOfOrNull { values[it]?.takeIf(String::isNotBlank) } ?: return null
+        return raw.trim().toLongOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException("无效的用户标识")
+    }
+
+    private fun optionalLong(value: String, error: String): Long? {
+        val raw = value.trim()
+        if (raw.isEmpty()) return null
+        return raw.toLongOrNull() ?: throw IllegalArgumentException(error)
+    }
+
+    private companion object {
+        const val DEFAULT_VOTE_DURATION_SECONDS = 86400
+        val DYNAMIC_TYPES = setOf("all", "video", "pgc", "article", "up")
+        const val DYNAMIC_DETAIL_FEATURES = "itemOpusStyle,opusBigCover,onlyfansVote,endFooterHidden," +
+            "decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable,opusPrivateVisible," +
+            "avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment," +
+            "eva3CardVote,eva3CardUser"
+    }
+}

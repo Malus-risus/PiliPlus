@@ -93,12 +93,13 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, va
     fun audioHeaders(media: PlaybackSource, url: String) =
         repository.api.mediaHeaders(url, state.value.au?.url ?: "https://www.bilibili.com/video/${media.bvid}")
 
-    fun loadAu(oid: Long, ownerId: Long? = null, startMs: Long? = null, force: Boolean = false) {
+    fun loadAu(oid: Long, ownerId: Long? = null, startMs: Long? = null, force: Boolean = false, subId: Long? = null) {
         val service = requireNotNull(listener)
         initialPosition.capture(startMs)
         initialPosition.bindTarget(oid)
         if (anchor == 0L) anchor = oid
         memberId = ownerId?.takeIf { it > 0 }
+        val selectedSubId = subId?.takeIf { it > 0 }
         request?.cancel()
         pageRequest?.cancel()
         request = viewModelScope.launch {
@@ -108,12 +109,13 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, va
                 val cached = state.value.auPage?.takeIf { !force && it.items.any { song -> song.oid == oid } }
                 val (page, reply) = coroutineScope {
                     val songs = async { cached ?: service.playlist(oid, memberId, state.value.order) }
-                    val stream = async { service.play(oid, cached?.items?.find { it.oid == oid }?.subId ?: oid) }
+                    val stream = async { service.play(oid, selectedSubId ?: cached?.items?.find { it.oid == oid }?.subId ?: oid) }
                     songs.await() to stream.await()
                 }
                 val current = page.items.firstOrNull { it.oid == oid } ?: error("播放列表中未找到该音频")
                 val source = auSource(current, reply)
-                mutableState.update { it.copy(detail = current.detail, source = source, au = current,
+                val selected = selectedSubId?.let { current.copy(subId = it) } ?: current
+                mutableState.update { it.copy(detail = current.detail, source = source, au = selected,
                     auPage = page, loading = false, error = null) }
                 if (page.items.lastOrNull() == current) loadPage(false)
             } catch (cancelled: CancellationException) { throw cancelled }

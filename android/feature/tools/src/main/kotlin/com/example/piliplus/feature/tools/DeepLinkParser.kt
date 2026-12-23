@@ -124,7 +124,8 @@ object DeepLinkParser {
             "bubble", "tribee" -> parts.lastOrNull()?.numeric()?.let { DeepLinkTarget("/bubble", mapOf("id" to it)) }
             "watchlater", "watchlaterlist", "later" -> DeepLinkTarget("/later", query)
             "history" -> DeepLinkTarget("/history", query)
-            "fav", "favorite", "favorites" -> DeepLinkTarget("/fav", query)
+            "fav", "favorite", "favorites" -> DeepLinkTarget("/fav", favoriteArgs(query))
+            "match", "game" -> matchInfo(uri.path.orEmpty())
             "setting", "settings", "barsetting" -> local(parts.first().lowercase(Locale.ROOT), parts.drop(1), query)
             // Passport QR login and other owned web pages remain ordinary browser destinations.
             else -> parts.firstOrNull()?.let { identifier(it, query) } ?: DeepLinkTarget("/webview", mapOf("url" to normalized))
@@ -138,7 +139,7 @@ object DeepLinkParser {
         if (host in setOf("root", "main", "home")) return DeepLinkTarget("/", query)
         if (host == "livearea") return DeepLinkTarget("/liveHome")
         if (host in setOf("watchlater", "watch-later")) return DeepLinkTarget("/later", query)
-        if (host in setOf("favorite", "favorites")) return DeepLinkTarget("/fav", query)
+        if (host in setOf("favorite", "favorites")) return DeepLinkTarget("/fav", favoriteArgs(query))
         val route = localRoutes[host] ?: return null
         if (route == "barSetting" && query["key"] !in setOf("tabBarSort", "navBarSort")) return null
         if (route == "musicDetail") return query["musicId"]?.takeIf { it.isMusicId() }
@@ -169,8 +170,9 @@ object DeepLinkParser {
         "search" -> search(query)
         "history" -> DeepLinkTarget("/history")
         "medialist" -> favorite(path.lastOrNull())
-        "main" -> if (path.firstOrNull() == "favorite") DeepLinkTarget("/fav", query) else null
+        "main" -> if (path.firstOrNull() == "favorite") DeepLinkTarget("/fav", favoriteArgs(query)) else null
         "browser" -> query["url"]?.takeIf(::httpUrl)?.let { DeepLinkTarget("/webview", mapOf("url" to it)) }
+        "match", "game" -> matchInfo(path.joinToString("/"))
         "comment" -> if (path.size >= 4 && path[0] in setOf("detail", "msg_fold")) {
             comment(query + mapOf("pageType" to path[1], "oid" to path[2], "root" to path[3]), appLink = true)
         } else null
@@ -200,6 +202,19 @@ object DeepLinkParser {
 
     private fun favorite(id: String?): DeepLinkTarget? = id?.withoutPrefix("ml")?.numeric()
         ?.let { DeepLinkTarget("/favDetail", mapOf("mediaId" to it)) }
+
+    private fun matchInfo(path: String): DeepLinkTarget? = when {
+        "match/data/detail" in path || "match/singledata" in path ->
+            Regex("/?(\\d+)").find(path)?.groupValues?.get(1)?.numeric()?.let { DeepLinkTarget("/matchInfo", mapOf("cid" to it)) }
+        else -> null
+    }
+
+    private fun favoriteArgs(query: Map<String, String>): Map<String, String> {
+        val tab = query["tab"] ?: return query
+        val index = listOf("video", "bangumi", "cinema", "article", "note", "topic", "cheese")
+            .indexOfFirst { it.equals(tab, ignoreCase = true) }.takeIf { it >= 0 } ?: return query
+        return query + ("tabIndex" to index.toString())
+    }
 
     private fun space(path: List<String>, query: Map<String, String>): DeepLinkTarget? {
         val sid = query["sid"]?.numeric() ?: path.indexOf("lists").takeIf { it >= 0 }?.let { path.getOrNull(it + 1)?.numeric() }
