@@ -32,7 +32,7 @@ internal fun ToolBar(onBack: (() -> Unit)?, title: @Composable () -> Unit, actio
     TopAppBar(
         title = title,
         navigationIcon = {
-            IconButton(onClick = onBack ?: { dispatcher?.onBackPressed() }) {
+            IconButton(onClick = { if (onBack != null) onBack() else dispatcher?.onBackPressed() }) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
             }
         },

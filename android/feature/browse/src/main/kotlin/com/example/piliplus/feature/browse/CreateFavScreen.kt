@@ -423,7 +423,7 @@ private fun CreateFavForm(
     ) {
         if (!state.defaultFolder) {
             Row(
-                Modifier.fillMaxWidth().background(colors.onInverseSurface)
+                Modifier.fillMaxWidth().background(colors.inverseOnSurface)
                     .clickable(enabled = !state.uploadingCover && !state.saving, onClick = onEditCover)
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -445,7 +445,7 @@ private fun CreateFavForm(
             }
         }
         Row(
-            Modifier.fillMaxWidth().background(colors.onInverseSurface).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().background(colors.inverseOnSurface).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(Modifier.width(55.dp)) {
@@ -470,7 +470,7 @@ private fun CreateFavForm(
         }
         if (!state.defaultFolder) {
             Row(
-                Modifier.fillMaxWidth().background(colors.onInverseSurface).padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.fillMaxWidth().background(colors.inverseOnSurface).padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.Top,
             ) {
                 Text("简介", Modifier.width(55.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
@@ -492,7 +492,7 @@ private fun CreateFavForm(
             }
         }
         Row(
-            Modifier.fillMaxWidth().background(colors.onInverseSurface)
+            Modifier.fillMaxWidth().background(colors.inverseOnSurface)
                 .clickable { model.setPublic(!state.isPublic) }
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,

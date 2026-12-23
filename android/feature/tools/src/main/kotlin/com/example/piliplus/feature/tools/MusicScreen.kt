@@ -147,8 +147,9 @@ internal fun MusicScreen(
                             items(state.replies, key = { it.id }) { reply ->
                                 MusicReplyRow(id, item, reply, model, navigate, { preview = it })
                             }
+                            val replyError = state.replyError
                             when {
-                                state.replyError != null -> item { ToolError(state.replyError, retry = { model.replies() }) }
+                                replyError != null -> item { ToolError(replyError, retry = { model.replies() }) }
                                 state.replyLoading && state.replies.isEmpty() -> items(12) { MusicSkeleton(reply = true) }
                                 state.replyLoading -> item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                                 !state.end -> item { LaunchedEffect(state.replies.size) { model.replies() } }

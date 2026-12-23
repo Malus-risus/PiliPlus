@@ -561,7 +561,7 @@ private fun DownloadSummaryCard(
 @Composable
 private fun DownloadCover(cover: String) {
     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
-        .background(MaterialTheme.colorScheme.onInverseSurface.copy(alpha = 0.4f))) {
+        .background(MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.4f))) {
         if (cover.isNotBlank()) AsyncImage(
             model = if (cover.startsWith("//")) "https:$cover" else cover,
             contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),

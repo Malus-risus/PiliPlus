@@ -113,7 +113,7 @@ internal fun MusicVideos(detail: MusicDetail, model: MusicViewModel, state: Musi
 
 @Composable
 internal fun MusicSkeleton(reply: Boolean = false) {
-    val color = MaterialTheme.colorScheme.onInverseSurface
+    val color = MaterialTheme.colorScheme.inverseOnSurface
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (reply) Box(Modifier.size(34.dp).background(color, CircleShape))
         else Box(Modifier.size(160.dp, 100.dp).background(color, RoundedCornerShape(6.dp)))

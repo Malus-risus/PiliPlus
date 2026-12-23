@@ -53,6 +53,7 @@ internal data class VideoActionsState(
     val sentDanmaku: Danmaku? = null,
     val notice: String? = null,
     val au: AuItem? = null,
+    val repost: String? = null,
 ) {
     val hasTriple: Boolean get() = liked && paidCoins > 0 && favorited
     val loggedIn: Boolean get() = accountMid > 0
@@ -205,6 +206,48 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
         val response = repository.sendDanmaku(cid, current.message, positionMs, current.bvid, current.danmakuColor, current.danmakuMode, current.danmakuFontSize)
         val sent = Danmaku(response.number("dmid").takeIf { it > 0 } ?: System.nanoTime(), positionMs, current.danmakuMode, current.danmakuColor, current.message, current.danmakuFontSize)
         mutableState.update { it.copy(message = "", sentDanmaku = sent, notice = "发送成功") }
+    }
+    fun showRepost() {
+        if (!state.value.loggedIn) { notice("账号未登录"); return }
+        mutableState.update { it.copy(repost = "") }
+    }
+    fun editRepost(text: String?) = mutableState.update { it.copy(repost = text) }
+    fun repost() = action {
+        val current = state.value
+        val text = current.repost?.trim().orEmpty().ifEmpty { "转发动态" }
+        val rid = current.au?.oid ?: current.aid
+        val dynType = if (current.au != null) 256 else 8
+        require(rid > 0) { "无法转发当前内容" }
+        val body = buildJsonObject {
+            putJsonObject("dyn_req") {
+                putJsonObject("content") {
+                    putJsonArray("contents") {
+                        addJsonObject {
+                            put("raw_text", text)
+                            put("type", 1)
+                            put("biz_id", "")
+                        }
+                    }
+                }
+                put("scene", 5)
+            }
+            putJsonObject("web_repost_src") {
+                putJsonObject("revs_id") {
+                    put("dyn_type", dynType)
+                    put("rid", rid)
+                }
+            }
+        }
+        repository.api.postJson(
+            BiliEndpoints.createDynamic,
+            body,
+            mapOf(
+                "platform" to "web",
+                "x-bili-device-req-json" to "{\"platform\":\"web\",\"device\":\"pc\"}",
+                "x-bili-web-req-json" to "{\"spm_id\":\"333.999\"}",
+            ),
+        )
+        mutableState.update { it.copy(repost = null, notice = "转发成功") }
     }
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
     private fun notice(message: String) = mutableState.update { it.copy(notice = message) }
