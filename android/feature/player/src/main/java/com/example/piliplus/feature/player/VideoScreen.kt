@@ -214,6 +214,7 @@ fun VideoScreen(
         val player = controller ?: return@LaunchedEffect
         val media = ui.source ?: return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid || media.episodeId != activeEpisodeId || activeEpisodeId == null && activeBvid.isNotBlank() && media.bvid != activeBvid) return@LaunchedEffect
+        withContext(Dispatchers.Main.immediate) {
         loading = true; error = null
         try {
             val configuration = VideoPlaybackConfiguration(media.downloadId, quality, audioQuality, preferredCodecs)
@@ -257,6 +258,7 @@ fun VideoScreen(
             warning?.let { text -> scope.launch { snackbar.showSnackbar(text) } }
         } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "播放流加载失败" }
         finally { loading = false }
+        }
     }
     LaunchedEffect(source?.cid, segment, showDanmaku) {
         source?.takeIf { showDanmaku }?.let { model.requestDanmaku(it.cid, segment) }

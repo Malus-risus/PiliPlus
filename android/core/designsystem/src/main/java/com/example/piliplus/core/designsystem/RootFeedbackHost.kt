@@ -34,11 +34,15 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.lifecycle.findViewTreeViewModelStoreOwner
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.savedstate.SavedStateRegistryOwner
+import androidx.savedstate.compose.LocalSavedStateRegistryOwner
 import androidx.savedstate.findViewTreeSavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import java.util.Collections
@@ -55,7 +59,13 @@ fun RootFeedbackHost(
     content: @Composable () -> Unit = {},
 ) {
     val rootView = LocalView.current
-    val rootLifecycleOwner = checkNotNull(rootView.findViewTreeLifecycleOwner())
+    val rootLifecycleOwner = rootView.findViewTreeLifecycleOwner() ?: LocalLifecycleOwner.current
+    val rootSavedStateRegistryOwner =
+        rootView.findViewTreeSavedStateRegistryOwner() ?: LocalSavedStateRegistryOwner.current
+    val rootViewModelStoreOwner =
+        rootView.findViewTreeViewModelStoreOwner() ?: LocalViewModelStoreOwner.current
+    val rootBackDispatcherOwner =
+        rootView.findViewTreeOnBackPressedDispatcherOwner() ?: LocalOnBackPressedDispatcherOwner.current
     val parentComposition = rememberCompositionContext()
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -72,8 +82,23 @@ fun RootFeedbackHost(
             RootFeedbackUi(toast, loading, phases, toastBottom, toastOpacity)
         }
     }
-    val holder = remember(rootView, rootLifecycleOwner, parentComposition) {
-        RootFeedbackWindow(rootView, rootLifecycleOwner, parentComposition, overlayContent)
+    val holder = remember(
+        rootView,
+        rootLifecycleOwner,
+        rootSavedStateRegistryOwner,
+        rootViewModelStoreOwner,
+        rootBackDispatcherOwner,
+        parentComposition,
+    ) {
+        RootFeedbackWindow(
+            rootView = rootView,
+            lifecycleOwner = rootLifecycleOwner,
+            savedStateRegistryOwner = rootSavedStateRegistryOwner,
+            viewModelStoreOwner = rootViewModelStoreOwner,
+            backDispatcherOwner = rootBackDispatcherOwner,
+            parentComposition = parentComposition,
+            content = overlayContent,
+        )
     }
     val registry = remember(state, holder) { RootFeedbackWindowRegistry(state, holder) }
 
@@ -158,6 +183,9 @@ internal fun RootLoadingBackHandler(state: RootFeedbackState, dialogWindow: Wind
 internal class RootFeedbackWindow(
     private val rootView: View,
     private val lifecycleOwner: LifecycleOwner,
+    savedStateRegistryOwner: SavedStateRegistryOwner,
+    viewModelStoreOwner: ViewModelStoreOwner?,
+    backDispatcherOwner: OnBackPressedDispatcherOwner?,
     parentComposition: CompositionContext,
     content: State<@Composable () -> Unit>,
 ) {
@@ -166,9 +194,9 @@ internal class RootFeedbackWindow(
     )
     private val view = ComposeView(rootView.context).apply {
         setViewTreeLifecycleOwner(lifecycleOwner)
-        setViewTreeViewModelStoreOwner(rootView.findViewTreeViewModelStoreOwner())
-        setViewTreeSavedStateRegistryOwner(rootView.findViewTreeSavedStateRegistryOwner())
-        rootView.findViewTreeOnBackPressedDispatcherOwner()?.let(::setViewTreeOnBackPressedDispatcherOwner)
+        setViewTreeViewModelStoreOwner(viewModelStoreOwner)
+        setViewTreeSavedStateRegistryOwner(savedStateRegistryOwner)
+        backDispatcherOwner?.let(::setViewTreeOnBackPressedDispatcherOwner)
         setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnLifecycleDestroyed(lifecycleOwner.lifecycle),
         )

@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 @UnstableApi
@@ -47,35 +48,42 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     LaunchedEffect(downloadId, reload, progressStore) {
-        error = null
-        val previousProgress = controller?.let { saveOfflineProgress(context, it, ownershipToken) }
-        if (PlaybackTransport.ownerToken == ownershipToken) controller?.pause()
-        controller?.release(); controller = null
-        var pendingController: MediaController? = null
-        try {
-            OfflineDownloads.manager(context); OfflineDownloads.refresh(context)
-            val entry = requireNotNull(OfflineDownloads.entries.value.firstOrNull { it.id == downloadId }) { "未找到下载记录" }
-            require(entry.complete) { "视频尚未下载完成" }
-            val items = OfflineDownloads.playlist(entry)
-            val savedPosition = previousProgress?.takeIf { it.cid == entry.cid }?.positionMs
-                ?: if (entry.cid <= 0) null
-                    else withContext(Dispatchers.IO) {
-                        OfflineDownloads.watchProgress(context, entry.cid)
+        withContext(Dispatchers.Main.immediate) {
+            error = null
+            val previousProgress = controller?.let { saveOfflineProgress(context, it, ownershipToken) }
+            if (PlaybackTransport.ownerToken == ownershipToken) controller?.pause()
+            controller?.release(); controller = null
+            var pendingController: MediaController? = null
+            try {
+                OfflineDownloads.manager(context); OfflineDownloads.refresh(context)
+                val entry = requireNotNull(OfflineDownloads.entries.value.firstOrNull { it.id == downloadId }) { "未找到下载记录" }
+                require(entry.complete) { "视频尚未下载完成" }
+                val items = OfflineDownloads.playlist(entry)
+                val savedPosition = previousProgress?.takeIf { it.cid == entry.cid }?.positionMs
+                    ?: if (entry.cid <= 0) null
+                        else withContext(Dispatchers.IO) {
+                            OfflineDownloads.watchProgress(context, entry.cid)
+                        }
+                val initial = offlineStartPosition(offlinePlaybackTimeline(entry.partCount, entry.progressiveDurationsMs, entry.durationMs),
+                    savedPosition, items.indexOfFirst { it.mediaId == downloadId }.coerceAtLeast(0))
+                val player = mediaController(context)
+                pendingController = player
+                PlaybackTransport.ownerToken = ownershipToken
+                PlaybackTransport.offlineOnly = true
+                PlaybackTransport.repository = null; PlaybackTransport.progressStore = progressStore; PlaybackTransport.stopAtMs = 0
+                player.setMediaItems(items, initial.mediaItemIndex, initial.positionMs)
+                player.prepare(); player.play()
+                controller = player
+                pendingController = null
+            } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "离线播放失败" }
+            finally {
+                pendingController?.let { player ->
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        if (PlaybackTransport.ownerToken == ownershipToken) player.pause()
+                        player.release()
                     }
-            val initial = offlineStartPosition(offlinePlaybackTimeline(entry.partCount, entry.progressiveDurationsMs, entry.durationMs),
-                savedPosition, items.indexOfFirst { it.mediaId == downloadId }.coerceAtLeast(0))
-            val player = mediaController(context)
-            pendingController = player
-            PlaybackTransport.ownerToken = ownershipToken
-            PlaybackTransport.offlineOnly = true
-            PlaybackTransport.repository = null; PlaybackTransport.progressStore = progressStore; PlaybackTransport.stopAtMs = 0
-            player.setMediaItems(items, initial.mediaItemIndex, initial.positionMs)
-            player.prepare(); player.play()
-            controller = player
-            pendingController = null
-        } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "离线播放失败" }
-        finally {
-            pendingController?.let { player -> if (PlaybackTransport.ownerToken == ownershipToken) player.pause(); player.release() }
+                }
+            }
         }
     }
     DisposableEffect(controller) {
