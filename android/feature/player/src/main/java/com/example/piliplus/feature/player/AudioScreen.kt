@@ -202,7 +202,7 @@ fun AudioScreen(
             if (previous != null && previousMatches) progress(player, previous)?.let { value ->
                 PlaybackProgressSaves.save(context, progressStore, value)?.await()
             }
-            if (PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
+            if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             PlaybackTransport.headers = model.audioHeaders(media, track.url)
             PlaybackTransport.offlineOnly = false
             PlaybackTransport.repository = repository.takeIf { oid == null }
