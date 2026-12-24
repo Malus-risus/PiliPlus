@@ -13,7 +13,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -539,7 +541,7 @@ fun MemberSearchScreen(
     val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val videoState = rememberLazyListState()
+    val videoState = rememberLazyGridState()
     val dynamicState = rememberLazyListState()
     val clearOrBack: () -> Unit = {
         if (state.query.isEmpty()) onBack() else {
@@ -608,7 +610,8 @@ fun MemberSearchScreen(
                         tab = page,
                         state = if (page == 0) state.videos else state.dynamics,
                         navigate = navigate,
-                        listState = if (page == 0) videoState else dynamicState,
+                        videoState = videoState,
+                        dynamicState = dynamicState,
                         onLoadMore = { vm.loadMore(page) },
                         onRetry = { vm.retry(page) },
                     )
@@ -707,7 +710,8 @@ private fun MemberSearchTabPage(
     tab: Int,
     state: MemberSearchTabState,
     navigate: (String, Map<String, String>) -> Unit,
-    listState: LazyListState,
+    videoState: LazyGridState,
+    dynamicState: LazyListState,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -718,8 +722,8 @@ private fun MemberSearchTabPage(
             modifier = Modifier.fillMaxSize(),
             onRetry = onRetry,
         )
-        tab == 0 -> MemberSearchVideoList(state, navigate, listState, onLoadMore, onRetry)
-        else -> MemberSearchDynamicList(state, navigate, listState, onLoadMore, onRetry)
+        tab == 0 -> MemberSearchVideoList(state, navigate, videoState, onLoadMore, onRetry)
+        else -> MemberSearchDynamicList(state, navigate, dynamicState, onLoadMore, onRetry)
     }
 }
 
@@ -752,7 +756,7 @@ private fun MemberSearchLoading(tab: Int) {
 private fun MemberSearchVideoList(
     state: MemberSearchTabState,
     navigate: (String, Map<String, String>) -> Unit,
-    listState: LazyListState,
+    listState: LazyGridState,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
 ) {

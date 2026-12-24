@@ -94,7 +94,7 @@ internal fun SlideColorPicker(initial: Int, onDismiss: () -> Unit, onConfirm: (L
                         Text(channel.toString(), Modifier.width(with(density) { 16.sp.toDp() }))
                         Spacer(Modifier.width(12.dp))
                         val sliderState = remember(channel) {
-                            SliderState(value = value.toFloat(), steps = 254, valueRange = 0f..255f)
+                            SliderState(value = value.toFloat(), steps = 254, trackRange = 0f..255f)
                         }
                         sliderState.value = value.toFloat()
                         Slider(
