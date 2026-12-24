@@ -354,7 +354,7 @@ object OfflineDownloads {
         if (remaining.any { it.id == request.id || it.groupId == group }) return
         if (offlineProgressKey(cid, completedCid == cid, remaining.map { it.cid }) != null) clearWatchProgress(context, cid)
         if (request.id == group && request.mimeType == MimeTypes.APPLICATION_MPD && request.uri.scheme == "file" &&
-            request.uri.authority.isNullOrEmpty() && remaining.none { it.uri.path == request.uri.path }) {
+            request.uri.authority.isNullOrEmpty() && remaining.none { it.uri?.path == request.uri.path }) {
             val root = File(context.filesDir, "playback-manifests")
             offlineManifest(root, request.uri.path.orEmpty(), group, metadata.number("quality").toInt())?.let {
                 check(it.delete()) { "无法删除缓存清单" }

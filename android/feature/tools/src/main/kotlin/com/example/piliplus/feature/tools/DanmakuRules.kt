@@ -42,7 +42,7 @@ class DanmakuRuleStore(context: Context, name: String = "compose-danmaku-rules")
     fun add(type: DanmakuRuleType, value: String) {
         val trimmed = value.trim()
         require(trimmed.isNotEmpty()) { "请输入屏蔽内容" }
-        if (type == DanmakuRuleType.REGEX) Regex(DanmakuRuleFilter.normalizeRegex(trimmed), RegexOption.IGNORE_CASE)
+        if (type == DanmakuRuleType.REGEX) Regex(DanmakuRuleFilter.normalizeRegex(trimmed), RegexOption.IGNORE_CASE).let { }
         save(rules.value + DanmakuRule(UUID.randomUUID().toString(), type, trimmed))
     }
     fun remove(id: String) = save(rules.value.filterNot { it.id == id })
