@@ -53,13 +53,19 @@ class DownloadLogicTest {
         assertEquals("server", downloadQualityLabel(999, "server"))
     }
 
-    @Test fun selectionPruningKeepsModeUntilUserExitsAndDropsStaleIds() {
+    @Test fun selectionPruningDropsStaleIdsAndExitsWhenAllSelectedItemsVanish() {
         val state = DownloadUiState(
             selectionMode = true,
             selectedIds = setOf("gone", "stale"),
         ).pruneSelection()
-        assertTrue(state.selectionMode)
+        assertFalse(state.selectionMode)
         assertTrue(state.selectedIds.isEmpty())
+
+        val emptyMode = DownloadUiState(
+            selectionMode = true,
+            selectedIds = emptySet(),
+        ).pruneSelection()
+        assertTrue(emptyMode.selectionMode)
 
         val kept = DownloadUiState(
             selectionMode = true,
@@ -133,7 +139,7 @@ class DownloadLogicTest {
         assertEquals(12345L, changes.getValue("avid").jsonPrimitive.long)
         assertEquals(77L, changes.getValue("owner_id").jsonPrimitive.long)
 
-        assertEquals("BV1ccc", seasonChanges(detail, "BV1ccc").getValue("season_info").jsonObject.getValue("title").jsonPrimitive.content)
+        assertEquals("合集标题", seasonChanges(detail, "BV1ccc").getValue("season_info").jsonObject.getValue("title").jsonPrimitive.content)
         assertEquals(2, seasonChanges(detail, "BV1ccc").getValue("season_info").jsonObject.getValue("index").jsonPrimitive.int)
         assertTrue(seasonChanges(detail, "BVmissing").isEmpty())
         assertTrue(seasonChanges(Json.parseToJsonElement("{}").jsonObject, "BV1aaa").isEmpty())
@@ -177,7 +183,7 @@ class DownloadLogicTest {
     ) = com.example.piliplus.feature.player.OfflineDownload(
         id = id, title = title, bvid = bvid, cid = cid, state = state, percent = 50f,
         bytes = totalBytes / 2, totalBytes = totalBytes, failureReason = 0,
-        uri = android.net.Uri.EMPTY, mimeType = null, groupId = groupId,
+        uri = null, mimeType = null, groupId = groupId,
         partIndex = partIndex, partCount = partCount, groupTitle = title,
         videoTitle = videoTitle, pageTitle = pageTitle,
     )

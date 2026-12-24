@@ -189,7 +189,7 @@ internal fun deleteOfflineSidecar(directory: File) {
 data class OfflineDownload(
     val id: String, val title: String, val bvid: String, val cid: Long,
     val state: Int, val percent: Float, val bytes: Long, val totalBytes: Long,
-    val failureReason: Int, val uri: Uri, val mimeType: String?,
+    val failureReason: Int, val uri: Uri? = null, val mimeType: String? = null,
     val groupId: String = id, val partIndex: Int = 0, val partCount: Int = 1,
     val groupTitle: String = title,
     val cover: String = "", val durationMs: Long = 0,
@@ -555,7 +555,7 @@ object OfflineDownloads {
         val extras = Bundle().apply {
             putString("bvid", download.bvid); putLong("cid", download.cid); putString("cover", download.cover)
         }
-        return MediaItem.Builder().setMediaId(download.id).setUri(download.uri).setMimeType(download.mimeType)
+        return MediaItem.Builder().setMediaId(download.id).setUri(download.uri ?: Uri.EMPTY).setMimeType(download.mimeType)
             .setMediaMetadata(MediaMetadata.Builder().setTitle(download.groupTitle).setExtras(extras).build()).build()
             .withPlaybackTimeline(offlinePlaybackTimeline(download.partCount, download.progressiveDurationsMs, download.durationMs), download.partIndex)
     }

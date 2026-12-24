@@ -71,7 +71,7 @@ class DownloadDisplayTest {
         val rows = listOf(setOf("a", "b"), setOf("c"))
         assertEquals(listOf(setOf("a", "b")), selectedDownloadRows(rows, setOf("a", "b")))
         assertTrue(selectedDownloadRows(rows, setOf("a")).isEmpty())
-        assertEquals(setOf("c"), toggleDownloadRow(setOf("a", "b"), setOf("c")))
+        assertEquals(setOf("a", "b", "c"), toggleDownloadRow(setOf("a", "b"), setOf("c")))
         assertEquals(emptySet<String>(), toggleDownloadRow(setOf("a", "b"), setOf("a", "b")))
         assertEquals("确定删除该视频？", removalTitle(batch = false, size = 1))
         assertEquals("确定删除？", removalTitle(batch = false, size = 2))
