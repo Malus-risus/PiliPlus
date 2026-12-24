@@ -251,13 +251,13 @@ class FansMedalTest {
         assertEquals(2, fixture.requests.size)
         assertTrue(model.state.value.notice!!.contains("需先开启"))
         model.clearNotice()
-        model.setPublicSpace(false)
+        model.setPublicSpace(true)
         waitUntil { fixture.requests.size >= 3 && !model.state.value.config!!.closeSpaceMedal }
         val edit = fixture.requests[2]
         assertEquals(BiliEndpoints.liveEditPlugs, endpointOf(BiliEndpoints.liveEditPlugs, edit))
         val form = fixture.form(edit)
         assertEquals("close_space_medal", form["key"])
-        assertEquals("1", form["status"])
+        assertEquals("0", form["status"])
         assertFalse(model.state.value.config!!.closeSpaceMedal)
         model.setWallShowAll(false)
         waitUntil { fixture.requests.size >= 4 }
