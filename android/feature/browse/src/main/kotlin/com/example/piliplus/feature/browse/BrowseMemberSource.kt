@@ -158,7 +158,7 @@ internal class BrowseMemberSource(private val repository: BiliRepository) {
             danmaku = firstText(entry.str("video_review"), parsed.metadata.danmaku?.toString().orEmpty()).toLongOrNull(),
             pubdate = entry.str("created").toLongOrNull() ?: parsed.metadata.pubdate, badge = badge,
             progressSeconds = when { position == null -> parsed.metadata.progressSeconds; position == 100.0 -> -1.0
-                else -> kotlin.math.round(position / 100 * duration).toDouble() },
+                else -> kotlin.math.round(position / 100 * duration) },
         ))
     }
 

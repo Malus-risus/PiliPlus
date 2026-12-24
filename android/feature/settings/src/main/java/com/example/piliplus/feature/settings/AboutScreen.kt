@@ -224,7 +224,7 @@ fun AboutScreen(
             }
             item {
                 ListItem(
-                    headlineContent = {
+                    content = {
                         Text("PiliPlus", style = MaterialTheme.typography.titleMedium.copy(lineHeight = 32.sp),
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.fillMaxWidth())
                     },
@@ -560,7 +560,7 @@ private fun AboutRow(
 ) {
     ListItem(
         modifier = Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        headlineContent = { Text(title, fontSize = titleFontSize) },
+        content = { Text(title, fontSize = titleFontSize) },
         supportingContent = if (subtitle == null) null else ({ Text(subtitle, fontSize = 13.sp, color = MaterialTheme.colorScheme.outline) }),
         leadingContent = {
             Box(Modifier.width(40.dp)) {

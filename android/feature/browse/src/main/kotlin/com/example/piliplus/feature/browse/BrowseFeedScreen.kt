@@ -220,7 +220,7 @@ internal fun BrowseFeedList(
                     }
                 }
                 if (live && !tags?.filters.isNullOrEmpty()) stickyHeader(key = "liveTags") {
-                    BrowseFeedFilters(tags!!.filters, state.filters["sort_type"].orEmpty(),
+                    BrowseFeedFilters(tags.filters, state.filters["sort_type"].orEmpty(),
                         headerModifier("liveTags").height((18 + 13 * fontScale).dp).padding(bottom = 8.dp)
                             .background(MaterialTheme.colorScheme.surface), defaultFirst = true) {
                             if (!vm.state.value.loading) vm.filters(it)

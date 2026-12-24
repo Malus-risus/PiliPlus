@@ -84,8 +84,8 @@ private fun JsonObject.text(key: String): String = (this[key] as? JsonPrimitive)
 private suspend fun Call.awaitText(): String = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
-        override fun onFailure(call: Call, error: IOException) {
-            if (!continuation.isCancelled) continuation.resumeWith(Result.failure(error))
+        override fun onFailure(call: Call, e: IOException) {
+            if (!continuation.isCancelled) continuation.resumeWith(Result.failure(e))
         }
 
         override fun onResponse(call: Call, response: Response) {

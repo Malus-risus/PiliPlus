@@ -45,7 +45,7 @@ class ColorAndDisplayTest {
     @Test
     fun colorInputAndChannelReplacementMatchPickerBehavior() {
         assertEquals("00FFAF", hexColor(0xff00ffaf.toInt()))
-        assertEquals("A1b2", colorInput("a1b2zz"))
+        assertEquals("A1B2", colorInput("a1b2zz"))
         assertEquals("ABCDEF", colorInput("abcdef123"))
         val original = 0x00123456
         assertEquals(0x00AB3456, replaceChannel(original, 16, 0xAB))
