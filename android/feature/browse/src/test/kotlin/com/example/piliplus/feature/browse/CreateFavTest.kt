@@ -9,10 +9,8 @@ import java.util.ArrayDeque
 import java.util.Collections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -34,16 +32,23 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CreateFavTest {
-    private val dispatcher = StandardTestDispatcher()
-
-    @Before fun setUp() { Dispatchers.setMain(dispatcher) }
+    @Before fun setUp() { Dispatchers.setMain(Dispatchers.Unconfined) }
     @After fun tearDown() { Dispatchers.resetMain() }
+
+    private fun waitUntil(timeoutMillis: Long = 3_000, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + timeoutMillis * 1_000_000
+        while (!condition()) {
+            if (System.nanoTime() >= deadline) throw AssertionError("wait timed out")
+            Thread.sleep(5)
+        }
+    }
 
     private class Fixture(vararg bodies: String) {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         private val session = object : NetworkSession by AnonymousSession {
             override val csrf: String = "test-csrf"
+            override fun bind(url: String): NetworkSession = this
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String = "DedeUserID=42; SESSDATA=test-cookie"
         }
@@ -92,35 +97,35 @@ class CreateFavTest {
         assertTrue(isPublicFavoriteFolder(2))
     }
 
-    @Test fun coverUploadUsesBaselineFieldsAndStoresLocation() = runTest(dispatcher) {
+    @Test fun coverUploadUsesBaselineFieldsAndStoresLocation() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"location":"https://i0.hdslb.com/new.jpg"}}""")
         val model = CreateFavViewModel(fixture.repository, null) {
             CreateFavCover(byteArrayOf(1, 2, 3), "image/png", "cover.png")
         }
         model.selectCover("content://media/1")
-        advanceUntilIdle()
+        waitUntil { !model.state.value.uploadingCover && fixture.requests.isNotEmpty() }
         val request = fixture.requests.single()
         assertEquals(BiliEndpoints.uploadImage, request.url.encodedPath)
         assertEquals("https://i0.hdslb.com/new.jpg", model.state.value.cover)
         assertFalse(model.state.value.uploadingCover)
     }
 
-    @Test fun failedFolderInfoLoadCanRetry() = runTest(dispatcher) {
+    @Test fun failedFolderInfoLoadCanRetry() = runBlocking {
         val fixture = Fixture(
             """{"code":-1,"message":"暂时不可用"}""",
             """{"code":0,"data":{"id":8,"title":"恢复","attr":0,"cover":""}}""",
         )
         val model = CreateFavViewModel(fixture.repository, 8L)
-        advanceUntilIdle()
+        waitUntil { !model.state.value.loading && model.state.value.loadError != null }
         assertEquals("暂时不可用", model.state.value.loadError)
         assertFalse(model.state.value.loading)
         model.retry()
-        advanceUntilIdle()
+        waitUntil { !model.state.value.loading && model.state.value.title == "恢复" }
         assertEquals("恢复", model.state.value.title)
         assertNull(model.state.value.loadError)
     }
 
-    @Test fun createSendsBaselineFormAndPrivateBit() = runTest(dispatcher) {
+    @Test fun createSendsBaselineFormAndPrivateBit() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"id":9,"title":"新建成功"}}""")
         val model = CreateFavViewModel(fixture.repository, null)
         assertTrue(model.state.value.isPublic)
@@ -128,7 +133,7 @@ class CreateFavTest {
         model.setIntro("收藏说明")
         model.setPublic(false)
         model.save()
-        advanceUntilIdle()
+        waitUntil { !model.state.value.saving && model.state.value.saved != null }
         val request = fixture.requests.single()
         assertEquals(BiliEndpoints.addFolder, request.url.encodedPath)
         val form = fixture.form(request)
@@ -144,13 +149,13 @@ class CreateFavTest {
         assertNull(model.state.value.saved)
     }
 
-    @Test fun editBackfillsFolderAndSendsPublicBit() = runTest(dispatcher) {
+    @Test fun editBackfillsFolderAndSendsPublicBit() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"id":123,"title":"旧名称","intro":"旧简介","attr":1,"cover":"https://i0.hdslb.com/old.jpg"}}""",
             """{"code":0,"data":{"id":123,"title":"新名称"}}""",
         )
         val model = CreateFavViewModel(fixture.repository, 123L)
-        advanceUntilIdle()
+        waitUntil { !model.state.value.loading && model.state.value.title == "旧名称" }
         assertEquals("旧名称", model.state.value.title)
         assertEquals("旧简介", model.state.value.intro)
         assertEquals("https://i0.hdslb.com/old.jpg", model.state.value.cover)
@@ -162,7 +167,7 @@ class CreateFavTest {
         model.setIntro("新简介")
         model.setPublic(true)
         model.save()
-        advanceUntilIdle()
+        waitUntil { !model.state.value.saving && fixture.requests.size >= 2 }
         val request = fixture.requests[1]
         assertEquals(BiliEndpoints.editFolder, request.url.encodedPath)
         val form = fixture.form(request)
@@ -174,32 +179,32 @@ class CreateFavTest {
         assertEquals("编辑成功", model.state.value.notice)
     }
 
-    @Test fun editKeepsPrivateBitWhenVisibilityIsNotChanged() = runTest(dispatcher) {
+    @Test fun editKeepsPrivateBitWhenVisibilityIsNotChanged() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"id":7,"title":"私密收藏夹","attr":1,"cover":""}}""",
             """{"code":0,"data":{"id":7}}""",
         )
         val model = CreateFavViewModel(fixture.repository, 7L)
-        advanceUntilIdle()
+        waitUntil { !model.state.value.loading && fixture.requests.isNotEmpty() }
         assertFalse(model.state.value.isPublic)
         model.save()
-        advanceUntilIdle()
+        waitUntil { !model.state.value.saving && fixture.requests.size >= 2 }
         val form = fixture.form(fixture.requests[1])
         assertEquals("1", form["privacy"])
         assertEquals("", form["cover"])
     }
 
-    @Test fun emptyTitleIsRejectedWithoutARequest() = runTest(dispatcher) {
+    @Test fun emptyTitleIsRejectedWithoutARequest() = runBlocking {
         val fixture = Fixture()
         val model = CreateFavViewModel(fixture.repository, null)
         model.save()
-        advanceUntilIdle()
+        waitUntil { model.state.value.notice != null }
         assertEquals("名称不能为空", model.state.value.notice)
         assertTrue(fixture.requests.isEmpty())
         assertFalse(model.state.value.saving)
     }
 
-    @Test fun titleAndIntroAreLimitedToBaselineLengths() = runTest(dispatcher) {
+    @Test fun titleAndIntroAreLimitedToBaselineLengths() = runBlocking {
         val fixture = Fixture()
         val model = CreateFavViewModel(fixture.repository, null)
         model.setTitle("名".repeat(21))

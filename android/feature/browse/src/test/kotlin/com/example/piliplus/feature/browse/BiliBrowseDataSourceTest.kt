@@ -227,7 +227,7 @@ class BiliBrowseDataSourceTest {
         val failure = runCatching { fixture.source.load(request("search")) }.exceptionOrNull()
         assertTrue(failure is UnsupportedOperationException)
         assertTrue(fixture.requests.isEmpty())
-        assertEquals(setOf("addLater"), fixture.source.capabilities)
+        assertEquals(setOf("addLater", "likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote", "follow", "unfollow", "block", "unblock", "createGroup", "createFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater", "removeHistory", "clearHistory", "sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession"), fixture.source.capabilities)
         assertTrue(runCatching { fixture.source.perform(BrowseAction("delete", "search", emptyMap())) }
             .exceptionOrNull() is UnsupportedOperationException)
     }

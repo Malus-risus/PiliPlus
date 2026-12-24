@@ -9,10 +9,8 @@ import java.util.ArrayDeque
 import java.util.Collections
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -31,15 +29,23 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MemberExtraScreensTest {
-    private val dispatcher = StandardTestDispatcher()
-    @Before fun main() { Dispatchers.setMain(dispatcher) }
+    @Before fun main() { Dispatchers.setMain(Dispatchers.Unconfined) }
     @After fun clear() { Dispatchers.resetMain() }
+
+    private fun waitUntil(timeoutMillis: Long = 3_000, condition: () -> Boolean) {
+        val deadline = System.nanoTime() + timeoutMillis * 1_000_000
+        while (!condition()) {
+            if (System.nanoTime() >= deadline) throw AssertionError("wait timed out")
+            Thread.sleep(5)
+        }
+    }
 
     private class Fixture(vararg bodies: String) {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         private val session = object : NetworkSession by AnonymousSession {
             override val csrf: String = "csrf-test"
+            override fun bind(url: String): NetworkSession = this
             override fun csrfFor(url: String) = csrf
         }
         val repository = BiliRepository(BiliApiClient(session = session, client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -52,15 +58,15 @@ class MemberExtraScreensTest {
 
     private fun json(text: String) = Json.parseToJsonElement(text) as JsonObject
 
-    @Test fun upowerParsesRowsLevelsAndStopsAfterSingleBaselinePage() = runTest(dispatcher) {
+    @Test fun upowerParsesRowsLevelsAndStopsAfterSingleBaselinePage() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"has_more":1,"rank_info":[{"mid":7,"nickname":"UP","avatar":"//i0.hdslb.com/a.jpg","day":12}],"level_info":[{"privilege_type":0,"name":"全部","member_total":2},{"privilege_type":1,"name":"舰长","member_total":1}]}}""")
         val vm = MemberPagerViewModel<UpowerRankItem>(null) { page, privilege -> loadUpowerPage(fixture.repository, 42, page, privilege) }
-        advanceUntilIdle()
+        waitUntil { !vm.state.value.loading && vm.state.value.items.size == 1 }
         assertEquals(listOf(7L), vm.state.value.items.map { it.mid })
         assertEquals("https://i0.hdslb.com/a.jpg", vm.state.value.items.single().avatar)
         assertEquals(2, vm.state.value.levels.size)
         assertFalse(vm.state.value.hasMore)
-        vm.loadMore(); advanceUntilIdle()
+        vm.loadMore(); Thread.sleep(50); waitUntil { !vm.state.value.loadingMore }
         assertEquals(1, fixture.requests.size)
         val request = fixture.requests.single()
         assertEquals(BiliEndpoints.upowerRank, request.url.encodedPath)
@@ -69,44 +75,44 @@ class MemberExtraScreensTest {
         assertTrue(request.url.queryParameter("privilege_type") == null)
     }
 
-    @Test fun upowerEmptyAndPrivilegeParameterArePreserved() = runTest(dispatcher) {
+    @Test fun upowerEmptyAndPrivilegeParameterArePreserved() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"rank_info":[]}}""")
         val vm = MemberPagerViewModel<UpowerRankItem>(2) { page, privilege -> loadUpowerPage(fixture.repository, 42, page, privilege) }
-        advanceUntilIdle()
+        waitUntil { !vm.state.value.loading && fixture.requests.isNotEmpty() }
         assertTrue(vm.state.value.items.isEmpty()); assertFalse(vm.state.value.hasMore)
         assertEquals("2", fixture.requests.single().url.queryParameter("privilege_type"))
         assertEquals("1", fixture.requests.single().url.queryParameter("pn"))
     }
 
-    @Test fun seasonSeriesCombinesSeasonsAndSeriesAndPaginatesByTotal() = runTest(dispatcher) {
+    @Test fun seasonSeriesCombinesSeasonsAndSeriesAndPaginatesByTotal() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"items_lists":{"page":{"total":3},"seasons_list":[{"meta":{"season_id":11,"name":"合集A","cover":"//i0.hdslb.com/s.jpg","ptime":170,"total":2}}],"series_list":[{"meta":{"series_id":22,"name":"列表B","cover":"http://i0.hdslb.com/l.jpg","ptime":171,"total":5}}]}}}""",
             """{"code":0,"data":{"items_lists":{"page":{"total":3},"seasons_list":[{"meta":{"season_id":33,"name":"合集C","cover":"","ptime":172,"total":1}}],"series_list":[]}}}""",
             """{"code":0,"data":{"items_lists":{"page":{"total":3},"seasons_list":[],"series_list":[]}}}""",
         )
         val vm = MemberPagerViewModel<SeasonSeriesItem> { page, _ -> loadSeasonSeriesPage(fixture.repository, 42, page) }
-        advanceUntilIdle()
+        waitUntil { !vm.state.value.loading && vm.state.value.items.size == 2 }
         assertEquals(listOf(11L, null), vm.state.value.items.map { it.seasonId })
         assertEquals("列表B", vm.state.value.items[1].name)
         assertEquals("https://i0.hdslb.com/l.jpg", vm.state.value.items[1].cover)
         assertTrue(vm.state.value.hasMore)
-        vm.loadMore(); advanceUntilIdle()
+        vm.loadMore(); waitUntil { !vm.state.value.loadingMore && vm.state.value.items.size == 3 }
         assertEquals(3, vm.state.value.items.size); assertFalse(vm.state.value.hasMore)
-        vm.loadMore(); advanceUntilIdle()
+        vm.loadMore(); Thread.sleep(50); waitUntil { !vm.state.value.loadingMore }
         assertEquals(2, fixture.requests.size)
         assertEquals(listOf("1", "2"), fixture.requests.map { it.url.queryParameter("page_num") })
         assertEquals(listOf("42", "42"), fixture.requests.map { it.url.queryParameter("mid") })
         assertEquals("10", fixture.requests.first().url.queryParameter("page_size"))
     }
 
-    @Test fun seasonSeriesEmptyPageStopsAndNullMetaIsIgnored() = runTest(dispatcher) {
+    @Test fun seasonSeriesEmptyPageStopsAndNullMetaIsIgnored() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"items_lists":{"page":{"total":9},"seasons_list":[{"meta":null}],"series_list":[]}}}""")
         val vm = MemberPagerViewModel<SeasonSeriesItem> { page, _ -> loadSeasonSeriesPage(fixture.repository, 42, page) }
-        advanceUntilIdle()
+        waitUntil { !vm.state.value.loading && fixture.requests.isNotEmpty() }
         assertTrue(vm.state.value.items.isEmpty()); assertFalse(vm.state.value.hasMore)
     }
 
-    @Test fun seasonAndSeriesArchivesUseBaselinePathsParametersHeadersAndSort() = runTest(dispatcher) {
+    @Test fun seasonAndSeriesArchivesUseBaselinePathsParametersHeadersAndSort() = runBlocking {
         val season = SeasonSeriesItem(11, null, "合集", "", 0, 1)
         val series = SeasonSeriesItem(null, 22, "列表", "", 0, 1)
         val body = """{"code":0,"data":{"page":{"total":1},"archives":[{"aid":5,"bvid":"BV1","title":"<em>视频</em>","pic":"//i0.hdslb.com/v.jpg","pubdate":170,"duration":61,"stat":{"view":12000,"danmaku":3}}]}}"""
@@ -125,20 +131,20 @@ class MemberExtraScreensTest {
         assertTrue(b.hasMore); assertEquals(1, b.total); assertTrue(b.items.single().title.isNotEmpty())
     }
 
-    @Test fun archivePaginationHonorsTotalAndStopsOnEmptyTail() = runTest(dispatcher) {
+    @Test fun archivePaginationHonorsTotalAndStopsOnEmptyTail() = runBlocking {
         val season = SeasonSeriesItem(11, null, "合集", "", 0, 1)
         val fixture = Fixture(
             """{"code":0,"data":{"page":{"total":2},"archives":[{"aid":1,"bvid":"BV1","title":"A","pic":"","stat":{}}]}}""",
             """{"code":0,"data":{"page":{"total":2},"archives":[{"aid":2,"bvid":"BV2","title":"B","pic":"","stat":{}}]}}""",
         )
         val vm = MemberPagerViewModel<MemberArchive>(0) { page, sort -> loadArchivePage(fixture.repository, 42, season, page, sort) }
-        advanceUntilIdle()
-        assertTrue(vm.state.value.hasMore); vm.loadMore(); advanceUntilIdle()
+        waitUntil { !vm.state.value.loading && vm.state.value.items.size == 1 }
+        assertTrue(vm.state.value.hasMore); vm.loadMore(); waitUntil { !vm.state.value.loadingMore && vm.state.value.items.size == 2 }
         assertEquals(listOf("BV1", "BV2"), vm.state.value.items.map { it.bvid }); assertFalse(vm.state.value.hasMore)
-        vm.loadMore(); advanceUntilIdle(); assertEquals(2, fixture.requests.size)
+        vm.loadMore(); Thread.sleep(50); waitUntil { !vm.state.value.loadingMore }; assertEquals(2, fixture.requests.size)
     }
 
-    @Test fun memberGuardSplitsTopThreeAndStopsWhenHasMoreIsZero() = runTest(dispatcher) {
+    @Test fun memberGuardSplitsTopThreeAndStopsWhenHasMoreIsZero() = runBlocking {
         val rows = (1..5).joinToString(",") { """{"uid":$it,"username":"U$it","face":"//i0.hdslb.com/$it.jpg","guard_level":${it % 4}}""" }
         val fixture = Fixture("""{"code":0,"data":{"has_more":0,"guard_top_list":[$rows]}}""")
         val first = loadMemberGuardPage(fixture.repository, 42, 1)
@@ -151,7 +157,7 @@ class MemberExtraScreensTest {
         assertEquals("42", req.url.queryParameter("ruid")); assertEquals("20", req.url.queryParameter("page_size"))
     }
 
-    @Test fun memberGuardKeepsNextPageRowsAndHonorsHasMoreOne() = runTest(dispatcher) {
+    @Test fun memberGuardKeepsNextPageRowsAndHonorsHasMoreOne() = runBlocking {
         val rows = (1..4).joinToString(",") { """{"uid":$it,"username":"U$it","face":"","guard_level":1}""" }
         val nextRows = (5..6).joinToString(",") { """{"uid":$it,"username":"U$it","face":"","guard_level":2}""" }
         val fixture = Fixture("""{"code":0,"data":{"has_more":1,"guard_top_list":[$rows]}}""", """{"code":0,"data":{"has_more":1,"guard_top_list":[$nextRows]}}""")
@@ -162,16 +168,16 @@ class MemberExtraScreensTest {
         assertEquals("2", fixture.requests[1].url.queryParameter("page"))
     }
 
-    @Test fun pagerFailureDoesNotAdvanceAndRetriesSamePage() = runTest(dispatcher) {
+    @Test fun pagerFailureDoesNotAdvanceAndRetriesSamePage() = runBlocking {
         val calls = mutableListOf<Int>()
         var fail = true
         val vm = MemberPagerViewModel<Int> { page, _ ->
             calls += page
             if (page == 1) MemberPage(listOf(1), hasMore = true) else if (fail) { fail = false; error("offline") } else MemberPage(listOf(2), hasMore = false)
         }
-        advanceUntilIdle(); vm.loadMore(); advanceUntilIdle()
+        waitUntil { !vm.state.value.loading && vm.state.value.items.size == 1 }; vm.loadMore(); waitUntil { !vm.state.value.loadingMore && vm.state.value.error == "offline" }
         assertEquals(1, vm.state.value.items.size); assertEquals("offline", vm.state.value.error)
-        vm.retry(); advanceUntilIdle()
+        vm.retry(); waitUntil { !vm.state.value.loadingMore && vm.state.value.items.size == 2 }
         assertEquals(listOf(1, 2, 2), calls); assertEquals(listOf(1, 2), vm.state.value.items); assertFalse(vm.state.value.hasMore)
     }
 

@@ -164,8 +164,8 @@ class BrowseViewModelTest {
         vm.perform("follow", BrowseItem("9", "用户"))
         advanceUntilIdle()
         assertEquals(42L, captured!!.currentMid)
-        assertEquals("9", captured!!.arguments["mid"])
-        assertEquals("follow", captured!!.name)
+        assertEquals("9", captured.arguments["mid"])
+        assertEquals("follow", captured.name)
         assertEquals("member", vm.navigation.value!!.first)
         assertEquals("已更新", vm.state.value.notice)
     }

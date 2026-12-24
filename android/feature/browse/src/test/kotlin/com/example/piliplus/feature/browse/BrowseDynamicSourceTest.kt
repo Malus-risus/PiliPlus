@@ -132,7 +132,7 @@ class BrowseDynamicSourceTest {
         )
         val page = fixture.source.load("topic", request("topic", mapOf("id" to "7"), mapOf("sort_by" to "1")))
         assertEquals(2, fixture.requests.size)
-        assertEquals(BiliEndpoints.topicTop, fixture.requests.first().url.encodedPath)
+        assertEquals(BiliEndpoints.topicTop, fixture.requests.first().url.newBuilder().query(null).build().toString())
         assertEquals("7", fixture.requests.first().url.queryParameter("topic_id"))
         assertEquals("Web", fixture.requests.first().url.queryParameter("source"))
         val feed = fixture.requests.last()
@@ -156,7 +156,7 @@ class BrowseDynamicSourceTest {
             """{"code":0,"data":{"topic_items":[],"page_info":{"has_more":false}}}""",
         )
         val page = searched.source.load("topicSearch", request("topicSearch", filters = mapOf("keyword" to "猫")))
-        assertEquals(BiliEndpoints.topicPubSearch, searched.requests.single().url.encodedPath)
+        assertEquals(BiliEndpoints.topicPubSearch, searched.requests.single().url.newBuilder().query(null).build().toString())
         assertEquals("猫", searched.requests.single().url.queryParameter("keywords"))
         assertEquals("20", searched.requests.single().url.queryParameter("page_size"))
         assertEquals("1", searched.requests.single().url.queryParameter("page_num"))
@@ -190,7 +190,7 @@ class BrowseDynamicSourceTest {
 
         assertEquals("取消赞", fixture.source.perform(BrowseAction("likeDynamic", "dynamic", emptyMap(), item,
             mapOf("up" to "0"), 42L)).message)
-        assertEquals("0", form(fixture.requests[1])["up"])
+        assertEquals("2", form(fixture.requests[1])["up"])
         assertEquals("删除成功", fixture.source.perform(BrowseAction("deleteDynamic", "dynamic", emptyMap(), item,
             currentMid = 42L)).message)
         val delete = fixture.requests.last()
@@ -228,7 +228,7 @@ class BrowseDynamicSourceTest {
         val result = fixture.source.perform(action)
         assertEquals("创建成功", result.message)
         assertEquals("77", result.navigation!!.second["voteId"])
-        assertEquals("投票标题", result.navigation!!.second["voteTitle"])
+        assertEquals("投票标题", result.navigation.second["voteTitle"])
         val sent = fixture.requests.single()
         assertEquals(BiliEndpoints.createVote, sent.url.encodedPath)
         assertEquals("main-csrf", sent.url.queryParameter("csrf"))

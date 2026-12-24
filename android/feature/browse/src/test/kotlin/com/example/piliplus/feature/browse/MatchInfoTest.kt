@@ -87,7 +87,8 @@ class MatchInfoTest {
         assertEquals("VS", matchScoreText(contest))
         assertEquals("小组赛    ${formatMatchScheduleTime(stime)}", matchStatusLine(contest))
         assertEquals("观看直播", matchLiveButtonLabel(contest.copy(contestStatus = 2)))
-        assertFalse(matchReplayVisible(contest.copy(playback = "https://www.bilibili.com/video/BV17x411w7KC")))
+        assertTrue(matchReplayVisible(contest.copy(playback = "https://www.bilibili.com/video/BV17x411w7KC")))
+        assertFalse(matchReplayVisible(contest.copy(contestStatus = 2, playback = "https://www.bilibili.com/video/BV17x411w7KC")))
     }
 
     @Test

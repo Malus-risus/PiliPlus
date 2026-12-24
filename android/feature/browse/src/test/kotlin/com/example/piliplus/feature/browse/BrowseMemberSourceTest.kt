@@ -27,6 +27,7 @@ class BrowseMemberSourceTest {
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         val session = object : NetworkSession by AnonymousSession {
             override val csrf: String = "test-csrf"
+            override fun bind(url: String): NetworkSession = this
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String = "DedeUserID=42; SESSDATA=test-cookie"
         }

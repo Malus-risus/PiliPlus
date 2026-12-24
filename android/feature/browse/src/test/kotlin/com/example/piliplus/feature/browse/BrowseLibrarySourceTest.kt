@@ -29,6 +29,7 @@ class BrowseLibrarySourceTest {
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         val session = object : NetworkSession by AnonymousSession {
             override val csrf: String = "test-csrf"
+            override fun bind(url: String): NetworkSession = this
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String = "DedeUserID=42; SESSDATA=test-cookie"
         }
@@ -127,7 +128,7 @@ class BrowseLibrarySourceTest {
         assertEquals("99", page.items[1].arguments["seasonId"])
         assertEquals("102", page.items[1].arguments["epId"])
         assertEquals("收藏夹", page.header!!.title)
-        assertEquals("说明", page.header!!.content)
+        assertEquals("说明", page.header.content)
         assertTrue(page.hasMore)
         assertEquals(100, page.totalResults)
     }
