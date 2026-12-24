@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -248,5 +249,17 @@ private fun MineLevel(level: Int, senior: Boolean) {
             }
         }
         if (senior) Icon(Icons.Rounded.Bolt, null, Modifier.offset(18.03.dp, .11.dp).size(9.87.dp), tint = Color.White)
+    }
+}
+@Composable
+internal fun MineProgress(
+    progress: Float,
+    active: Color,
+    track: Color,
+    modifier: Modifier = Modifier,
+) {
+    val fraction = progress.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    Box(modifier.background(track)) {
+        Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(active))
     }
 }

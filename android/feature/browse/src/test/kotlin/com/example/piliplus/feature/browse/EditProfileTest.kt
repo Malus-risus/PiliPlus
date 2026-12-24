@@ -40,7 +40,7 @@ class EditProfileTest {
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         private val session = object : NetworkSession by AnonymousSession {
             override val csrf: String = "test-csrf"
-            override val accessKey: String? = accessKey
+            override val accessKey: String? = this@Fixture.accessKey
             override fun csrfFor(url: String): String = csrf
             override fun accessKeyFor(url: String): String? = accessKey
             override fun cookieHeader(url: String): String = "DedeUserID=42; SESSDATA=test-cookie"

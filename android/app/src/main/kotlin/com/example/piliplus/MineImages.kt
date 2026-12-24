@@ -20,7 +20,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 
-private val thumbRegex = Regex("(@(?:\d+[a-z]_?)*)(\..*)?$", RegexOption.IGNORE_CASE)
+private val thumbRegex = Regex("""(@(?:\d+[a-z]_?)*)(\..*)?$""", RegexOption.IGNORE_CASE)
 
 internal data class MineImages(
     val quality: Int = 10,
