@@ -173,7 +173,7 @@ class DownloadLogicTest {
         state: Int,
         title: String = "视频",
         pageTitle: String = "P1",
-        videoTitle: String = "视频",
+        videoTitle: String = title,
         groupId: String = id,
         bvid: String = "BV1$id",
         cid: Long = id.hashCode().toLong().let { if (it > 0) it else -it },
