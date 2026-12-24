@@ -41,7 +41,7 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
             "removeLater" -> removeLater(action)
             "clearLater" -> clearLater(action)
             "removeHistory" -> removeHistory(action)
-            "clearHistory" -> clearHistory(action)
+            "clearHistory" -> clearHistory()
             else -> throw UnsupportedOperationException("此操作尚未迁移")
         }
     }

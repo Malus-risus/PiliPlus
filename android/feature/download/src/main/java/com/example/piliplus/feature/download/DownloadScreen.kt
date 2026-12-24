@@ -87,6 +87,7 @@ fun DownloadScreen(
     var play by rememberSaveable { mutableStateOf<String?>(null) }
     var actionGroups by remember { mutableStateOf<List<DownloadGroup>>(emptyList()) }
     var segmentGroup by remember { mutableStateOf<DownloadGroup?>(null) }
+    var moreGroup by remember { mutableStateOf<DownloadGroup?>(null) }
     var searchVisible by rememberSaveable { mutableStateOf(state.query != null || state.searchText.isNotEmpty()) }
 
     fun notice(text: String) {
@@ -193,7 +194,7 @@ fun DownloadScreen(
             onLongPress = {
                 if (state.selectionMode) model.toggle(DownloadRow(listOf(group))) else actionGroups = listOf(group)
             },
-            onMore = { moreMenu(group) { actionGroups = emptyList() } },
+            onMore = { moreGroup = group },
         )
     }
 
@@ -327,6 +328,7 @@ fun DownloadScreen(
             }
         }
     }
+    moreGroup?.let { moreMenu(it) { moreGroup = null } }
     if (state.pendingRemoval.isNotEmpty()) {
         AlertDialog(
             onDismissRequest = model::cancelRemoval,

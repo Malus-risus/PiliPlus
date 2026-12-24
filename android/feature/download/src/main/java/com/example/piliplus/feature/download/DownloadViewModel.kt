@@ -142,8 +142,8 @@ internal fun downloadRowSubtitle(collection: Boolean, seasonUname: String, owner
 
 @UnstableApi
 internal data class DownloadRow(val groups: List<DownloadGroup>) {
-    val group = groups.first()
-    val first = group.first
+    val group: DownloadGroup = groups[0]
+    val first: OfflineDownload = group.first
     val ids = groups.map { it.id }.toSet()
     val collection = groups.any { it.first.pageId != first.pageId }
     val title = downloadRowTitle(collection, first.collectionTitle, first.videoTitle, first.groupTitle)

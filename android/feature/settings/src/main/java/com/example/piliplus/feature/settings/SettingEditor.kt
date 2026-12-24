@@ -131,7 +131,7 @@ internal fun SettingEditor(
             FilterSettingDialog(descriptor, value, preferences, onDismiss, onSave, onNotice)
         multiChoiceLabels(key).isNotEmpty() -> MultiSettingDialog(descriptor, value, onDismiss, onSave)
         slider != null -> SliderSettingDialog(descriptor, slider, value, preferences, onDismiss, onSave, onReset) {
-            onSaveFields(mapOf(descriptor.key to it), onDismiss)
+            onSaveFields(it, onDismiss)
         }
         key == "springDescription" -> SpringSettingDialog(value, onDismiss, onSave, onReset, onNotice)
         key == "audioNormalization" -> NormalizationDialog(preferences, onDismiss, onSaveFields)

@@ -116,7 +116,7 @@ internal fun FontSizeSelectScreen(
             }
             if (fontStacked(maxWidth.value, maxHeight.value)) {
                 Column {
-                    FontPreview(state, Modifier.fillMaxWidth().height(maxHeight / 2))
+                    FontPreview(state, Modifier.fillMaxWidth().height(this@BoxWithConstraints.maxHeight / 2))
                     HorizontalDivider(color = divider)
                     controls(Modifier.weight(1f).fillMaxWidth())
                 }

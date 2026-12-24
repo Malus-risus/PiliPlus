@@ -146,7 +146,7 @@ internal fun ColorSelectScreen(
                 modifier = Modifier.toggleable(dynamic, role = Role.Checkbox, onValueChange = model::dynamicColor),
             )
             Box(Modifier.padding(12.dp)) {
-                AnimatedVisibility(
+                androidx.compose.animation.AnimatedVisibility(
                     visible = !dynamic,
                     enter = expandVertically(tween(200), expandFrom = Alignment.Top),
                     exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top),

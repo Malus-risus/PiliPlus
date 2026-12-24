@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.xmlpull.v1.XmlPullParser
@@ -30,10 +31,10 @@ import org.xmlpull.v1.XmlPullParser
 internal data class FontSelection(val name: String? = null, val weight: Int = 3, val scale: Double = 1.0) {
     val label: String get() = name?.substringAfterLast('/') ?: "默认"
 
-    fun changes(previous: AppPreferences) = mapOf(
+    fun changes(previous: AppPreferences) = mapOf<String, JsonElement>(
         "appFontWeightV2" to JsonPrimitive(weight),
         "textScale" to JsonPrimitive(scale),
-        "appFont" to name?.let { JsonPrimitive(it) } ?: JsonNull,
+        "appFont" to (name?.let { JsonPrimitive(it) } ?: JsonNull),
     ).filter { (key, value) -> (previous.value(key) ?: JsonNull) != value }
 
     companion object {

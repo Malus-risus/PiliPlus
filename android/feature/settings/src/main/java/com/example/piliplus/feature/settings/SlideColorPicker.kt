@@ -20,11 +20,13 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,14 +93,16 @@ internal fun SlideColorPicker(initial: Int, onDismiss: () -> Unit, onConfirm: (L
                     Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(channel.toString(), Modifier.width(with(density) { 16.sp.toDp() }))
                         Spacer(Modifier.width(12.dp))
+                        val sliderState = remember(channel) {
+                            SliderState(value = value.toFloat(), steps = 254, valueRange = 0f..255f)
+                        }
+                        sliderState.value = value.toFloat()
                         Slider(
-                            value = value.toFloat(),
+                            state = sliderState,
                             onValueChange = {
                                 rgb = replaceChannel(rgb, shift, it.roundToInt())
                                 text = hexColor(rgb)
                             },
-                            valueRange = 0f..255f,
-                            steps = 254,
                             modifier = Modifier.weight(1f).semantics { contentDescription = channel.toString() },
                             thumb = { Box(Modifier.size(4.dp, 25.dp).background(colors.primary, RoundedCornerShape(2.dp))) },
                             track = { SliderDefaults.Track(sliderState = it, modifier = Modifier.height(10.dp)) },

@@ -95,7 +95,7 @@ class BiliBrowseDataSource(
 
     override suspend fun load(request: BrowseRequest): BrowsePage {
         require(request.page > 0)
-        return when (BrowseRoutes.normalize(request.route)) {
+        return when (val route = BrowseRoutes.normalize(request.route)) {
             "home" -> loadRecommend(request)
             "hot" -> {
                 val data = requireNotNull(readData(BiliEndpoints.hotList,
