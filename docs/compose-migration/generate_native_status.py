@@ -31,6 +31,7 @@ def native_source(route: str) -> str:
         "/musicDetail": TOOLS + "MusicScreen.kt",
         "/home": BROWSE_DIR + "BrowseHomeScreen.kt",
         "/memberSearch": BROWSE_DIR + "MemberSearchScreen.kt",
+        "/followSearch": BROWSE_DIR + "FollowSearchScreen.kt",
         "/createFav": BROWSE_DIR + "CreateFavScreen.kt",
         "/editProfile": BROWSE_DIR + "EditProfileScreen.kt",
         "/spaceSetting": BROWSE_DIR + "SpaceSettingScreen.kt",

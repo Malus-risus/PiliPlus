@@ -25,6 +25,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -350,7 +354,7 @@ private fun BrowseControls(
             FilterChip(selected = target == route, onClick = { navigate(target, args.filterKeys { it == "mid" }) }, label = { Text(label) })
         }
     }
-    val searchable = route in setOf("favoriteFolder", "later", "history", "memberVideos", "following", "topicSearch")
+    val searchable = route in setOf("favoriteFolder", "later", "history", "memberVideos", "topicSearch")
     if (searchable) {
         var query by rememberSaveable(route, args["keyword"]) { mutableStateOf(args["keyword"].orEmpty()) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -392,6 +396,9 @@ private fun BrowseControls(
             "favorite" -> TextButton(onClick = {
                 prompt(ActionPrompt("createFolder", "新建收藏夹", fields = listOf("title" to "名称", "intro" to "简介")))
             }, enabled = "createFolder" in vm.capabilities) { Text("新建") }
+            "following" -> IconButton(onClick = { navigate("followSearch", args) }) {
+                Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
+            }
             "followGroups" -> TextButton(onClick = {
                 prompt(ActionPrompt("createGroup", "新建关注分组", fields = listOf("name" to "分组名")))
             }, enabled = "createGroup" in vm.capabilities) { Text("新建") }

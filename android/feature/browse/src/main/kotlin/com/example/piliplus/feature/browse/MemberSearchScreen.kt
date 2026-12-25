@@ -560,7 +560,7 @@ fun MemberSearchScreen(
             TopAppBar(
                 title = {
                     MemberSearchInput(
-                        state = state,
+                        query = state.query,
                         focusRequester = focusRequester,
                         onQueryChange = vm::updateQuery,
                         onSubmit = vm::submit,
@@ -622,15 +622,15 @@ fun MemberSearchScreen(
 }
 
 @Composable
-private fun MemberSearchInput(
-    state: MemberSearchUiState,
+internal fun MemberSearchInput(
+    query: String,
     focusRequester: FocusRequester,
     onQueryChange: (String) -> Unit,
     onSubmit: () -> Unit,
     onClear: () -> Unit,
 ) {
     BasicTextField(
-        value = state.query,
+        value = query,
         onValueChange = onQueryChange,
         modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
         singleLine = true,
@@ -644,7 +644,7 @@ private fun MemberSearchInput(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (state.query.isEmpty()) {
+                    if (query.isEmpty()) {
                         Text("搜索", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
                     innerTextField()
@@ -905,17 +905,3 @@ private fun MemberSearchRetryFooter(message: String?, onRetry: () -> Unit) {
         TextButton(onClick = onRetry) { Text("重试") }
     }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-

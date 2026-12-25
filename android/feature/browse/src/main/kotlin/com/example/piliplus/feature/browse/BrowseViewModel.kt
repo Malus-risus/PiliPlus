@@ -16,6 +16,7 @@ class BrowseViewModel(
     private val route: String,
     arguments: Map<String, String>,
     private val currentMid: Long?,
+    loadImmediately: Boolean = true,
 ) : ViewModel() {
     private val arguments = arguments.toMap()
     private val mutableState = MutableStateFlow(BrowseState(filters = arguments.toMap()))
@@ -32,7 +33,13 @@ class BrowseViewModel(
     val navigation: StateFlow<Pair<String, Map<String, String>>?> = mutableNavigation.asStateFlow()
 
     init {
-        if (route != "dynamicEditor") refresh()
+        if (loadImmediately && route != "dynamicEditor") refresh()
+    }
+
+    fun clearSearch() {
+        generation++
+        loadJob?.cancel()
+        mutableState.value = BrowseState(filters = arguments, hasMore = false)
     }
 
     fun filters(values: Map<String, String>) {

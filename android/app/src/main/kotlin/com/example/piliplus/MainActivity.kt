@@ -656,6 +656,16 @@ private fun AppDestination(
                 onNavigate = navigate,
             )
         }
+        "followSearch" -> {
+            val view = androidx.compose.ui.platform.LocalView.current
+            com.example.piliplus.feature.browse.FollowSearchScreen(
+                graph.repository, args, account?.mid, onBack,
+                onMember = { mid ->
+                    if (preferences.feedBackEnable) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                    navigate("member", mapOf("mid" to mid))
+                },
+            )
+        }
         "memberSearch" -> {
             val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
             if (mid == null) PageNotice("空间搜索", "缺少有效的用户编号", onBack)

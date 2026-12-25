@@ -38,6 +38,29 @@ class BrowseViewModelTest {
         return vm
     }
 
+    @Test fun followSearchWaitsForSubmitAndClearDiscardsAnInFlightPage() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                withContext(NonCancellable) { delay(100) }
+                return BrowsePage(listOf(BrowseItem("7", "作者")))
+            }
+        }
+        val model = BrowseViewModel(source, "following", mapOf("mid" to "123"), 42L, loadImmediately = false)
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        model.filters(mapOf("keyword" to "作者"))
+        runCurrent()
+        model.clearSearch()
+        advanceUntilIdle()
+        assertEquals("123", requests.single().arguments["mid"])
+        assertEquals("作者", requests.single().filters["keyword"])
+        assertTrue(model.state.value.items.isEmpty())
+        assertNull(model.state.value.filters["keyword"])
+        assertFalse(model.state.value.loading)
+    }
+
     @Test fun staleResponseCannotOverwriteChangedFilters() = runTest(dispatcher) {
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest): BrowsePage {

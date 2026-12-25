@@ -45,7 +45,6 @@ fun canonicalRoute(source: String): String = when (source.trimStart('/').substri
     "follow" -> "following"
     "fan" -> "fans"
     "blackListPage" -> "blacklist"
-    "followSearch" -> "following"
     "memberDynamics" -> "memberDynamics"
     "videoWeb" -> "memberVideos"
     "articlePage" -> "article"

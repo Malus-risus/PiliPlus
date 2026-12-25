@@ -403,7 +403,7 @@
       "original_sources": [
         "lib/pages/follow_search/view.dart:10"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowSearchScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,

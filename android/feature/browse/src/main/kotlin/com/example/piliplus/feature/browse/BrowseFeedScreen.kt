@@ -304,7 +304,7 @@ internal fun BrowseFeedList(
 /** HttpError keeps the baseline illustration, selectable message and tonal retry button. */
 @Composable
 internal fun BrowseFeedError(
-    message: String? = null, modifier: Modifier = Modifier, onRetry: () -> Unit,
+    message: String? = null, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val safeBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
@@ -316,7 +316,7 @@ internal fun BrowseFeedError(
         SelectionContainer(Modifier.padding(horizontal = 16.dp, vertical = 5.dp)) {
             Text(message ?: "没有数据", style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center)
         }
-        FilledTonalButton(onClick = onRetry, colors = ButtonDefaults.filledTonalButtonColors(
+        if (onRetry != null) FilledTonalButton(onClick = onRetry, colors = ButtonDefaults.filledTonalButtonColors(
             containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 20f / 255),
             contentColor = MaterialTheme.colorScheme.primary,
         )) { Text("点击重试") }
