@@ -465,7 +465,23 @@ class BrowseLibrarySourceTest {
         assertEquals("已清空", cleared.message)
     }
 
-    @Test fun historyRemovalUsesBusinessUnderscoreOidAndClearHistory() = runBlocking {
+    @Test fun historyRemovalNeverSubstitutesPlaybackOrCursorIdsForMissingKid() = runBlocking {
+        val fixture = Fixture()
+        for (raw in listOf(
+            """{"history":{"oid":123,"business":"archive"}}""",
+            """{"kid":0,"history":{"oid":123,"business":"archive"}}""",
+            """{"kid":555,"history":{"oid":123,"business":"archive,live"}}""",
+        )) {
+            val item = BrowseItem("archive_123", "视频", raw = json(raw), arguments = mapOf("oid" to "123"))
+            val failure = runCatching {
+                fixture.source.perform(BrowseAction("removeHistory", "history", emptyMap(), item = item))
+            }.exceptionOrNull()
+            assertTrue(failure is IllegalArgumentException)
+        }
+        assertTrue(fixture.requests.isEmpty())
+    }
+
+    @Test fun historyRemovalUsesBusinessAndKidInsteadOfCursorOid() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
         val item = BrowseItem("archive_123", "视频", raw = json("""{"kid":555,"history":{"oid":123,"business":"archive"}}"""),
             arguments = mapOf("business" to "archive", "oid" to "123"))
@@ -473,7 +489,7 @@ class BrowseLibrarySourceTest {
         val delete = fixture.libraryRequests().first()
         assertEquals("/x/v2/history/delete", delete.url.encodedPath)
         val deleteBody = formBody(delete)
-        assertEquals("archive_123", deleteBody["kid"])
+        assertEquals("archive_555", deleteBody["kid"])
         assertEquals("jsonp", deleteBody["jsonp"])
         assertEquals("已删除", removed.message)
 

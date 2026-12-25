@@ -351,29 +351,7 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
 
     private suspend fun removeHistory(action: BrowseAction): BrowseActionResult {
         val item = requireNotNull(action.item) { "观看历史标识缺失" }
-        val raw = item.raw
-        val history = raw.obj("history")
-        val composite = item.id
-        val fallbackBusiness = if ('_' in composite) composite.substringBefore('_') else ""
-        val fallbackOid = if ('_' in composite) composite.substringAfter('_') else composite
-        val business = firstText(
-            history.str("business"),
-            raw.str("business"),
-            item.arguments["business"].orEmpty(),
-            action.values["business"].orEmpty(),
-            fallbackBusiness,
-        )
-        val oid = firstText(
-            history.str("oid"),
-            raw.str("oid"),
-            raw.str("kid"),
-            item.arguments["oid"].orEmpty(),
-            action.values["oid"].orEmpty(),
-            fallbackOid,
-        )
-        require(business.isNotBlank()) { "观看历史业务缺失" }
-        require(oid.isNotBlank()) { "观看历史标识缺失" }
-        repository.api.post(BiliEndpoints.delHistory, mapOf("kid" to "${business}_${oid}", "jsonp" to "jsonp"))
+        editSelection("history", listOf(item), null, null)
         return BrowseActionResult("已删除")
     }
 
