@@ -309,6 +309,24 @@ class BrowseLibrarySourceTest {
         }
     }
 
+    @Test fun searchPlaybackKeepsTheFolderOrWatchLaterCursor() {
+        val args = mapOf("mediaId" to "7", "mid" to "9", "title" to "示例", "count" to "20")
+        val video = BrowseItem("1", "视频", destination = "video", arguments = mapOf("viewLater" to "true"),
+            raw = json("""{"id":1,"aid":2}"""))
+        val favorite = video.withLibraryPlayback("favSearch", args, 0, false).arguments
+        assertEquals("fav", favorite["sourceType"])
+        assertEquals("7", favorite["mediaId"])
+        assertEquals("1", favorite["oid"])
+        assertEquals("true", favorite["isContinuePlaying"])
+        assertEquals(video, video.withLibraryPlayback("laterSearch", args, 0, false))
+        val later = video.withLibraryPlayback("laterSearch", args, 1, true).arguments
+        assertEquals("watchLater", later["sourceType"])
+        assertEquals("9", later["mediaId"])
+        assertEquals("2", later["oid"])
+        assertFalse("viewLater" in later)
+        assertEquals("false", video.withLibraryPlayback("laterSearch", args, 0, true).arguments["isContinuePlaying"])
+    }
+
     @Test fun historyMenuRestrictsWatchLaterToEligibleVideos() {
         val item = BrowseItem("1", "视频", arguments = mapOf("business" to "archive"))
         assertTrue(item.canQueueHistory())

@@ -31,7 +31,7 @@ import com.example.piliplus.core.network.BiliApiClient
 fun LibrarySearchScreen(
     api: BiliApiClient, route: String, args: Map<String, String>, mid: Long?,
     onBack: () -> Unit, navigate: (String, Map<String, String>) -> Unit,
-    feedback: RootFeedbackState, smallCardWidth: Float,
+    feedback: RootFeedbackState, smallCardWidth: Float, enablePlayAll: Boolean,
 ) {
     val vm: LibrarySearchViewModel = viewModel(key = "$route:$args:$mid") {
         LibrarySearchViewModel.create(api, route, args, mid)
@@ -122,10 +122,12 @@ fun LibrarySearchScreen(
                     if (state.loading || state.filters["keyword"] == null) BrowseFeedError()
                     else BrowseFeedError(state.error, onRetry = submit)
                 }
-                items(state.items) { item ->
+                itemsIndexed(state.items) { index, item ->
                     fun toggle() = vm.select(if (item in checked) checked - item else checked + item)
                     Box {
-                        HorizontalFeedCard(item, { _, _ -> vm.open(item) },
+                        HorizontalFeedCard(item, { _, _ ->
+                            vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
+                        },
                             Modifier.fillMaxWidth().height(110.dp), libraryRoute = route,
                             onSelect = if (selecting) ::toggle else null) {
                             if (!vm.canEdit) cover = item else if (!selecting) toggle()

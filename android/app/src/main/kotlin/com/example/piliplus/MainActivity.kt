@@ -599,6 +599,8 @@ private fun AppDestination(
                 PageNotice("视频", "此视频链接缺少受支持的视频编号", onBack)
             } else VideoScreen(
                 repository = graph.repository,
+                mediaArguments = args,
+                onNotice = feedback::showNotice,
                 bvid = bvid,
                 episodeId = episodeId,
                 aid = aid,
@@ -659,7 +661,7 @@ private fun AppDestination(
         "favSearch", "laterSearch", "historySearch" ->
             com.example.piliplus.feature.browse.LibrarySearchScreen(
                 graph.api, route.name, args, account?.mid, onBack, navigate, feedback,
-                preferences.double("smallCardWidth", 240.0).toFloat(),
+                preferences.double("smallCardWidth", 240.0).toFloat(), preferences.bool("enablePlayAll", true),
             )
         "followSearch" -> {
             val view = androidx.compose.ui.platform.LocalView.current

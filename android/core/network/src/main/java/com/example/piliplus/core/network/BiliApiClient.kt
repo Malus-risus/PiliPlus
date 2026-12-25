@@ -54,6 +54,10 @@ class BiliApiClient(
         .addNetworkInterceptor(SessionCookieInterceptor)
         .addInterceptor(BrotliInterceptor).build()
 
+    /** Keep a multi-request screen on the account selected for its first endpoint. */
+    fun boundTo(path: String): BiliApiClient =
+        BiliApiClient(session.bind(resolve(path).toString()), httpClient, baseUrl, clock)
+
     suspend fun get(
         path: String,
         parameters: Map<String, Any?> = emptyMap(),

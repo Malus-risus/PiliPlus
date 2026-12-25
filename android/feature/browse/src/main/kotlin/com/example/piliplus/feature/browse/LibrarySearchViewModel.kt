@@ -3,13 +3,31 @@ package com.example.piliplus.feature.browse
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
-import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+internal fun BrowseItem.withLibraryPlayback(
+    route: String, args: Map<String, String>, index: Int, enablePlayAll: Boolean,
+): BrowseItem {
+    val favorite = route == "favSearch"
+    if (destination != "video" || (!favorite && (route != "laterSearch" || !enablePlayAll)) ||
+        arguments.containsKey("epId") || arguments["videoType"] == "pugv") return this
+    val id = args[if (favorite) "mediaId" else "mid"]?.toLongOrNull()?.takeIf { it > 0 } ?: return this
+    val oid = raw.number(if (favorite) "id" else "aid").takeIf { it > 0 } ?: return this
+    return copy(arguments = (arguments - "viewLater") + buildMap {
+        put("sourceType", if (favorite) "fav" else "watchLater")
+        put("mediaId", id.toString())
+        put("oid", oid.toString())
+        put("favTitle", if (favorite) args["title"].orEmpty() else "稍后再看")
+        args["count"]?.takeIf(String::isNotBlank)?.let { put("count", it) }
+        put("desc", favorite.toString())
+        put("isContinuePlaying", (favorite || index != 0).toString())
+    })
+}
 
 internal fun BrowseItem.canQueueHistory(): Boolean {
     val business = arguments["business"].orEmpty()
@@ -128,14 +146,12 @@ internal class LibrarySearchViewModel private constructor(
             }
             // Keep the results and any subsequent deletion bound to the same account.
             val path = if (scope == "history") BiliEndpoints.searchHistory else BiliEndpoints.favResourceList
-            val bound = api.session.bind(BiliHttp.apiBaseUrl + path)
-            val source = BiliRepository(BiliApiClient(bound, api.httpClient))
+            val source = BiliRepository(api.boundTo(path))
             val filters = if (scope == "favoriteFolder") {
                 args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
             } else emptyMap()
             val main = if (scope == "history") {
-                val account = api.session.bind(BiliHttp.apiBaseUrl + BiliEndpoints.toViewLater)
-                BiliRepository(BiliApiClient(account, api.httpClient))
+                BiliRepository(api.boundTo(BiliEndpoints.toViewLater))
             } else source
             return LibrarySearchViewModel(source, main, scope, filters, mid)
         }

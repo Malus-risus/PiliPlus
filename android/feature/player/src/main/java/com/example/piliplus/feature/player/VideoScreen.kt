@@ -55,6 +55,8 @@ fun VideoScreen(
     seasonId: Long? = null,
     pugvAid: Long? = null,
     pugv: Boolean? = null,
+    mediaArguments: Map<String, String> = emptyMap(),
+    onNotice: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
@@ -113,7 +115,16 @@ fun VideoScreen(
     val episode = detail?.objects("episodes")?.firstOrNull { it.number("id") == activeEpisodeId }
     val actionAid = detail?.number("aid")?.takeIf { it > 0 } ?: episode?.number("aid") ?: 0
     val ugc = activeEpisodeId == null && actionBvid.isNotBlank()
+    val queueModel: MediaQueueViewModel = viewModel(key = "media-$bvid-$aid-$episodeId-$mediaArguments") {
+        MediaQueueViewModel(repository, MediaQueue.from(mediaArguments))
+    }
+    val queue by queueModel.state.collectAsStateWithLifecycle()
+    var showQueue by rememberSaveable { mutableStateOf(false) }
     val playlist = videoPlaylist(detail, source)
+    val playback = remember(queue, actionBvid, playlist, detail) {
+        val parts = if (detail?.objects("pages").orEmpty().size > 1) playlist else emptyList()
+        queuePlayback(queue, actionBvid, parts).ifEmpty { playlist }
+    }
 
     fun action(block: suspend () -> Unit) {
         scope.launch {
@@ -127,10 +138,19 @@ fun VideoScreen(
         activeEpisodeId = item.episodeId
         selectedCid = item.cid
     }
+    LaunchedEffect(queue?.pending) {
+        queue?.pending?.let { selectPlayback(it); queueModel.consumed() }
+    }
+    LaunchedEffect(queue?.error) { queue?.error?.let(onNotice) }
+    LaunchedEffect(actionBvid, queue?.entries) {
+        val entries = queue?.entries.orEmpty()
+        val index = entries.indexOfFirst { it.video?.bvid == actionBvid }
+        if (index >= 0 && index >= entries.size - 2) queueModel.load()
+    }
     fun movePlayback(direction: Int) {
-        val index = playlist.indexOfFirst { it.cid == source?.cid }
-        val target = adjacentPlaybackIndex(index, playlist.size, direction, resolvedPreferences.repeatMode == 3)
-        if (target != null) selectPlayback(playlist[target])
+        val index = playback.indexOfFirst { it.cid == source?.cid }
+        val target = adjacentPlaybackIndex(index, playback.size, direction, resolvedPreferences.repeatMode == 3)
+        if (target != null) selectPlayback(playback[target])
         else scope.launch { snackbar.showSnackbar(if (direction < 0) "已经是第一集了" else "已经是最后一集了") }
     }
     fun completePlayback() {
@@ -138,10 +158,10 @@ fun VideoScreen(
             val player = controller ?: return@runOnMain
             val media = source ?: return@runOnMain
             if (!ownsCurrentMedia || PlaybackTransport.ownerToken != ownershipToken || !isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) return@runOnMain
-            val result = playbackCompletion(resolvedPreferences.repeatMode, playlist.indexOfFirst { it.cid == media.cid }, playlist.size, allowRelated = activeEpisodeId == null)
+            val result = playbackCompletion(resolvedPreferences.repeatMode, playback.indexOfFirst { it.cid == media.cid }, playback.size, allowRelated = activeEpisodeId == null)
             when {
                 result.replay -> { if (!player.seekPlaybackPosition(0)) player.seekTo(0, 0); player.play() }
-                result.index != null -> selectPlayback(playlist[result.index])
+                result.index != null -> selectPlayback(playback[result.index])
                 result.related -> {
                     val nextVideo = related.firstOrNull()
                     if (nextVideo != null) selectPlayback(VideoPlaylistItem(nextVideo.text("bvid"), nextVideo.number("cid"), nextVideo.text("title")))
@@ -303,6 +323,11 @@ fun VideoScreen(
 
     @Composable
     fun streamControls() {
+        queue?.let { list ->
+            TextButton(onClick = {
+                if (list.entries.isEmpty()) queueModel.load() else showQueue = true
+            }) { Text(list.title) }
+        }
         Box {
             val tracks = source?.let { BiliMediaSources.videoTracks(it, quality, preferredCodecs) }.orEmpty()
             val actualQuality = tracks.firstOrNull()?.id ?: quality
@@ -375,8 +400,8 @@ fun VideoScreen(
                 onPosition = { position = it }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen, error = error ?: ui.error, onRetry = { reload++ },
                 onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } },
                 seekPreview = ui.seekPreview, onSpeed = { settingsModel.set("playSpeedDefault", JsonPrimitive(it), PreferenceBox.VIDEO) },
-                onPrevious = if (playlist.size > 1) ({ movePlayback(-1) }) else null,
-                onNext = if (playlist.size > 1) ({ movePlayback(1) }) else null,
+                onPrevious = if (playback.size > 1) ({ movePlayback(-1) }) else null,
+                onNext = if (playback.size > 1) ({ movePlayback(1) }) else null,
                 interactionActive = tripling, extraControls = { if (fullPlayer) streamControls() })
             else Box(if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
                 if (error == null && ui.error == null) CircularProgressIndicator()
@@ -433,6 +458,10 @@ fun VideoScreen(
     }
     VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settingsModel.set("coinWithLike", JsonPrimitive(it)) }
     if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settingsModel::saveDanmaku)
+    if (showQueue) queue?.let { list ->
+        MediaQueueSheet(list, actionBvid, queueModel, onNotice, onDismiss = { showQueue = false },
+            onSelect = { showQueue = false; selectPlayback(it) })
+    }
     VideoDownloadDialog(downloadModel, downloadState, source, { settingsModel.set("cachePlayInfo", JsonPrimitive(it)) }) {
         action { context.startActivity(Intent("com.example.piliplus.SHORTCUT", android.net.Uri.parse("piliplus://download")).setPackage(context.packageName)) }
     }
