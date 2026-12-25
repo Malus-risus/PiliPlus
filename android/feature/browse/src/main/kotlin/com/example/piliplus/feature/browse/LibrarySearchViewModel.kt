@@ -89,7 +89,10 @@ internal class LibrarySearchViewModel private constructor(
         if (items.size != current.checked.size) return
         execute {
             library.editSelection(scope, items, mid, folder, target, edit == LibraryEdit.COPY)
-            if (edit != LibraryEdit.COPY) discardItems(current.checked)
+            if (edit != LibraryEdit.COPY) {
+                discardItems(current.checked)
+                if (state.value.items.isEmpty() && state.value.hasMore) refresh(clear = true)
+            }
             val message = when {
                 edit != LibraryEdit.DELETE -> edit.label + "成功"
                 scope == "history" -> "已删除"

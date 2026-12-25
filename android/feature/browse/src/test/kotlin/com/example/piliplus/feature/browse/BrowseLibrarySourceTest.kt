@@ -282,6 +282,33 @@ class BrowseLibrarySourceTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun removingAllLoadedHistoryReloadsTheSameQueryAtPageOne() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[{"title":"旧","kid":1,"history":{"oid":11,"business":"archive"}}]}}""",
+            """{"code":0,"data":{}}""",
+            """{"code":0,"data":{"list":[{"title":"新","kid":2,"history":{"oid":22,"business":"archive"}}]}}""",
+        )
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val vm = LibrarySearchViewModel.create(BiliApiClient(session = fixture.session, client = fixture.client),
+                    "historySearch", emptyMap(), 42L)
+                vm.filters(mapOf("keyword" to "视频"))
+                vm.select(vm.state.first { it.items.isNotEmpty() }.items.toSet())
+                vm.prepare(LibraryEdit.DELETE)
+                vm.confirm(null)
+                vm.selection.first { !it.working && it.checked.isEmpty() }
+                vm.state.first { it.items.singleOrNull()?.title == "新" }
+                val reload = fixture.libraryRequests().last().url
+                assertEquals("视频", reload.queryParameter("keyword"))
+                assertEquals("1", reload.queryParameter("pn"))
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun historyMenuRestrictsWatchLaterToEligibleVideos() {
         val item = BrowseItem("1", "视频", arguments = mapOf("business" to "archive"))
         assertTrue(item.canQueueHistory())
