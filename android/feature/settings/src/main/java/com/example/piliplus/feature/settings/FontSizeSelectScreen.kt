@@ -226,7 +226,7 @@ private fun FontSlider(title: String, value: Int, max: Int, label: String, enabl
         Text("$title：", fontWeight = FontWeight.Bold, fontSize = 14.sp)
         if (weight) Text("w100", Modifier.width(40.dp), fontWeight = FontWeight.W100, fontSize = 14.sp)
         else Text("小", Modifier.width(40.dp), fontSize = 11.9.sp)
-        BoxWithConstraints(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             Slider(
                 value = value.toFloat(),
                 onValueChange = { onChange(it.roundToInt()) },
