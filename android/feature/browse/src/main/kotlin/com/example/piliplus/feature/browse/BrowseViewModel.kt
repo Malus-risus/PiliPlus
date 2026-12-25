@@ -19,7 +19,14 @@ open class BrowseViewModel(
     loadImmediately: Boolean = true,
 ) : ViewModel() {
     private val arguments = arguments.toMap()
-    private val mutableState = MutableStateFlow(BrowseState(filters = arguments.toMap()))
+    private val initialFilters = when (route) {
+        "replyDetail" -> arguments + ("threadSort" to source.initialReplySort(detail = true).toString())
+        "reply" -> if (arguments["sort"].isNullOrBlank()) {
+            arguments + ("sort" to source.initialReplySort(detail = false).toString())
+        } else arguments.toMap()
+        else -> arguments.toMap()
+    }
+    private val mutableState = MutableStateFlow(BrowseState(filters = initialFilters))
     val state: StateFlow<BrowseState> = mutableState.asStateFlow()
     val capabilities: Set<String> get() = source.capabilities
     val preferences: BrowsePreferences get() = source.preferences

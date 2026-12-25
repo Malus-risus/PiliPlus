@@ -7,6 +7,7 @@ package com.example.piliplus.feature.browse
 interface BrowseDataSource {
     val capabilities: Set<String> get() = emptySet()
     val preferences: BrowsePreferences get() = BrowsePreferences()
+    fun initialReplySort(detail: Boolean): Int = if (detail) 0 else 1
     suspend fun load(request: BrowseRequest): BrowsePage
     suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? =
         item.destination?.let { it to item.arguments }

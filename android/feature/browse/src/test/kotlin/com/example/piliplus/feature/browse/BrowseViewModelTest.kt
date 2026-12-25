@@ -38,6 +38,33 @@ class BrowseViewModelTest {
         return vm
     }
 
+    @Test fun replyOrderIsReadyBeforeLoadingAndSurvivesFailureAndRetry() = runTest(dispatcher) {
+        var savedThread = 1
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override fun initialReplySort(detail: Boolean) = if (detail) savedThread else 0
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                if (requests.size == 1) error("暂时无法加载")
+                return BrowsePage(emptyList())
+            }
+        }
+        val args = mapOf("oid" to "123", "root" to "41", "sort" to "0")
+        val thread = vm(source, args, "replyDetail")
+        assertEquals("1", thread.state.value.filters["threadSort"])
+        advanceUntilIdle()
+        assertNotNull(thread.state.value.error)
+        savedThread = 0
+        thread.refresh()
+        advanceUntilIdle()
+        assertNull(thread.state.value.error)
+        assertEquals(listOf("1", "1"), requests.map { it.filters["threadSort"] })
+        assertEquals("0", vm(source, mapOf("oid" to "123"), "reply").state.value.filters["sort"])
+        assertEquals("1", vm(source, mapOf("oid" to "456", "sort" to "1"), "reply").state.value.filters["sort"])
+        assertEquals("0", vm(source, args + ("root" to "42"), "replyDetail").state.value.filters["threadSort"])
+        advanceUntilIdle()
+    }
+
     @Test fun followSearchWaitsForSubmitAndClearDiscardsAnInFlightPage() = runTest(dispatcher) {
         val requests = mutableListOf<BrowseRequest>()
         val source = object : BrowseDataSource {

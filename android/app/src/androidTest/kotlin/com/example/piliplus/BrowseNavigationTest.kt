@@ -114,7 +114,7 @@ class BrowseNavigationTest {
         compose.onNodeWithText("按热度").performClick()
         compose.onNodeWithText("排序结果 0").assertIsDisplayed()
         compose.runOnIdle {
-            assertEquals(listOf(null, "1", "0"), calls.map { it.filters["threadSort"] })
+            assertEquals(listOf("0", "1", "0"), calls.map { it.filters["threadSort"] })
             calls.forEach { request ->
                 assertEquals(args, request.arguments)
                 assertEquals(1, request.page)

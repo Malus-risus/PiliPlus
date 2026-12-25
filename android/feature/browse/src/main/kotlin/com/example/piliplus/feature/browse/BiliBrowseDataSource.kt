@@ -27,7 +27,7 @@ class BiliBrowseDataSource(
     private val preferenceProvider: () -> BrowsePreferences = { BrowsePreferences() },
     private val accountMetadata: (NetworkSession, String) -> BrowseAccountMetadata = ::browseAccountMetadata,
     clockSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
-    replyPreferences: () -> AppPreferences = { AppPreferences() },
+    private val replyPreferences: () -> AppPreferences = { AppPreferences() },
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     private val dynamicSource = BrowseDynamicSource(repository)
@@ -37,6 +37,10 @@ class BiliBrowseDataSource(
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
     override val preferences: BrowsePreferences get() = preferenceProvider()
+    override fun initialReplySort(detail: Boolean): Int {
+        val prefs = replyPreferences()
+        return if (detail) prefs.defaultThreadSort else prefs.defaultReplySort
+    }
     override val capabilities: Set<String> = setOf("addLater") +
         dynamicSource.capabilities + memberSource.capabilities +
         librarySource.capabilities + messageSource.capabilities
