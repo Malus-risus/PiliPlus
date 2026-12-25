@@ -624,7 +624,9 @@ internal fun HorizontalFeedCard(
 ) {
     val season = item.kind == BrowseKind.Season
     val metadata = item.metadata
-    Row(modifier.combinedClickable(onClick = onSelect ?: { item.destination?.let { navigate(it, item.arguments) } }, onLongClick = onCover)
+    Row(modifier.combinedClickable(onClick = {
+        if (onSelect != null) onSelect() else item.destination?.let { navigate(it, item.arguments) }
+    }, onLongClick = onCover)
         .padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.width(if (season) 75.dp else 160.dp).height(100.dp).clip(RoundedCornerShape(6.dp))) {
             AsyncImage(item.cover, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
