@@ -51,6 +51,11 @@ class LocalHistoryRepository(
     }
     suspend fun deleteSearch(term: String) = dao.deleteSearch(term)
     suspend fun clearSearch() = dao.clearSearch()
+
+    internal suspend fun importLegacyReplies(records: List<SavedReply>) {
+        if (records.isNotEmpty()) local.importReplies(records)
+    }
+
     suspend fun draft(oid: Long, parentId: Long = 0): ReplyDraft? = local.draft(mainAccountId(), oid, parentId)
     suspend fun saveDraft(oid: Long, parentId: Long = 0, text: String) {
         if (settings.preferences.value.saveReply) {

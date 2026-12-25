@@ -73,7 +73,7 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/sameFollowing` | `lib/pages/follow_type/follow_same/view.dart:9` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowRelationExtraScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/download` | `lib/pages/download/download/view.dart:28` | `android/feature/download/src/main/java/com/example/piliplus/feature/download/DownloadScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/dlna` | `lib/pages/dlna/view.dart:15` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DlnaScreen.kt` | present; parity unverified | unverified / unverified | unverified |
-| `/myReply` | `lib/pages/my_reply/view.dart:27` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/myReply` | `lib/pages/my_reply/view.dart:27` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MyReplyScreen.kt` | missing | unverified / unverified | unverified |
 | `/videoWeb` | `lib/pages/member_video_web/archive/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/ssWeb` | `lib/pages/member_video_web/season_series/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/memberGuard` | `lib/pages/member_guard/view.dart:17` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt` | present; parity unverified | unverified / unverified | unverified |
@@ -140,6 +140,7 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt` | 9 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt` | 4 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt` | 16 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/SavedReplyMigrationTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/SessionDeletionOrderTest.kt` | 3 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/WebDavRepositorySourceTest.kt` | 3 | See GitHub Actions for the revision |
 

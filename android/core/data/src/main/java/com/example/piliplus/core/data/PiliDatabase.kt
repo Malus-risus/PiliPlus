@@ -9,6 +9,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "watch_history", primaryKeys = ["accountId", "bvid", "cid"])
@@ -30,6 +32,10 @@ data class SearchHistory(val term: String, val searchedAt: Long)
 
 @Entity(tableName = "reply_drafts", primaryKeys = ["accountId", "oid", "parentId"])
 data class ReplyDraft(val accountId: String, val oid: Long, val parentId: Long, val text: String, val updatedAt: Long)
+
+// Flutter shares one reply box across accounts. Debug copies may have different keys for the same reply.
+@Entity(tableName = "saved_replies", primaryKeys = ["storageKey"])
+class SavedReply(val storageKey: String, val proto: ByteArray, val ctime: Long)
 
 @Entity(tableName = "local_cache", primaryKeys = ["accountId", "key"])
 data class LocalCacheEntry(val accountId: String, val key: String, val json: String, val expiresAt: Long)
@@ -62,6 +68,10 @@ interface HistoryDao {
 
 @Dao
 interface LocalDataDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun importReplies(records: List<SavedReply>)
+    @Query("SELECT * FROM saved_replies ORDER BY ctime DESC, CAST(storageKey AS INTEGER) DESC")
+    suspend fun savedReplies(): List<SavedReply>
     @Query("SELECT * FROM reply_drafts WHERE accountId = :accountId AND oid = :oid AND parentId = :parentId")
     suspend fun draft(accountId: String, oid: Long, parentId: Long): ReplyDraft?
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -78,14 +88,20 @@ interface LocalDataDao {
     suspend fun clearDrafts(accountId: String)
 }
 
-@Database(entities = [WatchHistory::class, SearchHistory::class, ReplyDraft::class, LocalCacheEntry::class], version = 1, exportSchema = true)
+@Database(entities = [WatchHistory::class, SearchHistory::class, ReplyDraft::class, SavedReply::class, LocalCacheEntry::class], version = 2, exportSchema = true)
 abstract class PiliDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun localDataDao(): LocalDataDao
 
     companion object {
-        fun create(context: Context): PiliDatabase = Room.databaseBuilder(
-            context.applicationContext, PiliDatabase::class.java, "piliplus.db",
-        ).build()
+        private val migration1To2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE saved_replies (storageKey TEXT NOT NULL PRIMARY KEY, proto BLOB NOT NULL, ctime INTEGER NOT NULL)")
+            }
+        }
+
+        fun create(context: Context, name: String = "piliplus.db"): PiliDatabase = Room.databaseBuilder(
+            context.applicationContext, PiliDatabase::class.java, name,
+        ).addMigrations(migration1To2).build()
     }
 }

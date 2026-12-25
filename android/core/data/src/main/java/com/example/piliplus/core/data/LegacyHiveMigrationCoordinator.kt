@@ -2,6 +2,7 @@ package com.example.piliplus.core.data
 
 import android.content.Context
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.CancellationException
@@ -29,7 +30,9 @@ class LegacyHiveMigrationCoordinator(
     suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
         settings.ready.first { it }
         sessions.awaitReady()
-        migrateLegacyHive(app.filesDir) { name, data ->
+        migrateLegacyHive(app.filesDir, saveReply = {
+            settings.storageError.value == null && settings.preferences.value.saveReply
+        }) { name, data ->
             when (name) {
                 "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
                 "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
@@ -41,6 +44,7 @@ class LegacyHiveMigrationCoordinator(
                     if (missing.isNotEmpty()) sessions.importAccounts(missing.toString())
                 }
                 "historyword" -> history.importLegacySearches(data.searchHistory)
+                "reply" -> history.importLegacyReplies(data.legacyReplies())
                 "watchprogress" -> {
                     // OfflineDownloads reads plain CIDs, independently of online BV/account history.
                     val store = app.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
@@ -87,17 +91,70 @@ internal fun LegacyHiveImportResult.missingAccounts(existing: List<Account>, buv
     })
 }
 
+internal fun LegacyHiveImportResult.legacyReplies(): List<SavedReply> =
+    boxes.getValue("reply").entries.map { (key, bytes) ->
+        require(key is String && (key.toLongOrNull() ?: 0L) > 0L)
+        require(bytes is ByteArray)
+        SavedReply(key, bytes, replyCreationTime(bytes))
+    }
+
+// Index only top-level ReplyInfo fields (v1.pb.dart); preserve the entire message for display and export.
+internal fun replyCreationTime(proto: ByteArray): Long {
+    val input = ByteBuffer.wrap(proto)
+    fun varint(): Long {
+        var value = 0L
+        for (shift in 0..63 step 7) {
+            require(input.hasRemaining())
+            val byte = input.get().toInt() and 0xff
+            require(shift != 63 || byte <= 1)
+            value = value or ((byte and 0x7f).toLong() shl shift)
+            if (byte < 128) return value
+        }
+        throw IllegalArgumentException("Invalid reply varint")
+    }
+    var id = 0L
+    var ctime = 0L
+    while (input.hasRemaining()) {
+        val tag = varint()
+        require(tag in 8L..0xffff_ffffL)
+        val field = tag ushr 3
+        val wire = (tag and 7L).toInt()
+        if (field == 2L || field == 10L) require(wire == 0)
+        val skip = when (wire) {
+            0 -> {
+                val number = varint()
+                when (field) {
+                    2L -> id = number
+                    10L -> ctime = number
+                }
+                continue
+            }
+            1 -> 8L
+            2 -> varint()
+            5 -> 4L
+            else -> throw IllegalArgumentException("Unsupported reply wire type")
+        }
+        require(skip in 0L..input.remaining().toLong())
+        input.position(input.position() + skip.toInt())
+    }
+    require(id > 0L)
+    return ctime
+}
+
 private val migrationMutex = Mutex()
 
 internal suspend fun migrateLegacyHive(
     filesDir: File,
+    saveReply: () -> Boolean = { true },
     write: suspend (String, LegacyHiveImportResult) -> Unit,
 ): List<LegacyHiveIssue> = migrationMutex.withLock {
     val directory = File(filesDir, "hive")
     val issues = mutableListOf<LegacyHiveIssue>()
-    for (name in listOf("setting", "video", "localcache", "account", "historyword", "watchprogress")) {
+    for (name in listOf("setting", "video", "localcache", "account", "historyword", "watchprogress", "reply")) {
         currentCoroutineContext().ensureActive()
         try {
+            // Read the effective preference after importing settings; a skipped box must remain retryable.
+            if (name == "reply" && (issues.any { it.box == "setting" } || !saveReply())) continue
             val done = File(filesDir, "legacy-hive-v1.$name")
             if (done.isFile || !File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
             val names = if (name == "account") setOf(name, "userinfo") else setOf(name)

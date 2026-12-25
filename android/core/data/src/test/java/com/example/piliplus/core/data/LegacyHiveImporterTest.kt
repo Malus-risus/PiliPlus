@@ -421,7 +421,7 @@ class LegacyHiveImporterTest {
         hive.resolve("userinfo.hive").writeBytes(frame("userInfoCache", fields(4, 4 to integer(123), 12 to string("昵称"))))
         hive.resolve("historyword.hive").writeBytes(frame("cacheList", typed(9, stringList("原词", "旧词"))))
         hive.resolve("watchprogress.hive").writeBytes(frame("42", integer(0)))
-        hive.resolve("reply.hive").writeBytes(byteArrayOf(1))
+        hive.resolve("reply.hive").writeBytes(replyFrame("42", "102a"))
         hive.resolve("setting.hivec").writeBytes(byteArrayOf(1))
         val before = hive.listFiles()!!.associate { it.name to it.readBytes() }
         val issues = migrateLegacyHive(files) { name, data ->
@@ -432,10 +432,11 @@ class LegacyHiveImporterTest {
                 "account" -> assertEquals("昵称", data.accounts.single().name)
                 "historyword" -> assertEquals(listOf("原词", "旧词"), data.searchHistory)
                 "watchprogress" -> assertEquals(0L, data.watchProgress.single().positionMs)
+                "reply" -> assertArrayEquals(byteArrayOf(16, 42), data.legacyReplies().single().proto)
                 else -> throw AssertionError(name)
             }
         }
-        assertEquals(listOf("setting", "video", "account", "historyword", "watchprogress"), writes)
+        assertEquals(listOf("setting", "video", "account", "historyword", "watchprogress", "reply"), writes)
         assertEquals("video", issues.single().box)
         assertFalse(issues.toString().contains("private detail"))
         writes.clear()
@@ -447,6 +448,82 @@ class LegacyHiveImporterTest {
         assertTrue(migrateLegacyHive(files) { _, _ -> throw AssertionError("Replayed committed data") }.isEmpty())
         assertEquals(before.keys, hive.listFiles()!!.map { it.name }.toSet())
         before.forEach { (name, bytes) -> assertArrayEquals(bytes, hive.resolve(name).readBytes()) }
+    }
+
+    @Test fun replyTimesComeFromTopLevelCtimeNotStorageKeysOrNestedReplies() {
+        val newest = hex("0a04100150631002500162025064509601")
+        val data = LegacyHiveImporter.importBoxes(mapOf("reply.hive" to (
+            replyFrame("100", "1064500a") + replyFrame("2", "0a04100150631002500162025064509601") +
+                replyFrame("3", "1003")
+        )))
+        val rows = data.legacyReplies().associateBy { it.storageKey }
+        assertEquals(150L, rows.getValue("2").ctime)
+        assertEquals(10L, rows.getValue("100").ctime)
+        assertEquals(0L, rows.getValue("3").ctime)
+        assertArrayEquals(newest, rows.getValue("2").proto)
+    }
+
+    @Test fun replyIndexRejectsMissingIdsAndTruncatedOrOverflowingFields() {
+        for (bad in listOf("", "5001", "1000", "10015080", "1001620201", "10010d00", "100100", "100150" + "ff".repeat(9) + "02")) {
+            assertThrows(IllegalArgumentException::class.java) { replyCreationTime(hex(bad)) }
+        }
+    }
+
+    @Test fun replyMigrationWaitsForTheEffectiveSettingBeforeReadingTheBox() = runBlocking {
+        val files = temporary.newFolder("reply-settings")
+        val hive = files.resolve("hive").apply { mkdir() }
+        val settings = hive.resolve("setting.hive")
+        val marker = files.resolve("legacy-hive-v1.reply")
+        hive.resolve("reply.hive").writeBytes(replyFrame("42", "102a"))
+        settings.writeBytes(byteArrayOf(1))
+        val issues = migrateLegacyHive(files) { _, _ -> throw AssertionError("Settings unavailable") }
+        assertEquals("setting", issues.single().box)
+        assertFalse(marker.exists())
+        settings.writeBytes(frame("saveReply", typed(3, byteArrayOf(0))))
+        var enabled = true
+        assertTrue(migrateLegacyHive(files, saveReply = { enabled }) { name, data ->
+            assertEquals("setting", name)
+            enabled = data.preferences.saveReply
+        }.isEmpty())
+        assertFalse(enabled)
+        assertFalse(marker.exists())
+        enabled = true
+        assertTrue(migrateLegacyHive(files, saveReply = { enabled }) { name, data ->
+            assertEquals("reply", name)
+            assertEquals("42", data.legacyReplies().single().storageKey)
+        }.isEmpty())
+        assertTrue(marker.isFile)
+    }
+
+    @Test fun replyMigrationDefersUntilEnabledAndRetriesDamagedBoxesAndFailedWrites() = runBlocking {
+        val files = temporary.newFolder("reply-files")
+        val hive = files.resolve("hive").apply { mkdir() }
+        val source = hive.resolve("reply.hive")
+        val marker = files.resolve("legacy-hive-v1.reply")
+        val key = "9007199254740993"
+        val record = replyFrame(key, "102a508001")
+        source.writeBytes(record + byteArrayOf(1))
+        assertTrue(migrateLegacyHive(files, saveReply = { false }) { _, _ -> throw AssertionError() }.isEmpty())
+        assertFalse(marker.exists())
+        assertEquals("reply", migrateLegacyHive(files) { _, _ -> throw AssertionError() }.single().box)
+        assertFalse(marker.exists())
+        source.writeBytes(record + frame("43", integer(1)))
+        assertEquals("reply", migrateLegacyHive(files) { _, data -> data.legacyReplies() }.single().box)
+        assertFalse(marker.exists())
+        source.writeBytes(record + replyFrame("43", "102b5080"))
+        assertEquals("reply", migrateLegacyHive(files) { _, data -> data.legacyReplies() }.single().box)
+        assertFalse(marker.exists())
+        source.writeBytes(record + frame("43", integer(1)) + frame("43", null))
+        assertEquals("reply", migrateLegacyHive(files) { _, _ -> throw IOException() }.single().box)
+        assertFalse(marker.exists())
+        assertTrue(migrateLegacyHive(files) { name, data ->
+            assertEquals("reply", name)
+            val row = data.legacyReplies().single()
+            assertEquals(key, row.storageKey)
+            assertEquals(128L, row.ctime)
+            assertArrayEquals(byteArrayOf(16, 42, 80, -128, 1), row.proto)
+        }.isEmpty())
+        assertTrue(marker.isFile)
     }
 
     @Test fun damagedLogoutCannotReviveAnAccountAndOtherBoxesCanFinish() = runBlocking {
@@ -599,6 +676,11 @@ class LegacyHiveImporterTest {
     private fun doubleBytes(value: Double) = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(value).array()
     private fun join(values: List<ByteArray>) = values.fold(byteArrayOf()) { result, value -> result + value }
     private fun hex(value: String) = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    private fun replyFrame(key: String, payload: String): ByteArray {
+        val bytes = hex(payload)
+        return frame(key, typed(5, uint32(bytes.size.toLong()) + bytes))
+    }
 
     private fun frame(key: Any, value: ByteArray?): ByteArray {
         val encodedKey = if (key is String) key.toByteArray(Charsets.UTF_8).let {
