@@ -189,7 +189,7 @@ fun MatchInfoScreen(
 }
 
 @Composable
-private fun MatchInfoCard(contest: MatchContest, onLive: () -> Unit, onReplay: () -> Unit) {
+internal fun MatchInfoCard(contest: MatchContest, onLive: () -> Unit, onReplay: () -> Unit) {
     val homeTeam = contest.homeTeam
     val awayTeam = contest.awayTeam
     if (homeTeam == null || awayTeam == null) return
@@ -405,6 +405,13 @@ private fun JsonObject.matchObject(key: String): JsonObject? =
 
 internal fun parseMatchContest(data: JsonObject): MatchContest? =
     (data["contest"] as? JsonObject)?.let(::parseContest)
+
+internal fun parseSearchContest(raw: JsonObject): MatchContest {
+    val fields = mapOf("ID" to "id", "gameStage" to "game_stage", "homeScore" to "home_score",
+        "awayScore" to "away_score", "liveRoom" to "live_room", "homeTeam" to "home_team",
+        "awayTeam" to "away_team", "contestStatus" to "contest_status")
+    return parseContest(JsonObject(raw.mapKeys { (key, _) -> fields[key] ?: key }))
+}
 
 internal fun parseContest(raw: JsonObject): MatchContest = MatchContest(
     id = raw.matchLong("id"),

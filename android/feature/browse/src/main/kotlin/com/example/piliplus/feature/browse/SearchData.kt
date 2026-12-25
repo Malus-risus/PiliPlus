@@ -4,6 +4,7 @@ import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliHttp
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -141,13 +142,14 @@ internal fun searchItem(entry: JsonObject, type: String): BrowseItem {
         "media_bangumi", "media_ft" -> BrowseParsers.season(entry).copy(title = title,
             destination = positive("season_id")?.let { "video" })
         "article" -> BrowseParsers.article(entry).copy(title = title, destination = positive("id")?.let { "articlePage" },
+            cover = secureImage(((entry["image_urls"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.content.orEmpty()),
             arguments = mapOf("id" to entry.str("id"), "cvid" to entry.str("id"), "type" to "read"))
         "live_room" -> BrowseItem(entry.str("roomid"), title, entry.str("uname"), secureImage(entry.str("cover")),
             kind = BrowseKind.Live, destination = positive("roomid")?.let { "liveRoom" },
             arguments = mapOf("roomId" to entry.str("roomid")), raw = entry,
             metadata = BrowseCardMetadata(views = entry.number("online"), areaName =
                 searchMarkup.find(entry.str("cate_name"))?.groupValues?.get(1) ?: entry.str("cate_name")))
-        "activity" -> browseUrlDestination(entry.str("url")).let { target ->
+        "activity" -> (searchLink(entry.str("url")) ?: browseUrlDestination(entry.str("url"))).let { target ->
             BrowseItem(entry.str("id"), entry.str("title"), entry.str("desc"), secureImage(entry.str("cover")),
                 kind = BrowseKind.Live, destination = target?.first, arguments = target?.second.orEmpty(), raw = entry)
         }

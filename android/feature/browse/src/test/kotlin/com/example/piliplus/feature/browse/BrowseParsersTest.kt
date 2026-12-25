@@ -33,6 +33,53 @@ class BrowseParsersTest {
         assertEquals("已失效", video.title)
     }
 
+    @Test fun searchGroupsKeepBaselineOrderAndRespectBlockedUsers() {
+        val page = searchResultPage(json("""
+            {"numResults":103,"result":[
+              {"result_type":"media_ft","data":[{"season_id":9}]},
+              {"result_type":"bili_user","data":[{"mid":42},{"mid":43,"res":[{"aid":8,"duration":"01:02"}]}]},
+              {"result_type":"activity","data":[{"id":11,"url":"https://live.bilibili.com/123"}]},
+              {"result_type":"media_bangumi","data":[{"season_id":10}]},
+              {"result_type":"esports","data":[{"contest":[{"ID":21,"homeTeam":{"title":"A"},"awayTeam":{"title":"B"},
+                 "homeScore":2,"awayScore":1,"contestStatus":2,"liveRoom":15}]}]},
+              {"result_type":"video","data":[{"aid":1,"mid":42},{"aid":2,"mid":43}]}
+            ]}
+        """), "all", setOf(42L))
+        assertEquals(103, page.totalResults)
+        assertEquals("2", page.items.single().arguments["aid"])
+        assertEquals(listOf("esports", "activity", "bili_user", "media"), page.sections.map { it.id })
+        val match = page.sections[0].items.single()
+        assertEquals("21", match.arguments["cid"])
+        val contest = parseSearchContest(match.raw)
+        assertEquals("A", contest.homeTeam?.title)
+        assertEquals("B", contest.awayTeam?.title)
+        assertEquals("2 : 1", matchScoreText(contest))
+        assertEquals("15", matchLiveDestination(contest)?.second?.get("roomId"))
+        val activity = page.sections[1].items.single()
+        assertEquals("liveRoom", activity.destination)
+        assertEquals("123", activity.arguments["roomId"])
+        val user = page.sections[2].items.single()
+        assertEquals("43", user.arguments["mid"])
+        assertEquals(62L, searchItem(user.raw.list("res").single(), "video").metadata.durationSeconds)
+        assertEquals(listOf("9", "10"), page.sections[3].items.map { it.arguments["seasonId"] })
+    }
+
+    @Test fun searchArticleUsesFirstImageAndLiveExcludesBlockedStreamers() {
+        val article = searchItem(json("""
+            {"id":3,"title":"<em>标题</em>","banner_url":"//example.org/banner","image_urls":["//example.org/article"]}
+        """), "article")
+        assertEquals("标题", article.title)
+        assertEquals("https://example.org/article", article.cover)
+        assertEquals("read", article.arguments["type"])
+        assertEquals("", searchItem(json("""{"id":4,"banner_url":"//example.org/banner"}"""), "article").cover)
+        val live = searchResultPage(json("""
+            {"result":[{"uid":7,"roomid":1},{"uid":8,"roomid":2,"online":12000,"cate_name":"<em>游戏</em>"}]}
+        """), "live_room", setOf(7L)).items.single()
+        assertEquals("2", live.arguments["roomId"])
+        assertEquals("游戏", live.metadata.areaName)
+        assertEquals(12000L, live.metadata.views)
+    }
+
     @Test fun allSearchGroupsKeepTheirOwnDestinationTypes() {
         val result = BrowseParsers.searchResults(json("""
             {"result":[

@@ -1,7 +1,6 @@
 package com.example.piliplus.feature.browse
 
 import android.widget.Toast
-import kotlinx.coroutines.launch
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,6 +8,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -62,6 +62,7 @@ import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun BrowseSearchScreen(
@@ -124,7 +125,7 @@ private fun SearchResults(
     val filters by results.filters.collectAsStateWithLifecycle()
     val initial = (args["initIndex"]?.toIntOrNull() ?: 0).coerceIn(searchTabs.indices)
     val pager = rememberPagerState(initialPage = initial, pageCount = { searchTabs.size })
-    val lists = searchTabs.map { rememberLazyListState() }
+    val lists = searchTabs.map { rememberLazyGridState() }
     val scope = rememberCoroutineScope()
     val counts = remember { mutableStateMapOf<Int, Int>() }
     val keyword = args["keyword"].orEmpty()
@@ -147,7 +148,7 @@ private fun SearchResults(
                 val requester = remember { BringIntoViewRequester() }
                 LaunchedEffect(active) { if (active) requester.bringIntoView() }
                 val suffix = counts[index]?.let { " ${if (it > 99) "99+" else it}" }.orEmpty()
-                Box(Modifier.bringIntoViewRequester().selectable(active, role = Role.Tab) {
+                Box(Modifier.bringIntoViewRequester(requester).selectable(active, role = Role.Tab) {
                     scope.launch {
                         if (active && !pager.isScrollInProgress) lists[index].animateScrollToItem(0)
                         else pager.animateScrollToPage(index, animationSpec = browseTabAnimation)
@@ -187,15 +188,13 @@ private fun SearchResults(
                 }
             }
             LaunchedEffect(state.loading, filtering) { if (!state.loading) filtering = false }
-            Column(Modifier.fillMaxSize()) {
+            SearchResultGrid(searchTabs[page].first, state, vm, navigate, list, api) {
                 SearchResultsFilters(filters[page]) { next, label ->
                     list.requestScrollToItem(0)
                     label?.let { notice("「$it」的筛选结果") }
                     filtering = true
                     results.apply(page, next)
                 }
-                BrowseFeedList("searchResult", state, vm, navigate, list, Modifier.weight(1f),
-                    onGeometry = {}, onTopAndRefresh = { vm.refresh() }, api = api)
             }
         }
     }
