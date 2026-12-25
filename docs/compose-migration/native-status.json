@@ -1124,6 +1124,11 @@
       "execution_status": "See GitHub Actions for the revision"
     },
     {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MyReplyScreenTest.kt",
+      "test_methods_written": 1,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt",
       "test_methods_written": 9,
       "execution_status": "See GitHub Actions for the revision"

@@ -219,6 +219,24 @@ class BiliRepository(
         }).also { response ->
             (response["reply"] as? JsonObject)?.let { reply -> updateSavedReplies { onReplyAdded(reply) } }
         }
+    suspend fun reportReply(oid: Long, replyId: Long, reason: Int, description: String?, blacklist: Boolean) {
+        require(oid > 0 && replyId > 0)
+        require(reason in setOf(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 15, 17, 18, 19, 20, 22, 23))
+        require(reason != 0 && reason != 22 || !description.isNullOrEmpty()) { "理由不能为空" }
+        api.post(BiliEndpoints.replyReport, buildMap<String, Any> {
+            put("add_blacklist", blacklist)
+            put("gaia_source", "main_h5")
+            put("oid", oid)
+            put("platform", "android")
+            put("reason", reason)
+            put("rpid", replyId)
+            put("scene", "main")
+            // ReplyHttp.report always uses 1, including comments on dynamics and articles.
+            put("type", 1)
+            if (description != null) put("content", description)
+        })
+    }
+
     suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject {
         val response = api.post(BiliEndpoints.replyDel, mapOf("oid" to oid, "rpid" to replyId, "type" to type))
         updateSavedReplies { onReplyDeleted(replyId) }

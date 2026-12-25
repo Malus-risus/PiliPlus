@@ -48,7 +48,7 @@ internal data class MyReplyState(
     val rows: List<JsonObject>? = null,
     val notice: String? = null,
     val error: String? = null,
-    val deleting: Boolean = false,
+    val loading: String? = null,
     val check: Pair<JsonObject, ReplyVisibility>? = null,
     val clipboard: String? = null,
 )
@@ -79,7 +79,7 @@ internal class MyReplyViewModel(
                 mutable.update { if (it.rows == null) it.copy(error = message) else it.copy(notice = message) }
             } finally {
                 busy = false
-                mutable.update { it.copy(deleting = false) }
+                mutable.update { it.copy(loading = null) }
             }
         }
     }
@@ -97,18 +97,25 @@ internal class MyReplyViewModel(
 
     private fun hide(row: JsonObject) = mutable.update { s -> s.copy(rows = s.rows?.minus(row)) }
 
-    fun block(row: JsonObject) = runAction("屏蔽失败：") {
+    fun block(row: JsonObject, notify: Boolean = true) = runAction("屏蔽失败：") {
         val mid = row.number("mid")
         require(mid > 0) { "用户标识缺失" }
         val mids = settings.preferences.value.blackMids + mid
         settings.set("blackMids", JsonArray(mids.map { JsonPrimitive(it) }))
         hide(row)
-        notice("屏蔽成功")
+        if (notify) notice("屏蔽成功")
+    }
+
+    fun report(row: JsonObject, reason: Int, description: String?, blacklist: Boolean) = runAction("提交失败：") {
+        mutable.update { it.copy(loading = "loading...") }
+        repository.reportReply(row.number("oid"), row.number("id"), reason, description, blacklist)
+        hide(row)
+        notice("举报成功")
     }
 
     fun delete(row: JsonObject, localOnly: Boolean) = runAction("删除失败, ") {
         if (localOnly) history.deleteSavedReply(row.number("id")) else {
-            mutable.update { it.copy(deleting = true) }
+            mutable.update { it.copy(loading = "删除中...") }
             val type = row.number("type")
             require(row.number("oid") > 0 && type in 1..Int.MAX_VALUE.toLong()) { "评论标识缺失" }
             repository.deleteReply(row.number("oid"), row.number("id"), type.toInt())

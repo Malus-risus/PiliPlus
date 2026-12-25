@@ -65,8 +65,9 @@ fun MyReplyScreen(
     }
     LaunchedEffect(state.notice) { state.notice?.let { feedback.showNotice(it); vm.notice(null) } }
     LaunchedEffect(state.clipboard) { state.clipboard?.let { copy(it); vm.copied() } }
-    if (state.deleting) DisposableEffect(feedback) {
-        feedback.showLoading("删除中...")
+    val loading = state.loading
+    if (loading != null) DisposableEffect(feedback, loading) {
+        feedback.showLoading(loading)
         onDispose { feedback.setRemoteLoading(false) }
     }
     Scaffold(topBar = {
@@ -130,6 +131,9 @@ fun MyReplyScreen(
     val dark = MaterialTheme.colorScheme.surface.luminance() < .5f
     val theme = if (dark) "native.theme=2&night=1" else "native.theme=1&night=0"
     val row = selected
+    LaunchedEffect(state.rows, row) {
+        if (row != null && state.rows?.contains(row) == false) close()
+    }
     if (dialog == "clear" || (dialog == "delete" && row != null)) {
         val clearing = dialog == "clear"
         AlertDialog(onDismissRequest = close, title = { Text(if (clearing) "Clear Local Storage?" else "删除评论") },
@@ -147,12 +151,7 @@ fun MyReplyScreen(
                         leadingContent = { Icon(Icons.Outlined.Delete, null, tint = colors.error) })
                 }
                 ListItem({ Text(if (mid == null) "屏蔽" else "举报", color = colors.error) }, Modifier.clickable {
-                    close()
-                    if (mid == null) vm.block(row) else {
-                        val url = "https://www.bilibili.com/h5/comment/report?oid=" + row.number("oid") + "&pageType=" +
-                            row.number("type") + "&rpid=" + row.number("id") + "&platform=android&build=8430300&" + theme
-                        navigate("webview", mapOf("url" to url))
-                    }
+                    if (mid == null) { close(); vm.block(row) } else dialog = "report"
                 }, leadingContent = { Icon(Icons.Outlined.ErrorOutline, null, tint = colors.error) })
                 ListItem({ Text("复制全部") }, Modifier.clickable { close(); copy(row.textAt("content", "message")) },
                     leadingContent = { Icon(Icons.Outlined.CopyAll, null) })
@@ -161,6 +160,13 @@ fun MyReplyScreen(
                 if (debug || mid == row.number("mid")) ListItem({ Text("检查评论") }, Modifier.clickable { close(); vm.check(row) },
                     leadingContent = { Icon(Icons.Outlined.Shield, null) })
             }
+        }
+        "report" -> MyReplyReport(close, web = {
+            val url = "https://www.bilibili.com/h5/comment/report?oid=" + row.number("oid") + "&pageType=" +
+                row.number("type") + "&rpid=" + row.number("id") + "&platform=android&build=8430300&" + theme
+            navigate("webview", mapOf("url" to url))
+        }, block = { close(); vm.block(row, notify = false) }) { reason, description, blacklist ->
+            vm.report(row, reason, description, blacklist)
         }
         "copy" -> AlertDialog(onDismissRequest = close,
             text = { SelectionContainer { Text(row.textAt("content", "message"), Modifier.verticalScroll(rememberScrollState())) } },

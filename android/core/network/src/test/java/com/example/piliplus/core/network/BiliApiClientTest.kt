@@ -79,6 +79,28 @@ class BiliApiClientTest {
         }
     }
 
+    @Test fun replyReportValidatesRequiredDetailsAndPreservesOptInBlacklist() = runBlocking {
+        val repository = BiliRepository(api(SnapshotSession("author")))
+        for (reason in listOf(0, 22, 21)) {
+            assertTrue(runCatching { repository.reportReply(123, 456, reason, null, false) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertEquals(0, server.requestCount)
+        for (block in listOf(false, true)) {
+            server.enqueue(response("""{"code":0,"data":{}}"""))
+            repository.reportReply(123, 456, if (block) 22 else 1, if (block) "detail" else null, block)
+            val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("/x/v2/reply/report", request.url.encodedPath)
+            val fields = request.body!!.utf8().split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+            assertEquals("csrf-author", fields["csrf"])
+            assertEquals("1", fields["type"])
+            assertEquals("123", fields["oid"])
+            assertEquals("456", fields["rpid"])
+            assertEquals(block.toString(), fields["add_blacklist"])
+            assertEquals(if (block) "22" else "1", fields["reason"])
+            assertEquals(if (block) "detail" else null, fields["content"])
+        }
+    }
+
     @Test fun replyFormsOmitUnsetThreadIdsAndKeepDistinctRootAndParent() = runBlocking {
         val repository = BiliRepository(api())
         suspend fun submit(root: Long, parent: Long): Map<String, String> {
