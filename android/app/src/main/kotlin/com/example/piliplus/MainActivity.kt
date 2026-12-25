@@ -656,6 +656,11 @@ private fun AppDestination(
                 onNavigate = navigate,
             )
         }
+        "favSearch", "laterSearch", "historySearch" ->
+            com.example.piliplus.feature.browse.LibrarySearchScreen(
+                graph.api, route.name, args, account?.mid, onBack, navigate, feedback,
+                preferences.double("smallCardWidth", 240.0).toFloat(),
+            )
         "followSearch" -> {
             val view = androidx.compose.ui.platform.LocalView.current
             com.example.piliplus.feature.browse.FollowSearchScreen(

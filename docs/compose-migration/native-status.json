@@ -358,45 +358,42 @@
       "original_sources": [
         "lib/pages/fav_search/view.dart:14"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": [],
-      "implementation_notes": "Routes to general search. Collection-specific behavior needs migration."
+      "evidence": []
     },
     {
       "route": "/historySearch",
       "original_sources": [
         "lib/pages/history_search/view.dart:11"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": [],
-      "implementation_notes": "Routes to general search. Collection-specific behavior needs migration."
+      "evidence": []
     },
     {
       "route": "/laterSearch",
       "original_sources": [
         "lib/pages/later_search/view.dart:15"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": [],
-      "implementation_notes": "Routes to general search. Collection-specific behavior needs migration."
+      "evidence": []
     },
     {
       "route": "/followSearch",
@@ -1138,7 +1135,7 @@
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt",
-      "test_methods_written": 15,
+      "test_methods_written": 16,
       "execution_status": "See GitHub Actions for the revision"
     },
     {

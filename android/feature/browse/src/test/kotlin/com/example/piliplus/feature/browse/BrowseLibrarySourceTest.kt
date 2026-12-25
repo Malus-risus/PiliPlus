@@ -6,7 +6,12 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.util.ArrayDeque
 import java.util.Collections
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.FormBody
@@ -33,7 +38,7 @@ class BrowseLibrarySourceTest {
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String = "DedeUserID=42; SESSDATA=test-cookie"
         }
-        private val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
             val body = if (request.url.encodedPath == "/x/web-interface/nav") WBI_KEYS else synchronized(responses) {
@@ -99,6 +104,38 @@ class BrowseLibrarySourceTest {
         assertTrue(first.hasMore)
         assertFalse(second.hasMore)
         assertFalse(second.advancePage)
+    }
+
+    @Test fun libraryBatchRequestsKeepSourceOrderAndAccountFields() = runBlocking {
+        val fixture = Fixture(*Array(4) { """{"code":0}""" })
+        val first = BrowseItem("1", "A", raw = json("""{"id":1,"type":2,"aid":11,"kid":21,"history":{"business":"archive"}}"""))
+        val second = BrowseItem("2", "B", raw = json("""{"id":2,"type":24,"aid":12,"kid":22,"history":{"business":"pgc"}}"""))
+        val items = listOf(first, second)
+        fixture.source.editSelection("favoriteFolder", items, 42, 77, 99, copy = true)
+        fixture.source.editSelection("later", items, 42, null, 99)
+        fixture.source.editSelection("history", items, 42, null)
+        fixture.source.editSelection("favoriteFolder", items, 42, 77)
+        val requests = fixture.libraryRequests()
+        assertEquals("/x/v3/fav/resource/copy", requests[0].url.encodedPath)
+        assertEquals("2:24,1:2", formBody(requests[0])["resources"])
+        assertEquals("77", formBody(requests[0])["src_media_id"])
+        assertEquals("42", formBody(requests[0])["mid"])
+        assertEquals("/x/v2/history/toview/move", requests[1].url.encodedPath)
+        assertFalse("mid" in formBody(requests[1]))
+        assertEquals("11,12", formBody(requests[1])["resources"])
+        assertEquals("archive_21,pgc_22", formBody(requests[2])["kid"])
+        assertEquals("1:2,2:24", formBody(requests[3])["resources"])
+        assertEquals("77", formBody(requests[3])["del_media_ids"])
+    }
+
+    @Test fun allFavoritesSearchPreservesFirstFolderAndType() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"has_more":false,"medias":[]}}""")
+        fixture.source.load("favoriteFolder", request("favoriteFolder",
+            args = mapOf("mediaId" to "77", "searchType" to "1"), filters = mapOf("keyword" to "歌")))
+        val url = fixture.libraryRequests().single().url
+        assertEquals("1", url.queryParameter("type"))
+        assertEquals("77", url.queryParameter("media_id"))
+        assertEquals("歌", url.queryParameter("keyword"))
     }
 
     @Test fun favoriteFolderAppliesSearchOrderAndServerPagination() = runBlocking {
@@ -196,6 +233,63 @@ class BrowseLibrarySourceTest {
         assertEquals("2", fixture.libraryRequests()[1].url.queryParameter("pn"))
         assertFalse(second.hasMore)
         assertFalse(second.advancePage)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun historySearchPinsWatchAndMainAccountsAndDeletesByKid() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[{"title":"视频","kid":777,"history":{"oid":888,"business":"archive","bvid":"BV2"}}]}}""",
+            """{"code":0,"data":{}}""",
+            """{"code":0,"data":{}}""",
+        )
+        var switched = false
+        val accounts = object : NetworkSession by fixture.session {
+            override fun bind(url: String): NetworkSession {
+                val token = when {
+                    switched -> "changed"
+                    url.endsWith("/history/search") -> "watch"
+                    else -> "main"
+                }
+                return object : NetworkSession by fixture.session {
+                    override fun bind(url: String): NetworkSession = this
+                    override fun csrfFor(url: String) = token
+                }
+            }
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val vm = LibrarySearchViewModel.create(BiliApiClient(session = accounts, client = fixture.client),
+                    "historySearch", emptyMap(), 42L)
+                vm.filters(mapOf("keyword" to "视频"))
+                val item = vm.state.first { it.items.isNotEmpty() }.items.single()
+                switched = true
+                vm.historyAction(item, delete = false)
+                vm.selection.first { !it.working && it.notice != null }
+                assertEquals(listOf(item), vm.state.value.items)
+                vm.clearEditNotice()
+                vm.historyAction(item, delete = true)
+                vm.selection.first { !it.working && it.notice != null }
+                assertTrue(vm.state.value.items.isEmpty())
+                val requests = fixture.libraryRequests()
+                assertEquals("main", formBody(requests[1])["csrf"])
+                assertEquals("BV2", formBody(requests[1])["bvid"])
+                assertEquals("watch", formBody(requests[2])["csrf"])
+                assertEquals("archive_777", formBody(requests[2])["kid"])
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun historyMenuRestrictsWatchLaterToEligibleVideos() {
+        val item = BrowseItem("1", "视频", arguments = mapOf("business" to "archive"))
+        assertTrue(item.canQueueHistory())
+        for (business in listOf("pgc", "live", "article", "article-list")) {
+            assertFalse(item.copy(arguments = mapOf("business" to business)).canQueueHistory())
+        }
+        assertFalse(item.copy(raw = json("""{"badge":"番剧"}""")).canQueueHistory())
+        assertFalse(item.copy(raw = json("""{"tag_name":"原创动画"}""")).canQueueHistory())
     }
 
     @Test fun historyUsesCursorFromLastItemAndSearchUsesBusinessAll() = runBlocking {

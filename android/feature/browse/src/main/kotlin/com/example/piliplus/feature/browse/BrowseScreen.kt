@@ -209,7 +209,7 @@ fun BrowseScreen(
         } else {
             Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 val homeFeed = normalized in browseHomeFeedRoutes
-                BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks,
+                BrowseControls(normalized, args, state, vm, currentMid, navigate, showTopBar, showRouteLinks,
                     showRefreshControl && !homeFeed) { prompt = it }
                 if (!homeFeed && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (homeFeed) {
@@ -328,6 +328,7 @@ private fun BrowseControls(
     args: Map<String, String>,
     state: BrowseState,
     vm: BrowseViewModel,
+    currentMid: Long?,
     navigate: (String, Map<String, String>) -> Unit,
     showTopBar: Boolean,
     showRouteLinks: Boolean,
@@ -354,7 +355,7 @@ private fun BrowseControls(
             FilterChip(selected = target == route, onClick = { navigate(target, args.filterKeys { it == "mid" }) }, label = { Text(label) })
         }
     }
-    val searchable = route in setOf("favoriteFolder", "later", "history", "memberVideos", "topicSearch")
+    val searchable = route in setOf("memberVideos", "topicSearch")
     if (searchable) {
         var query by rememberSaveable(route, args["keyword"]) { mutableStateOf(args["keyword"].orEmpty()) }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -391,6 +392,27 @@ private fun BrowseControls(
             Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         } else {
             Spacer(Modifier.weight(1f))
+        }
+        if (route in setOf("favorite", "favoriteFolder", "history", "later")) {
+            IconButton(onClick = {
+                when (route) {
+                    "favorite", "favoriteFolder" -> {
+                        val all = route == "favorite"
+                        val folder = if (all) state.items.firstOrNull() else state.header
+                        if (folder != null) navigate("favSearch", mapOf(
+                            "mediaId" to folder.id, "title" to folder.title,
+                            "count" to folder.raw.str("media_count"), "type" to if (all) "1" else "0",
+                            "isOwner" to (all || currentMid != null && folder.metadata.ownerMid == currentMid).toString(),
+                        ))
+                    }
+                    "later" -> navigate("laterSearch", mapOf(
+                        "type" to "0", "mid" to currentMid?.toString().orEmpty(),
+                        "mediaId" to currentMid?.toString().orEmpty(), "title" to "稍后再看",
+                        "count" to state.totalResults?.toString().orEmpty(),
+                    ))
+                    else -> navigate("historySearch", emptyMap())
+                }
+            }) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
         }
         when (route) {
             "favorite" -> TextButton(onClick = {

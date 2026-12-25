@@ -52,7 +52,9 @@ def native_source(route: str) -> str:
     }
     if route in exact:
         return exact[route]
-    if route in {"/search", "/searchResult", "/searchTrending", "/favSearch", "/historySearch", "/laterSearch"}:
+    if route in {"/favSearch", "/historySearch", "/laterSearch"}:
+        return BROWSE_DIR + "LibrarySearchScreen.kt"
+    if route in {"/search", "/searchResult", "/searchTrending"}:
         return BROWSE_DIR + "BrowseSearchScreen.kt"
     if route in {"/followed", "/sameFollowing"}:
         return BROWSE_DIR + "FollowRelationExtraScreen.kt"
@@ -85,8 +87,6 @@ def main() -> None:
                         "implementation_status": "ui_only_adapter_missing" if candidate == BROWSE and not adapters else "source_present_parity_unverified" if exists else "missing",
                         "still_flutter_entrypoint": bool(re.search(r"\b(?:FlutterActivity|FlutterFragmentActivity|AudioServiceActivity)\b|io\.flutter\.", text)),
                         "original_behavior_parity": "unverified", "ux_parity": "unverified", "ci_validation": "unverified", "evidence": []}
-        if entry["route"] in {"/favSearch", "/historySearch", "/laterSearch"}:
-            record["implementation_notes"] = "Routes to general search. Collection-specific behavior needs migration."
         records.append(record)
     native_route_aliases = []
     for route in ("/webdavSetting", "/webdav"):

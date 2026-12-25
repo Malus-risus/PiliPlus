@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class BrowseViewModel(
+open class BrowseViewModel(
     private val source: BrowseDataSource,
     private val route: String,
     arguments: Map<String, String>,
@@ -34,6 +34,10 @@ class BrowseViewModel(
 
     init {
         if (loadImmediately && route != "dynamicEditor") refresh()
+    }
+
+    protected fun discardItems(items: Set<BrowseItem>) {
+        mutableState.update { state -> state.copy(items = state.items.filterNot { it in items }) }
     }
 
     fun clearSearch() {

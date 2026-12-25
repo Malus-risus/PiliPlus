@@ -169,9 +169,9 @@ class BiliRepository(val api: BiliApiClient) {
         mapOf("up_mid" to mid, "pn" to page, "ps" to 20))
     suspend fun favoriteFolderChoices(mid: Long, aid: Long? = null): JsonObject = api.get(BiliEndpoints.favFolder,
         mapOf("up_mid" to mid, "rid" to aid, "type" to 2))
-    suspend fun favoriteVideos(mediaId: Long, page: Int = 1, keyword: String = "", order: String = "mtime"): JsonObject =
+    suspend fun favoriteVideos(mediaId: Long, page: Int = 1, keyword: String = "", order: String = "mtime", type: Int = 0): JsonObject =
         api.get(BiliEndpoints.favResourceList, mapOf("media_id" to mediaId, "pn" to page, "ps" to 20,
-            "keyword" to keyword, "order" to order, "tid" to 0, "platform" to "web", "type" to 0))
+            "keyword" to keyword, "order" to order, "tid" to 0, "platform" to "web", "type" to type))
     suspend fun addFavoriteFolder(title: String, description: String = "", isPrivate: Boolean = false): JsonObject =
         api.post(BiliEndpoints.addFolder, mapOf("title" to title, "intro" to description, "privacy" to if (isPrivate) 1 else 0))
     suspend fun editFavoriteFolder(mediaId: Long, title: String, description: String = "", isPrivate: Boolean = false): JsonObject =

@@ -620,11 +620,11 @@ private fun VerticalFeedCard(
 @Composable
 internal fun HorizontalFeedCard(
     item: BrowseItem, navigate: (String, Map<String, String>) -> Unit, modifier: Modifier,
-    search: Boolean = false, onCover: () -> Unit,
+    search: Boolean = false, libraryRoute: String? = null, onSelect: (() -> Unit)? = null, onCover: () -> Unit,
 ) {
     val season = item.kind == BrowseKind.Season
     val metadata = item.metadata
-    Row(modifier.combinedClickable(onClick = { item.destination?.let { navigate(it, item.arguments) } }, onLongClick = onCover)
+    Row(modifier.combinedClickable(onClick = onSelect ?: { item.destination?.let { navigate(it, item.arguments) } }, onLongClick = onCover)
         .padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.width(if (season) 75.dp else 160.dp).height(100.dp).clip(RoundedCornerShape(6.dp))) {
             AsyncImage(item.cover, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -643,11 +643,30 @@ internal fun HorizontalFeedCard(
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (libraryRoute == "historySearch") {
+                val muted = MaterialTheme.colorScheme.outline
+                Text(item.title, modifier = Modifier.padding(end = 32.dp), maxLines = if (item.raw.number("videos") > 1) 1 else 2,
+                    overflow = TextOverflow.Ellipsis, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = .3.sp)
+                val episode = item.raw.str("show_title")
+                if (item.arguments["business"] == "pgc" && episode.isNotEmpty()) {
+                    Text(episode, maxLines = 2, overflow = TextOverflow.Ellipsis, color = muted, fontSize = 13.sp, lineHeight = 16.sp)
+                }
+                Spacer(Modifier.weight(1f))
+                if (metadata.ownerName.isNotEmpty()) Text(metadata.ownerName, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis, color = muted, style = MaterialTheme.typography.labelMedium)
+                Text(historyViewTime(item.raw.number("view_at")), color = muted, style = MaterialTheme.typography.labelMedium)
+                return@Column
+            }
             Text(if (search) searchTitle(item.raw.str("title")) else androidx.compose.ui.text.AnnotatedString(item.title),
                 Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = .3.sp)
-            Text(if (season) item.subtitle else listOf(browsePubdate(metadata.pubdate), metadata.ownerName)
-                .filter(String::isNotEmpty).joinToString("  "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+            val subtitle = when {
+                season -> item.subtitle
+                libraryRoute == "laterSearch" -> metadata.ownerName
+                else -> listOf(browsePubdate(metadata.pubdate), metadata.ownerName)
+                    .filter(String::isNotEmpty).joinToString(if (libraryRoute == "favSearch") " " else "  ")
+            }
+            Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.outline, fontSize = 12.sp, lineHeight = 12.sp)
             if (!search || item.destination != "liveRoom") FeedStats(metadata, follows = season)
         }

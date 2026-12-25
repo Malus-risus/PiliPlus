@@ -33,9 +33,9 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/displayModeSetting` | `lib/pages/setting/pages/display_mode.dart:15` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/DisplayModeScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/articlePage` | `lib/pages/article/view.dart:50` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/playSpeedSet` | `lib/pages/setting/pages/play_speed_set.dart:16` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/PlaySpeedSetScreen.kt` | present; parity unverified | unverified / unverified | unverified |
-| `/favSearch` | `lib/pages/fav_search/view.dart:14` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt` | Routes to general search. Collection-specific behavior needs migration. | unverified / unverified | unverified |
-| `/historySearch` | `lib/pages/history_search/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt` | Routes to general search. Collection-specific behavior needs migration. | unverified / unverified | unverified |
-| `/laterSearch` | `lib/pages/later_search/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt` | Routes to general search. Collection-specific behavior needs migration. | unverified / unverified | unverified |
+| `/favSearch` | `lib/pages/fav_search/view.dart:14` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/historySearch` | `lib/pages/history_search/view.dart:11` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/laterSearch` | `lib/pages/later_search/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/followSearch` | `lib/pages/follow_search/view.dart:10` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowSearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/whisper` | `lib/pages/whisper/view.dart:18` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/whisperDetail` | `lib/pages/whisper_detail/view.dart:38` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
@@ -139,7 +139,7 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 | `android/app/src/androidTest/kotlin/com/example/piliplus/LiveDirectoryNavigationTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt` | 9 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt` | 4 | See GitHub Actions for the revision |
-| `android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt` | 15 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt` | 16 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/SessionDeletionOrderTest.kt` | 3 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/WebDavRepositorySourceTest.kt` | 3 | See GitHub Actions for the revision |
 

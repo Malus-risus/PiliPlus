@@ -513,6 +513,11 @@ class BrowseParsersTest {
         fun seconds(year: Int, month: Int, day: Int, hour: Int = 12) =
             LocalDateTime.of(year, month, day, hour, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
         val now = seconds(2026, 12, 22)
+        assertEquals("", historyViewTime(0, now))
+        assertEquals("今天 11:00", historyViewTime(seconds(2026, 12, 22, 11), now))
+        assertEquals("昨天 23:00", historyViewTime(seconds(2025, 12, 31, 23), seconds(2026, 1, 1, 0)))
+        assertEquals("12-20 12:00", historyViewTime(seconds(2026, 12, 20), now))
+        assertEquals("2025-12-20 12:00", historyViewTime(seconds(2025, 12, 20), now))
         assertEquals("", browsePubdate(null, now))
         assertEquals("", browsePubdate(0, now))
         assertEquals("昨天 11:00", browsePubdate(seconds(2026, 12, 21, 11), now))

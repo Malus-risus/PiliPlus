@@ -34,7 +34,6 @@ fun canonicalRoute(source: String): String = when (source.trimStart('/').substri
     "dmBlock", "danmakuBlock" -> "danmakuBlock"
     "fav", "library", "favorite" -> "favorite"
     "favDetail", "favoriteFolder" -> "favoriteFolder"
-    "favSearch", "laterSearch", "historySearch" -> "search"
     "searchResult" -> "searchResult"
     "searchTrending" -> "searchTrending"
     "dynamics" -> "dynamic"

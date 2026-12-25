@@ -87,6 +87,19 @@ internal fun browseDuration(seconds: Long): String {
         else (duration / 3600).toString().padStart(2, '0') + ":$minutes:$remainder"
 }
 
+internal fun historyViewTime(seconds: Long, nowSeconds: Long = System.currentTimeMillis() / 1000): String {
+    if (seconds == 0L) return ""
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochSecond(nowSeconds).atZone(zone).toLocalDate()
+    val date = Instant.ofEpochSecond(seconds).atZone(zone)
+    val pattern = when (date.toLocalDate()) {
+        today -> "今天 HH:mm"
+        today.minusDays(1) -> "昨天 HH:mm"
+        else -> if (date.year == today.year) "MM-dd HH:mm" else "yyyy-MM-dd HH:mm"
+    }
+    return date.format(DateTimeFormatter.ofPattern(pattern, Locale.ROOT))
+}
+
 internal fun browsePubdate(
     seconds: Long?, nowSeconds: Long = System.currentTimeMillis() / 1000, compact: Boolean = false,
 ): String {

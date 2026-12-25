@@ -14,6 +14,15 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class RouteIntentTest {
     @Test
+    fun librarySearchRoutesKeepTheirScopeAndFolderArguments() {
+        for (name in listOf("favSearch", "historySearch", "laterSearch")) {
+            val route = routeFromTarget("/$name?type=1", mapOf("mediaId" to "42"))
+            assertEquals(name, route.name)
+            assertEquals(mapOf("type" to "1", "mediaId" to "42"), route.arguments)
+        }
+    }
+
+    @Test
     fun sharedBvLinkPreservesPartAndStartTime() {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"

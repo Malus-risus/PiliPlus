@@ -46,6 +46,62 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         }
     }
 
+    suspend fun destinations(mid: Long): List<BrowseItem> {
+        require(mid > 0) { "账号未登录" }
+        val data = repository.api.get(BiliEndpoints.favFolder, mapOf("up_mid" to mid))
+        return BrowseParsers.objects(data, "list").map { BrowseParsers.folder(it) }
+    }
+
+    suspend fun editSelection(
+        route: String, items: List<BrowseItem>, mid: Long?, folder: Long?,
+        target: Long? = null, copy: Boolean = false,
+    ) {
+        require(items.isNotEmpty() && (!copy || target != null)) { "请选择内容" }
+        val favorites = route == "favoriteFolder"
+        val history = route == "history"
+        require(favorites || history || route == "later")
+        if (favorites) require(folder != null && folder > 0) { "收藏夹标识缺失" }
+        val ordered = if (favorites && target != null) items.asReversed() else items
+        val resources = ordered.map { item ->
+            val raw = item.raw
+            when {
+                favorites -> {
+                    val id = positiveId(raw.str("id"), "收藏内容标识缺失")
+                    val type = positiveId(raw.str("type"), "收藏内容类型无效")
+                    "$id:$type"
+                }
+                history -> {
+                    val business = raw.textAt("history", "business")
+                    require(business.isNotBlank() && ',' !in business) { "观看历史业务缺失" }
+                    business + "_" + positiveId(raw.str("kid"), "观看历史标识缺失")
+                }
+                else -> positiveId(raw.str("aid"), "稍后再看标识缺失").toString()
+            }
+        }
+        if (target != null) {
+            require(target > 0 && !history && mid != null && mid > 0)
+            val endpoint = when {
+                favorites && copy -> BiliEndpoints.copyFav
+                favorites -> BiliEndpoints.moveFav
+                copy -> BiliEndpoints.copyToview
+                else -> BiliEndpoints.moveToview
+            }
+            repository.api.post(endpoint, buildMap<String, Any?> {
+                if (favorites) put("src_media_id", folder)
+                put("tar_media_id", target)
+                if (copy) put("mid", mid)
+                put("resources", resources.joinToString(","))
+                put("platform", "web")
+            })
+        } else when {
+            history -> repository.api.post(BiliEndpoints.delHistory,
+                mapOf("kid" to resources.joinToString(","), "jsonp" to "jsonp"))
+            favorites -> repository.api.post(BiliEndpoints.favVideo,
+                mapOf("resources" to resources.joinToString(","), "add_media_ids" to "", "del_media_ids" to folder))
+            else -> repository.deleteWatchLater(resources.map(String::toLong))
+        }
+    }
+
     private suspend fun loadFavorite(request: BrowseRequest): BrowsePage {
         val mid = request.currentMid?.takeIf { it > 0 } ?: throw IllegalArgumentException("账号未登录")
         val data = repository.favoriteFolders(mid, request.page)
@@ -73,7 +129,8 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         val keyword = request.parameters["keyword"].orEmpty()
         val order = firstText(request.parameters["order"].orEmpty(), "mtime")
         require(order in FAVORITE_ORDERS) { "收藏排序无效" }
-        val data = repository.favoriteVideos(mediaId, request.page, keyword, order)
+        val type = if (request.parameters["searchType"] == "1") 1 else 0
+        val data = repository.favoriteVideos(mediaId, request.page, keyword, order, type)
         val info = data.obj("info").takeIf { it.isNotEmpty() }
         val items = BrowseParsers.objects(data, "medias").map { favoriteMedia(it) }
         val total = info?.textAt("media_count")?.toLongOrNull() ?: data.textAt("count").toLongOrNull()
@@ -190,7 +247,7 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
 
     private suspend fun loadHistory(request: BrowseRequest): BrowsePage {
         val keyword = request.parameters["keyword"].orEmpty()
-        if (keyword.isNotBlank()) {
+        if (keyword.isNotEmpty()) {
             val data = repository.api.get(
                 BiliEndpoints.searchHistory,
                 mapOf("keyword" to keyword, "pn" to request.page, "business" to "all"),
