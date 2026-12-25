@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
@@ -29,7 +30,9 @@ class BrowseNavigationTest {
         destination = "member", arguments = mapOf("mid" to "42"))
     private var destination: Pair<String, Map<String, String>>? = null
 
-    private fun show(route: String, args: Map<String, String>, page: (BrowseRequest) -> BrowsePage) {
+    private fun show(
+        route: String, args: Map<String, String>, list: LazyListState = LazyListState(), page: (BrowseRequest) -> BrowsePage,
+    ) {
         val api = BiliApiClient()
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest) = page(request)
@@ -37,7 +40,7 @@ class BrowseNavigationTest {
         compose.setContent {
             MaterialTheme {
                 BrowseScreen(route, args, { name, params -> destination = name to params }, api,
-                    currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false)
+                    currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false, listState = list)
             }
         }
     }
@@ -56,6 +59,29 @@ class BrowseNavigationTest {
         compose.runOnIdle { source.value = "https://music.bilibili.com/h5/music-detail?music_id=MA001234" }
         button.assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals("/musicDetail" to mapOf("musicId" to "MA001234"), destination) }
+    }
+
+    @Test fun detailAnchorRevealsTheExactOffscreenChild() {
+        val target = 9_007_199_254_740_993L
+        val rows = (0..39).map { i ->
+            BrowseItem((target - 25 + i).toString(), "评论 $i", kind = BrowseKind.Reply, content = "第 $i 条正文")
+        }
+        val list = LazyListState()
+        show("replyDetail", mapOf("oid" to "123", "root" to rows.first().id,
+            "comment_secondary_id" to target.toString()), list) { BrowsePage(rows) }
+        compose.onNodeWithText("第 25 条正文").assertIsDisplayed()
+        compose.onNodeWithText("第 0 条正文").assertDoesNotExist()
+        compose.runOnIdle {
+            val layout = list.layoutInfo
+            val child = layout.visibleItemsInfo.single { it.index == 25 }
+            val available = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding
+            assertEquals((available - child.size) / 4f, child.offset.toFloat(), 1f)
+            assertEquals(null, destination)
+        }
+        compose.runOnIdle { list.requestScrollToItem(0) }
+        compose.onNodeWithText("第 0 条正文").assertIsDisplayed()
+        compose.onNodeWithText("刷新").performClick()
+        compose.onNodeWithText("第 0 条正文").assertIsDisplayed()
     }
 
     @Test fun ownSpaceOpensProfileEditor() {

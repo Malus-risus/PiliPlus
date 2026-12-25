@@ -1095,7 +1095,7 @@
   "app_instrumentation_tests": [
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt",
-      "test_methods_written": 4,
+      "test_methods_written": 5,
       "execution_status": "See GitHub Actions for the revision"
     },
     {

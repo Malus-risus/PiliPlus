@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -38,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +68,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -86,6 +90,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.merge
+import kotlin.math.roundToInt
 
 /** Commands from the original root-tab and Home-tab reselect gestures. */
 enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
@@ -146,6 +151,9 @@ fun BrowseScreen(
         factory = factory,
     )
     val state by vm.state.collectAsStateWithLifecycle()
+    val replyHighlight = if (normalized == "replyDetail") {
+        detailReplyHighlight(args, currentMid, state, listState)
+    } else null
     val navigation by vm.navigation.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var prompt by remember { mutableStateOf<ActionPrompt?>(null) }
@@ -317,6 +325,7 @@ fun BrowseScreen(
                                     ))
                                 } else item
                                 BrowseCard(displayItem, normalized, currentMid, vm, navigate,
+                                    highlight = replyHighlight?.takeIf { it.first == index }?.second,
                                     onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
                             }
                         }
@@ -360,6 +369,35 @@ fun BrowseScreen(
             prompt = null
         }
     }
+}
+
+@Composable
+private fun detailReplyHighlight(
+    args: Map<String, String>, currentMid: Long?, state: BrowseState, list: LazyListState,
+): Pair<Int, Color>? {
+    val target = (args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"])
+        ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+    var consumed by rememberSaveable(args, currentMid) { mutableStateOf(false) }
+    var highlight by remember(args, currentMid) { mutableStateOf<Pair<Int, Float>?>(null) }
+    LaunchedEffect(list, args, currentMid, state.loading, state.error, state.items) {
+        if (consumed || state.loading || state.error != null) return@LaunchedEffect
+        val index = state.items.indexOfFirst { it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target }
+        if (index < 0) return@LaunchedEffect
+        consumed = true
+        val position = index + if (state.header != null) 1 else 0
+        list.scrollToItem(position)
+        val layout = list.layoutInfo
+        val row = layout.visibleItemsInfo.firstOrNull { it.index == position } ?: return@LaunchedEffect
+        val space = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding - row.size
+        list.scrollToItem(position, -(space * 0.25f).roundToInt())
+        try {
+            animate(0f, 1f, animationSpec = tween(200, delayMillis = 800, easing = LinearEasing)) { value, _ ->
+                highlight = index to value
+            }
+        } finally { highlight = null }
+    }
+    val colors = MaterialTheme.colorScheme
+    return highlight?.let { (index, progress) -> index to lerp(colors.inverseOnSurface, colors.surface, progress) }
 }
 
 private data class ActionPrompt(
@@ -500,12 +538,17 @@ private fun BrowseCard(
     vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
     onOpen: (() -> Unit)? = null,
+    highlight: Color? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
     val clickable = if (item.destination != null) Modifier.clickable {
         if (onOpen != null) onOpen() else navigate(item.destination, item.arguments)
     } else Modifier
-    OutlinedCard(Modifier.fillMaxWidth().then(clickable)) {
+    OutlinedCard(
+        Modifier.fillMaxWidth().then(clickable),
+        colors = if (highlight == null) CardDefaults.outlinedCardColors()
+            else CardDefaults.outlinedCardColors(containerColor = highlight),
+    ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.cover.isNotBlank()) {
