@@ -36,7 +36,7 @@ class FollowRelationExtraTest {
         }
     }
 
-    private fun fixture(vararg responses: String): Pair<BiliRepository, MutableList<Request>> {
+    private fun fixture(vararg responses: String, card: String? = null): Pair<BiliRepository, MutableList<Request>> {
         val queue = ArrayDeque(responses.toList())
         val recorded = Collections.synchronizedList(mutableListOf<Request>())
         val session = object : NetworkSession by AnonymousSession {
@@ -46,7 +46,7 @@ class FollowRelationExtraTest {
         }
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             recorded += chain.request()
-            val body = queue.removeFirstOrNull() ?: "{}"
+            val body = if (chain.request().url.encodedPath == "/x/web-interface/card") checkNotNull(card) else queue.removeFirst()
             Response.Builder()
                 .request(chain.request())
                 .protocol(Protocol.HTTP_1_1)
@@ -93,11 +93,12 @@ class FollowRelationExtraTest {
 
     @Test fun sameFollowingLoadsMissingNameAndUsesSameFollowingEndpoint() = runBlocking {
         val (repo, requests) = fixture(
-            """{"code":0,"data":{"card":{"name":"Bob"}}}""",
             """{"code":0,"data":{"total":1,"list":[{"mid":20,"uname":"Mutual","face":"https://a/3.jpg","sign":"","attribute":6}]}}""",
+            card = """{"code":0,"data":{"card":{"name":"Bob"}}}""",
         )
         val model = FollowRelationExtraViewModel(repo, sameFollowing = true, mid = 77L, initialName = "")
         waitUntil { !model.state.value.loading && model.state.value.name == "Bob" && model.state.value.items.size == 1 }
+        assertTrue(requests.any { it.url.encodedPath == "/x/web-interface/card" && it.url.queryParameter("mid") == "77" })
         assertTrue(requests.any { it.url.encodedPath == "/x/relation/same/followings" && it.url.queryParameter("vmid") == "77" })
         assertEquals("Bob", model.state.value.name)
         assertEquals(1, model.state.value.items.size)
