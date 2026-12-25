@@ -24,6 +24,7 @@ import java.net.URLDecoder
 import java.security.KeyPairGenerator
 import java.time.LocalDateTime
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
@@ -238,23 +239,37 @@ class LoginInstrumentedTest {
     }
 
     @Test fun qrStopsOffScreenAndExpiresOnEitherServerOrLocalDeadline() {
-        respond { if (it == QR) TICKET else """{"code":86038,"message":"expired"}""" }
+        val generations = AtomicInteger()
+        val expireOnServer = AtomicBoolean(false)
+        respond { path ->
+            when (path) {
+                QR -> TICKET.also { generations.incrementAndGet() }
+                POLL -> if (expireOnServer.get()) """{"code":86038,"message":"expired"}"""
+                    else """{"code":86090,"message":"等待确认"}"""
+                else -> ERROR
+            }
+        }
         compose.runOnIdle { model.qrVisibility(true) }
         waitFor { it.qr != null }
         compose.runOnIdle {
+            val qr = model.state.value.qr
             model.qrVisibility(false)
             clock.addAndGet(25_000)
             model.qrVisibility(true)
+            assertTrue(model.state.value.qr === qr)
+            assertEquals(155, model.state.value.remaining)
+            expireOnServer.set(true)
         }
-        assertEquals(155, model.state.value.remaining)
         waitFor { it.remaining == 0 }
         assertEquals("二维码已过期，请刷新", model.state.value.status)
-        assertEquals(2, fixture.server.requestCount)
+        assertEquals(1, generations.get())
+        expireOnServer.set(false)
         compose.runOnIdle { model.generateQr() }
         waitFor { it.qr != null && it.remaining == 180 }
         clock.addAndGet(180_000)
         waitFor { it.remaining == 0 }
-        assertEquals(3, fixture.server.requestCount)
+        assertEquals("二维码已过期，请刷新", model.state.value.status)
+        assertEquals(2, generations.get())
         assertFalse(model.state.value.done)
     }
 

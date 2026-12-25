@@ -1,17 +1,12 @@
 package com.example.piliplus.core.designsystem
 
-import android.view.Window
+import android.view.View
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -32,14 +27,10 @@ fun Dialog(
     content: @Composable () -> Unit,
 ) {
     val registry = LocalRootFeedbackRegistry.current
-    val capture = remember { NativeDialogCapture() }
     ComposeDialog(onDismissRequest = onDismissRequest, properties = properties) {
-        val window = checkNotNull((LocalView.current.parent as? DialogWindowProvider)?.window)
-        capture.window = window
         content()
-        if (registry != null) RootLoadingBackHandler(registry.state, window)
+        if (registry != null) BindNativeDialog(registry)
     }
-    NativeDialogLifecycle(capture, registry)
 }
 
 /** The mandatory confirmButton slot captures the native window without adding layout nodes. */
@@ -61,14 +52,11 @@ fun AlertDialog(
     properties: DialogProperties = DialogProperties(),
 ) {
     val registry = LocalRootFeedbackRegistry.current
-    val capture = remember { NativeDialogCapture() }
     MaterialAlertDialog(
         onDismissRequest = onDismissRequest,
         confirmButton = {
-            val window = checkNotNull((LocalView.current.parent as? DialogWindowProvider)?.window)
-            capture.window = window
             confirmButton()
-            if (registry != null) RootLoadingBackHandler(registry.state, window)
+            if (registry != null) BindNativeDialog(registry)
         },
         modifier = modifier.widthIn(min = 280.dp, max = 420.dp),
         dismissButton = dismissButton,
@@ -89,33 +77,32 @@ fun AlertDialog(
         tonalElevation = tonalElevation,
         properties = properties,
     )
-    NativeDialogLifecycle(capture, registry)
-}
-
-private class NativeDialogCapture {
-    var window by mutableStateOf<Window?>(null)
-    var announcedWindow: Window? = null
 }
 
 @Composable
-private fun NativeDialogLifecycle(
-    capture: NativeDialogCapture,
-    registry: RootFeedbackWindowRegistry?,
-) {
-    if (registry == null) return
-    val window = capture.window
-    DisposableEffect(capture, registry) {
-        onDispose {
-            capture.announcedWindow?.let(registry::nativeDialogDisposed)
-            capture.announcedWindow = null
+private fun BindNativeDialog(registry: RootFeedbackWindowRegistry) {
+    val view = LocalView.current
+    val window = checkNotNull((view.parent as? DialogWindowProvider)?.window)
+    RootLoadingBackHandler(registry.state, window)
+    DisposableEffect(view, window, registry) {
+        // The dialog's ViewRoot must finish attaching before the overlay can move above it.
+        val announce = Runnable { if (view.isAttachedToWindow) registry.nativeDialogShown(window) }
+        val attachment = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                view.post(announce)
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                view.removeCallbacks(announce)
+                registry.nativeDialogDisposed(window)
+            }
         }
-    }
-    SideEffect {
-        if (window != null && capture.announcedWindow !== window) {
-            capture.announcedWindow?.let(registry::nativeDialogDisposed)
-            capture.announcedWindow = window
-            // Outer effects run after stock Dialog's show RememberObserver.
-            registry.nativeDialogShown(window)
+        view.addOnAttachStateChangeListener(attachment)
+        if (view.isAttachedToWindow) view.post(announce)
+        onDispose {
+            view.removeOnAttachStateChangeListener(attachment)
+            view.removeCallbacks(announce)
+            registry.nativeDialogDisposed(window)
         }
     }
 }
