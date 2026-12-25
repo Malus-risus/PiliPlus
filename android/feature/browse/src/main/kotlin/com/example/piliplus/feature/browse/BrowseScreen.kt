@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -107,7 +108,7 @@ fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
 /**
  * Public integration point. The default reader uses the supplied API and its bound account session.
  */
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun BrowseScreen(
     route: String,
@@ -154,8 +155,12 @@ fun BrowseScreen(
         factory = factory,
     )
     val state by vm.state.collectAsStateWithLifecycle()
+    val thread = normalized == "replyDetail" && args["dialog"].isNullOrBlank()
+    val threadRoot = if (thread) state.items.firstOrNull()?.takeIf {
+        it.kind == BrowseKind.Reply && it.id == it.arguments["root"]
+    } else null
     val replyHighlight = if (normalized == "replyDetail") {
-        detailReplyHighlight(args, currentMid, state, listState)
+        detailReplyHighlight(args, currentMid, state, listState, thread)
     } else null
     val navigation by vm.navigation.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -289,6 +294,14 @@ fun BrowseScreen(
                                 BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
                             }
                         }
+                        if (threadRoot != null) {
+                            item(key = "thread-root:" + threadRoot.id) {
+                                BrowseCard(threadRoot, normalized, currentMid, vm, navigate) { prompt = it }
+                            }
+                        }
+                        if (thread) stickyHeader(key = "thread-sort") {
+                            ReplySortHeader(state, vm, detail = true)
+                        }
                         state.error?.let { error ->
                             item(key = "error") {
                                 OutlinedCard(Modifier.fillMaxWidth()) {
@@ -309,7 +322,8 @@ fun BrowseScreen(
                                 }
                             }
                         }
-                        itemsIndexed(state.items, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { index, item ->
+                        val rows = if (threadRoot == null) state.items else state.items.subList(1, state.items.size)
+                        itemsIndexed(rows, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { index, item ->
                             if (normalized == "vote" && item.kind == BrowseKind.Vote) {
                                 OutlinedCard(Modifier.fillMaxWidth().clickable {
                                     val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
@@ -376,16 +390,18 @@ fun BrowseScreen(
 
 @Composable
 private fun detailReplyHighlight(
-    args: Map<String, String>, currentMid: Long?, state: BrowseState, list: LazyListState,
+    args: Map<String, String>, currentMid: Long?, state: BrowseState, list: LazyListState, hasSortHeader: Boolean,
 ): Pair<Long, Color>? {
     val target = (args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"])
         ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
     var consumed by rememberSaveable(args, currentMid) { mutableStateOf(false) }
     var highlight by remember(args, currentMid) { mutableStateOf<Float?>(null) }
     val index = remember(target, state.items) {
-        state.items.indexOfFirst { it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target }
+        state.items.indexOfFirst {
+            it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target && it.arguments["root"]?.toLongOrNull() != target
+        }
     }
-    val position = index + if (state.header != null) 1 else 0
+    val position = index + (if (state.header != null) 1 else 0) + (if (hasSortHeader) 1 else 0)
     LaunchedEffect(list, args, currentMid, position, state.loading, state.error) {
         if (consumed || index < 0 || state.loading || state.error != null) return@LaunchedEffect
         snapshotFlow { list.layoutInfo }.first {
@@ -395,7 +411,9 @@ private fun detailReplyHighlight(
         val layout = list.layoutInfo
         val row = layout.visibleItemsInfo.firstOrNull { it.index == position } ?: return@LaunchedEffect
         val space = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding - row.size
-        list.scrollToItem(position, -(space * 0.25f).roundToInt())
+        val pinned = layout.visibleItemsInfo.firstOrNull { it.key == "thread-sort" }
+        val visibleTop = pinned?.let { it.offset + it.size } ?: 0
+        list.scrollToItem(position, -maxOf(visibleTop, (space * 0.25f).roundToInt()))
         consumed = true
         highlight = 0f
     }
@@ -417,6 +435,28 @@ private data class ActionPrompt(
     val fields: List<Pair<String, String>> = emptyList(),
     val values: Map<String, String> = emptyMap(),
 )
+
+@Composable
+private fun ReplySortHeader(state: BrowseState, vm: BrowseViewModel, detail: Boolean) {
+    val key = if (detail) "threadSort" else "sort"
+    val hot = state.filters[key]?.let { it == "1" } ?: !detail
+    val secondary = MaterialTheme.colorScheme.secondary
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+        .padding(start = 12.dp, end = 6.dp, top = 2.5.dp, bottom = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        val title = if (detail) state.totalResults?.let { "相关回复共${shortCount(it.toLong())}条" }.orEmpty()
+            else if (hot) "最热评论" else "最新评论"
+        Text(title, Modifier.weight(1f), fontSize = 13.sp)
+        TextButton(onClick = {
+            if (!state.loading && !state.loadingMore) vm.filters(mapOf(key to if (hot) "0" else "1"))
+        }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(16.dp), tint = secondary)
+            Spacer(Modifier.width(4.dp))
+            val label = if (detail) { if (hot) "按热度" else "按时间" } else if (hot) "最热" else "最新"
+            Text(label, fontSize = 13.sp, color = secondary)
+        }
+    }
+}
 
 @Composable
 private fun BrowseControls(
@@ -480,26 +520,7 @@ private fun BrowseControls(
         "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
             "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
         )) { vm.filters(mapOf("type" to it)) }
-        "reply", "replyDetail" -> {
-            val detail = route == "replyDetail"
-            val key = if (detail) "threadSort" else "sort"
-            val hot = state.filters[key]?.let { it == "1" } ?: !detail
-            val secondary = MaterialTheme.colorScheme.secondary
-            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 2.5.dp, bottom = 2.5.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                val title = if (detail) state.totalResults?.let { "相关回复共${shortCount(it.toLong())}条" }.orEmpty()
-                    else if (hot) "最热评论" else "最新评论"
-                Text(title, Modifier.weight(1f), fontSize = 13.sp)
-                TextButton(onClick = {
-                    if (!state.loading && !state.loadingMore) vm.filters(mapOf(key to if (hot) "0" else "1"))
-                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(16.dp), tint = secondary)
-                    Spacer(Modifier.width(4.dp))
-                    val label = if (detail) { if (hot) "按热度" else "按时间" } else if (hot) "最热" else "最新"
-                    Text(label, fontSize = 13.sp, color = secondary)
-                }
-            }
-        }
+        "reply" -> ReplySortHeader(state, vm, detail = false)
         "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
     if (showTopBar || showRefreshControl || route in setOf("favorite", "followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {

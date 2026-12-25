@@ -64,7 +64,8 @@ class BrowseNavigationTest {
     @Test fun detailAnchorRevealsTheExactOffscreenChild() {
         val target = 9_007_199_254_740_993L
         val rows = (0..39).map { i ->
-            BrowseItem((target - 25 + i).toString(), "评论 $i", kind = BrowseKind.Reply, content = "第 $i 条正文")
+            BrowseItem((target - 25 + i).toString(), "评论 $i", kind = BrowseKind.Reply, content = "第 $i 条正文",
+                arguments = mapOf("root" to (target - 25).toString()))
         }
         val list = LazyListState()
         var loads = 0
@@ -77,9 +78,14 @@ class BrowseNavigationTest {
         compose.onNodeWithText("第 0 条正文").assertDoesNotExist()
         compose.runOnIdle {
             val layout = list.layoutInfo
-            val child = layout.visibleItemsInfo.single { it.index == 25 }
+            val pinned = layout.visibleItemsInfo.single { it.key == "thread-sort" }
+            assertEquals(1, pinned.index)
+            assertEquals(layout.viewportStartOffset, pinned.offset)
+            val child = layout.visibleItemsInfo.single { it.index == 26 }
             val available = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding
-            assertEquals((available - child.size) / 4f, child.offset.toFloat(), 1f)
+            val headerBottom = pinned.offset + pinned.size
+            assertEquals(maxOf(headerBottom.toFloat(), (available - child.size) / 4f), child.offset.toFloat(), 1f)
+            org.junit.Assert.assertTrue(child.offset >= headerBottom)
             assertEquals(null, destination)
         }
         compose.runOnIdle { list.requestScrollToItem(0) }
@@ -98,7 +104,7 @@ class BrowseNavigationTest {
         show("replyDetail", args) { request ->
             calls += request
             val sort = request.filters["threadSort"]?.toInt() ?: 0
-            val row = BrowseItem("41", "根评论", kind = BrowseKind.Reply, content = "排序结果 $sort")
+            val row = BrowseItem("41", "根评论", kind = BrowseKind.Reply, content = "排序结果 $sort", arguments = args)
             BrowsePage(listOf(row), totalResults = 2, replySort = sort)
         }
         compose.onNodeWithText("相关回复共2条").assertIsDisplayed()
