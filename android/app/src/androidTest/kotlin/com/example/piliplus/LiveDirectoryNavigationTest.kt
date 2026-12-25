@@ -6,9 +6,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ActivityScenario
 import androidx.test.espresso.Espresso.pressBack
@@ -65,15 +64,15 @@ class LiveDirectoryNavigationTest {
 
         awaitRootNavigation()
         compose.onNodeWithTag("nav-dynamics").assertIsSelected()
-        compose.onNodeWithText(LIVE_DIRECTORY_TITLE).assertDoesNotExist()
+        compose.onNodeWithTag(PAGE_TITLE).assertDoesNotExist()
     }
 
     private fun awaitLiveDirectory() {
         compose.waitUntil(timeoutMillis = TIMEOUT_MS) {
-            compose.onAllNodesWithText(LIVE_DIRECTORY_TITLE)
+            compose.onAllNodesWithTag(PAGE_TITLE)
                 .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
         }
-        compose.onNodeWithText(LIVE_DIRECTORY_TITLE).assertIsDisplayed()
+        compose.onNodeWithTag(PAGE_TITLE).assertTextEquals(LIVE_DIRECTORY_TITLE).assertIsDisplayed()
         compose.onNodeWithTag(ROOT_NAVIGATION).assertDoesNotExist()
     }
 
@@ -93,6 +92,7 @@ class LiveDirectoryNavigationTest {
 
     private companion object {
         const val ROOT_NAVIGATION = "root-navigation"
+        const val PAGE_TITLE = "page-frame-title"
         const val LIVE_DIRECTORY_TITLE = "直播"
         const val TIMEOUT_MS = 10_000L
         val LIVE_DIRECTORY_URI: Uri = Uri.parse("bilibili://livearea")

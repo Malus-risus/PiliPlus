@@ -35,6 +35,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import com.example.piliplus.core.designsystem.PiliPlusTheme
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -78,6 +80,8 @@ class RootFeedbackHostTest {
     )
 
     private lateinit var feedback: RootFeedbackState
+    private var toastColor = 0
+    private var loadingColor = 0
     private lateinit var pageView: View
     private lateinit var accountDialogView: View
 
@@ -99,9 +103,13 @@ class RootFeedbackHostTest {
             activity.setContent {
                 MaterialTheme {
                     val currentFeedback = rememberRootFeedbackState()
+                    val toastBackground = MaterialTheme.colorScheme.primaryContainer.toArgb()
+                    val loadingBackground = PiliPlusTheme.surfaces.dialogBackgroundColor.toArgb()
                     val view = LocalView.current
                     SideEffect {
                         feedback = currentFeedback
+                        toastColor = toastBackground
+                        loadingColor = loadingBackground
                         pageView = view
                     }
                     RootFeedbackHost(currentFeedback) {
@@ -249,10 +257,11 @@ class RootFeedbackHostTest {
     fun laterAlertDialogDoesNotCoverOrDimToastAndItsConfirmationReceivesNativeTouches() {
         compose.runOnIdle { feedback.showNotice("Layered feedback") }
         compose.mainClock.advanceTimeBy(250)
-        val sample = feedbackBackgroundSamplePoint("Layered feedback")
+        val sample = feedbackBackgroundSamplePoint("Layered feedback", toastColor)
         val beforeDialog = screenPixel(sample)
 
         showAccountDialog()
+        awaitFeedbackPixel(sample, beforeDialog)
         assertEquals(
             "A later native dialog must leave the toast background unchanged",
             beforeDialog,
@@ -329,10 +338,11 @@ class RootFeedbackHostTest {
             feedback.setRemoteLoading(true)
         }
         compose.mainClock.advanceTimeBy(250)
-        val sample = feedbackBackgroundSamplePoint("loading...")
+        val sample = feedbackBackgroundSamplePoint("loading...", loadingColor)
         val beforeDialog = screenPixel(sample)
 
         showAccountDialog()
+        awaitFeedbackPixel(sample, beforeDialog)
         assertEquals(
             "The later green native dialog must not replace or dim the loading body",
             beforeDialog,
@@ -518,11 +528,18 @@ class RootFeedbackHostTest {
         }
     }
 
-    private fun feedbackBackgroundSamplePoint(message: String): Point {
+    private fun feedbackBackgroundSamplePoint(message: String, expected: Int): Point {
         // The feedback window fills the screen, including the system bar areas.
         val bounds = compose.onNodeWithText(message).fetchSemanticsNode().boundsInWindow
         val density = compose.activity.resources.displayMetrics.density
-        return Point(bounds.center.x.roundToInt(), (bounds.bottom + 5f * density).roundToInt())
+        val point = Point(bounds.center.x.roundToInt(), (bounds.bottom + 5f * density).roundToInt())
+        awaitFeedbackPixel(point, expected)
+        return point
+    }
+
+    private fun awaitFeedbackPixel(point: Point, expected: Int) {
+        // Raising above a native dialog detaches and reattaches the overlay surface.
+        compose.waitUntil(timeoutMillis = 5_000) { screenPixel(point) == expected }
     }
 
     // Compose exposes virtual children that the platform text search can miss.

@@ -228,6 +228,7 @@ internal class LoginViewModel(
         } else if (!mutable.value.done) {
             if (ticket == null || expiresAt <= now()) generateQr() else {
                 qrTimer?.cancel()
+                mutable.value = mutable.value.copy(remaining = qrSecondsLeft())
                 startTimer()
             }
         }
@@ -262,20 +263,23 @@ internal class LoginViewModel(
         }
     }
 
+    private fun qrSecondsLeft(): Int = ((expiresAt - now() + 999) / 1000).coerceIn(0, 180).toInt()
+
     private fun startTimer() {
         val code = ticket ?: return
         val api = qrApi ?: return
-        qrTimer = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+        qrTimer = viewModelScope.launch {
             while (qrVisible && ticket === code) {
-                val left = ((expiresAt - now() + 999) / 1000).coerceIn(0, 180).toInt()
+                delay(1000)
+                if (!qrVisible || ticket !== code) break
+                val left = qrSecondsLeft()
                 mutable.value = mutable.value.copy(remaining = left)
                 if (left == 0) {
                     poll?.cancel()
                     mutable.value = mutable.value.copy(status = "二维码已过期，请刷新")
                     break
                 }
-                delay(1000)
-                if (now() >= expiresAt || mutable.value.busy || poll?.isActive == true) continue
+                if (mutable.value.busy || poll?.isActive == true) continue
                 poll = viewModelScope.launch polling@{
                     try {
                         val response = api.poll(code)

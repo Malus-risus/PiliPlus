@@ -805,7 +805,7 @@ private fun PageFrame(title: String, onBack: () -> Unit, content: @Composable ()
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(title) },
+                title = { Text(title, Modifier.testTag("page-frame-title")) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
