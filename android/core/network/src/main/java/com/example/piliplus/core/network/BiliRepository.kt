@@ -209,8 +209,13 @@ class BiliRepository(
     suspend fun replyReplies(oid: Long, root: Long, page: Int = 1, type: Int = 1): JsonObject =
         api.get(BiliEndpoints.replyReplyList, mapOf("oid" to oid, "root" to root, "pn" to page, "type" to type, "sort" to 1))
     suspend fun addReply(oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0): JsonObject =
-        api.post(BiliEndpoints.replyAdd, mapOf("oid" to oid, "type" to type, "message" to message, "root" to root,
-            "parent" to parent, "plat" to 1))
+        api.post(BiliEndpoints.replyAdd, buildMap {
+            put("type", type)
+            put("oid", oid)
+            if (root != 0L) put("root", root)
+            if (parent != 0L) put("parent", parent)
+            put("message", message)
+        })
     suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject {
         val response = api.post(BiliEndpoints.replyDel, mapOf("oid" to oid, "rpid" to replyId, "type" to type))
         try {

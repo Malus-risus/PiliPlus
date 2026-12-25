@@ -47,6 +47,21 @@ class BiliApiClientTest {
     private fun response(body: String, code: Int = 200): MockResponse = MockResponse.Builder()
         .code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+    @Test fun replyFormsOmitUnsetThreadIdsAndKeepDistinctRootAndParent() = runBlocking {
+        val repository = BiliRepository(api())
+        suspend fun submit(root: Long, parent: Long): Map<String, String> {
+            server.enqueue(response("""{"code":0,"data":{}}"""))
+            repository.addReply(123, "hello", 12, root, parent)
+            val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("/x/v2/reply/add", request.url.encodedPath)
+            return request.body!!.utf8().split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
+        }
+        val fields = mapOf("oid" to "123", "type" to "12", "message" to "hello")
+        assertEquals(fields, submit(0, 0))
+        assertEquals(fields + ("root" to "41"), submit(41, 0))
+        assertEquals(fields + mapOf("root" to "41", "parent" to "52"), submit(41, 52))
+    }
+
     @Test fun onlyConfirmedReplyDeletionRemovesTheLocalRecord() = runBlocking {
         val deleted = mutableListOf<Long>()
         val repository = BiliRepository(api(), onReplyDeleted = { deleted += it })
