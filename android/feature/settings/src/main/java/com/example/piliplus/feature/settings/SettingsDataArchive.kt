@@ -39,7 +39,6 @@ internal class SettingsDataArchive(
 ) : AutoCloseable {
     private val databaseDelegate = lazy { PiliDatabase.create(context) }
     private val database by databaseDelegate
-    private val preservedDirectory = File(context.filesDir, "legacy-data-archive")
     private val prettyJson = Json { prettyPrint = true }
 
     suspend fun read(uri: Uri): SettingsArchiveContents = withContext(Dispatchers.IO) {
@@ -119,10 +118,10 @@ internal class SettingsDataArchive(
         database.withTransaction {
             val sql = database.openHelper.writableDatabase
             SettingsArchiveCodec.tableColumns.keys.forEach { sql.execSQL("DELETE FROM \"$it\"") }
-            database.localDataDao().clearSavedReplies()
+            resetSavedReplies(context.filesDir, history.replyHistoryEnabled) {
+                database.localDataDao().clearSavedReplies()
+            }
         }
-        Files.deleteIfExists(File(preservedDirectory, "reply.json").toPath())
-        Files.deleteIfExists(File(preservedDirectory, "reply.json.migrated").toPath())
     }
 
     private suspend fun snapshot(): JsonObject = database.withTransaction {
@@ -177,6 +176,16 @@ internal class SettingsDataArchive(
         prettyJson.encodeToString(JsonElement.serializer(), element).toByteArray(Charsets.UTF_8)
 
     override fun close() { if (databaseDelegate.isInitialized()) database.close() }
+}
+
+internal suspend fun resetSavedReplies(filesDir: File, enabled: Boolean, clear: suspend () -> Unit) {
+    // Flutter's GStorage.clear only touches the reply box if it opened at startup.
+    if (!enabled) return
+    val directory = File(filesDir, "legacy-data-archive")
+    require(!Files.isSymbolicLink(directory.toPath()))
+    clear()
+    Files.deleteIfExists(File(directory, "reply.json").toPath())
+    Files.deleteIfExists(File(directory, "reply.json.migrated").toPath())
 }
 
 private class BoundedArchiveInput(input: InputStream) : FilterInputStream(input) {

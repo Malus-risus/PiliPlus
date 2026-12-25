@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.CharacterCodingException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -13,6 +14,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SettingsArchiveCodecTest {
+    @get:org.junit.Rule val temporary = org.junit.rules.TemporaryFolder()
+
+    @Test fun resetOnlyClearsRepliesWhenTheirBoxOpenedAtStartup() = runBlocking {
+        val directory = temporary.newFolder("legacy-data-archive")
+        val files = listOf("reply.json", "reply.json.migrated").map { directory.resolve(it) }
+        files.forEach { it.writeText("[]") }
+        var cleared = false
+        resetSavedReplies(temporary.root, false) { cleared = true }
+        assertTrue(!cleared && files.all { it.readText() == "[]" })
+        resetSavedReplies(temporary.root, true) { cleared = true }
+        assertTrue(cleared && files.none { it.exists() })
+    }
+
     @Test
     fun roundTripPreservesUtf8SettingsUnknownFieldsAndFontBytes() {
         val settings = """{"setting":{"unknown":"搜索","enableSponsorBlock":true},"video":{}}"""
