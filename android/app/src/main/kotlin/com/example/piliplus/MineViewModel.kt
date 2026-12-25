@@ -31,9 +31,8 @@ internal val ThemeMode.mineNext get() = ThemeMode.entries[(ordinal + 1) % ThemeM
 
 internal class MineViewModel(private val repository: MineRepository) : ViewModel() {
     val preferences = repository.preferences
-    // Flutter reads these when creating the controller and opening the reply box.
+    // Flutter reads the tab order when creating the controller.
     val tabs = preferences.value.mineTabs.map { MineTab.entries[it] }
-    val showReplies = preferences.value.saveReply
     private val mutable = MutableStateFlow(MineUiState())
     val state = mutable.asStateFlow()
     private val messages = Channel<String>(Channel.BUFFERED)

@@ -48,6 +48,10 @@ class SavedReplyMigrationTest {
                 val rows = dao.savedReplies()
                 assertEquals(listOf("2", "100", "9"), rows.map { it.storageKey })
                 assertArrayEquals(newest.proto, rows.first().proto)
+                dao.deleteSavedReply("9")
+                dao.deleteSavedReply("9")
+                assertEquals(listOf("2", "100"), dao.savedReplies().map { it.storageKey })
+                assertEquals("草稿", dao.draft("guest", 9, 0)?.text)
             } finally {
                 database.close()
             }

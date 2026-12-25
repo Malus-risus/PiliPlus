@@ -47,6 +47,33 @@ class BiliApiClientTest {
     private fun response(body: String, code: Int = 200): MockResponse = MockResponse.Builder()
         .code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+    @Test fun onlyConfirmedReplyDeletionRemovesTheLocalRecord() = runBlocking {
+        val deleted = mutableListOf<Long>()
+        val repository = BiliRepository(api(), onReplyDeleted = { deleted += it })
+        val id = 9007199254740993L
+        server.enqueue(response("""{"code":-400,"message":"rejected"}"""))
+        val failure = runCatching { repository.deleteReply(123, id, 12) }.exceptionOrNull()
+        assertTrue(failure is ApiException)
+        assertTrue(deleted.isEmpty())
+        server.enqueue(response("""{"code":0,"data":null}"""))
+        repository.deleteReply(123, id, 12)
+        assertEquals(listOf(id), deleted)
+    }
+
+    @Test fun localDeleteFailureDoesNotTurnConfirmedDeletionIntoARetry() = runBlocking {
+        server.enqueue(response("""{"code":0,"data":{"done":true}}"""))
+        val repository = BiliRepository(api(), onReplyDeleted = { throw IOException() })
+        assertTrue(repository.deleteReply(123, 55).boolean("done"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun localDeleteCancellationStillPropagates() = runBlocking {
+        server.enqueue(response("""{"code":0}"""))
+        val cancelled = kotlinx.coroutines.CancellationException("cancelled")
+        val repository = BiliRepository(api(), onReplyDeleted = { throw cancelled })
+        assertTrue(runCatching { repository.deleteReply(123, 55) }.exceptionOrNull() === cancelled)
+    }
+
     @Test fun payloadPreservesFutureFieldsAndArrayResponses() = runBlocking {
         server.enqueue(response("""{"code":0,"data":{"id":1,"future":{"nested":[1,2]}}}"""))
         server.enqueue(response("""{"code":0,"result":[{"id":2},{"id":3}]}"""))

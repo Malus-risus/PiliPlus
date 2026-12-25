@@ -30,9 +30,7 @@ class LegacyHiveMigrationCoordinator(
     suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
         settings.ready.first { it }
         sessions.awaitReady()
-        migrateLegacyHive(app.filesDir, saveReply = {
-            settings.storageError.value == null && settings.preferences.value.saveReply
-        }) { name, data ->
+        migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory) { name, data ->
             when (name) {
                 "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
                 "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)

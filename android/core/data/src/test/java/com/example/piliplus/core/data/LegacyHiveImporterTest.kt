@@ -469,6 +469,17 @@ class LegacyHiveImporterTest {
         }
     }
 
+    @Test fun replyHistoryUsesStartupSettingsWithoutALegacyFile() = runBlocking {
+        val files = temporary.newFolder("fresh-replies")
+        var opened = false
+        val issues = migrateLegacyHive(files, saveReply = { opened = true; true }) { _, _ ->
+            throw AssertionError("No legacy data to import")
+        }
+        assertTrue(issues.isEmpty())
+        assertTrue(opened)
+        assertFalse(files.resolve("legacy-hive-v1.reply").exists())
+    }
+
     @Test fun replyMigrationWaitsForTheEffectiveSettingBeforeReadingTheBox() = runBlocking {
         val files = temporary.newFolder("reply-settings")
         val hive = files.resolve("hive").apply { mkdir() }

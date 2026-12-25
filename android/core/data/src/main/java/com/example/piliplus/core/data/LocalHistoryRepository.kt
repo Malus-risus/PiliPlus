@@ -56,6 +56,19 @@ class LocalHistoryRepository(
         if (records.isNotEmpty()) local.importReplies(records)
     }
 
+    var replyHistoryEnabled: Boolean = false
+        private set
+
+    // Flutter opens the reply box once at startup; changing saveReply requires a restart.
+    internal fun openReplyHistory(): Boolean {
+        replyHistoryEnabled = settings.storageError.value == null && settings.preferences.value.saveReply
+        return replyHistoryEnabled
+    }
+
+    suspend fun deleteSavedReply(replyId: Long) {
+        if (replyHistoryEnabled) local.deleteSavedReply(replyId.toString())
+    }
+
     suspend fun draft(oid: Long, parentId: Long = 0): ReplyDraft? = local.draft(mainAccountId(), oid, parentId)
     suspend fun saveDraft(oid: Long, parentId: Long = 0, text: String) {
         if (settings.preferences.value.saveReply) {

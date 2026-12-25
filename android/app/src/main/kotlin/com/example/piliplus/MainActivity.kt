@@ -82,6 +82,7 @@ import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.feature.account.AccountScreen
 import com.example.piliplus.feature.account.LoginScreen
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
+import com.example.piliplus.feature.browse.BrowseDataSource
 import com.example.piliplus.feature.browse.BrowseHomeTab
 import com.example.piliplus.feature.browse.BrowsePreferences
 import com.example.piliplus.feature.browse.BrowseRecommendSource
@@ -788,6 +789,9 @@ private fun AppDestination(
                 val browse: @Composable () -> Unit = {
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
+                        dataSource = if (name == "reply" || name == "replyDetail") {
+                            remember(graph) { BiliBrowseDataSource(graph.repository) }
+                        } else BrowseDataSource.Unavailable,
                         currentMid = account?.mid, showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),

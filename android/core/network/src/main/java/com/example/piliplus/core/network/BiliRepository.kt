@@ -2,6 +2,8 @@ package com.example.piliplus.core.network
 
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.logging.Logger
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -9,7 +11,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** Source-backed REST operations. JSON is retained for the feature modules' complete models. */
-class BiliRepository(val api: BiliApiClient) {
+class BiliRepository(
+    val api: BiliApiClient,
+    private val onReplyDeleted: suspend (Long) -> Unit = {},
+) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
             "version" to 1, "feed_version" to "V8", "homepage_ver" to 1,
@@ -206,8 +211,18 @@ class BiliRepository(val api: BiliApiClient) {
     suspend fun addReply(oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0): JsonObject =
         api.post(BiliEndpoints.replyAdd, mapOf("oid" to oid, "type" to type, "message" to message, "root" to root,
             "parent" to parent, "plat" to 1))
-    suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject = api.post(BiliEndpoints.replyDel,
-        mapOf("oid" to oid, "rpid" to replyId, "type" to type))
+    suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject {
+        val response = api.post(BiliEndpoints.replyDel, mapOf("oid" to oid, "rpid" to replyId, "type" to type))
+        try {
+            onReplyDeleted(replyId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The server already deleted the reply. Do not prompt a second remote mutation.
+            Logger.getLogger("BiliRepository").warning("Unable to remove saved reply from local storage")
+        }
+        return response
+    }
     suspend fun likeReply(oid: Long, replyId: Long, liked: Boolean, type: Int = 1): JsonObject = api.post(BiliEndpoints.likeReply,
         mapOf("oid" to oid, "rpid" to replyId, "type" to type, "action" to if (liked) 1 else 0))
 

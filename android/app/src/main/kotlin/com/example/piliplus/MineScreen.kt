@@ -119,7 +119,7 @@ internal fun MineScreen(
         Column(safe.fillMaxSize()) {
             MineHeader(
                 if (showBackBtn) onBack else null, RootTab.HOME.id !in preferences.navigationTabs,
-                header.copy(loggedIn = profile != null), preferences.msgBadgeMode, onMessage, model.showReplies,
+                header.copy(loggedIn = profile != null), preferences.msgBadgeMode, onMessage, graph.history.replyHistoryEnabled,
                 preferences.themeMode, model::cycleTheme, state.anonymous, model::togglePrivacy,
                 onSwitch = { model.switchAccount(true) }, navigate = { navigate(it, emptyMap()) },
             )
