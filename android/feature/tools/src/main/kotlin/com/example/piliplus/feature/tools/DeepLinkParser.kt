@@ -52,6 +52,17 @@ object DeepLinkParser {
 
     fun parse(input: String): DeepLinkTarget? = try { parseInternal(input) } catch (_: Exception) { null }
 
+    fun commentSource(value: String?): DeepLinkTarget? {
+        if (value == null || !isCommentSource(value)) return null
+        return parse(value)?.takeUnless { it.route == "/replyDetail" }
+    }
+
+    private fun isCommentSource(value: String): Boolean {
+        val uri = try { URI(value) } catch (_: java.net.URISyntaxException) { return false }
+        return uri.userInfo == null && (uri.scheme == "bilibili" ||
+            (uri.scheme == "https" && uri.host?.let(::ownedHost) == true))
+    }
+
     fun parseSharedText(input: String): DeepLinkTarget? {
         parse(input)?.let { return it }
         return sharedLinks.findAll(input.take(16_384))
@@ -276,13 +287,10 @@ object DeepLinkParser {
             } else oid
             dynamic(id, emptyMap()).let { it.copy(arguments = it.arguments + args) }
         } else if (appLink && type != "1" && type != null) {
-            val source = query["enterUri"]?.removePrefix("enterUri=")?.let { value ->
+            val source = if (type == "16" && "enterUri" !in query) "bilibili://following/detail/$oid"
+            else query["enterUri"]?.removePrefix("enterUri=")?.let { value ->
                 if (value.startsWith("https%3A", true)) URLDecoder.decode(value, "UTF-8") else value
-            }?.takeIf { value ->
-                val uri = URI(value)
-                uri.userInfo == null && (uri.scheme == "bilibili" ||
-                    (uri.scheme == "https" && uri.host?.let(::ownedHost) == true))
-            }
+            }?.takeIf(::isCommentSource)
             DeepLinkTarget("/replyDetail", args + buildMap {
                 put("oid", oid)
                 put("root", root)

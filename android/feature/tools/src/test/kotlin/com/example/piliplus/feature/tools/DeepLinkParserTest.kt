@@ -102,10 +102,20 @@ class DeepLinkParserTest {
         assertEquals("44", target.arguments["root"])
         assertEquals("99", target.arguments["secondRpId"])
         assertEquals(musicShareUrl("MA001234"), target.arguments["enterUri"])
+        assertEquals(DeepLinkTarget("/musicDetail", mapOf("musicId" to "MA001234")),
+            DeepLinkParser.commentSource(target.arguments["enterUri"]))
         val legacy = musicReplyUri("MA001234", 47, 33, 44).replace("enterUri=", "enterUri=enterUri=")
         assertEquals(musicShareUrl("MA001234"), DeepLinkParser.parse(legacy)!!.arguments["enterUri"])
         assertEquals("/dynamicDetail", DeepLinkParser.parse("bilibili://comment/detail/12/33/44/?enterUri=bilibili://following/detail/67")!!.route)
-        assertEquals("/replyDetail", DeepLinkParser.parse("bilibili://comment/detail/16/33/44/")!!.route)
+        val thread = DeepLinkParser.parse("bilibili://comment/detail/16/33/44/")!!
+        assertEquals("/replyDetail", thread.route)
+        val source = DeepLinkParser.commentSource(thread.arguments["enterUri"])!!
+        assertEquals("/dynamicDetail", source.route)
+        assertEquals("33", source.arguments["id"])
+        for (invalid in listOf(null, "piliplus://settings", "https://example.org/", "https://user@www.bilibili.com/",
+            "bilibili://comment/detail/16/33/44/", "bilibili://bad%")) {
+            assertNull(DeepLinkParser.commentSource(invalid))
+        }
         assertNull(DeepLinkParser.parse("bilibili://comment/detail/47/33/44/?enterUri=javascript:alert(1)")!!.arguments["enterUri"])
     }
 

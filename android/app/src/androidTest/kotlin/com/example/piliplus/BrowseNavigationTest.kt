@@ -1,7 +1,10 @@
 package com.example.piliplus
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -37,6 +40,22 @@ class BrowseNavigationTest {
                     currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false)
             }
         }
+    }
+
+    @Test fun commentSourceRequiresAValidDestinationAndOpensItInApp() {
+        val source = mutableStateOf<String?>(null)
+        compose.setContent {
+            MaterialTheme {
+                CommentSourceButton(source.value) { route, args -> destination = route to args }
+            }
+        }
+        val button = compose.onNodeWithContentDescription("前往")
+        button.assertIsDisplayed().assertIsNotEnabled()
+        compose.runOnIdle { source.value = "piliplus://settings" }
+        button.assertIsNotEnabled()
+        compose.runOnIdle { source.value = "https://music.bilibili.com/h5/music-detail?music_id=MA001234" }
+        button.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals("/musicDetail" to mapOf("musicId" to "MA001234"), destination) }
     }
 
     @Test fun ownSpaceOpensProfileEditor() {

@@ -28,15 +28,20 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -807,7 +812,9 @@ private fun AppDestination(
                     )
                 }
                 if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending")) browse()
-                else PageFrame(BrowseRoutes.title(name), onBack, browse)
+                else PageFrame(BrowseRoutes.title(name), onBack, actions = {
+                    if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
+                }, content = browse)
             } else PageNotice("页面", args["reason"] ?: "此页面暂未完成迁移", onBack)
         }
     }
@@ -815,11 +822,28 @@ private fun AppDestination(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PageFrame(title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
+internal fun CommentSourceButton(enterUri: String?, navigate: (String, Map<String, String>) -> Unit) {
+    val source = remember(enterUri) { DeepLinkParser.commentSource(enterUri) }
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+        tooltip = { PlainTooltip { Text("前往") } }, state = rememberTooltipState(),
+    ) {
+        IconButton(enabled = source != null, onClick = {
+            source?.let { navigate(it.route, it.arguments) }
+        }) { Icon(Icons.Filled.OpenInBrowser, contentDescription = "前往") }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PageFrame(
+    title: String, onBack: () -> Unit, actions: @Composable () -> Unit = {}, content: @Composable () -> Unit,
+) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(title, Modifier.testTag("page-frame-title")) },
+                actions = { actions() },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
