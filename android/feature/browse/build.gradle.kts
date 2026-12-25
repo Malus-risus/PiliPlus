@@ -9,6 +9,10 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.activity.compose)
     implementation("com.github.Yalantis:ucrop:2.2.11")
+    // The JitPack AAR needs these AndroidX resources and runtime classes.
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("androidx.exifinterface:exifinterface:1.4.1")
+    implementation("androidx.transition:transition:1.6.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
