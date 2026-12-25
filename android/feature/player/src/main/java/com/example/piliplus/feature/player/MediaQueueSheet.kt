@@ -81,7 +81,7 @@ internal fun MediaQueueSheet(
                                 }
                             }
                         }
-                        if (!selected && queue.type == 2 && queue.entries.size > 1) {
+                        if (!selected && queue.allowRemoval && queue.entries.size > 1) {
                             Icon(Icons.Outlined.Close, "移除", Modifier.align(Alignment.BottomEnd)
                                 .combinedClickable(enabled = !queue.loading, onClick = { remove = entry },
                                     onLongClick = { model.remove(entry) }).padding(9.dp).size(18.dp))

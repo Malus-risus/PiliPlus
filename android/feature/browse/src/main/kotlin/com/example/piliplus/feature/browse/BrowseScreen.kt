@@ -1,6 +1,13 @@
 package com.example.piliplus.feature.browse
 
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -111,6 +118,7 @@ fun BrowseScreen(
     searchSettings: com.example.piliplus.core.data.SettingsRepository? = null,
     searchDatabase: com.example.piliplus.core.data.PiliDatabase? = null,
     searchFeedback: com.example.piliplus.core.designsystem.RootFeedbackState? = null,
+    enablePlayAll: Boolean = true,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -199,9 +207,48 @@ fun BrowseScreen(
             refresh = { vm.refresh() },
         )
     }
+    val library = normalized == "favoriteFolder" || normalized == "later"
+    fun openLibrary(item: BrowseItem, index: Int) {
+        val folder = state.header
+        val context = if (normalized == "favoriteFolder") mapOf(
+            "mediaId" to (folder?.id ?: args["mediaId"].orEmpty()),
+            "title" to folder?.title.orEmpty(),
+            "count" to state.totalResults?.toString().orEmpty(),
+            "isOwner" to (currentMid != null && currentMid == folder?.metadata?.ownerMid).toString(),
+        ) else mapOf(
+            "mid" to currentMid?.toString().orEmpty(),
+            "count" to state.totalResults?.toString().orEmpty(),
+            "asc" to state.filters["asc"].orEmpty(),
+        )
+        vm.open(item.withLibraryPlayback(normalized, context, index, enablePlayAll))
+    }
     Scaffold(
         modifier = modifier,
         snackbarHost = { SnackbarHost(snackbar) },
+        floatingActionButton = {
+            if (library && searchSettings != null && state.items.isNotEmpty()) {
+                val slide by animateFloatAsState(if (enablePlayAll) 0f else .75f, tween(120), label = "play-all")
+                ExtendedFloatingActionButton(
+                    modifier = Modifier.graphicsLayer { translationX = size.width * slide }
+                        .pointerInput(vm, enablePlayAll) {
+                            var distance = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = { distance = 0f },
+                                onDragEnd = {
+                                    if (distance != 0f && (distance < 0f) != enablePlayAll)
+                                        vm.setPlayAll(searchSettings, distance < 0f)
+                                },
+                            ) { change, delta -> change.consume(); distance += delta }
+                        },
+                    onClick = {
+                        if (!enablePlayAll) vm.setPlayAll(searchSettings, true)
+                        else state.firstPlayableLibraryItem()?.let { openLibrary(it, 0) }
+                    },
+                    icon = { Icon(Icons.Outlined.PlaylistPlay, null) },
+                    text = { Text("播放全部") },
+                )
+            }
+        },
         contentWindowInsets = if (showTopBar) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
     ) { padding ->
         if (normalized == "dynamicEditor") {
@@ -251,7 +298,7 @@ fun BrowseScreen(
                                 }
                             }
                         }
-                        itemsIndexed(state.items, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { _, item ->
+                        itemsIndexed(state.items, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { index, item ->
                             if (normalized == "vote" && item.kind == BrowseKind.Vote) {
                                 OutlinedCard(Modifier.fillMaxWidth().clickable {
                                     val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
@@ -269,7 +316,8 @@ fun BrowseScreen(
                                         "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
                                     ))
                                 } else item
-                                BrowseCard(displayItem, normalized, currentMid, vm, navigate) { prompt = it }
+                                BrowseCard(displayItem, normalized, currentMid, vm, navigate,
+                                    onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
                             }
                         }
                         if (state.loadingMore) {
@@ -451,9 +499,12 @@ private fun BrowseCard(
     currentMid: Long?,
     vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
+    onOpen: (() -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
-    val clickable = if (item.destination != null) Modifier.clickable { navigate(item.destination, item.arguments) } else Modifier
+    val clickable = if (item.destination != null) Modifier.clickable {
+        if (onOpen != null) onOpen() else navigate(item.destination, item.arguments)
+    } else Modifier
     OutlinedCard(Modifier.fillMaxWidth().then(clickable)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

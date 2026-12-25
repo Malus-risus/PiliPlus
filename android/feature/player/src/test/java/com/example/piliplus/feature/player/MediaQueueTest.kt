@@ -70,6 +70,42 @@ class MediaQueueTest {
         }
     }
 
+    @Test fun onlyWatchLaterAndOwnFavoritesExposeRemoval() {
+        assertFalse(initial.allowRemoval)
+        val owner = args + ("isOwner" to "true")
+        assertTrue(requireNotNull(MediaQueue.from(owner)).reversed().allowRemoval)
+        assertFalse(requireNotNull(MediaQueue.from(owner + ("sourceType" to "playlist"))).allowRemoval)
+        assertTrue(requireNotNull(MediaQueue.from(args + ("sourceType" to "watchLater"))).allowRemoval)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun ownerFlagCannotRemoveFromAnotherAccountsFolder() = runBlocking {
+        val server = MockWebServer()
+        for (data in listOf(
+            """{"media_list":[{"type":2,"id":1},{"type":2,"id":2}]}""",
+            """{"mid":42}""",
+            """{"info":{"id":123,"upper":{"mid":88}}}""",
+        )) server.enqueue(MockResponse.Builder().body("""{"code":0,"data":$data}""").build())
+        server.start()
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val model = MediaQueueViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())),
+            initial.copy(ownedFolder = true))
+        try {
+            withTimeout(5000) {
+                val queue = requireNotNull(model.state.first { it?.loading == false })
+                model.remove(queue.entries.last())
+                val failed = requireNotNull(model.state.first { it?.notice != null })
+                assertEquals("无法编辑此收藏夹", failed.notice)
+                assertEquals(queue.entries, failed.entries)
+                assertEquals(3, server.requestCount)
+            }
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            server.close()
+        }
+    }
+
     @Test fun initialAndAdjacentPagesUseDifferentCursors() {
         val first = initial.query()
         assertEquals(3, first["type"])

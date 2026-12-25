@@ -327,6 +327,21 @@ class BrowseLibrarySourceTest {
         assertEquals("false", video.withLibraryPlayback("laterSearch", args, 0, true).arguments["isContinuePlaying"])
     }
 
+    @Test fun playAllSkipsUnavailableEntriesAndRespectsDisabledFolderPlayback() {
+        val video = BrowseItem("1", "视频", destination = "video", arguments = mapOf("cid" to "42"),
+            raw = json("""{"id":1,"aid":2}"""))
+        val entries = listOf(video.copy(destination = "member"), video.copy(arguments = emptyMap()),
+            video.copy(arguments = video.arguments + ("epId" to "8")), video)
+        assertEquals(video, BrowseState(items = entries).firstPlayableLibraryItem())
+        val folder = mapOf("mediaId" to "7", "isOwner" to "true")
+        assertEquals(video, video.withLibraryPlayback("favoriteFolder", folder, 1, false))
+        val first = video.withLibraryPlayback("favoriteFolder", folder, 0, true)
+        assertEquals("false", first.arguments["isContinuePlaying"])
+        assertEquals("true", first.arguments["isOwner"])
+        assertEquals("true", video.withLibraryPlayback("later", mapOf("mid" to "9", "asc" to "true"),
+            2, true).arguments["desc"])
+    }
+
     @Test fun historyMenuRestrictsWatchLaterToEligibleVideos() {
         val item = BrowseItem("1", "视频", arguments = mapOf("business" to "archive"))
         assertTrue(item.canQueueHistory())

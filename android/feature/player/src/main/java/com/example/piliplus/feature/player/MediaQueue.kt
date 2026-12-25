@@ -24,10 +24,12 @@ internal fun mediaEntries(data: JsonObject) = data.objects("media_list").mapNotN
 
 internal data class MediaQueue(
     val type: Int, val id: Long, val title: String, val count: Int?, val anchor: Long?,
-    val descending: Boolean, val entries: List<MediaEntry> = emptyList(),
+    val descending: Boolean, val ownedFolder: Boolean = false, val entries: List<MediaEntry> = emptyList(),
     val loading: Boolean = false, val end: Boolean = false, val start: Boolean = anchor == null,
     val notice: String? = null, val pending: VideoPlaylistItem? = null,
 ) {
+    val allowRemoval: Boolean get() = type == 2 || ownedFolder
+
     fun query(previous: Boolean = false): Map<String, Any?> {
         val cursor = if (previous) entries.firstOrNull() else entries.lastOrNull()
         return buildMap {
@@ -53,7 +55,7 @@ internal data class MediaQueue(
             start = start || complete || previous && exhausted, end = end || complete || !previous && exhausted)
     }
 
-    fun reversed() = MediaQueue(type, id, title, count, null, !descending)
+    fun reversed() = MediaQueue(type, id, title, count, null, !descending, ownedFolder)
 
     companion object {
         fun from(args: Map<String, String>): MediaQueue? {
@@ -65,7 +67,8 @@ internal data class MediaQueue(
             val id = args["mediaId"]?.toLongOrNull()?.takeIf { it > 0 } ?: return null
             val anchor = args["oid"]?.toLongOrNull()?.takeIf { it > 0 && args["isContinuePlaying"] == "true" }
             return MediaQueue(type, id, args["favTitle"].orEmpty().ifBlank { "稍后再看" },
-                args["count"]?.toIntOrNull()?.takeIf { it > 0 }, anchor, args["desc"].toBoolean())
+                args["count"]?.toIntOrNull()?.takeIf { it > 0 }, anchor, args["desc"].toBoolean(),
+                ownedFolder = args["sourceType"] == "fav" && args["isOwner"] == "true")
         }
     }
 }
@@ -105,10 +108,22 @@ internal class MediaQueueViewModel(repository: BiliRepository, initial: MediaQue
 
     fun remove(entry: MediaEntry) {
         val current = mutable.value ?: return
-        if (current.loading || current.type != 2 || current.entries.size <= 1 || entry !in current.entries) return
+        if (current.loading || !current.allowRemoval || current.entries.size <= 1 || entry !in current.entries) return
         fetch(current) { repository ->
-            repository.deleteWatchLater(listOf(entry.id))
-            current.copy(entries = current.entries - entry, count = current.count?.minus(1), notice = null)
+            if (current.type == 2) {
+                repository.deleteWatchLater(listOf(entry.id))
+            } else {
+                // The route flag controls visibility only. Verify ownership against the pinned account.
+                val mid = repository.nav().number("mid")
+                val info = repository.favoriteVideos(current.id).obj("info")
+                require(mid > 0 && info.number("id") == current.id && info.obj("upper").number("mid") == mid) {
+                    "无法编辑此收藏夹"
+                }
+                repository.api.post(BiliEndpoints.favVideo, mapOf("resources" to "${entry.id}:${entry.type}",
+                    "add_media_ids" to "", "del_media_ids" to current.id.toString()))
+            }
+            current.copy(entries = current.entries - entry, count = current.count?.minus(1),
+                notice = if (current.ownedFolder) "取消收藏" else null)
         }
     }
 

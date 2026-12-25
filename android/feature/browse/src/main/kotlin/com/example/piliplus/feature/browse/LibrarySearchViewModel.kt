@@ -13,8 +13,9 @@ import kotlinx.coroutines.launch
 internal fun BrowseItem.withLibraryPlayback(
     route: String, args: Map<String, String>, index: Int, enablePlayAll: Boolean,
 ): BrowseItem {
-    val favorite = route == "favSearch"
-    if (destination != "video" || (!favorite && (route != "laterSearch" || !enablePlayAll)) ||
+    val favorite = route == "favSearch" || route == "favoriteFolder"
+    if (!favorite && route != "laterSearch" && route != "later") return this
+    if (destination != "video" || (!enablePlayAll && route != "favSearch") ||
         arguments.containsKey("epId") || arguments["videoType"] == "pugv") return this
     val id = args[if (favorite) "mediaId" else "mid"]?.toLongOrNull()?.takeIf { it > 0 } ?: return this
     val oid = raw.number(if (favorite) "id" else "aid").takeIf { it > 0 } ?: return this
@@ -24,9 +25,15 @@ internal fun BrowseItem.withLibraryPlayback(
         put("oid", oid.toString())
         put("favTitle", if (favorite) args["title"].orEmpty() else "稍后再看")
         args["count"]?.takeIf(String::isNotBlank)?.let { put("count", it) }
-        put("desc", favorite.toString())
-        put("isContinuePlaying", (favorite || index != 0).toString())
+        put("desc", (favorite || args["asc"] == "true").toString())
+        put("isContinuePlaying", (route == "favSearch" || index != 0).toString())
+        if (route == "favoriteFolder") put("isOwner", args["isOwner"].orEmpty())
     })
+}
+
+internal fun BrowseState.firstPlayableLibraryItem(): BrowseItem? = items.firstOrNull {
+    it.destination == "video" && (it.arguments["cid"]?.toLongOrNull() ?: 0L) > 0 &&
+        "epId" !in it.arguments && it.arguments["videoType"] != "pugv" && it.raw.flag("is_pgc") != true
 }
 
 internal fun BrowseItem.canQueueHistory(): Boolean {

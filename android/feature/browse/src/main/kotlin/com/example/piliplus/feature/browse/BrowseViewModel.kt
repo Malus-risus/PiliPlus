@@ -257,6 +257,18 @@ open class BrowseViewModel(
         }
     }
 
+    fun setPlayAll(settings: com.example.piliplus.core.data.SettingsRepository, enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                settings.setBoolean("enablePlayAll", enabled)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(notice = failure.message ?: "保存设置失败") }
+            }
+        }
+    }
+
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
     fun clearNavigation() { mutableNavigation.value = null }
 

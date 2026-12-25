@@ -793,6 +793,7 @@ private fun AppDestination(
                         searchSettings = graph.settings,
                         searchDatabase = graph.database,
                         searchFeedback = feedback,
+                        enablePlayAll = preferences.bool("enablePlayAll", true),
                     )
                 }
                 if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending")) browse()
