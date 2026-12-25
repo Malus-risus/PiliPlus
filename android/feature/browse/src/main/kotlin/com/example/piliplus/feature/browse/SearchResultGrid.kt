@@ -149,11 +149,12 @@ internal fun SearchResultGrid(
     LaunchedEffect(list) {
         snapshotFlow { list.canScrollBackward }.collect { if (!it) offset = 0f }
     }
-    LaunchedEffect(list, state.items.size, state.error, vm) {
-        if (state.items.isNotEmpty() && state.error == null) {
+    val total = state.items.size + state.sections.sumOf { if (it.id == "media") 1 else it.items.size }
+    LaunchedEffect(list, total, state.error, state.hasMore, state.loading, vm) {
+        if (state.items.isNotEmpty() && state.error == null && state.hasMore && !state.loading) {
             snapshotFlow {
                 val layout = list.layoutInfo
-                layout.visibleItemsInfo.lastOrNull()?.index == layout.totalItemsCount - 1
+                layout.totalItemsCount == total && layout.visibleItemsInfo.lastOrNull()?.index == total - 1
             }.collect { if (it) vm.loadMore() }
         }
     }
@@ -266,7 +267,7 @@ private fun SearchUserCard(item: BrowseItem, grouped: Boolean, navigate: SearchN
             BrowseAvatarImage(item.cover, Modifier.fillMaxSize())
             val official = verify.number("type", -1)
             if (raw.number("is_live") == 1L && room > 0) {
-                Row(Modifier.align(Alignment.BottomCenter).offset(y = if (grouped) (-3).dp else (-5).dp)
+                Row(Modifier.align(Alignment.BottomCenter).offset(y = if (grouped) 3.dp else 5.dp)
                     .wrapContentWidth(unbounded = true).clip(RoundedCornerShape(6.dp))
                     .background(colors.secondaryContainer).clickable { navigate("liveRoom", mapOf("roomId" to room.toString())) }
                     .padding(horizontal = 5.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
