@@ -143,7 +143,22 @@ class BiliRepository(
         api.get(BiliEndpoints.followDynamic, mapOf("offset" to offset, "features" to DYNAMIC_FEATURES) +
             if (hostMid != null) mapOf("host_mid" to hostMid) else mapOf("type" to type))
 
-    suspend fun dynamicDetail(id: String): JsonObject = api.get(BiliEndpoints.dynamicDetail, mapOf("id" to id))
+    suspend fun dynamicDetail(id: String, byRid: Boolean = false): JsonObject {
+        require(id.isNotBlank()) { "动态标识缺失" }
+        val client = api.boundTo(BiliEndpoints.dynamicDetail)
+        return client.get(BiliEndpoints.dynamicDetail, buildMap {
+            put("timezone_offset", -480)
+            if (byRid) {
+                put("rid", id)
+                put("type", 2)
+            } else put("id", id)
+            put("features", DYNAMIC_DETAIL_FEATURES)
+            put("gaia_source", "Athena")
+            put("web_location", "333.1330")
+            put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1330"}""")
+            client.session.csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
+        })
+    }
     suspend fun dynamicPortal(): JsonObject = api.get(BiliEndpoints.followUp, mapOf("up_list_more" to 1, "web_location" to "333.1365"))
     suspend fun likeDynamic(id: String, liked: Boolean): JsonObject = api.post(BiliEndpoints.thumbDynamic,
         mapOf("dyn_id_str" to id, "up" to if (liked) 1 else 2))
@@ -327,6 +342,10 @@ class BiliRepository(
 
     companion object {
         private val random = SecureRandom()
+        private const val DYNAMIC_DETAIL_FEATURES = "itemOpusStyle,opusBigCover,onlyfansVote,endFooterHidden," +
+            "decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable,opusPrivateVisible," +
+            "avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment," +
+            "eva3CardVote,eva3CardUser"
         const val DYNAMIC_FEATURES = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,forwardListHidden,ugcDelete,onlyfansQaCard,commentsNewVersion,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser"
     }
 }

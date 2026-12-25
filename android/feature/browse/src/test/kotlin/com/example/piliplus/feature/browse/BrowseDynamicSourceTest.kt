@@ -32,9 +32,10 @@ class BrowseDynamicSourceTest {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession = this
             override val csrf: String? = csrf
             override fun csrfFor(url: String): String? = csrf
-            override fun cookieHeader(url: String): String = "DEDEUSERID=42; SESSDATA=main-cookie"
+            override fun cookieHeader(url: String): String? = if (csrf == null) null else "DEDEUSERID=42; SESSDATA=main-cookie"
         }
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -113,6 +114,9 @@ class BrowseDynamicSourceTest {
             .items.single().arguments["id"])
         assertEquals(BiliEndpoints.dynamicDetail, byId.requests.single().url.encodedPath)
         assertEquals("100", byId.requests.single().url.queryParameter("id"))
+        val idUrl = byId.requests.single().url
+        assertFalse("type" in idUrl.queryParameterNames || "rid" in idUrl.queryParameterNames)
+        assertEquals("main-csrf", idUrl.queryParameter("csrf"))
 
         val byRid = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""")
         byRid.source.load("dynamicDetail", request("dynamicDetail", mapOf("rid" to "88", "type" to "2")))
@@ -123,6 +127,22 @@ class BrowseDynamicSourceTest {
         assertEquals("Athena", sent.url.queryParameter("gaia_source"))
         assertEquals("333.1330", sent.url.queryParameter("web_location"))
         assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        for (key in listOf("features", "timezone_offset", "gaia_source", "web_location", "x-bili-device-req-json")) {
+            assertTrue(!idUrl.queryParameter(key).isNullOrEmpty())
+            assertEquals(idUrl.queryParameter(key), sent.url.queryParameter(key))
+        }
+    }
+
+    @Test fun albumLinksAlwaysUseRidLookupTypeAndKeepCommentIdsOutOfTheQuery() = runBlocking {
+        val rid = "9007199254740993"
+        for (args in listOf(mapOf("rid" to rid), mapOf("ridStr" to rid, "type" to "17"))) {
+            val guest = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""", csrf = null)
+            guest.source.load("dynamicDetail", request("dynamicDetail", args + ("rootRpId" to "41"), mid = null))
+            val url = guest.requests.single().url
+            assertEquals(rid, url.queryParameter("rid"))
+            assertEquals("2", url.queryParameter("type"))
+            assertTrue(url.queryParameterNames.intersect(setOf("id", "csrf", "rootRpId")).isEmpty())
+        }
     }
 
     @Test fun topicLoadsTopHeaderAndCursorPageWithSortFilter() = runBlocking {

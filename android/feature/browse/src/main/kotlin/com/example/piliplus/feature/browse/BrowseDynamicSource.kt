@@ -74,21 +74,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             repository.dynamicDetail(id)
         } else {
             val rid = firstText(args["rid"].orEmpty(), args["ridStr"].orEmpty()).trim()
-            require(rid.isNotBlank()) { "动态标识缺失" }
-            val type = args["type"]?.trim().orEmpty()
-            repository.api.get(
-                BiliEndpoints.dynamicDetail,
-                buildMap<String, Any?> {
-                    put("timezone_offset", -480)
-                    put("rid", rid)
-                    if (type.isNotBlank()) put("type", type)
-                    put("features", DYNAMIC_DETAIL_FEATURES)
-                    put("gaia_source", "Athena")
-                    put("web_location", "333.1330")
-                    put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1330"}""")
-                    repository.api.session.csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
-                },
-            )
+            repository.dynamicDetail(rid, byRid = true)
         }
         val item = (data["item"] as? JsonObject)
             ?: data.takeIf { it["id_str"] != null || it["modules"] != null }
@@ -502,9 +488,5 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     private companion object {
         const val DEFAULT_VOTE_DURATION_SECONDS = 86400
         val DYNAMIC_TYPES = setOf("all", "video", "pgc", "article", "up")
-        const val DYNAMIC_DETAIL_FEATURES = "itemOpusStyle,opusBigCover,onlyfansVote,endFooterHidden," +
-            "decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable,opusPrivateVisible," +
-            "avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment," +
-            "eva3CardVote,eva3CardUser"
     }
 }
