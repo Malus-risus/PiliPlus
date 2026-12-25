@@ -67,8 +67,12 @@ class BrowseNavigationTest {
             BrowseItem((target - 25 + i).toString(), "评论 $i", kind = BrowseKind.Reply, content = "第 $i 条正文")
         }
         val list = LazyListState()
+        var loads = 0
         show("replyDetail", mapOf("oid" to "123", "root" to rows.first().id,
-            "comment_secondary_id" to target.toString()), list) { BrowsePage(rows) }
+            "comment_secondary_id" to target.toString()), list) {
+            loads++
+            BrowsePage(if (loads == 1) rows else rows.map { it.copy(content = "刷新后：" + it.content) })
+        }
         compose.onNodeWithText("第 25 条正文").assertIsDisplayed()
         compose.onNodeWithText("第 0 条正文").assertDoesNotExist()
         compose.runOnIdle {
@@ -81,7 +85,11 @@ class BrowseNavigationTest {
         compose.runOnIdle { list.requestScrollToItem(0) }
         compose.onNodeWithText("第 0 条正文").assertIsDisplayed()
         compose.onNodeWithText("刷新").performClick()
-        compose.onNodeWithText("第 0 条正文").assertIsDisplayed()
+        compose.onNodeWithText("刷新后：第 0 条正文").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(2, loads)
+            assertEquals(0, list.firstVisibleItemIndex)
+        }
     }
 
     @Test fun ownSpaceOpensProfileEditor() {

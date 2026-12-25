@@ -89,6 +89,7 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlin.math.roundToInt
 
@@ -325,7 +326,7 @@ fun BrowseScreen(
                                     ))
                                 } else item
                                 BrowseCard(displayItem, normalized, currentMid, vm, navigate,
-                                    highlight = replyHighlight?.takeIf { it.first == index }?.second,
+                                    highlight = replyHighlight?.takeIf { it.first == displayItem.id.toLongOrNull() }?.second,
                                     onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
                             }
                         }
@@ -374,30 +375,37 @@ fun BrowseScreen(
 @Composable
 private fun detailReplyHighlight(
     args: Map<String, String>, currentMid: Long?, state: BrowseState, list: LazyListState,
-): Pair<Int, Color>? {
+): Pair<Long, Color>? {
     val target = (args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"])
         ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
     var consumed by rememberSaveable(args, currentMid) { mutableStateOf(false) }
-    var highlight by remember(args, currentMid) { mutableStateOf<Pair<Int, Float>?>(null) }
-    LaunchedEffect(list, args, currentMid, state.loading, state.error, state.items) {
-        if (consumed || state.loading || state.error != null) return@LaunchedEffect
-        val index = state.items.indexOfFirst { it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target }
-        if (index < 0) return@LaunchedEffect
-        consumed = true
-        val position = index + if (state.header != null) 1 else 0
+    var highlight by remember(args, currentMid) { mutableStateOf<Float?>(null) }
+    val index = remember(target, state.items) {
+        state.items.indexOfFirst { it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target }
+    }
+    val position = index + if (state.header != null) 1 else 0
+    LaunchedEffect(list, args, currentMid, position, state.loading, state.error) {
+        if (consumed || index < 0 || state.loading || state.error != null) return@LaunchedEffect
+        snapshotFlow { list.layoutInfo }.first {
+            it.totalItemsCount > position && it.viewportSize.height > it.beforeContentPadding + it.afterContentPadding
+        }
         list.scrollToItem(position)
         val layout = list.layoutInfo
         val row = layout.visibleItemsInfo.firstOrNull { it.index == position } ?: return@LaunchedEffect
         val space = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding - row.size
         list.scrollToItem(position, -(space * 0.25f).roundToInt())
+        consumed = true
+        highlight = 0f
+    }
+    if (highlight != null) LaunchedEffect(args, currentMid) {
         try {
             animate(0f, 1f, animationSpec = tween(200, delayMillis = 800, easing = LinearEasing)) { value, _ ->
-                highlight = index to value
+                highlight = value
             }
         } finally { highlight = null }
     }
     val colors = MaterialTheme.colorScheme
-    return highlight?.let { (index, progress) -> index to lerp(colors.inverseOnSurface, colors.surface, progress) }
+    return highlight?.let { target to lerp(colors.inverseOnSurface, colors.surface, it) }
 }
 
 private data class ActionPrompt(
