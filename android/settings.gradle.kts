@@ -3,7 +3,11 @@ pluginManagement {
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-    repositories { google(); mavenCentral() }
+    repositories {
+        google()
+        mavenCentral()
+        maven("https://jitpack.io") { content { includeModule("com.github.Yalantis", "ucrop") } }
+    }
 }
 rootProject.name = "PiliPlus"
 include(":app", ":core:network", ":core:data", ":core:designsystem",

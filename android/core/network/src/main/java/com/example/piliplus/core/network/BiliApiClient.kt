@@ -126,13 +126,22 @@ class BiliApiClient(
         parameters: Map<String, Any?> = emptyMap(),
         mimeType: String = "image/jpeg",
         query: Map<String, Any?> = emptyMap(),
+        expectedQueryCsrf: String? = null,
     ): JsonObject {
         val endpoint = resolve(path)
         val bound = session.bind(endpoint.toString())
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart(fieldName, fileName, bytes.toRequestBody(mimeType.toMediaType()))
-        stringify(withCsrf(parameters, bound, endpoint)).forEach { (key, value) -> body.addFormDataPart(key, value) }
-        return unwrap(executeJson(requestBuilder(addQuery(endpoint, parameterEntries(query)), bound, emptyMap()).post(body.build()).build()))
+        val fields = if (expectedQueryCsrf != null) parameters else withCsrf(parameters, bound, endpoint)
+        stringify(fields).forEach { (key, value) -> body.addFormDataPart(key, value) }
+        val url = addQuery(endpoint, parameterEntries(query))
+        val target = if (expectedQueryCsrf != null) {
+            check(expectedQueryCsrf.isNotBlank() && expectedQueryCsrf == bound.csrfFor(endpoint.toString())) {
+                "请退出账号后重新登录"
+            }
+            url.newBuilder().setQueryParameter("csrf", expectedQueryCsrf).build()
+        } else url
+        return unwrap(executeJson(requestBuilder(target, bound, emptyMap()).post(body.build()).build()))
     }
 
     suspend fun raw(

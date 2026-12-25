@@ -667,7 +667,22 @@ private fun AppDestination(
             onBack = onBack,
             onNotice = feedback::showNotice,
         )
-        "editProfile" -> EditProfileScreen(graph.repository, onBack, onNotice = feedback::showNotice)
+        "editProfile" -> {
+            val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+            EditProfileScreen(
+                graph.repository, onBack, onNotice = feedback::showNotice,
+                onIdentity = graph.mine::updateIdentity,
+                onOpenWeb = { url ->
+                    if (preferences.bool("openInBrowser")) {
+                        try {
+                            uriHandler.openUri(url)
+                        } catch (_: IllegalArgumentException) {
+                            feedback.showNotice("Could not launch $url")
+                        }
+                    } else navigate("webview", mapOf("url" to url, "inApp" to "true"))
+                },
+            )
+        }
         "spaceSetting" -> SpaceSettingScreen(graph.repository, onBack, onNotice = feedback::showNotice)
         "matchInfo" -> {
             val cid = (args["cid"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 }

@@ -52,6 +52,15 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
 
     init {
         viewModelScope.launch { repository.accounts.collect(::changeAccount) }
+        viewModelScope.launch {
+            repository.identityChanges.collect { identity ->
+                mutable.update { state ->
+                    val profile = state.profile
+                    if (profile == null || profile.mid != identity.mid) state
+                    else state.copy(profile = profile.copy(name = identity.name, face = identity.face))
+                }
+            }
+        }
     }
 
     private fun changeAccount(next: MineAccounts) {

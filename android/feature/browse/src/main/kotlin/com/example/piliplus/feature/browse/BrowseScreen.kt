@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -528,7 +529,11 @@ private fun CardActions(
                 }
             }
             BrowseKind.Member -> {
-                if (entry.id != currentMid?.toString()) {
+                if (route == "member" && entry.id == currentMid?.toString()) {
+                    item {
+                        FilledTonalButton(onClick = { navigate("editProfile", emptyMap()) }) { Text("编辑资料") }
+                    }
+                } else if (entry.id != currentMid?.toString()) {
                     item {
                         AssistChip(onClick = { vm.perform("follow", entry) }, enabled = "follow" in vm.capabilities, label = { Text("关注") })
                     }

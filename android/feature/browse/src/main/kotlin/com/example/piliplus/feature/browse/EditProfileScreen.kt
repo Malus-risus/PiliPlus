@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,12 +63,16 @@ import com.example.piliplus.core.designsystem.AlertDialog as PiliAlertDialog
 import com.example.piliplus.core.designsystem.Dialog as PiliDialog
 import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -77,7 +83,6 @@ import kotlinx.serialization.json.JsonObject
 
 internal const val EDIT_PROFILE_STATISTICS =
     "{\"appId\":5,\"platform\":3,\"version\":\"2.0.1\",\"abtest\":\"\"}"
-internal const val EDIT_PROFILE_AVATAR_UNAVAILABLE = "头像选择与上传尚未迁移"
 private const val EDIT_PROFILE_BUILD = "2001100"
 private const val EDIT_PROFILE_APP = "android_hd"
 
@@ -176,7 +181,9 @@ internal data class EditProfileState(
 
 internal class EditProfileViewModel(
     private val repository: BiliRepository,
+    private val onIdentity: suspend (Long, String, String) -> Unit = { _, _, _ -> },
 ) : ViewModel() {
+    private val initialCsrf = repository.api.session.csrf
     private val mutable = MutableStateFlow(EditProfileState())
     val state = mutable.asStateFlow()
     private val noticeChannel = Channel<String>(Channel.BUFFERED)
@@ -197,6 +204,7 @@ internal class EditProfileViewModel(
                 )
                 val profile = parseEditProfile(data)
                 mutable.update { it.copy(loading = false, error = null, profile = profile) }
+                syncIdentity(profile)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -246,8 +254,38 @@ internal class EditProfileViewModel(
         mutable.update { it.copy(dialog = null) }
     }
 
-    fun avatarUnavailable() {
-        notice(EDIT_PROFILE_AVATAR_UNAVAILABLE)
+    private suspend fun syncIdentity(profile: EditProfileData) {
+        try {
+            onIdentity(profile.mid, profile.name, profile.face)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A cache failure must not turn a successful account change into a failed edit.
+        }
+    }
+
+    fun uploadAvatar(file: File) {
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+                check(bytes.isNotEmpty()) { "无法读取图片" }
+                repository.api.upload(
+                    path = "/x/member/web/face/update",
+                    bytes = bytes, fileName = file.name, fieldName = "face",
+                    parameters = mapOf("dopost" to "save", "DisplayRank" to "10000"),
+                    expectedQueryCsrf = initialCsrf.orEmpty(),
+                )
+                notice("修改成功")
+                delay(500)
+                load()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                notice(failure.message ?: "修改失败")
+            } finally {
+                file.delete()
+            }
+        }
     }
 
     fun confirmEdit() {
@@ -306,6 +344,7 @@ internal class EditProfileViewModel(
                     )
                 }
                 notice("修改成功")
+                if (type == EditProfileType.UNAME) mutable.value.profile?.let { syncIdentity(it) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -318,11 +357,14 @@ internal class EditProfileViewModel(
         noticeChannel.trySend(message)
     }
 
-    class Factory(private val repository: BiliRepository) : ViewModelProvider.Factory {
+    class Factory(
+        private val repository: BiliRepository,
+        private val onIdentity: suspend (Long, String, String) -> Unit,
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(EditProfileViewModel::class.java))
-            return EditProfileViewModel(repository) as T
+            return EditProfileViewModel(repository, onIdentity) as T
         }
     }
 }
@@ -332,16 +374,20 @@ internal class EditProfileViewModel(
 fun EditProfileScreen(
     repository: BiliRepository,
     onBack: () -> Unit,
+    onOpenWeb: (String) -> Unit,
+    onIdentity: suspend (Long, String, String) -> Unit,
     onNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val factory = remember(repository) { EditProfileViewModel.Factory(repository) }
+    val factory = remember(repository) { EditProfileViewModel.Factory(repository, onIdentity) }
     val model: EditProfileViewModel = viewModel(
         key = "edit-profile:" + System.identityHashCode(repository),
         factory = factory,
     )
     val state by model.state.collectAsStateWithLifecycle()
     val notice by rememberUpdatedState(onNotice)
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    val pickAvatar = rememberAvatarPicker(model, onNotice)
     LaunchedEffect(model) { model.notices.collect { notice(it) } }
     BackHandler(enabled = state.dialog == null) { onBack() }
     Scaffold(
@@ -380,7 +426,7 @@ fun EditProfileScreen(
                 EditProfileRow(
                     title = "头像",
                     dense = false,
-                    onClick = model::avatarUnavailable,
+                    onClick = pickAvatar,
                     trailing = { BrowseAvatarImage(profile.face, Modifier.size(55.dp)) },
                 )
                 HorizontalDivider(color = dividerColor)
@@ -391,6 +437,14 @@ fun EditProfileScreen(
                 EditProfileRow(title = "出生年月", text = profile.birthday, onClick = model::openBirthday)
                 HorizontalDivider(color = dividerColor)
                 EditProfileRow(title = "个性签名", text = profile.sign, onClick = model::openSignature)
+                HorizontalDivider(thickness = 16.dp, color = dividerColor)
+                EditProfileRow("头像挂件") { onOpenWeb("https://www.bilibili.com/h5/mall/pendant/home") }
+                HorizontalDivider(thickness = 16.dp, color = dividerColor)
+                EditProfileRow("UID", text = profile.mid.toString(), showArrow = false) {
+                    clipboard?.copyBrowseText(profile.mid.toString(), notice)
+                }
+                HorizontalDivider(thickness = 16.dp, color = dividerColor)
+                EditProfileRow("哔哩哔哩认证") { onOpenWeb("https://account.bilibili.com/official/mobile/home") }
                 HorizontalDivider(thickness = 16.dp, color = dividerColor)
                 Spacer(Modifier.navigationBarsPadding())
                 Spacer(Modifier.heightIn(min = 25.dp))
@@ -425,6 +479,7 @@ private fun EditProfileRow(
     text: String? = null,
     trailing: (@Composable () -> Unit)? = null,
     dense: Boolean = true,
+    showArrow: Boolean = true,
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -460,7 +515,7 @@ private fun EditProfileRow(
             } else {
                 trailing?.invoke()
             }
-            Icon(
+            if (!showArrow) Spacer(Modifier.size(24.dp)) else Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
                 modifier = Modifier.size(24.dp),

@@ -12,6 +12,8 @@ import com.example.piliplus.core.network.boolean
 import com.example.piliplus.core.network.long
 import com.example.piliplus.core.network.resolveEpisode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.encodeToString
@@ -81,6 +83,16 @@ internal class MineRepository(private val graph: AppGraph) {
         }
         check(data.boolean("isLogin") && data.long("mid") == account.mid) { "用户信息异常" }
         return data.mineProfile()
+    }
+
+    private val identities = MutableSharedFlow<MineProfile>()
+    val identityChanges = identities.asSharedFlow()
+
+    suspend fun updateIdentity(mid: Long, name: String, face: String) {
+        if (mid != current().main?.mid) return
+        val updated = cachedProfile(mid)?.copy(name = name, face = face) ?: MineProfile(mid, name, face)
+        identities.emit(updated)
+        cache(updated)
     }
 
     suspend fun cache(profile: MineProfile) {

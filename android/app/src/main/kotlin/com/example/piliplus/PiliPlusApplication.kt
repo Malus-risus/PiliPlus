@@ -60,6 +60,7 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
     val repository = BiliRepository(api)
+    internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {
         override fun bind(): PlaybackProgressStore {
             val accountId = history.playbackAccountId()

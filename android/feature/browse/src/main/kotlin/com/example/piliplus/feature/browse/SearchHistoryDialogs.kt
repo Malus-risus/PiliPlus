@@ -31,7 +31,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
-internal fun ClipboardManager.copySearchText(value: String, notice: (String) -> Unit) {
+internal fun ClipboardManager.copyBrowseText(value: String, notice: (String) -> Unit) {
     setPrimaryClip(ClipData.newPlainText(null, value))
     notice("已复制")
 }
@@ -60,7 +60,7 @@ internal fun SearchHistoryDialogs(vm: SearchViewModel, state: SearchState, actio
                     Text(label, Modifier.fillMaxWidth().clickable {
                         dismiss()
                         when (index) {
-                            0 -> clipboard?.copySearchText(encodeSearchHistory(state.history), vm::notice)
+                            0 -> clipboard?.copyBrowseText(encodeSearchHistory(state.history), vm::notice)
                             1 -> {
                                 val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
                                 export.launch("piliplus_search_$stamp.json")

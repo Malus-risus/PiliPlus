@@ -5,6 +5,7 @@ import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import java.io.File
 import java.time.LocalDate
 import java.util.ArrayDeque
 import java.util.Collections
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -38,8 +40,10 @@ class EditProfileTest {
     private class Fixture(vararg bodies: String, private val accessKey: String? = "test-access") {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
+        var csrfToken = "test-csrf"
         private val session = object : NetworkSession by AnonymousSession {
-            override val csrf: String = "test-csrf"
+            override fun bind(url: String): NetworkSession = this
+            override val csrf: String get() = csrfToken
             override val accessKey: String? = this@Fixture.accessKey
             override fun csrfFor(url: String): String = csrf
             override fun accessKeyFor(url: String): String? = accessKey
@@ -74,6 +78,70 @@ class EditProfileTest {
             if (System.nanoTime() >= deadline) throw AssertionError("wait timed out")
             Thread.sleep(5)
         }
+    }
+
+    @Test fun rejectsGifByTypeOrSignature() {
+        assertTrue(isAvatarGif("IMAGE/GIF", byteArrayOf()))
+        assertTrue(isAvatarGif(null, "GIF87a".toByteArray()))
+        assertTrue(isAvatarGif("image/jpeg", "GIF89a".toByteArray()))
+        assertTrue(!isAvatarGif("image/jpeg", byteArrayOf(1, 2)))
+    }
+
+    @Test fun avatarUsesQueryCsrfAndReloadsTheNewIdentity() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/old.jpg"}}""",
+            """{"code":0}""",
+            """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/new.jpg"}}""",
+        )
+        val identities = Collections.synchronizedList(mutableListOf<String>())
+        val model = EditProfileViewModel(fixture.repository) { mid, name, face -> identities += "$mid:$name:$face" }
+        waitUntil { identities.size == 1 }
+        val avatar = File.createTempFile("avatar-", ".jpg").apply { writeBytes(byteArrayOf(1, 2)) }
+        model.uploadAvatar(avatar)
+        waitUntil { identities.size == 2 && !avatar.exists() }
+        assertEquals("修改成功", model.notices.first())
+        assertEquals("42:Bob:https://a/new.jpg", identities.last())
+        val sent = fixture.requests[1]
+        assertEquals("/x/member/web/face/update", sent.url.encodedPath)
+        assertEquals("test-csrf", sent.url.queryParameter("csrf"))
+        val body = sent.body as MultipartBody
+        assertEquals(3, body.size)
+        val parts = body.parts.associate { part ->
+            val key = part.headers!!["Content-Disposition"]!!.substringAfter("name=\"").substringBefore('"')
+            val buffer = okio.Buffer()
+            part.body.writeTo(buffer)
+            key to buffer.readUtf8()
+        }
+        assertEquals("save", parts["dopost"])
+        assertEquals("10000", parts["DisplayRank"])
+        assertEquals(2, parts.getValue("face").length)
+    }
+
+    @Test fun accountChangeWhileCroppingDoesNotPostToAnotherAccount() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"mid":42,"face":"//a/old.jpg"}}""")
+        val model = viewModel(fixture)
+        waitUntil { !model.state.value.loading }
+        fixture.csrfToken = "another-csrf"
+        val avatar = File.createTempFile("avatar-", ".jpg").apply { writeBytes(byteArrayOf(1)) }
+        model.uploadAvatar(avatar)
+        waitUntil { !avatar.exists() }
+        assertEquals("请退出账号后重新登录", model.notices.first())
+        assertEquals(1, fixture.requests.size)
+    }
+
+    @Test fun failedAvatarKeepsOldFaceAndCleansTempFile() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"mid":42,"face":"//a/old.jpg"}}""",
+            """{"code":-1,"message":"上传失败"}""",
+        )
+        val model = viewModel(fixture)
+        waitUntil { !model.state.value.loading }
+        val avatar = File.createTempFile("avatar-", ".jpg").apply { writeBytes(byteArrayOf(1)) }
+        model.uploadAvatar(avatar)
+        waitUntil { !avatar.exists() }
+        assertEquals("上传失败", model.notices.first())
+        assertEquals("https://a/old.jpg", model.state.value.profile?.face)
+        assertEquals(2, fixture.requests.size)
     }
 
     @Test fun parsesMyInfoDataAndImageUrl() {

@@ -84,7 +84,7 @@ internal fun MineScreen(
     onNotice: (String) -> Unit = {},
     onRemoteLoading: (Boolean) -> Unit = {},
 ) {
-    val model: MineViewModel = viewModel { MineViewModel(MineRepository(graph)) }
+    val model: MineViewModel = viewModel { MineViewModel(graph.mine) }
     val state by model.state.collectAsStateWithLifecycle()
     val preferences by model.preferences.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
