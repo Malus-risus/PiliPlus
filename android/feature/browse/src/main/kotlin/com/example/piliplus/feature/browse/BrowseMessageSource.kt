@@ -105,8 +105,7 @@ internal class BrowseMessageSource(
         val type = replyTypeValue(request.parameters)
         val sort = if (detail) 1 else firstText(request.parameters["sort"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it == 0 || it == 1 }
             ?: throw IllegalArgumentException("评论排序无效")
-        val root = if (!detail) null else positiveId(firstText(request.arguments["root"].orEmpty(), request.arguments["rootRpId"].orEmpty(),
-            request.arguments["comment_root_id"].orEmpty(), request.arguments["rpid"].orEmpty(), request.filters["root"].orEmpty()), "评论标识缺失")
+        val root = if (detail) threadRoot(request.arguments, request.filters["root"]) else null
         val page = repository.loadReplyPage(replyPreferences(), oid, type, request.page, sort, request.cursor["offset"], root)
         val args = mapOf("oid" to oid.toString(), "type" to type.toString()) +
             if (root == null) ("sort" to sort.toString()) else ("root" to root.toString())
@@ -151,10 +150,12 @@ internal class BrowseMessageSource(
     private suspend fun sendReply(action: BrowseAction): BrowseActionResult {
         val message = firstText(action.values["message"].orEmpty(), action.arguments["message"].orEmpty()).trim()
         require(message.isNotBlank()) { "评论内容不能为空" }
-        val thread = if (action.route == "replyDetail") action.arguments["root"].orEmpty() else ""
-        val root = replyNumber(firstText(action.values["root"].orEmpty(), action.arguments["root"].orEmpty(),
-            action.item?.arguments?.get("root").orEmpty(), thread))
-        val parent = replyNumber(firstText(action.values["parent"].orEmpty(), action.item?.id.orEmpty(), thread))
+        val detail = BrowseRoutes.normalize(action.route) == "replyDetail"
+        val itemRoot = action.item?.arguments?.get("root").orEmpty()
+        val root = if (detail) threadRoot(action.arguments, firstText(action.values["root"].orEmpty(), itemRoot))
+            else replyNumber(firstText(action.values["root"].orEmpty(), action.arguments["root"].orEmpty(), itemRoot))
+        val parent = replyNumber(firstText(action.values["parent"].orEmpty(), action.item?.id.orEmpty(),
+            if (detail) root.toString() else ""))
         repository.addReply(replyOid(action), message, replyType(action), root, parent)
         return BrowseActionResult("发送成功")
     }
@@ -216,6 +217,9 @@ internal class BrowseMessageSource(
         firstText(args["oid"].orEmpty(), args["id"].orEmpty(), args["subjectId"].orEmpty(), fallback["oid"].orEmpty()), "评论目标缺失")
     private fun replyTypeValue(parameters: Map<String, String>): Int =
         firstText(parameters["type"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException("评论区类型无效")
+    private fun threadRoot(args: Map<String, String>, fallback: String?): Long = positiveId(firstText(
+        args["root"].orEmpty(), args["rootRpId"].orEmpty(), args["comment_root_id"].orEmpty(),
+        args["rpid"].orEmpty(), fallback.orEmpty()), "评论标识缺失")
     private fun replyNumber(value: String): Long {
         val raw = value.trim()
         return if (raw.isEmpty()) 0L else raw.toLongOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException("评论标识无效")

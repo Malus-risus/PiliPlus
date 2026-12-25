@@ -179,6 +179,25 @@ class BrowseMessageSourceTest {
         assertFalse(page.hasMore)
     }
 
+    @Test fun detailComposerUsesTheSameRootAsTheReaderAndNeverPostsAtTopLevel() = runBlocking {
+        val fixture = Fixture(OK, OK, OK, OK, OK)
+        val args = mapOf("oid" to "123", "type" to "47", "secondRpId" to "52")
+        val message = mapOf("message" to "回复")
+        for (alias in listOf("root", "rootRpId", "comment_root_id", "rpid")) {
+            fixture.source.perform(BrowseAction("sendReply", "replyDetail", args + (alias to "41"), values = message))
+            val fields = form(fixture.api().last())
+            assertEquals("41", fields["root"])
+            assertEquals("41", fields["parent"])
+        }
+        fixture.source.perform(BrowseAction("sendReply", "replyDetail", args + ("rootRpId" to "41"),
+            BrowseItem("52", "子评论"), message))
+        assertEquals("52", form(fixture.api().last())["parent"])
+        assertTrue(runCatching {
+            fixture.source.perform(BrowseAction("sendReply", "replyDetail", args, values = message))
+        }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(5, fixture.api().size)
+    }
+
     @Test fun replyAndWhisperActionsUseRealPayloads() = runBlocking {
         val fixture = Fixture(OK, OK, OK, OK, OK)
         val reply = BrowseItem("55", "评论", arguments = mapOf("oid" to "123", "type" to "1", "root" to "55"), raw = json("""{"rpid_str":"55","action":0,"member":{"mid":"42"}}"""))
