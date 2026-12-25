@@ -26,7 +26,7 @@ internal data class MediaQueue(
     val type: Int, val id: Long, val title: String, val count: Int?, val anchor: Long?,
     val descending: Boolean, val entries: List<MediaEntry> = emptyList(),
     val loading: Boolean = false, val end: Boolean = false, val start: Boolean = anchor == null,
-    val error: String? = null, val pending: VideoPlaylistItem? = null,
+    val notice: String? = null, val pending: VideoPlaylistItem? = null,
 ) {
     fun query(previous: Boolean = false): Map<String, Any?> {
         val cursor = if (previous) entries.firstOrNull() else entries.lastOrNull()
@@ -49,7 +49,7 @@ internal data class MediaQueue(
         val merged = (if (previous) page + entries else entries + page).distinctBy { it.type to it.id }
         val exhausted = merged.size == entries.size
         val complete = count != null && merged.size >= count
-        return copy(entries = merged, loading = false, error = null,
+        return copy(entries = merged, loading = false, notice = null,
             start = start || complete || previous && exhausted, end = end || complete || !previous && exhausted)
     }
 
@@ -90,25 +90,38 @@ internal class MediaQueueViewModel(repository: BiliRepository, initial: MediaQue
 
     fun consumed() { mutable.value = mutable.value?.copy(pending = null) }
 
+    fun clearNotice() { mutable.value = mutable.value?.copy(notice = null) }
+
+    fun addLater(entry: MediaEntry) {
+        val current = mutable.value ?: return
+        if (current.loading || entry !in current.entries) return
+        fetch(current) { repository ->
+            val bvid = entry.raw.text("bv_id")
+            require(bvid.isNotBlank()) { "视频标识缺失" }
+            repository.addWatchLater(bvid)
+            current.copy(notice = "yeah！稍后再看")
+        }
+    }
+
     fun remove(entry: MediaEntry) {
         val current = mutable.value ?: return
         if (current.loading || current.type != 2 || current.entries.size <= 1 || entry !in current.entries) return
         fetch(current) { repository ->
             repository.deleteWatchLater(listOf(entry.id))
-            current.copy(entries = current.entries - entry, count = current.count?.minus(1), error = null)
+            current.copy(entries = current.entries - entry, count = current.count?.minus(1), notice = null)
         }
     }
 
     private fun fetch(current: MediaQueue, action: suspend (BiliRepository) -> MediaQueue) {
         val repository = bound ?: return
-        mutable.value = current.copy(loading = true, error = null)
+        mutable.value = current.copy(loading = true, notice = null)
         viewModelScope.launch {
             try {
                 mutable.value = action(repository)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                mutable.value = current.copy(error = failure.message ?: "请求失败")
+                mutable.value = current.copy(notice = failure.message ?: "请求失败")
             }
         }
     }

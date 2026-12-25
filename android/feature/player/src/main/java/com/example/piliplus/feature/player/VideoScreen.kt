@@ -55,6 +55,7 @@ fun VideoScreen(
     seasonId: Long? = null,
     pugvAid: Long? = null,
     pugv: Boolean? = null,
+    mediaCover: @Composable (JsonObject, () -> Unit, () -> Unit) -> Unit,
     mediaArguments: Map<String, String> = emptyMap(),
     onNotice: (String) -> Unit = {},
 ) {
@@ -141,7 +142,9 @@ fun VideoScreen(
     LaunchedEffect(queue?.pending) {
         queue?.pending?.let { selectPlayback(it); queueModel.consumed() }
     }
-    LaunchedEffect(queue?.error) { queue?.error?.let(onNotice) }
+    LaunchedEffect(queue?.notice) {
+        queue?.notice?.let { onNotice(it); queueModel.clearNotice() }
+    }
     LaunchedEffect(actionBvid, queue?.entries) {
         val entries = queue?.entries.orEmpty()
         val index = entries.indexOfFirst { it.video?.bvid == actionBvid }
@@ -459,7 +462,7 @@ fun VideoScreen(
     VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settingsModel.set("coinWithLike", JsonPrimitive(it)) }
     if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settingsModel::saveDanmaku)
     if (showQueue) queue?.let { list ->
-        MediaQueueSheet(list, actionBvid, queueModel, onNotice, onDismiss = { showQueue = false },
+        MediaQueueSheet(list, actionBvid, queueModel, onNotice, mediaCover, onDismiss = { showQueue = false },
             onSelect = { showQueue = false; selectPlayback(it) })
     }
     VideoDownloadDialog(downloadModel, downloadState, source, { settingsModel.set("cachePlayInfo", JsonPrimitive(it)) }) {

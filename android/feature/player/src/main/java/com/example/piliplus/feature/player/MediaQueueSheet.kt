@@ -1,6 +1,5 @@
 package com.example.piliplus.feature.player
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,8 +25,11 @@ import com.example.piliplus.core.designsystem.AlertDialog
 @Composable
 internal fun MediaQueueSheet(
     queue: MediaQueue, current: String, model: MediaQueueViewModel,
-    onNotice: (String) -> Unit, onDismiss: () -> Unit, onSelect: (VideoPlaylistItem) -> Unit,
+    onNotice: (String) -> Unit,
+    mediaCover: @Composable (kotlinx.serialization.json.JsonObject, () -> Unit, () -> Unit) -> Unit,
+    onDismiss: () -> Unit, onSelect: (VideoPlaylistItem) -> Unit,
 ) {
+    var cover by remember { mutableStateOf<MediaEntry?>(null) }
     var remove by remember { mutableStateOf<MediaEntry?>(null) }
     val list = rememberLazyListState(queue.entries.indexOfFirst { it.video?.bvid == current }.coerceAtLeast(0))
     ModalBottomSheet(onDismissRequest = onDismiss, dragHandle = null) {
@@ -45,9 +47,10 @@ internal fun MediaQueueSheet(
                 itemsIndexed(queue.entries, key = { _, entry -> "${entry.type}:${entry.id}" }) { index, entry ->
                     if (index == queue.entries.lastIndex) LaunchedEffect(entry.id) { model.load() }
                     val selected = entry.raw.text("bv_id") == current
-                    Box(Modifier.fillMaxWidth().height(112.dp).clickable {
-                        entry.video?.let(onSelect) ?: onNotice("不支持播放该类型视频")
-                    }.padding(horizontal = 12.dp, vertical = 5.dp)) {
+                    Box(Modifier.fillMaxWidth().height(112.dp).combinedClickable(
+                        onClick = { entry.video?.let(onSelect) ?: onNotice("不支持播放该类型视频") },
+                        onLongClick = { cover = entry },
+                    ).padding(horizontal = 12.dp, vertical = 5.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             val data = entry.raw
                             Box(Modifier.size(160.dp, 100.dp)) {
@@ -88,6 +91,7 @@ internal fun MediaQueueSheet(
             }
         }
     }
+    cover?.let { entry -> mediaCover(entry.raw, { model.addLater(entry) }, { cover = null }) }
     remove?.takeIf { it.raw.text("bv_id") != current }?.let { entry ->
         AlertDialog(onDismissRequest = { remove = null }, title = { Text("确定移除该视频？") },
             confirmButton = { TextButton(onClick = { remove = null; model.remove(entry) }) { Text("确认") } },

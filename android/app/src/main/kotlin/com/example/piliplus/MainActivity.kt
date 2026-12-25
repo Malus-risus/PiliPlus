@@ -600,6 +600,9 @@ private fun AppDestination(
             } else VideoScreen(
                 repository = graph.repository,
                 mediaArguments = args,
+                mediaCover = { raw, addLater, dismiss ->
+                    com.example.piliplus.feature.browse.MediaListCoverDialog(raw, graph.api, addLater, dismiss)
+                },
                 onNotice = feedback::showNotice,
                 bvid = bvid,
                 episodeId = episodeId,

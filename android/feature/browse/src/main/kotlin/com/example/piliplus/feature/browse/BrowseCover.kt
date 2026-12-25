@@ -169,6 +169,15 @@ private class BrowseCoverViewModel(private val repository: BrowseCoverRepository
     }
 }
 
+@Composable
+fun MediaListCoverDialog(
+    raw: kotlinx.serialization.json.JsonObject, api: BiliApiClient, addLater: () -> Unit, onDismiss: () -> Unit,
+) {
+    val item = BrowseParsers.video(raw)
+    BrowseCoverDialog(item.copy(arguments = item.arguments + ("bvid" to raw.str("bv_id"))),
+        firstFrame = false, api = api, addLater = addLater, onDismiss = onDismiss)
+}
+
 /** Flutter image_save.dart: 200 ms cover reveal, selectable title, watch-later, share and save. */
 @Composable
 internal fun BrowseCoverDialog(
