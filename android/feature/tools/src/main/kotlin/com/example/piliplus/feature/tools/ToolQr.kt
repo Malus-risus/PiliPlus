@@ -54,6 +54,14 @@ internal fun ToolQr(value: String, modifier: Modifier, color: Color = Color.Blac
 @Composable
 internal fun MusicReplyPoster(id: String, item: MusicDetail, reply: MusicReply, dismiss: () -> Unit) {
     val uri = remember(id, reply.id) { musicReplyUri(id, item.type, item.oid, reply.id) }
+    ReplyPoster(uri, dismiss, item.cover, item.title, item.publish) { ReplyContent(reply) }
+}
+
+@Composable
+fun ReplyPoster(
+    uri: String, dismiss: () -> Unit, cover: String = "", title: String = "", publish: String = "",
+    content: @Composable () -> Unit,
+) {
     val now = remember { toolDateFormat.format(Instant.now()) }
     val context = LocalContext.current
     var show by remember { mutableStateOf(true) }
@@ -68,14 +76,14 @@ internal fun MusicReplyPoster(id: String, item: MusicDetail, reply: MusicReply, 
                     layer.record { this@drawWithContent.drawContent() }
                     drawLayer(layer)
                 }.background(colors.surface, RoundedCornerShape(12.dp))) {
-                    ReplyContent(reply)
-                    if (item.cover.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(81.dp)
+                    content()
+                    if (cover.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(81.dp)
                         .background(colors.inverseOnSurface, RoundedCornerShape(8.dp)).padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        MusicImage(item.cover, Modifier.size(65.dp))
+                        MusicImage(cover, Modifier.size(65.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(item.title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            runCatching { LocalDate.parse(item.publish.take(10)) }.getOrNull()?.let {
+                            Text(title, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            runCatching { LocalDate.parse(publish.take(10)) }.getOrNull()?.let {
                                 Text(it.toString(), color = colors.outline, fontSize = 13.sp)
                             }
                         }

@@ -13,6 +13,11 @@ import org.junit.runner.RunWith
 /** Tests Android intent delivery without launching screens or making network requests. */
 @RunWith(AndroidJUnit4::class)
 class RouteIntentTest {
+    @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {
+        assertEquals("myReply", routeFromTarget("/myReply").name)
+        assertEquals("reply", routeFromTarget("/mainReply?oid=42").name)
+    }
+
     @Test
     fun librarySearchRoutesKeepTheirScopeAndFolderArguments() {
         for (name in listOf("favSearch", "historySearch", "laterSearch")) {

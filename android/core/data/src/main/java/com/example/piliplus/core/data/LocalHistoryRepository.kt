@@ -69,6 +69,14 @@ class LocalHistoryRepository(
         return replyHistoryEnabled
     }
 
+    suspend fun savedReplies(): List<JsonObject> = withContext(Dispatchers.Default) {
+        if (replyHistoryEnabled) local.savedReplies().map(SavedReplyCodec::decode) else emptyList()
+    }
+
+    suspend fun clearSavedReplies() {
+        if (replyHistoryEnabled) local.clearSavedReplies()
+    }
+
     suspend fun exportSavedReplies(): JsonArray? {
         if (!replyHistoryEnabled) return null
         return withContext(Dispatchers.Default) {

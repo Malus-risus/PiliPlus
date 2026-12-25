@@ -52,6 +52,6 @@ fun canonicalRoute(source: String): String = when (source.trimStart('/').substri
     "popularSeries" -> "popularWeekly"
     "popularPrecious" -> "popularPrecious"
     "messages", "replyMe", "atMe", "likeMe", "sysMsg", "msgLikeDetail" -> "message"
-    "mainReply", "myReply" -> "reply"
+    "mainReply" -> "reply"
     else -> source.trimStart('/').substringBefore('?')
 }

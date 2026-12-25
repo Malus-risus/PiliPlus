@@ -919,8 +919,8 @@
         "lib/pages/my_reply/view.dart:27"
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MyReplyScreen.kt",
-      "source_exists": false,
-      "implementation_status": "missing",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -1135,7 +1135,7 @@
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt",
-      "test_methods_written": 16,
+      "test_methods_written": 17,
       "execution_status": "See GitHub Actions for the revision"
     },
     {

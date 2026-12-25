@@ -522,6 +522,10 @@ private fun AppDestination(
             graph, preferences, navigate, bars, header, bottomNavigation, scrollActions,
             onMine, onMessage, onTabFeedback,
         )
+        "myReply" -> com.example.piliplus.feature.browse.MyReplyScreen(
+            graph.history, graph.repository, graph.settings, account?.mid, feedback,
+            preferences, BuildConfig.DEBUG, onBack, navigate,
+        )
         "profile" -> MineScreen(
             graph = graph,
             navigate = navigate,

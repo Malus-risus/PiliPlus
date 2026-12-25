@@ -58,6 +58,8 @@ class BiliApiClient(
     fun boundTo(path: String): BiliApiClient =
         BiliApiClient(session.bind(resolve(path).toString()), httpClient, baseUrl, clock)
 
+    internal fun anonymous() = BiliApiClient(AnonymousSession, httpClient, baseUrl, clock)
+
     suspend fun get(
         path: String,
         parameters: Map<String, Any?> = emptyMap(),

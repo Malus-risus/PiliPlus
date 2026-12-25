@@ -47,6 +47,38 @@ class BiliApiClientTest {
     private fun response(body: String, code: Int = 200): MockResponse = MockResponse.Builder()
         .code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+    @Test fun rootVisibilityUsesAnonymousLatestThenBoundAndAnonymousThreadReads() = runBlocking {
+        val repository = BiliRepository(api(SnapshotSession("author")))
+        server.enqueue(response("""{"code":0,"data":{"replies":[]}}"""))
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        server.enqueue(response("""{"code":12022,"message":"gone"}"""))
+        assertEquals(ReplyVisibility.AuthorOnly, repository.checkReply(123, 1, 567, 0))
+        val latest = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/x/v2/reply/main", latest.url.encodedPath)
+        assertEquals("2", latest.url.queryParameter("mode"))
+        assertNull(latest.headers["Cookie"])
+        val own = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("567", own.url.queryParameter("root"))
+        assertEquals("SESSDATA=author", own.headers["Cookie"])
+        assertEquals("csrf-author", own.url.queryParameter("csrf"))
+        val guest = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertNull(guest.headers["Cookie"])
+        assertNull(guest.url.queryParameter("csrf"))
+    }
+
+    @Test fun nestedVisibilityPaginatesPublicRepliesBeforeUsingAnAccount() = runBlocking {
+        val repository = BiliRepository(api(SnapshotSession("author")))
+        server.enqueue(response("""{"code":0,"data":{"replies":[{"rpid":111}]}}"""))
+        server.enqueue(response("""{"code":0,"data":{"replies":[{"rpid":"567"}]}}"""))
+        assertEquals(ReplyVisibility.Public, repository.checkReply(123, 17, 567, 456))
+        for (page in 1..2) {
+            val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("456", request.url.queryParameter("root"))
+            assertEquals(page.toString(), request.url.queryParameter("pn"))
+            assertNull(request.headers["Cookie"])
+        }
+    }
+
     @Test fun replyFormsOmitUnsetThreadIdsAndKeepDistinctRootAndParent() = runBlocking {
         val repository = BiliRepository(api())
         suspend fun submit(root: Long, parent: Long): Map<String, String> {
