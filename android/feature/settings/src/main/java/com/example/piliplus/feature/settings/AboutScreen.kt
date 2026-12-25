@@ -645,7 +645,7 @@ private class AboutViewModel(
     val uiState = mutableUiState.asStateFlow()
     private val prettyJson = Json { prettyPrint = true }
     private val services = AboutServices(context)
-    private val archive = SettingsDataArchive(context, settings, sessions)
+    private val archive = SettingsDataArchive(context, settings, sessions, history)
     private var pendingArchive: SettingsArchiveContents? = null
 
     init { refreshCacheSize() }

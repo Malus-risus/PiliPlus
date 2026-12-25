@@ -23,6 +23,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
+    implementation("com.google.protobuf:protobuf-java-util:4.33.5")
     ksp(libs.room.compiler)
     testImplementation(libs.junit)
     testImplementation(libs.okhttp.mockwebserver)

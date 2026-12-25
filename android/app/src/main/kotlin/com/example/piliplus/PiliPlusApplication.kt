@@ -59,7 +59,7 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val database = PiliDatabase.create(context)
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
-    val repository = BiliRepository(api, onReplyDeleted = history::deleteSavedReply)
+    val repository = BiliRepository(api, onReplyDeleted = history::deleteSavedReply, onReplyAdded = history::savePostedReply)
     internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {
         override fun bind(): PlaybackProgressStore {

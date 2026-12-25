@@ -13,10 +13,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 
 /** Run before publishing the app graph, while no login or player writes can race the import. */
 class LegacyHiveMigrationCoordinator(
@@ -30,7 +32,7 @@ class LegacyHiveMigrationCoordinator(
     suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
         settings.ready.first { it }
         sessions.awaitReady()
-        migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory) { name, data ->
+        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory) { name, data ->
             when (name) {
                 "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
                 "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
@@ -53,6 +55,16 @@ class LegacyHiveMigrationCoordinator(
                 else -> error("Unknown migration target")
             }
         }
+        if (history.replyHistoryEnabled) {
+            try {
+                migratePreservedReplies(app.filesDir, history::importLegacyReplies)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withContext issues + LegacyHiveIssue(0, "Unable to migrate saved reply archive", "reply")
+            }
+        }
+        issues
     }
 }
 
@@ -87,6 +99,19 @@ internal fun LegacyHiveImportResult.missingAccounts(existing: List<Account>, buv
             buvid = account.buvid ?: buvid,
         ).toJson()
     })
+}
+
+// Older native versions kept Flutter archives as a file instead of merging them into Room.
+internal suspend fun migratePreservedReplies(filesDir: File, write: suspend (List<SavedReply>) -> Unit) {
+    val file = File(filesDir, "legacy-data-archive/reply.json")
+    if (!file.exists()) return
+    require(!Files.isSymbolicLink(file.parentFile!!.toPath()) && !Files.isSymbolicLink(file.toPath()) && file.isFile)
+    require(file.length() <= 64L * 1024 * 1024)
+    val json = file.readBytes().decodeToString(throwOnInvalidSequence = true)
+    val records = SavedReplyCodec.records(Json.parseToJsonElement(json).jsonArray)
+    write(records)
+    // Do not replay the old snapshot after the user deletes a comment. Keep the original for recovery.
+    Files.move(file.toPath(), File(file.parentFile, "reply.json.migrated").toPath(), StandardCopyOption.ATOMIC_MOVE)
 }
 
 internal fun LegacyHiveImportResult.legacyReplies(): List<SavedReply> =

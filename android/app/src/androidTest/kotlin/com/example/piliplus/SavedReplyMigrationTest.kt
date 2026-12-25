@@ -51,6 +51,10 @@ class SavedReplyMigrationTest {
                 dao.deleteSavedReply("9")
                 dao.deleteSavedReply("9")
                 assertEquals(listOf("2", "100"), dao.savedReplies().map { it.storageKey })
+                dao.saveReplies(listOf(SavedReply("100", byteArrayOf(16, 100, 80, 40), 40)))
+                assertEquals(listOf("100", "2"), dao.savedReplies().map { it.storageKey })
+                dao.clearSavedReplies()
+                assertEquals(0, dao.savedReplies().size)
                 assertEquals("草稿", dao.draft("guest", 9, 0)?.text)
             } finally {
                 database.close()

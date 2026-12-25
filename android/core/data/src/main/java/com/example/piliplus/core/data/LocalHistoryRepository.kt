@@ -1,11 +1,15 @@
 package com.example.piliplus.core.data
 
 import androidx.room.withTransaction
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocalHistoryRepository(
@@ -63,6 +67,27 @@ class LocalHistoryRepository(
     internal fun openReplyHistory(): Boolean {
         replyHistoryEnabled = settings.storageError.value == null && settings.preferences.value.saveReply
         return replyHistoryEnabled
+    }
+
+    suspend fun exportSavedReplies(): JsonArray? {
+        if (!replyHistoryEnabled) return null
+        return withContext(Dispatchers.Default) {
+            // The archive iterates Hive keys; the on-screen list instead sorts by ctime.
+            val rows = local.savedReplies().sortedByDescending { it.storageKey.toLong() }
+            JsonArray(rows.map(SavedReplyCodec::decode))
+        }
+    }
+
+    suspend fun importSavedReplies(values: JsonArray) {
+        if (!replyHistoryEnabled) return
+        val records = withContext(Dispatchers.Default) { SavedReplyCodec.records(values) }
+        if (records.isNotEmpty()) local.saveReplies(records)
+    }
+
+    suspend fun savePostedReply(reply: JsonObject) {
+        if (!replyHistoryEnabled) return
+        val record = withContext(Dispatchers.Default) { SavedReplyCodec.fromPostedReply(reply) }
+        local.saveReplies(listOf(record))
     }
 
     suspend fun deleteSavedReply(replyId: Long) {

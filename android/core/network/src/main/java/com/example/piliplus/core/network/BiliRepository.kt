@@ -14,6 +14,7 @@ import kotlinx.serialization.json.put
 class BiliRepository(
     val api: BiliApiClient,
     private val onReplyDeleted: suspend (Long) -> Unit = {},
+    private val onReplyAdded: suspend (JsonObject) -> Unit = {},
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -215,18 +216,24 @@ class BiliRepository(
             if (root != 0L) put("root", root)
             if (parent != 0L) put("parent", parent)
             put("message", message)
-        })
+        }).also { response ->
+            (response["reply"] as? JsonObject)?.let { reply -> updateSavedReplies { onReplyAdded(reply) } }
+        }
     suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject {
         val response = api.post(BiliEndpoints.replyDel, mapOf("oid" to oid, "rpid" to replyId, "type" to type))
+        updateSavedReplies { onReplyDeleted(replyId) }
+        return response
+    }
+
+    private suspend fun updateSavedReplies(update: suspend () -> Unit) {
         try {
-            onReplyDeleted(replyId)
+            update()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            // The server already deleted the reply. Do not prompt a second remote mutation.
-            Logger.getLogger("BiliRepository").warning("Unable to remove saved reply from local storage")
+            // The server committed the mutation. A local failure must not trigger another submission.
+            Logger.getLogger("BiliRepository").warning("Unable to update saved replies in local storage")
         }
-        return response
     }
     suspend fun likeReply(oid: Long, replyId: Long, liked: Boolean, type: Int = 1): JsonObject = api.post(BiliEndpoints.likeReply,
         mapOf("oid" to oid, "rpid" to replyId, "type" to type, "action" to if (liked) 1 else 0))

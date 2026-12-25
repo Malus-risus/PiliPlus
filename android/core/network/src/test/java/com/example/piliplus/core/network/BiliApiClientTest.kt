@@ -62,6 +62,23 @@ class BiliApiClientTest {
         assertEquals(fields + mapOf("root" to "41", "parent" to "52"), submit(41, 52))
     }
 
+    @Test fun onlySuccessfulPostsWithAReplyUpdateHistoryAndLocalFailureCannotResubmit() = runBlocking {
+        val added = mutableListOf<String>()
+        val repository = BiliRepository(api(), onReplyAdded = {
+            added += it.string("rpid")
+            throw IOException()
+        })
+        server.enqueue(response("""{"code":-400,"data":{"reply":{"rpid":"1"}}}"""))
+        assertTrue(runCatching { repository.addReply(123, "first") }.exceptionOrNull() is ApiException)
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        repository.addReply(123, "second")
+        assertTrue(added.isEmpty())
+        server.enqueue(response("""{"code":0,"data":{"reply":{"rpid":"42"}}}"""))
+        assertEquals("42", repository.addReply(123, "third").obj("reply").string("rpid"))
+        assertEquals(listOf("42"), added)
+        assertEquals(3, server.requestCount)
+    }
+
     @Test fun onlyConfirmedReplyDeletionRemovesTheLocalRecord() = runBlocking {
         val deleted = mutableListOf<Long>()
         val repository = BiliRepository(api(), onReplyDeleted = { deleted += it })

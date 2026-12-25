@@ -5,6 +5,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import androidx.room.withTransaction
+import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
@@ -34,6 +35,7 @@ internal class SettingsDataArchive(
     private val context: Context,
     private val settings: SettingsRepository,
     private val sessions: SessionRepository,
+    private val history: LocalHistoryRepository,
 ) : AutoCloseable {
     private val databaseDelegate = lazy { PiliDatabase.create(context) }
     private val database by databaseDelegate
@@ -52,12 +54,12 @@ internal class SettingsDataArchive(
             "setting.json" to settings.exportJson().toByteArray(Charsets.UTF_8),
             "account.json" to sessions.exportAccounts().toByteArray(Charsets.UTF_8),
             "blacklist.json" to jsonBytes(settings.preferences.value.value("blackMids") as? JsonArray ?: JsonArray(emptyList())),
-            "reply.json" to preserved("reply.json", jsonBytes(JsonArray(emptyList()))),
             "search.json" to jsonBytes(JsonArray((snapshot.getValue("search_history") as JsonArray)
                 .map { it as JsonObject }.sortedByDescending { (it["searchedAt"] as JsonPrimitive).longOrNull }
                 .map { it.getValue("term") })),
             "local_data.json" to jsonBytes(snapshot),
         )
+        history.exportSavedReplies()?.let { files["reply.json"] = jsonBytes(it) }
         val font = File(context.filesDir, SettingsArchiveCodec.FONT_FILE)
         if (font.isFile) {
             require(font.length() <= SettingsArchiveCodec.MAX_BYTES) { "数据包过大" }
@@ -105,8 +107,7 @@ internal class SettingsDataArchive(
                 }
             }
         }
-        // Historical Flutter comments remain intact; native reply drafts are in local_data.json.
-        restore("reply.json") { writeFile(File(preservedDirectory, "reply.json"), contents.files.getValue("reply.json")) }
+        restore("reply.json") { history.importSavedReplies(contents.json("reply.json") as JsonArray) }
         restore(SettingsArchiveCodec.FONT_FILE) {
             require(settings.preferences.value.string("appFont").contains('/')) { "无法获取字体名" }
             writeFile(File(context.filesDir, SettingsArchiveCodec.FONT_FILE), contents.files.getValue(SettingsArchiveCodec.FONT_FILE))
@@ -118,8 +119,10 @@ internal class SettingsDataArchive(
         database.withTransaction {
             val sql = database.openHelper.writableDatabase
             SettingsArchiveCodec.tableColumns.keys.forEach { sql.execSQL("DELETE FROM \"$it\"") }
+            database.localDataDao().clearSavedReplies()
         }
         Files.deleteIfExists(File(preservedDirectory, "reply.json").toPath())
+        Files.deleteIfExists(File(preservedDirectory, "reply.json.migrated").toPath())
     }
 
     private suspend fun snapshot(): JsonObject = database.withTransaction {
@@ -157,13 +160,6 @@ internal class SettingsDataArchive(
                 }
             }
         }
-    }
-
-    private fun preserved(name: String, fallback: ByteArray): ByteArray {
-        val file = File(preservedDirectory, name)
-        if (!file.isFile) return fallback
-        require(file.length() <= SettingsArchiveCodec.MAX_BYTES) { "数据包过大" }
-        return file.readBytes()
     }
 
     private fun writeFile(file: File, bytes: ByteArray) {

@@ -70,10 +70,14 @@ interface HistoryDao {
 interface LocalDataDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun importReplies(records: List<SavedReply>)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveReplies(records: List<SavedReply>)
     @Query("SELECT * FROM saved_replies ORDER BY ctime DESC, CAST(storageKey AS INTEGER) DESC")
     suspend fun savedReplies(): List<SavedReply>
     @Query("DELETE FROM saved_replies WHERE storageKey = :storageKey")
     suspend fun deleteSavedReply(storageKey: String)
+    @Query("DELETE FROM saved_replies")
+    suspend fun clearSavedReplies()
     @Query("SELECT * FROM reply_drafts WHERE accountId = :accountId AND oid = :oid AND parentId = :parentId")
     suspend fun draft(accountId: String, oid: Long, parentId: Long): ReplyDraft?
     @Insert(onConflict = OnConflictStrategy.REPLACE)
