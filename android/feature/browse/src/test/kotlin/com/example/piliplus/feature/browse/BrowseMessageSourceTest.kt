@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
@@ -9,6 +10,7 @@ import java.util.Collections
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
@@ -24,7 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowseMessageSourceTest {
-    private class Fixture(vararg bodies: String) {
+    private class Fixture(vararg bodies: String, replyPreferences: () -> AppPreferences = { AppPreferences() }) {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -38,7 +40,10 @@ class BrowseMessageSourceTest {
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String = "DEDEUSERID=42; SESSDATA=main-cookie"
         }
-        val source = BrowseMessageSource(BiliRepository(BiliApiClient(session = session, client = client, clock = { 1702204169L })))
+        val source = BrowseMessageSource(
+            BiliRepository(BiliApiClient(session = session, client = client, clock = { 1702204169L })),
+            replyPreferences = replyPreferences,
+        )
         fun api(): List<Request> = requests.filter { it.url.encodedPath != "/x/web-interface/nav" }
     }
 
@@ -111,6 +116,67 @@ class BrowseMessageSourceTest {
         assertEquals(listOf("10", "12"), detail.items.map { it.id }); assertEquals("10", detail.items.last().arguments["root"])
         assertEquals("专栏标题", article.items.single().title); assertEquals("https://i/a.jpg", article.items.single().cover)
         assertEquals("篇一", list.items.single().title); assertEquals("88", list.items.single().arguments["id"])
+    }
+
+    private fun filteredFixture(vararg bodies: String) = Fixture(*bodies, replyPreferences = {
+        AppPreferences(setting = json("""{"banWordForReply":"广告"}"""))
+    })
+
+    @Test fun filteredReplyPageSkipsBlockedPinsAndFiltersNestedReplies() = runBlocking {
+        val fixture = filteredFixture(
+            """{"code":0,"data":{"page":{"num":1,"size":1,"count":3},
+                "top_replies":[{"rpid_str":"10","content":{"message":"置顶广告"}}],
+                "replies":[{"rpid_str":"11","content":{"message":"广告"}}]}}""",
+            """{"code":0,"data":{"page":{"num":2,"size":1,"count":3},
+                "replies":[{"rpid_str":"12","content":{"message":"正文"},"rcount":2,"replies":[
+                    {"rpid_str":"13","root_str":"12","content":{"message":"广告"}},
+                    {"rpid_str":"14","root_str":"12","content":{"message":"可见"}}]}]}}""",
+        )
+        val page = fixture.source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1")))
+        assertEquals(listOf("1", "2"), fixture.api().map { it.url.queryParameter("pn") })
+        val item = page.items.single()
+        assertEquals("12", item.id)
+        val nested = item.raw.getValue("replies").jsonArray.single().jsonObject
+        assertEquals("14", nested.getValue("rpid_str").jsonPrimitive.content)
+        assertEquals(3, page.totalResults)
+        assertTrue(page.hasMore)
+        assertEquals(3, page.nextPage)
+    }
+
+    @Test fun replyDetailKeepsBlockedRootAndFiltersChildren() = runBlocking {
+        val fixture = filteredFixture(
+            """{"code":0,"data":{"page":{"num":1,"size":20,"count":2},
+                "root":{"rpid_str":"10","content":{"message":"广告"}},"replies":[
+                    {"rpid_str":"11","root_str":"10","content":{"message":"广告"}},
+                    {"rpid_str":"12","root_str":"10","content":{"message":"可见"}}]}}""",
+        )
+        val page = fixture.source.load("replyDetail", request("replyDetail", mapOf("oid" to "123", "type" to "1", "root" to "10")))
+        assertEquals("10", fixture.api().single().url.queryParameter("root"))
+        assertEquals(listOf("10", "12"), page.items.map { it.id })
+        assertEquals("10", page.items.last().arguments["root"])
+    }
+
+    @Test fun repeatedNumberedPageStopsEvenWhenServerClaimsMoreReplies() = runBlocking {
+        val blocked = """{"code":0,"data":{"page":{"size":1,"count":30},
+            "replies":[{"rpid_str":"11","content":{"message":"广告"}}]}}"""
+        val fixture = filteredFixture(blocked, blocked)
+        val page = fixture.source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1")))
+        assertEquals(listOf("1", "2"), fixture.api().map { it.url.queryParameter("pn") })
+        assertTrue(page.items.isEmpty())
+        assertFalse(page.hasMore)
+    }
+
+    @Test fun filteredRepliesStopAtRepeatedOffset() = runBlocking {
+        val blocked = """{"code":0,"data":{"cursor":{"is_end":false,"pagination_reply":{"next_offset":"same"}},
+            "replies":[{"rpid_str":"11","content":{"message":"广告"}}]}}"""
+        val fixture = filteredFixture(blocked, blocked)
+        val page = fixture.source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1")))
+        val sent = fixture.api()
+        assertEquals(2, sent.size)
+        assertEquals("/x/v2/reply/main", sent.last().url.encodedPath)
+        assertEquals("same", json(sent.last().url.queryParameter("pagination_str")!!).getValue("offset").jsonPrimitive.content)
+        assertTrue(page.items.isEmpty())
+        assertFalse(page.hasMore)
     }
 
     @Test fun replyAndWhisperActionsUseRealPayloads() = runBlocking {

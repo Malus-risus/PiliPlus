@@ -470,6 +470,7 @@ private fun homeBrowsePreferences(preferences: AppPreferences): BrowsePreference
         recommendCardWidth = preferences.double("recommendCardWidth", 240.0).toFloat(),
         smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat(),
         bannedTitle = preferences.banWordForRecommend,
+        blackMids = preferences.blackMids,
         bannedZone = preferences.string("banWordForZone"),
         minimumDuration = preferences.long("minDurationForRcmd"),
         minimumPlay = preferences.long("minPlayForRcmd"),
@@ -713,7 +714,7 @@ private fun AppDestination(
         "matchInfo" -> {
             val cid = (args["cid"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 }
             if (cid == null) PageNotice("赛事详情", "缺少有效的赛事编号", onBack)
-            else MatchInfoScreen(graph.repository, cid, onBack, navigate)
+            else MatchInfoScreen(graph.repository, cid, onBack, navigate, settings = graph.settings)
         }
         "followed", "sameFollowing" -> {
             val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
@@ -794,7 +795,7 @@ private fun AppDestination(
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
                         dataSource = if (name == "reply" || name == "replyDetail") {
-                            remember(graph) { BiliBrowseDataSource(graph.repository) }
+                            remember(graph) { BiliBrowseDataSource(graph.repository, replyPreferences = { graph.settings.preferences.value }) }
                         } else BrowseDataSource.Unavailable,
                         currentMid = account?.mid, showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,

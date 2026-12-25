@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliHttp
@@ -26,12 +27,13 @@ class BiliBrowseDataSource(
     private val preferenceProvider: () -> BrowsePreferences = { BrowsePreferences() },
     private val accountMetadata: (NetworkSession, String) -> BrowseAccountMetadata = ::browseAccountMetadata,
     clockSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+    replyPreferences: () -> AppPreferences = { AppPreferences() },
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     private val dynamicSource = BrowseDynamicSource(repository)
     private val memberSource = BrowseMemberSource(repository)
     private val librarySource = BrowseLibrarySource(repository)
-    private val messageSource = BrowseMessageSource(repository)
+    private val messageSource = BrowseMessageSource(repository, replyPreferences)
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
     override val preferences: BrowsePreferences get() = preferenceProvider()

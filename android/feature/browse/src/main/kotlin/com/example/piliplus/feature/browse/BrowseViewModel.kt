@@ -99,7 +99,7 @@ open class BrowseViewModel(
                 val result = source.load(request)
                 if (generation != requestGeneration) return@launch
                 failedAppend = false
-                if (result.advancePage) nextPage = page + 1
+                if (result.advancePage) nextPage = result.nextPage ?: (page + 1)
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
                         preferences.saveLastRecommend && old.items.isNotEmpty()
@@ -113,7 +113,7 @@ open class BrowseViewModel(
                     old.copy(
                         items = items, header = result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
                         loading = false, loadingMore = false, error = null,
-                        page = page, cursor = result.cursor.toMap(),
+                        page = result.nextPage?.minus(1) ?: page, cursor = result.cursor.toMap(),
                         totalResults = if (append) old.totalResults else result.totalResults,
                         hasMore = result.hasMore && (result.endless || result.retainDuplicates || !noProgress),
                         sections = mergeSections(

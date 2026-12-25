@@ -1,4 +1,6 @@
 package com.example.piliplus.feature.browse
+import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.loadReplyPage
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import java.util.UUID
@@ -8,7 +10,10 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-internal class BrowseMessageSource(private val repository: BiliRepository) {
+internal class BrowseMessageSource(
+    private val repository: BiliRepository,
+    private val replyPreferences: () -> AppPreferences = { AppPreferences() },
+) {
     val routes: Set<String> = setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList")
     val capabilities: Set<String> = setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession")
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
@@ -17,8 +22,8 @@ internal class BrowseMessageSource(private val repository: BiliRepository) {
             "message" -> loadMessage(request)
             "whisper" -> loadWhisper(request)
             "whisperDetail" -> loadWhisperDetail(request)
-            "reply" -> loadReply(request)
-            "replyDetail" -> loadReplyDetail(request)
+            "reply" -> loadReply(request, detail = false)
+            "replyDetail" -> loadReply(request, detail = true)
             "article" -> loadArticle(request)
             "articleList" -> loadArticleList(request)
             else -> throw UnsupportedOperationException("此内容尚未迁移")
@@ -95,32 +100,19 @@ internal class BrowseMessageSource(private val repository: BiliRepository) {
         val more = data.flag("has_more") ?: true
         return BrowsePage(items, cursor, items.isNotEmpty() && more && cursor.isNotEmpty() && cursor != request.cursor, advancePage = items.isNotEmpty())
     }
-    private suspend fun loadReply(request: BrowseRequest): BrowsePage {
+    private suspend fun loadReply(request: BrowseRequest, detail: Boolean): BrowsePage {
         val oid = replyTarget(request.arguments, request.filters)
         val type = replyTypeValue(request.parameters)
-        val sort = firstText(request.parameters["sort"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it == 0 || it == 1 }
+        val sort = if (detail) 1 else firstText(request.parameters["sort"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it == 0 || it == 1 }
             ?: throw IllegalArgumentException("评论排序无效")
-        val data = repository.replies(oid, request.page, type, sort, request.cursor["offset"]?.takeIf(String::isNotBlank))
-        val raw = (BrowseParsers.objects(data, "top_replies") + BrowseParsers.objects(data, "replies")).distinctBy { firstText(it.str("rpid_str"), it.str("rpid")) }
-        val args = mapOf("oid" to oid.toString(), "type" to type.toString(), "sort" to sort.toString())
-        val items = raw.map { BrowseParsers.reply(it, args) }
-        val page = BrowsePaging.page(data, items, request.page, previousCursor = request.cursor)
-        return page.copy(hasMore = items.isNotEmpty() && page.hasMore, advancePage = items.isNotEmpty(),
-            totalResults = data.obj("cursor").str("all_count").toIntOrNull() ?: data.obj("page").str("count").toIntOrNull())
-    }
-    private suspend fun loadReplyDetail(request: BrowseRequest): BrowsePage {
-        val oid = replyTarget(request.arguments, request.filters)
-        val root = positiveId(firstText(request.arguments["root"].orEmpty(), request.arguments["rootRpId"].orEmpty(),
+        val root = if (!detail) null else positiveId(firstText(request.arguments["root"].orEmpty(), request.arguments["rootRpId"].orEmpty(),
             request.arguments["comment_root_id"].orEmpty(), request.arguments["rpid"].orEmpty(), request.filters["root"].orEmpty()), "评论标识缺失")
-        val type = replyTypeValue(request.parameters)
-        val data = repository.replyReplies(oid, root, request.page, type)
-        val first = if (request.page == 1) listOfNotNull((data["root"] as? JsonObject)?.takeIf { it.isNotEmpty() }) else emptyList()
-        val raw = (first + BrowseParsers.objects(data, "replies")).distinctBy { firstText(it.str("rpid_str"), it.str("rpid")) }
-        val args = mapOf("oid" to oid.toString(), "type" to type.toString(), "root" to root.toString())
-        val items = raw.map { BrowseParsers.reply(it, args).let { parsed -> parsed.copy(arguments = parsed.arguments + ("root" to root.toString())) } }
-        val page = BrowsePaging.page(data, items, request.page, previousCursor = request.cursor)
-        return page.copy(hasMore = items.isNotEmpty() && page.hasMore, advancePage = items.isNotEmpty(),
-            totalResults = data.obj("page").str("count").toIntOrNull())
+        val page = repository.loadReplyPage(replyPreferences(), oid, type, request.page, sort, request.cursor["offset"], root)
+        val args = mapOf("oid" to oid.toString(), "type" to type.toString()) +
+            if (root == null) ("sort" to sort.toString()) else ("root" to root.toString())
+        return BrowsePage(page.rows.map { BrowseParsers.reply(it, args) },
+            cursor = page.nextOffset?.let { mapOf("offset" to it) }.orEmpty(), hasMore = page.hasMore,
+            totalResults = page.count?.takeIf { it <= Int.MAX_VALUE }?.toInt(), nextPage = page.nextPage)
     }
     private suspend fun loadArticle(request: BrowseRequest): BrowsePage {
         val id = articleId(firstText(request.arguments["id"].orEmpty(), request.arguments["cvid"].orEmpty(),

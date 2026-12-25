@@ -50,10 +50,11 @@ class MyReplyScreenTest {
                 ]""").jsonArray)
             }
             var destination: Pair<String, Map<String, String>>? = null
+            val preferences = graph.settings.preferences.value
             compose.setContent {
                 PiliPlusTheme {
                     MyReplyScreen(history, repository, graph.settings, 98L, rememberRootFeedbackState(),
-                        graph.settings.preferences.value, false, {}) { route, args -> destination = route to args }
+                        preferences, false, {}) { route, args -> destination = route to args }
                 }
             }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("本地评论正文").fetchSemanticsNodes().isNotEmpty() }

@@ -104,6 +104,24 @@ class BrowseViewModelTest {
         assertNull(vm.state.value.error)
     }
 
+    @Test fun repliesResumeAfterPagesSkippedByTheFilter() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                return if (request.page == 1) BrowsePage(listOf(BrowseItem("a", "a")), hasMore = true, nextPage = 3)
+                else BrowsePage(listOf(BrowseItem("b", "b")))
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        assertEquals(2, model.state.value.page)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 3), pages)
+        assertEquals(listOf("a", "b"), model.state.value.items.map { it.id })
+    }
+
     @Test fun duplicateItemsWithAnAdvancedCursorCanStillLoadTheNextPage() = runTest(dispatcher) {
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest) = when (request.page) {

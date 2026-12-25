@@ -54,6 +54,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
+import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.loadReplyPage
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
@@ -78,10 +80,11 @@ fun MatchInfoScreen(
     cid: Long,
     onBack: () -> Unit,
     navigate: (String, Map<String, String>) -> Unit,
+    settings: SettingsRepository,
     modifier: Modifier = Modifier,
 ) {
     val model: MatchInfoViewModel = viewModel(key = "match-info:$cid") {
-        MatchInfoViewModel(repository, cid)
+        MatchInfoViewModel(repository, cid, settings)
     }
     val state by model.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
@@ -501,6 +504,7 @@ internal data class MatchInfoUiState(
 internal class MatchInfoViewModel(
     private val repository: BiliRepository,
     private val cid: Long,
+    private val settings: SettingsRepository,
 ) : ViewModel() {
     private val mutable = MutableStateFlow(MatchInfoUiState())
     val state = mutable.asStateFlow()
@@ -568,7 +572,6 @@ internal class MatchInfoViewModel(
         val page = if (refresh) 1 else commentPage
         val offset = if (refresh) null else commentOffset
         val sort = current.commentSort
-        val previousCursor = offset?.let { mapOf("offset" to it) } ?: emptyMap()
         mutable.update { old ->
             old.copy(
                 commentsLoading = !pull,
@@ -581,27 +584,21 @@ internal class MatchInfoViewModel(
         commentsJob = viewModelScope.launch {
             try {
                 if (cid <= 0) throw IllegalArgumentException("比赛编号无效")
-                val data = repository.replies(cid, page, 27, sort, offset)
-                val raw = (BrowseParsers.objects(data, "top_replies") + BrowseParsers.objects(data, "replies"))
-                    .distinctBy { firstText(it.str("rpid_str"), it.str("rpid")) }
+                val result = repository.loadReplyPage(settings.preferences.value, cid, 27, page, sort, offset)
                 val args = mapOf("oid" to cid.toString(), "type" to "27", "sort" to sort.toString())
-                val items = raw.map { BrowseParsers.reply(it, args) }
-                val pageData = BrowsePaging.page(data, items, page, previousCursor = previousCursor)
-                val next = pageData.cursor["offset"]
-                val hasMore = items.isNotEmpty() && pageData.hasMore && !(next != null && next == offset)
-                val count = matchCommentCount(data)
+                val items = result.rows.map { BrowseParsers.reply(it, args) }
                 mutable.update { old ->
                     old.copy(
                         comments = if (refresh) items else (old.comments + items).distinctBy { it.id },
-                        commentCount = count ?: old.commentCount,
+                        commentCount = result.count ?: old.commentCount,
                         commentsLoading = false,
                         commentsRefreshing = false,
                         commentsError = null,
-                        hasMoreComments = hasMore,
+                        hasMoreComments = result.hasMore,
                     )
                 }
-                commentPage = page + 1
-                commentOffset = next
+                commentPage = result.nextPage
+                commentOffset = result.nextOffset
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -614,16 +611,6 @@ internal class MatchInfoViewModel(
                 }
             }
         }
-    }
-
-    private fun matchCommentCount(data: JsonObject): Long? {
-        val text = firstText(
-            data.obj("cursor").str("all_count"),
-            data.obj("page").str("count"),
-            data.obj("subject_control").str("count"),
-            data.str("total"),
-        )
-        return text.toLongOrNull()?.takeIf { it >= 0 }
     }
 }
 

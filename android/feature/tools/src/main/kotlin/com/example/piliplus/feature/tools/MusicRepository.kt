@@ -1,5 +1,7 @@
 package com.example.piliplus.feature.tools
 
+import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.loadReplyPage
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.array
@@ -36,7 +38,7 @@ internal data class MusicReply(
     val upReply: Boolean = false,
 )
 
-internal data class MusicReplies(val list: List<MusicReply>, val count: Long, val end: Boolean)
+internal data class MusicReplies(val list: List<MusicReply>, val count: Long, val end: Boolean, val nextPage: Int, val nextOffset: String?)
 
 internal fun musicCount(n: Long): String {
     if (n < 10_000) return n.toString()
@@ -133,21 +135,16 @@ internal class MusicRepository(private val bili: BiliRepository) {
         return old.copy(wished = !old.wished, wishes = old.wishes?.let { (it + if (old.wished) -1 else 1).coerceAtLeast(0) })
     }
 
-    suspend fun replies(item: MusicDetail, page: Int, hot: Boolean): MusicReplies {
-        val data = bili.replies(item.oid, page, item.type, if (hot) 1 else 0)
-        val rows = data.array("replies")
-        val count = data.obj("page").long("count", item.comments)
+    suspend fun replies(item: MusicDetail, page: Int, hot: Boolean, offset: String?, preferences: AppPreferences): MusicReplies {
+        val result = bili.loadReplyPage(preferences, item.oid, item.type, page, if (hot) 1 else 0, offset,
+            fallbackCount = item.comments)
         val ownerMid = api.session.cookieHeader("https://api.bilibili.com/").orEmpty()
             .split(';').firstNotNullOfOrNull { cookie ->
                 val part = cookie.trim()
                 part.takeIf { it.startsWith("DedeUserID=") }?.substringAfter('=')?.toLongOrNull()
             } ?: 0L
-        val upMid = data.obj("upper").long("mid")
-        val replies = buildList {
-            if (page == 1) musicReply(data.obj("top").obj("upper"), ownerMid = ownerMid, upMid = upMid)?.let { add(it) }
-            rows.mapNotNullTo(this) { musicReply(it.asObject(), ownerMid = ownerMid, upMid = upMid) }
-        }
-        return MusicReplies(replies, count, rows.size < 20 || (count >= 0 && page * 20L >= count))
+        val replies = result.rows.mapNotNull { musicReply(it, ownerMid = ownerMid, upMid = result.upperMid) }
+        return MusicReplies(replies, result.count ?: item.comments, !result.hasMore, result.nextPage, result.nextOffset)
     }
 
     suspend fun react(item: MusicDetail, reply: MusicReply, action: Int): MusicReply {

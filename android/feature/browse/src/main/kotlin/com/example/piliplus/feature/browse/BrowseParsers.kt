@@ -441,7 +441,7 @@ internal object BrowseParsers {
             pictures = item.obj("content").list("pictures").map { secureImage(it.str("img_src")) },
             kind = BrowseKind.Reply,
             destination = "replyDetail",
-            arguments = args + mapOf("root" to firstText(item.str("rpid_str"), item.str("rpid"))),
+            arguments = mapOf("root" to firstText(item.str("rpid_str"), item.str("rpid"))) + args,
             raw = item,
         )
     }

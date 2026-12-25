@@ -34,6 +34,7 @@ data class BrowsePage(
     val retainDuplicates: Boolean = false,
     val advancePage: Boolean = true,
     val totalResults: Int? = null,
+    val nextPage: Int? = null,
 )
 
 data class BrowseState(

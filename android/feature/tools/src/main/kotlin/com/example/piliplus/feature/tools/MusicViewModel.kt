@@ -2,6 +2,7 @@ package com.example.piliplus.feature.tools
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.ApiException
 import kotlinx.coroutines.CancellationException
@@ -49,6 +50,7 @@ internal class MusicViewModel(
     private val targets = Channel<Map<String, String>>(Channel.BUFFERED)
     val videos = targets.receiveAsFlow()
     private var page = 1
+    private var offset: String? = null
     private var replyJob: Job? = null
 
     init { load() }
@@ -83,19 +85,20 @@ internal class MusicViewModel(
         val current = state.value
         val item = current.detail ?: return
         if (item.oid <= 0 || (!refresh && (current.replyLoading || current.end))) return
-        if (refresh) { replyJob?.cancel(); page = 1 }
+        if (refresh) { replyJob?.cancel(); page = 1; offset = null }
         val hot = if (changeSort) !current.hot else current.hot
         mutable.update { it.copy(replyLoading = true, replyError = null, hot = hot, end = false,
             replies = if (changeSort) emptyList() else it.replies) }
         replyJob = viewModelScope.launch {
             try {
-                val result = repo.replies(item, page, hot)
+                val result = repo.replies(item, page, hot, offset, settings?.preferences?.value ?: AppPreferences())
                 mutable.update { old ->
                     val rows = if (page == 1) result.list else old.replies + result.list
                     old.copy(replies = rows.distinctBy { it.id }, end = result.end, replyLoading = false,
                         detail = old.detail?.copy(comments = result.count))
                 }
-                page++
+                page = result.nextPage
+                offset = result.nextOffset
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) { mutable.update { it.copy(replyLoading = false, replyError = e.toolError()) } }
         }
