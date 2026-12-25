@@ -43,6 +43,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.R as DesignResources
 import com.example.piliplus.feature.browse.UserLevelBadge
 import com.example.piliplus.feature.settings.R as SettingsResources
 
@@ -72,7 +73,7 @@ internal fun MineIdentity(
             } else {
                 MineImage(profile.face, images, Modifier.size(55.dp), avatar = true)
                 if (profile.vip) Image(
-                    painterResource(R.drawable.mine_vip), "大会员",
+                    painterResource(DesignResources.drawable.vip_badge), "大会员",
                     Modifier.align(Alignment.BottomEnd).offset(1.dp, 2.dp).size(19.dp),
                 )
             }

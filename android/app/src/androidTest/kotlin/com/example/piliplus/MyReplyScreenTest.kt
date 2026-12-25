@@ -45,7 +45,8 @@ class MyReplyScreenTest {
                 LegacyHiveMigrationCoordinator(isolated, graph.settings, graph.sessions, history).migrate()
                 history.importSavedReplies(Json.parseToJsonElement("""[
                     {"id":"52","root":"41","oid":"123","type":1,"ctime":"123456","mid":"98",
-                     "member":{"mid":"98","name":"评论作者"},"content":{"message":"本地评论正文"}}
+                     "memberV2":{"basic":{"name":"评论作者"},"official":{"verifyType":"1"},"vip":{"status":"1"}},
+                     "content":{"message":"本地评论正文"}}
                 ]""").jsonArray)
             }
             var destination: Pair<String, Map<String, String>>? = null
@@ -57,6 +58,8 @@ class MyReplyScreenTest {
             }
             compose.waitUntil(10_000) { compose.onAllNodesWithText("本地评论正文").fetchSemanticsNodes().isNotEmpty() }
             val message = compose.onNodeWithText("本地评论正文")
+            compose.onNodeWithContentDescription("认证机构").assertIsDisplayed()
+            compose.onNodeWithContentDescription("大会员").assertDoesNotExist()
             message.performSemanticsAction(SemanticsActions.OnClick)
             compose.runOnIdle {
                 assertEquals("video" to mapOf("aid" to "123", "rootRpId" to "41", "secondRpId" to "52"), destination)
