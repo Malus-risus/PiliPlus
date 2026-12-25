@@ -4,9 +4,7 @@ import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.network.ApiException
-import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
-import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.array
 import com.example.piliplus.core.network.boolean
 import com.example.piliplus.core.network.long
@@ -114,14 +112,7 @@ internal class MineRepository(private val graph: AppGraph) {
                 "pn" to previous.page, "ps" to 20, "viewed" to 0, "key" to "", "asc" to false,
                 "need_split" to true, "web_location" to 333.881,
             ), wbi = true)
-            MineTab.HISTORY -> {
-                // The cursor endpoint defaults to MAIN. Accounts.history prefers the watch account.
-                val id = accounts.historyId
-                val reader = if (id == null || id == main.id) bili else {
-                    BiliRepository(BiliApiClient(sessions.sessionForAccount(id), api.httpClient))
-                }
-                reader.history(previous.max, previous.viewAt)
-            }
+            MineTab.HISTORY -> bili.history(previous.max, previous.viewAt)
         }
         return data.minePage(tab, previous)
     }

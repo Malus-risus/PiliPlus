@@ -75,7 +75,14 @@ private val rolePaths: Map<AccountRole, Set<String>> = mapOf(
     ),
 )
 
-internal fun roleForUrl(url: String): AccountRole {
+// UserHttp explicitly uses Accounts.history for these calls, including management actions.
+private val historyPaths = setOf(
+    "/x/web-interface/history/cursor", "/x/web-interface/history/search",
+    "/x/v2/history/shadow", "/x/v2/history/shadow/set", "/x/v2/history/delete", "/x/v2/history/clear",
+)
+
+internal fun roleForUrl(url: String, hasWatchAccount: Boolean = false): AccountRole {
     val path = url.toHttpUrlOrNull()?.encodedPath ?: return AccountRole.MAIN
+    if (path in historyPaths) return if (hasWatchAccount) AccountRole.HEARTBEAT else AccountRole.MAIN
     return rolePaths.entries.firstOrNull { path in it.value }?.key ?: AccountRole.MAIN
 }

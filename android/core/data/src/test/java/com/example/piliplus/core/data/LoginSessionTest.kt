@@ -27,6 +27,16 @@ class LoginSessionTest {
     @Test fun invalidCookieInputIsRejected() {
         assertThrows(IllegalArgumentException::class.java) { LoginSession().importCookieHeader("DedeUserID=123") }
     }
+    @Test fun historyUsesWatchAccountUnlessAnonymous() {
+        for (path in listOf("x/web-interface/history/search", "x/web-interface/history/cursor",
+            "x/v2/history/delete", "x/v2/history/clear", "x/v2/history/shadow?jsonp=jsonp", "x/v2/history/shadow/set")) {
+            val url = "https://api.bilibili.com/$path"
+            assertEquals(AccountRole.HEARTBEAT, roleForUrl(url, hasWatchAccount = true))
+            assertEquals(AccountRole.MAIN, roleForUrl(url, hasWatchAccount = false))
+        }
+        assertEquals(AccountRole.MAIN, roleForUrl("https://api.bilibili.com/x/v2/history/toview/copy", true))
+    }
+
     @Test fun sourceAccountRolesStayIndependent() {
         assertEquals(AccountRole.VIDEO, roleForUrl("https://api.bilibili.com/x/player/wbi/playurl"))
         assertEquals(AccountRole.HEARTBEAT, roleForUrl("https://api.bilibili.com/x/click-interface/web/heartbeat"))

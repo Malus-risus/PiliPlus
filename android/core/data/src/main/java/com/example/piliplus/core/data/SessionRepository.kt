@@ -228,13 +228,16 @@ class SessionRepository(
 
     override val csrf: String? get() = csrfFor("https://api.bilibili.com/")
     override val accessKey: String? get() = accessKeyFor("https://api.bilibili.com/")
-    override fun cookieHeader(url: String): String? = sessionFor(roleForUrl(url)).cookieHeader(url)
-    override fun bind(url: String): NetworkSession = sessionFor(roleForUrl(url))
-    override fun csrfFor(url: String): String? = if (trustedBiliUrl(url)) sessionFor(roleForUrl(url)).csrf else null
-    override fun accessKeyFor(url: String): String? = if (trustedBiliUrl(url)) sessionFor(roleForUrl(url)).accessKey else null
+    override fun cookieHeader(url: String): String? = bind(url).cookieHeader(url)
+    override fun bind(url: String): NetworkSession = synchronized(lock) {
+        val role = roleForUrl(url, hasWatchAccount = effectiveRoleIdLocked(AccountRole.HEARTBEAT) != null)
+        sessionFor(role)
+    }
+    override fun csrfFor(url: String): String? = if (trustedBiliUrl(url)) bind(url).csrf else null
+    override fun accessKeyFor(url: String): String? = if (trustedBiliUrl(url)) bind(url).accessKey else null
 
     override fun onCookies(url: String, cookies: List<Cookie>) {
-        sessionFor(roleForUrl(url)).onCookies(url, cookies)
+        bind(url).onCookies(url, cookies)
     }
     override fun onAuthenticationExpired() { markExpired(AccountRole.MAIN) }
 
