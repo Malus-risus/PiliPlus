@@ -22,9 +22,9 @@
       "original_sources": [
         "lib/pages/home/view.dart:15"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseHomeScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -38,7 +38,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -94,7 +94,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -108,7 +108,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -122,7 +122,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -136,7 +136,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -148,9 +148,9 @@
       "original_sources": [
         "lib/pages/search/view.dart:23"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -162,9 +162,9 @@
       "original_sources": [
         "lib/pages/search_result/view.dart:16"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -178,7 +178,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -192,7 +192,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -206,7 +206,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -220,7 +220,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -248,7 +248,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -260,9 +260,9 @@
       "original_sources": [
         "lib/pages/member_search/view.dart:10"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -276,7 +276,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -288,7 +288,7 @@
       "original_sources": [
         "lib/pages/setting/pages/color_select.dart:33"
       ],
-      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/ColorSelectScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -302,7 +302,7 @@
       "original_sources": [
         "lib/pages/setting/pages/font_setting.dart:19"
       ],
-      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/FontSizeSelectScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -316,7 +316,7 @@
       "original_sources": [
         "lib/pages/setting/pages/display_mode.dart:15"
       ],
-      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/DisplayModeScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -332,7 +332,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -344,7 +344,7 @@
       "original_sources": [
         "lib/pages/setting/pages/play_speed_set.dart:16"
       ],
-      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/PlaySpeedSetScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -358,42 +358,45 @@
       "original_sources": [
         "lib/pages/fav_search/view.dart:14"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": []
+      "evidence": [],
+      "implementation_notes": "Routes to general search. Collection-specific behavior needs migration."
     },
     {
       "route": "/historySearch",
       "original_sources": [
         "lib/pages/history_search/view.dart:11"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": []
+      "evidence": [],
+      "implementation_notes": "Routes to general search. Collection-specific behavior needs migration."
     },
     {
       "route": "/laterSearch",
       "original_sources": [
         "lib/pages/later_search/view.dart:15"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": []
+      "evidence": [],
+      "implementation_notes": "Routes to general search. Collection-specific behavior needs migration."
     },
     {
       "route": "/followSearch",
@@ -402,7 +405,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -416,7 +419,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -430,7 +433,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -444,7 +447,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -458,7 +461,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -472,7 +475,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -486,7 +489,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -498,7 +501,7 @@
       "original_sources": [
         "lib/pages/login/view.dart:25"
       ],
-      "native_entrypoint_candidate": "android/feature/account/src/main/java/com/example/piliplus/feature/account/AccountScreen.kt",
+      "native_entrypoint_candidate": "android/feature/account/src/main/java/com/example/piliplus/feature/account/LoginScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -514,7 +517,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -526,7 +529,7 @@
       "original_sources": [
         "lib/pages/setting/pages/logs.dart:24"
       ],
-      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/LogsScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -542,7 +545,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -556,7 +559,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -568,7 +571,7 @@
       "original_sources": [
         "lib/pages/danmaku_block/view.dart:21"
       ],
-      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -596,9 +599,9 @@
       "original_sources": [
         "lib/pages/fav_create/view.dart:24"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/CreateFavScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -610,9 +613,9 @@
       "original_sources": [
         "lib/pages/member_profile/view.dart:37"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/EditProfileScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -624,7 +627,7 @@
       "original_sources": [
         "lib/pages/settings_search/view.dart:22"
       ],
-      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsSearchScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -638,9 +641,9 @@
       "original_sources": [
         "lib/pages/search_trending/view.dart:26"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -654,7 +657,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -668,7 +671,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -680,7 +683,7 @@
       "original_sources": [
         "lib/pages/setting/pages/bar_set.dart:10"
       ],
-      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/BarSettingScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -694,9 +697,9 @@
       "original_sources": [
         "lib/pages/member_upower_rank/view.dart:19"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -708,9 +711,9 @@
       "original_sources": [
         "lib/pages/space_setting/view.dart:10"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/SpaceSettingScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -724,7 +727,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -736,9 +739,9 @@
       "original_sources": [
         "lib/pages/match_info/view.dart:17"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MatchInfoScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -752,7 +755,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -764,7 +767,7 @@
       "original_sources": [
         "lib/pages/live_dm_block/view.dart:16"
       ],
-      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolsScreen.kt",
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -780,7 +783,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -792,9 +795,9 @@
       "original_sources": [
         "lib/pages/music/view.dart:42"
       ],
-      "native_entrypoint_candidate": "android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt",
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/MusicScreen.kt",
       "source_exists": true,
-      "implementation_status": "notice_only_unimplemented",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -808,7 +811,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -822,7 +825,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -841,8 +844,7 @@
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
       "ci_validation": "unverified",
-      "evidence": [],
-      "implementation_notes": "BV video audio source present; AU audio playback unimplemented; BGM music details remain unimplemented on the separate /musicDetail route."
+      "evidence": []
     },
     {
       "route": "/mainReply",
@@ -851,7 +853,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -863,9 +865,9 @@
       "original_sources": [
         "lib/pages/follow_type/followed/view.dart:9"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowRelationExtraScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -877,9 +879,9 @@
       "original_sources": [
         "lib/pages/follow_type/follow_same/view.dart:9"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowRelationExtraScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -921,7 +923,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -935,7 +937,7 @@
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -947,9 +949,9 @@
       "original_sources": [
         "lib/pages/member_video_web/season_series/view.dart:10"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -961,9 +963,9 @@
       "original_sources": [
         "lib/pages/member_guard/view.dart:17"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -975,9 +977,9 @@
       "original_sources": [
         "lib/pages/bubble/view.dart:21"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BubbleScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -989,9 +991,9 @@
       "original_sources": [
         "lib/pages/fans_medal/view.dart:21"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FansMedalScreen.kt",
       "source_exists": true,
-      "implementation_status": "ui_only_adapter_missing",
+      "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
       "original_behavior_parity": "unverified",
       "ux_parity": "unverified",
@@ -1043,36 +1045,111 @@
   ],
   "tools_tests": [
     {
-      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuRuleFilterTest.kt",
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/BrowserScreenTest.kt",
       "test_methods_written": 4,
-      "execution_status": "not_run_locally; GitHub Actions pending"
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuCloudClientTest.kt",
+      "test_methods_written": 7,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuRuleFilterTest.kt",
+      "test_methods_written": 6,
+      "execution_status": "See GitHub Actions for the revision"
     },
     {
       "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt",
-      "test_methods_written": 23,
-      "execution_status": "not_run_locally; GitHub Actions pending"
+      "test_methods_written": 35,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaClientTest.kt",
+      "test_methods_written": 6,
+      "execution_status": "See GitHub Actions for the revision"
     },
     {
       "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaControlUrlTest.kt",
       "test_methods_written": 3,
-      "execution_status": "not_run_locally; GitHub Actions pending"
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/MusicAndLogsTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/SponsorBlockClientTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/SponsorBlockConfigTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/ToolsHttpTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
     }
   ],
   "app_instrumentation_tests": [
     {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt",
       "test_methods_written": 1,
-      "execution_status": "not_run_locally; GitHub Actions pending"
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/FloatingNavigationShapeTest.kt",
+      "test_methods_written": 2,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/HomeMotionTest.kt",
+      "test_methods_written": 12,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/HomeNavigationParityTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/LiveDirectoryNavigationTest.kt",
+      "test_methods_written": 1,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "See GitHub Actions for the revision"
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt",
-      "test_methods_written": 5,
-      "execution_status": "not_run_locally; GitHub Actions pending"
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt",
-      "test_methods_written": 12,
-      "execution_status": "not_run_locally; GitHub Actions pending"
+      "test_methods_written": 15,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/SessionDeletionOrderTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/WebDavRepositorySourceTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
     }
   ],
   "tools_state_sources_present": [
@@ -1081,5 +1158,7 @@
     "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesViewModel.kt",
     "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolLogsViewModel.kt"
   ],
-  "browse_adapter_candidates": []
+  "browse_adapter_candidates": [
+    "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BiliBrowseDataSource.kt"
+  ]
 }

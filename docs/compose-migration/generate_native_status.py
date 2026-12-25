@@ -17,26 +17,46 @@ WEBDAV = "android/feature/settings/src/main/java/com/example/piliplus/feature/se
 # Explicitly register named production BrowseDataSource implementations here.
 # Typed constructor parameters and the anonymous Unavailable default are not adapters.
 # Registration records source candidates only; parity and CI remain unverified.
-BROWSE_ADAPTER_SOURCES: tuple[str, ...] = ()
+BROWSE_DIR = BROWSE.removesuffix("BrowseScreen.kt")
+SETTINGS_DIR = SETTINGS.removesuffix("SettingsScreen.kt")
+BROWSE_ADAPTER_SOURCES = (BROWSE_DIR + "BiliBrowseDataSource.kt",)
 
 
 def native_source(route: str) -> str:
     exact = {
         "/": "android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt",
-        "/loginPage": "android/feature/account/src/main/java/com/example/piliplus/feature/account/AccountScreen.kt",
+        "/loginPage": "android/feature/account/src/main/java/com/example/piliplus/feature/account/LoginScreen.kt",
         "/videoV": PLAYER + "VideoScreen.kt", "/liveRoom": PLAYER + "LiveRoomScreen.kt",
         "/audio": PLAYER + "AudioScreen.kt",
-        "/musicDetail": "android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt",
+        "/musicDetail": TOOLS + "MusicScreen.kt",
+        "/home": BROWSE_DIR + "BrowseHomeScreen.kt",
+        "/memberSearch": BROWSE_DIR + "MemberSearchScreen.kt",
+        "/createFav": BROWSE_DIR + "CreateFavScreen.kt",
+        "/editProfile": BROWSE_DIR + "EditProfileScreen.kt",
+        "/spaceSetting": BROWSE_DIR + "SpaceSettingScreen.kt",
+        "/matchInfo": BROWSE_DIR + "MatchInfoScreen.kt",
+        "/bubble": BROWSE_DIR + "BubbleScreen.kt",
+        "/fansMedal": BROWSE_DIR + "FansMedalScreen.kt",
+        "/setting": SETTINGS, "/settingsSearch": SETTINGS_DIR + "SettingsSearchScreen.kt",
+        "/colorSetting": SETTINGS_DIR + "ColorSelectScreen.kt",
+        "/fontSetting": SETTINGS_DIR + "FontSizeSelectScreen.kt",
+        "/displayModeSetting": SETTINGS_DIR + "DisplayModeScreen.kt",
+        "/playSpeedSet": SETTINGS_DIR + "PlaySpeedSetScreen.kt",
+        "/barSetting": SETTINGS_DIR + "BarSettingScreen.kt",
         "/download": "android/feature/download/src/main/java/com/example/piliplus/feature/download/DownloadScreen.kt",
         "/webview": TOOLS + "BrowserScreen.kt", "/dlna": TOOLS + "DlnaScreen.kt",
-        "/sponsorBlock": TOOLS + "SponsorBlockScreen.kt", "/logs": TOOLS + "ToolsScreen.kt",
-        "/danmakuBlock": TOOLS + "ToolsScreen.kt", "/liveDmBlockPage": TOOLS + "ToolsScreen.kt",
+        "/sponsorBlock": TOOLS + "SponsorBlockScreen.kt", "/logs": TOOLS + "LogsScreen.kt",
+        "/danmakuBlock": TOOLS + "DanmakuRulesScreen.kt", "/liveDmBlockPage": TOOLS + "DanmakuRulesScreen.kt",
         "/webdavSetting": WEBDAV, "/webdav": WEBDAV,
     }
     if route in exact:
         return exact[route]
-    if route in {"/setting", "/settingsSearch", "/colorSetting", "/fontSetting", "/displayModeSetting", "/playSpeedSet", "/barSetting"}:
-        return SETTINGS
+    if route in {"/search", "/searchResult", "/searchTrending", "/favSearch", "/historySearch", "/laterSearch"}:
+        return BROWSE_DIR + "BrowseSearchScreen.kt"
+    if route in {"/followed", "/sameFollowing"}:
+        return BROWSE_DIR + "FollowRelationExtraScreen.kt"
+    if route in {"/upowerRank", "/ssWeb", "/memberGuard"}:
+        return BROWSE_DIR + "MemberExtraScreens.kt"
     return BROWSE
 
 
@@ -46,7 +66,7 @@ def written_tests(directory: Path) -> list[dict]:
         text = path.read_text(encoding="utf-8")
         tests.append({"source": path.relative_to(ROOT).as_posix(),
                       "test_methods_written": len(re.findall(r"@Test\b", text)),
-                      "execution_status": "not_run_locally; GitHub Actions pending"})
+                      "execution_status": "See GitHub Actions for the revision"})
     return tests
 
 
@@ -64,10 +84,8 @@ def main() -> None:
                         "implementation_status": "ui_only_adapter_missing" if candidate == BROWSE and not adapters else "source_present_parity_unverified" if exists else "missing",
                         "still_flutter_entrypoint": bool(re.search(r"\b(?:FlutterActivity|FlutterFragmentActivity|AudioServiceActivity)\b|io\.flutter\.", text)),
                         "original_behavior_parity": "unverified", "ux_parity": "unverified", "ci_validation": "unverified", "evidence": []}
-        if entry["route"] == "/musicDetail" and exists:
-            record["implementation_status"] = "notice_only_unimplemented"
-        elif entry["route"] == "/audio" and exists:
-            record["implementation_notes"] = "BV video audio source present; AU audio playback unimplemented; BGM music details remain unimplemented on the separate /musicDetail route."
+        if entry["route"] in {"/favSearch", "/historySearch", "/laterSearch"}:
+            record["implementation_notes"] = "Routes to general search. Collection-specific behavior needs migration."
         records.append(record)
     native_route_aliases = []
     for route in ("/webdavSetting", "/webdav"):
@@ -103,8 +121,6 @@ def main() -> None:
             state = "missing"
         elif row["still_flutter_entrypoint"]:
             state = "still Flutter"
-        elif row["implementation_status"] == "notice_only_unimplemented":
-            state = "notice only; BGM music details unimplemented"
         elif row["implementation_status"] == "ui_only_adapter_missing":
             state = "UI only; adapter missing"
         else:
@@ -124,18 +140,18 @@ def main() -> None:
               "| WebView, deep links | BrowserScreen.kt, DeepLinkParser.kt | Initial/redirected links, native back behavior, account cookie sync, trusted website functionality, Android WebView lifecycle. Original note-page JS hooks still require dedicated migration and behavior checks. |",
               "| DLNA | DlnaClient.kt, DlnaScreen.kt, DlnaViewModel.kt | Runtime local-network permission, real device discovery, HTTP device descriptions, SetAVTransportURI/Play/Pause/Stop/Seek. A unit test of URL resolution cannot prove casting works. |",
               "| SponsorBlock | SponsorBlockClient.kt, SponsorBlockScreen.kt, SponsorBlockViewModel.kt | Actual server contracts, voting/submission/port-video behavior and player skip/mute integration. Source client/UI alone does not prove playback integration. |",
-              "| Video danmaku rules | DanmakuRules.kt, ToolsScreen.kt, DanmakuRulesViewModel.kt | Authenticated cloud CRUD, persistence, live player consumption and renderer filtering. |",
-              "| Live danmaku rules | LiveDanmakuCloudClient.kt, ToolsScreen.kt, DanmakuRulesViewModel.kt | WBI callback wiring, original keyword/UID endpoints, per-room inputs, player rules update. |",
-              "| Logs | ToolLog.kt, ToolsScreen.kt, ToolLogsViewModel.kt | Persist/restart, filtering/copy/share/clear and integration with the rest of the app's diagnostics. |", "",
-              "The native tool module has no Flutter or data-module dependency. The app must inject `cookieHeader`, `webViewCookies` and `wbiQuery = { api.signWbi(it) }`. The app manifest must allow LAN HTTP for DLNA and declare runtime local-network permission for applicable Android versions.", "",
+              "| Video danmaku rules | DanmakuRules.kt, DanmakuRulesScreen.kt, DanmakuRulesViewModel.kt | Authenticated cloud CRUD, persistence, live player consumption and renderer filtering. |",
+              "| Live danmaku rules | LiveDanmakuCloudClient.kt, DanmakuRulesScreen.kt, DanmakuRulesViewModel.kt | WBI callback wiring, original keyword/UID endpoints, per-room inputs, player rules update. |",
+              "| Logs | ToolLog.kt, LogsScreen.kt, ToolLogsViewModel.kt | Persist/restart, filtering/copy/share/clear and integration with the rest of the app's diagnostics. |", "",
+              "The native tools module uses core:data and core:designsystem. The app must inject `cookieHeader`, `webViewCookies` and `wbiQuery = { api.signWbi(it) }`. The app manifest must allow LAN HTTP for DLNA and declare runtime local-network permission for applicable Android versions.", "",
               "Written tool state sources: " + (", ".join(f"`{path}`" for path in tool_state_sources) or "none") + ". The ViewModel move keeps network and persisted rule/log operations out of composables. Screens subscribe with collectAsStateWithLifecycle and dispatch user actions; local-network permission and Android WebView control remain UI responsibilities. This is source work pending CI, not architecture or behavior verification.", "",
               "## Written JVM tests", "", "| Test source | Methods written | Execution |", "|---|---|---|"]
-    lines += [f"| `{test['source']}` | {test['test_methods_written']} | GitHub Actions pending; never run locally |" for test in tests]
+    lines += [f"| `{test['source']}` | {test['test_methods_written']} | See GitHub Actions for the revision |" for test in tests]
     lines += ["", "The Flutter root ignores `test*`; `android/feature/tools/.gitignore` explicitly restores `src/test/**`. Other native modules' test ignore status must also be checked before CI publication.", "",
               "## Written app instrumentation tests", "",
-              "RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom tabs, Profile → Settings → Back, and retention of the selected Dynamics tab across ActivityScenario.recreate(). The assertions use navigation semantics and the settings editor; they do not require network results. These are written tests, with no local or CI execution evidence yet.", "",
+              "RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom tabs, Profile → Settings → Back, and retention of the selected Dynamics tab across ActivityScenario.recreate(). The assertions use navigation semantics and the settings editor; they do not require network results. This inventory counts written tests. Check the workflow for each revision for execution results.", "",
               "| Test source | Methods written | Execution |", "|---|---|---|"]
-    lines += [f"| `{test['source']}` | {test['test_methods_written']} | GitHub Actions emulator pending; never run locally |" for test in instrumentation_tests]
+    lines += [f"| `{test['source']}` | {test['test_methods_written']} | See GitHub Actions for the revision |" for test in instrumentation_tests]
     lines += ["", "Required UI contract: `root-navigation` appears on the root page, `nav-home`/`nav-dynamics`/`nav-profile` tag the original three selectable NavigationBarItems, and `profile-settings` tags the Profile settings action. Opening settings removes the root navigation; returning restores the selected Profile tab. Messages and favorites remain Profile actions rather than additional bottom tabs.", "",
               "## Settings and HTTP acceptance", "",
               "The original baseline contains 249 SettingBoxKey declarations and five VideoBoxKey declarations. Catalogue/editor coverage, persistence and native feature consumption are independent requirements. Preserve distinct boxes and the `sliderDuration` symbol whose stored key is `sliderOffset`.", "",

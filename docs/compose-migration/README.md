@@ -8,9 +8,9 @@ Only the framework may change: native screens are written in Kotlin and must
 preserve the original functionality, layouts, navigation, interactions and
 setting defaults. This is a work in progress. The written source and route
 mappings do not prove functional or UX parity. Simplified native screens and
-placeholder pages remain unfinished work. BrowseDataSource.Unavailable is still used:
-recommendations, search, dynamics, collections, messages, comments and other
-browse pages cannot load their real content. QR login is explicitly disabled.
+placeholder pages remain unfinished work. BrowseScreen and BrowseSearchScreen
+resolve the default data source to BiliBrowseDataSource. LoginScreen includes
+QrTab. Check each route and authenticated flow against the Flutter baseline.
 No full migration or performance improvement has been verified.
 
 The Android build uses native Compose Material 3, Navigation 3, screen
