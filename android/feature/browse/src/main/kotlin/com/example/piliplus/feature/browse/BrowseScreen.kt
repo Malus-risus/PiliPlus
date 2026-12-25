@@ -37,6 +37,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.AssistChip
@@ -287,7 +288,7 @@ fun BrowseScreen(
                         modifier = Modifier.weight(1f).nestedScroll(scrollConnection),
                         state = listState,
                         contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (thread) 0.dp else 10.dp),
                     ) {
                         state.header?.let { header ->
                             item(key = "header") {
@@ -296,7 +297,14 @@ fun BrowseScreen(
                         }
                         if (threadRoot != null) {
                             item(key = "thread-root:" + threadRoot.id) {
-                                BrowseCard(threadRoot, normalized, currentMid, vm, navigate) { prompt = it }
+                                Column {
+                                    BrowseCard(threadRoot, normalized, currentMid, vm, navigate) { prompt = it }
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(vertical = 7.dp),
+                                        thickness = 6.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.1f),
+                                    )
+                                }
                             }
                         }
                         if (thread) stickyHeader(key = "thread-sort") {

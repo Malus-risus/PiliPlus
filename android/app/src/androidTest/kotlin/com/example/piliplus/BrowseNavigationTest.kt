@@ -94,6 +94,10 @@ class BrowseNavigationTest {
         compose.onNodeWithText("刷新后：第 0 条正文").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(2, loads)
+            val visible = list.layoutInfo.visibleItemsInfo
+            val root = visible.single { it.index == 0 }
+            val sort = visible.single { it.key == "thread-sort" }
+            assertEquals(root.offset + root.size, sort.offset)
             assertEquals(0, list.firstVisibleItemIndex)
         }
     }
