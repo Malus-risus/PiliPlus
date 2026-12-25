@@ -57,6 +57,15 @@ class MyReplyTest {
         assertEquals("https://i.example.org/a", replyImage("//i.example.org/a"))
     }
 
+    @Test fun onlyCompleteNumericVoteTokensOpenThePoll() {
+        val content = json("""{"message":"前{vote:42}后{vote:x}{vote:7","vote":{"title":"选项","id":"42"}}""")
+        val spans = replySpans(content, json("{}"), false)
+        assertEquals(listOf("前", "投票: 选项", "后{vote:x}{vote:7"), spans.map { it.text })
+        assertEquals("vote", spans[1].target?.route)
+        assertEquals("42", spans[1].target?.arguments?.get("voteId"))
+        assertNull(spans.last().target)
+    }
+
     @Test fun emotesMentionsTopicsAndWordSearchKeepTheirTargets() {
         val content = json("""{
             "message":"正文[笑]@甲#话题#关键字",

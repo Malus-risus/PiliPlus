@@ -21,7 +21,7 @@ internal data class ReplySpan(
 )
 
 private val webLink = Regex("https?://[-A-Za-z0-9+&@#/%?=~_|!:,.;]+[-A-Za-z0-9+&@#/%=~_|]")
-private val voteToken = Regex("""\{vote:[0-9]+}""")
+private val voteToken = Regex("""\{vote:[0-9]+\}""")
 
 internal fun replyLink(value: String): DeepLinkTarget? {
     if (value.isBlank() || value.startsWith("piliplus:", true)) return null
