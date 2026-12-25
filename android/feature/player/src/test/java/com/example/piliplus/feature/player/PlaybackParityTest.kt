@@ -87,7 +87,7 @@ class PlaybackParityTest {
         val urls = requests.map(server::url)
         assertTrue(urls.any { it.encodedPath == BiliEndpoints.pgcInfo && it.queryParameter("season_id") == "9" })
         assertTrue(urls.any { it.encodedPath == BiliEndpoints.ogvUrl && it.queryParameter("ep_id") == "123" })
-        assertTrue(urls.none { it.encodedPath == BiliEndpoints.playInfo })
+        assertTrue(urls.none { it.encodedPath == BiliEndpoints.ugcUrl })
     }
 
     @Test fun pugvCoursePassesPugvAidAndUsesPugvBizTypeAndMetadataEndpoint() = runBlocking {
