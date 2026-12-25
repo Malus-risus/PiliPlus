@@ -92,6 +92,31 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun threadSortSwitchesOnTheFirstPageWithoutChangingTheRootOrMainSort() {
+        val calls = mutableListOf<BrowseRequest>()
+        val args = mapOf("oid" to "123", "root" to "41", "sort" to "1")
+        show("replyDetail", args) { request ->
+            calls += request
+            val sort = request.filters["threadSort"]?.toInt() ?: 0
+            val row = BrowseItem("41", "根评论", kind = BrowseKind.Reply, content = "排序结果 $sort")
+            BrowsePage(listOf(row), totalResults = 2, replySort = sort)
+        }
+        compose.onNodeWithText("相关回复共2条").assertIsDisplayed()
+        compose.onNodeWithText("排序结果 0").assertIsDisplayed()
+        compose.onNodeWithText("按时间").performClick()
+        compose.onNodeWithText("排序结果 1").assertIsDisplayed()
+        compose.onNodeWithText("按热度").performClick()
+        compose.onNodeWithText("排序结果 0").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf(null, "1", "0"), calls.map { it.filters["threadSort"] })
+            calls.forEach { request ->
+                assertEquals(args, request.arguments)
+                assertEquals(1, request.page)
+                assertEquals(emptyMap<String, String>(), request.cursor)
+            }
+        }
+    }
+
     @Test fun ownSpaceOpensProfileEditor() {
         show("member", member.arguments) { BrowsePage(listOf(member)) }
         compose.onNodeWithText("编辑资料").assertIsDisplayed().performClick()

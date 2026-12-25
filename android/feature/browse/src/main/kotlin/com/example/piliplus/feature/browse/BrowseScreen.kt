@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +78,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
@@ -478,7 +480,26 @@ private fun BrowseControls(
         "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
             "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
         )) { vm.filters(mapOf("type" to it)) }
-        "reply" -> FilterRow(state.filters["sort"] ?: "1", listOf("1" to "按热度", "0" to "按时间")) { vm.filters(mapOf("sort" to it)) }
+        "reply", "replyDetail" -> {
+            val detail = route == "replyDetail"
+            val key = if (detail) "threadSort" else "sort"
+            val hot = state.filters[key]?.let { it == "1" } ?: !detail
+            val secondary = MaterialTheme.colorScheme.secondary
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 2.5.dp, bottom = 2.5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val title = if (detail) state.totalResults?.let { "相关回复共${shortCount(it.toLong())}条" }.orEmpty()
+                    else if (hot) "最热评论" else "最新评论"
+                Text(title, Modifier.weight(1f), fontSize = 13.sp)
+                TextButton(onClick = {
+                    if (!state.loading && !state.loadingMore) vm.filters(mapOf(key to if (hot) "0" else "1"))
+                }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(16.dp), tint = secondary)
+                    Spacer(Modifier.width(4.dp))
+                    val label = if (detail) { if (hot) "按热度" else "按时间" } else if (hot) "最热" else "最新"
+                    Text(label, fontSize = 13.sp, color = secondary)
+                }
+            }
+        }
         "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
     if (showTopBar || showRefreshControl || route in setOf("favorite", "followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -120,7 +120,7 @@ suspend fun BiliRepository.loadReplyPage(
     var upperMid = 0L
     var result: ReplyPage
     do {
-        val data = if (root == null) replies(oid, number, type, sort, token) else replyReplies(oid, root, number, type)
+        val data = if (root == null) replies(oid, number, type, sort, token) else replyReplies(oid, root, number, type, sort)
         val cursor = data.obj("cursor")
         val meta = data.obj("page")
         val raw = data.replyRows("replies")

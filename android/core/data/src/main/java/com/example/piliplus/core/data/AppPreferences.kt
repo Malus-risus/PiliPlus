@@ -100,7 +100,8 @@ data class AppPreferences(
     val darkVideoPage: Boolean get() = bool("darkVideoPage")
     val defaultHomePage: Int get() = int("defaultHomePage", 0)
     val defaultDynamicType: Int get() = int("defaultDynamicType", 0)
-    val defaultReplySort: Int get() = int("replySortType", 0)
+    val defaultReplySort: Int get() = int("replySortType", 1).takeIf { it in 0..1 } ?: 1
+    val defaultThreadSort: Int get() = int("reply2SortType").takeIf { it in 0..1 } ?: 0
     val banWordForRecommend: String get() = string("banWordForRecommend")
     val banWordForReply: String get() = string("banWordForReply")
     val banWordForDyn: String get() = string("banWordForDyn")

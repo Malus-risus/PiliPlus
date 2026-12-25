@@ -697,7 +697,7 @@
     "label": "评论展示顺序",
     "description": "",
     "kind": "INTEGER",
-    "defaultValue": 0,
+    "defaultValue": 1,
     "source": "lib/utils/storage_key.dart",
     "desktopOnly": false
   },
@@ -709,7 +709,7 @@
     "label": "楼中楼评论展示顺序",
     "description": "",
     "kind": "INTEGER",
-    "defaultValue": 1,
+    "defaultValue": 0,
     "source": "lib/utils/storage_key.dart",
     "desktopOnly": false
   },

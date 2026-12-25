@@ -222,8 +222,8 @@ class BiliRepository(
         if (offset != null) api.get("${BiliEndpoints.replyList}/main", mapOf("oid" to oid, "type" to type,
             "mode" to sort + 2, "pagination_str" to buildJsonObject { put("offset", offset) }.toString()))
         else api.get(BiliEndpoints.replyList, mapOf("oid" to oid, "type" to type, "sort" to sort, "pn" to page, "ps" to 20))
-    suspend fun replyReplies(oid: Long, root: Long, page: Int = 1, type: Int = 1): JsonObject =
-        api.get(BiliEndpoints.replyReplyList, mapOf("oid" to oid, "root" to root, "pn" to page, "type" to type, "sort" to 1))
+    suspend fun replyReplies(oid: Long, root: Long, page: Int = 1, type: Int = 1, sort: Int = 1): JsonObject =
+        api.get(BiliEndpoints.replyReplyList, mapOf("oid" to oid, "root" to root, "pn" to page, "type" to type, "sort" to sort))
     suspend fun addReply(oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0): JsonObject =
         api.post(BiliEndpoints.replyAdd, buildMap {
             put("type", type)

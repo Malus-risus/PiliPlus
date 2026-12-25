@@ -115,6 +115,9 @@ open class BrowseViewModel(
                         loading = false, loadingMore = false, error = null,
                         page = result.nextPage?.minus(1) ?: page, cursor = result.cursor.toMap(),
                         totalResults = if (append) old.totalResults else result.totalResults,
+                        filters = result.replySort?.let { sort ->
+                            old.filters + ((if (route == "replyDetail") "threadSort" else "sort") to sort.toString())
+                        } ?: old.filters,
                         hasMore = result.hasMore && (result.endless || result.retainDuplicates || !noProgress),
                         sections = mergeSections(
                             if (!append && route == "liveHome" && request.parameters["area_id"].isNullOrEmpty() &&

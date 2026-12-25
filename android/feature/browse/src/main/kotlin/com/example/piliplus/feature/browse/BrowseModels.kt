@@ -35,6 +35,7 @@ data class BrowsePage(
     val advancePage: Boolean = true,
     val totalResults: Int? = null,
     val nextPage: Int? = null,
+    val replySort: Int? = null,
 )
 
 data class BrowseState(

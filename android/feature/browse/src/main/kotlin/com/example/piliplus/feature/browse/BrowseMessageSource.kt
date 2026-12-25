@@ -103,15 +103,21 @@ internal class BrowseMessageSource(
     private suspend fun loadReply(request: BrowseRequest, detail: Boolean): BrowsePage {
         val oid = replyTarget(request.arguments, request.filters)
         val type = replyTypeValue(request.parameters)
-        val sort = if (detail) 1 else firstText(request.parameters["sort"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it == 0 || it == 1 }
-            ?: throw IllegalArgumentException("评论排序无效")
+        val preferences = replyPreferences()
+        val defaultSort = if (detail) preferences.defaultThreadSort else preferences.defaultReplySort
+        // A main-list sort carried in the route is not a thread preference.
+        val requested = if (detail) request.filters["threadSort"] else request.parameters["sort"]
+        val sort = requested?.trim()?.takeIf(String::isNotEmpty)?.let {
+            it.toIntOrNull()?.takeIf { value -> value in 0..1 } ?: throw IllegalArgumentException("评论排序无效")
+        } ?: defaultSort
         val root = if (detail) threadRoot(request.arguments, request.filters["root"]) else null
-        val page = repository.loadReplyPage(replyPreferences(), oid, type, request.page, sort, request.cursor["offset"], root)
+        val page = repository.loadReplyPage(preferences, oid, type, request.page, sort, request.cursor["offset"], root)
         val args = mapOf("oid" to oid.toString(), "type" to type.toString()) +
-            if (root == null) ("sort" to sort.toString()) else ("root" to root.toString())
+            if (root == null) emptyMap() else mapOf("root" to root.toString())
         return BrowsePage(page.rows.map { BrowseParsers.reply(it, args) },
             cursor = page.nextOffset?.let { mapOf("offset" to it) }.orEmpty(), hasMore = page.hasMore,
-            totalResults = page.count?.takeIf { it <= Int.MAX_VALUE }?.toInt(), nextPage = page.nextPage)
+            totalResults = page.count?.takeIf { it <= Int.MAX_VALUE }?.toInt(), nextPage = page.nextPage,
+            replySort = sort)
     }
     private suspend fun loadArticle(request: BrowseRequest): BrowsePage {
         val id = articleId(firstText(request.arguments["id"].orEmpty(), request.arguments["cvid"].orEmpty(),

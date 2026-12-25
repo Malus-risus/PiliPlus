@@ -118,6 +118,27 @@ class BrowseMessageSourceTest {
         assertEquals("篇一", list.items.single().title); assertEquals("88", list.items.single().arguments["id"])
     }
 
+    @Test fun threadSortIsIndependentFromParentAndUsesPerPageOverrides() = runBlocking {
+        val args = mapOf("oid" to "123", "type" to "1")
+        val thread = args + mapOf("root" to "10", "sort" to "1")
+        val empty = """{"code":0,"data":{"replies":[]}}"""
+        var preferences = AppPreferences()
+        val fixture = Fixture(empty, empty, empty, empty, empty, replyPreferences = { preferences })
+        suspend fun read(route: String, values: Map<String, String>, filters: Map<String, String> = emptyMap(), page: Int = 1) =
+            fixture.source.load(route, request(route, values, filters, page)).replySort
+        assertEquals(1, read("reply", args))
+        assertEquals(0, read("replyDetail", thread, thread))
+        preferences = AppPreferences(setting = json("""{"replySortType":0,"reply2SortType":1}"""))
+        assertEquals(0, read("reply", args))
+        assertEquals(1, read("replyDetail", thread))
+        assertEquals(0, read("replyDetail", thread, mapOf("threadSort" to "0"), 2))
+        assertTrue(runCatching { read("replyDetail", thread, mapOf("threadSort" to "2")) }
+            .exceptionOrNull() is IllegalArgumentException)
+        assertEquals(listOf("1", "0", "0", "1", "0"), fixture.api().map { it.url.queryParameter("sort") })
+        assertEquals("2", fixture.api().last().url.queryParameter("pn"))
+        assertEquals("10", fixture.api().last().url.queryParameter("root"))
+    }
+
     private fun filteredFixture(vararg bodies: String) = Fixture(*bodies, replyPreferences = {
         AppPreferences(setting = json("""{"banWordForReply":"广告"}"""))
     })
