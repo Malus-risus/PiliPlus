@@ -203,7 +203,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
             try {
                 val seasonHint = seasonId?.takeIf { it > 0 }
                 val knownPugv = episodeId != null && state.value.source?.pugvAid != null
-                val seasonRequest = episodeId != null || pugv == true || pugvAid != null
+                val seasonRequest = seasonHint != null || episodeId != null || pugv == true || pugvAid != null
                 val initialPugv = pugv == true || pugvAid != null || (pugv == null && knownPugv)
                 val allowFallback = pugv == null && pugvAid == null && !knownPugv
                 val key = "$bvid-$aid-$episodeId-$seasonHint-${pugv ?: pugvAid != null}-${pugvAid ?: 0}"

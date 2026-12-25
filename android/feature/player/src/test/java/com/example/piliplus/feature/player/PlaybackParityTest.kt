@@ -78,6 +78,18 @@ class PlaybackParityTest {
         assertEquals("ogv", stream.queryParameter("biz_type"))
     }
 
+    @Test fun pgcSeasonOnlyLinkLoadsFirstEpisodeAndPgcStream() = runBlocking {
+        model.load("", null, 0, 80, seasonId = 9)
+
+        val state = withTimeout(10_000) { model.state.first { !it.loading } }
+        assertNull(state.error)
+        assertEquals("BV1episode", requireNotNull(state.source).bvid)
+        val urls = requests.map(server::url)
+        assertTrue(urls.any { it.encodedPath == BiliEndpoints.pgcInfo && it.queryParameter("season_id") == "9" })
+        assertTrue(urls.any { it.encodedPath == BiliEndpoints.ogvUrl && it.queryParameter("ep_id") == "123" })
+        assertTrue(urls.none { it.encodedPath == BiliEndpoints.playInfo })
+    }
+
     @Test fun pugvCoursePassesPugvAidAndUsesPugvBizTypeAndMetadataEndpoint() = runBlocking {
         model.load("", 10, 101, 80, seasonId = 88, pugvAid = 170001, pugv = true, voiceBalance = true)
 

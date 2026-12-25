@@ -65,10 +65,10 @@ fun VideoScreen(
     val savedVoiceBalance = (savedSettings.value("audioNormalization") as? JsonPrimitive)?.contentOrNull?.let { it != "0" }
     val resolvedPreferences = preferences.withSettings(savedSettings).copy(voiceBalance = savedVoiceBalance ?: preferences.voiceBalance)
     val settingsError by settingsModel.error.collectAsStateWithLifecycle()
-    val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
-    val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$bvid-$aid-$episodeId", factory = VideoActionsViewModel.factory(repository))
+    val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
+    val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoActionsViewModel.factory(repository))
     val actions by actionsModel.state.collectAsStateWithLifecycle()
-    val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId", factory = VideoDownloadViewModel.factory(context, repository))
+    val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoDownloadViewModel.factory(context, repository))
     val downloadState by downloadModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
     var ownsCurrentMedia by remember(model) { mutableStateOf(model.lastOwnershipToken != null && PlaybackTransport.ownerToken == model.lastOwnershipToken) }

@@ -595,7 +595,8 @@ private fun AppDestination(
             val bvid = args["bvid"].orEmpty()
             val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
             val episodeId = args["epId"]?.toLongOrNull()?.takeIf { it > 0 }
-            if (bvid.isBlank() && aid == null && episodeId == null) {
+            val seasonId = args["seasonId"]?.toLongOrNull()?.takeIf { it > 0 }
+            if (bvid.isBlank() && aid == null && episodeId == null && seasonId == null) {
                 PageNotice("视频", "此视频链接缺少受支持的视频编号", onBack)
             } else VideoScreen(
                 repository = graph.repository,
@@ -612,7 +613,7 @@ private fun AppDestination(
                 startMs = args["startMs"]?.toLongOrNull(),
                 progressStore = graph.progress,
                 preferences = playerPreferences,
-                seasonId = args["seasonId"]?.toLongOrNull()?.takeIf { it > 0 },
+                seasonId = seasonId,
                 pugvAid = aid.takeIf { args["videoType"] == "pugv" || args["isPgc"] == "false" },
                 pugv = when {
                     args["videoType"] == "pugv" || args["isPgc"] == "false" -> true
