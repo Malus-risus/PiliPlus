@@ -42,6 +42,7 @@ private val fanNumberFont = FontFamily(Font(R.font.digital_id_num))
 internal fun MyReplyItem(
     row: JsonObject, preferences: AppPreferences, navigate: (String, Map<String, String>) -> Unit,
     modifier: Modifier = Modifier,
+    onPictureAction: ((List<String>, Boolean) -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val control = row.obj("replyControl")
@@ -116,8 +117,8 @@ internal fun MyReplyItem(
                     append(vote.str("desc"))
                 }, color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 21.sp)
             }
-            MyReplyMessage(content, control, preferences.bool("enableWordRe"), navigate)
-            MyReplyPictures(content)
+            MyReplyMessage(content, control, preferences.bool("enableWordRe"), preferences.bool("enableEmoteTooltip"), navigate)
+            MyReplyPictures(content, if (preferences.bool("enableImgMenu")) onPictureAction else null)
         }
     }
 }

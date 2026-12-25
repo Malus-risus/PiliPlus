@@ -1125,7 +1125,7 @@
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MyReplyScreenTest.kt",
-      "test_methods_written": 1,
+      "test_methods_written": 2,
       "execution_status": "See GitHub Actions for the revision"
     },
     {

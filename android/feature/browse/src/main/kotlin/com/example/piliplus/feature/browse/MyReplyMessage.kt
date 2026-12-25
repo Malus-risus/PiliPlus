@@ -23,7 +23,7 @@ internal data class ReplySpan(
 private val webLink = Regex("https?://[-A-Za-z0-9+&@#/%?=~_|!:,.;]+[-A-Za-z0-9+&@#/%=~_|]")
 private val voteToken = Regex("""\{vote:[0-9]+}""")
 
-private fun replyLink(value: String): DeepLinkTarget? {
+internal fun replyLink(value: String): DeepLinkTarget? {
     if (value.isBlank() || value.startsWith("piliplus:", true)) return null
     return DeepLinkParser.parse(value) ?: replyImage(value)?.let { DeepLinkTarget("webview", mapOf("url" to it)) }
 }
@@ -93,7 +93,8 @@ internal fun replySpans(content: JsonObject, control: JsonObject, wordSearch: Bo
 
 @Composable
 internal fun MyReplyMessage(
-    content: JsonObject, control: JsonObject, wordSearch: Boolean, navigate: (String, Map<String, String>) -> Unit,
+    content: JsonObject, control: JsonObject, wordSearch: Boolean, enableEmoteTooltip: Boolean,
+    navigate: (String, Map<String, String>) -> Unit,
 ) {
     val spans = remember(content, control, wordSearch) { replySpans(content, control, wordSearch) }
     val inline = mutableMapOf<String, InlineTextContent>()
@@ -109,11 +110,18 @@ internal fun MyReplyMessage(
                 span.image != null -> {
                     appendInlineContent(id, span.text)
                     inline[id] = InlineTextContent(Placeholder(span.size.sp, span.size.sp, PlaceholderVerticalAlign.Center)) {
+                        val image = Modifier.fillMaxSize()
+                        if (span.size == 19) {
+                            AsyncImage(span.image, span.text, image.clickable { open() })
+                            return@InlineTextContent
+                        }
+                        if (!enableEmoteTooltip) {
+                            AsyncImage(span.image, span.text, image)
+                            return@InlineTextContent
+                        }
                         var show by remember { mutableStateOf(false) }
                         Box {
-                            AsyncImage(span.image, span.text, Modifier.fillMaxSize().clickable {
-                                if (span.size == 19) open() else show = true
-                            })
+                            AsyncImage(span.image, span.text, image.clickable { show = true })
                             DropdownMenu(expanded = show, onDismissRequest = { show = false }) {
                                 Column(Modifier.padding(horizontal = 8.dp).clickable(enabled = target != null) {
                                     show = false; open()

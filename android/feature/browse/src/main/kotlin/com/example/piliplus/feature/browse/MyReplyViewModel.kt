@@ -51,6 +51,8 @@ internal data class MyReplyState(
     val loading: String? = null,
     val check: Pair<JsonObject, ReplyVisibility>? = null,
     val clipboard: String? = null,
+    val share: BrowseCoverShare? = null,
+    val pendingSave: List<String> = emptyList(),
 )
 
 internal class MyReplyViewModel(
@@ -58,6 +60,7 @@ internal class MyReplyViewModel(
     private val repository: BiliRepository,
     private val settings: SettingsRepository,
     private val resolver: ContentResolver,
+    private val pictures: BrowseCoverRepository,
 ) : ViewModel() {
     private val mutable = MutableStateFlow(MyReplyState())
     val state = mutable.asStateFlow()
@@ -94,6 +97,33 @@ internal class MyReplyViewModel(
     fun dismissCheck() = mutable.update { it.copy(check = null) }
     fun notice(value: String?) = mutable.update { it.copy(notice = value) }
     fun copied() = mutable.update { it.copy(clipboard = null) }
+
+    fun addFilter(previous: String, selection: String) = runAction("保存失败：") {
+        settings.addReplyFilter(previous, selection)
+        notice("已保存")
+    }
+
+    fun awaitPermission(urls: List<String>) = mutable.update { it.copy(pendingSave = urls.toList()) }
+
+    fun permissionResult(granted: Boolean) {
+        val urls = state.value.pendingSave
+        mutable.update { it.copy(pendingSave = emptyList()) }
+        if (granted && urls.isNotEmpty()) pictureAction(urls, false)
+    }
+
+    fun shared() = mutable.update { it.copy(share = null) }
+
+    fun pictureAction(urls: List<String>, share: Boolean) = runAction(if (share) "分享失败：" else "保存失败：") {
+        if (share) {
+            mutable.update { it.copy(loading = "loading...") }
+            val result = pictures.share(urls.single())
+            mutable.update { it.copy(share = result) }
+        } else {
+            if (!settings.preferences.value.bool("silentDownImg")) mutable.update { it.copy(loading = "正在下载原图") }
+            pictures.savePictures(urls)
+            notice(" 已保存 ")
+        }
+    }
 
     private fun hide(row: JsonObject) = mutable.update { s -> s.copy(rows = s.rows?.minus(row)) }
 

@@ -28,6 +28,17 @@ class MyReplyTest {
         }
     }
 
+    @Test fun selectionSearchPreservesWhitespaceAndOnlyOpensSafeLinks() {
+        assertNull(replySelectionTarget(""))
+        val keyword = " https://example.org"
+        assertEquals("searchResult", replySelectionTarget(keyword)?.route)
+        assertEquals(keyword, replySelectionTarget(keyword)?.arguments?.get("keyword"))
+        assertEquals("webview", replySelectionTarget(keyword.trim())?.route)
+        assertEquals("123", replySelectionTarget("https://space.bilibili.com/123")?.arguments?.get("mid"))
+        assertNull(replySelectionTarget("content://photos/1"))
+        assertNull(replySelectionTarget("piliplus://settings"))
+    }
+
     @Test fun gridKeepsFlutterWidthsAndLongPictureCap() {
         assertEquals(ReplyGrid(2, 152.5f), replyGrid(310f, 2, 1, 1))
         assertEquals(ReplyGrid(2, 100f), replyGrid(310f, 4, 1, 1))
@@ -35,6 +46,7 @@ class MyReplyTest {
         assertEquals(ReplyGrid(1, 200f), replyGrid(310f, 1, 0, 0))
         assertEquals(ReplyGrid(1, 525f, 262.5f), replyGrid(900f, 1, 800, 400))
         assertEquals(ReplyGrid(1, 80f, 40f), replyGrid(310f, 1, 80, 40))
+        assertEquals(ReplyGrid(1, 120.5f, 60.25f), replyGrid(310f, 1, 120.5, 60.25))
         assertEquals(ReplyGrid(1, 150f, 390f), replyGrid(310f, 1, 300, 1200))
     }
 

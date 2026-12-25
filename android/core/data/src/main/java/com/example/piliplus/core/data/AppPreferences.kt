@@ -18,6 +18,7 @@ enum class PreferenceBox { SETTING, VIDEO }
 data class AppPreferences(
     val setting: JsonObject = JsonObject(emptyMap()),
     val video: JsonObject = JsonObject(emptyMap()),
+    internal val replyFilterCaseSensitive: Boolean = false,
 ) {
     fun value(key: String, box: PreferenceBox = PreferenceBox.SETTING): JsonElement? =
         (if (box == PreferenceBox.SETTING) setting else video)[key]

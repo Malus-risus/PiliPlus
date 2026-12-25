@@ -61,10 +61,13 @@ import coil3.compose.AsyncImage
 import com.example.piliplus.core.network.BiliApiClient
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.OutputStream
+import java.net.URI
 import java.net.URLConnection
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -74,14 +77,40 @@ import kotlinx.coroutines.withContext
 /** A distinct manifest component avoids colliding with the host's own FileProvider. */
 class BrowseCoverFileProvider : FileProvider()
 
-private data class BrowseCoverShare(val uri: String, val mime: String)
+internal data class BrowseCoverShare(val uri: String, val mime: String)
+
+internal fun BrowseCoverShare.launch(context: Context, label: String) {
+    val image = Uri.parse(uri)
+    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, image)
+        clipData = ClipData.newRawUri(label, image)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }, "分享"))
+}
+
 private data class BrowseCoverState(
     val busy: Boolean = false, val error: String? = null,
     val saved: Boolean = false, val share: BrowseCoverShare? = null,
 )
 
-/** Platform storage and network stay out of the composable and retain the shared API session. */
-private class BrowseCoverRepository(private val context: Context, private val api: BiliApiClient) {
+internal fun replyPictureName(url: String): String {
+    require(replyImage(url) == url) { "图片链接无效" }
+    val uri = URI(url)
+    val path = uri.path
+    require(path.count { it == '/' } == uri.rawPath.count { it == '/' } &&
+        '\\' !in path && path.split('/').none { it == ".." || it == "." }) { "图片路径无效" }
+    return path.substringAfterLast('/')
+}
+
+internal fun replyPictureFile(name: String, extension: String): String {
+    val suffix = name.substringAfterLast('.', "").lowercase()
+    val result = if (suffix == extension || (extension == "jpg" && suffix == "jpeg")) name else "$name.$extension"
+    return if (name.isNotBlank() && !name.startsWith('.') && result.toByteArray().size <= 255 &&
+        name.none { it.isISOControl() || it in "<>:\"/\\|?*" }) result else "PiliPlus_${UUID.randomUUID()}.$extension"
+}
+
+internal class BrowseCoverRepository(private val context: Context, private val api: BiliApiClient) {
     private data class Image(val bytes: ByteArray, val mime: String, val extension: String)
 
     private suspend fun image(url: String): Image {
@@ -107,31 +136,63 @@ private class BrowseCoverRepository(private val context: Context, private val ap
         BrowseCoverShare(uri.toString(), image.mime)
     }
 
-    @Suppress("DEPRECATION")
     suspend fun save(url: String) = withContext(Dispatchers.IO) {
         val image = image(url)
         val name = "PiliPlus_cover_" + UUID.randomUUID() + "." + image.extension
+        saveImage(name, image.mime) { it.write(image.bytes) }
+    }
+
+    suspend fun savePictures(urls: List<String>) = withContext(Dispatchers.IO) {
+        require(urls.isNotEmpty()) { "图片链接无效" }
+        val files = mutableListOf<File>()
+        try {
+            val pictures = urls.map { url ->
+                ensureActive()
+                val original = replyPictureName(url)
+                val image = image(url)
+                val name = replyPictureFile(original, image.extension)
+                val file = File.createTempFile("reply-", null, context.cacheDir)
+                files.add(file)
+                file.writeBytes(image.bytes)
+                Triple(file, name, image.mime)
+            }
+            for ((file, name, mime) in pictures) {
+                ensureActive()
+                saveImage(name, mime) { output ->
+                    file.inputStream().use { it.copyTo(output) }
+                    ensureActive()
+                }
+            }
+        } finally {
+            files.forEach { it.delete() }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveImage(name: String, mime: String, write: (OutputStream) -> Unit) {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
-            put(MediaStore.Images.Media.MIME_TYPE, image.mime)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
             if (Build.VERSION.SDK_INT >= 29) {
                 put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PiliPlus")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             } else {
                 val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "PiliPlus")
                 check(folder.isDirectory || folder.mkdirs()) { "无法保存封面图" }
-                put(MediaStore.Images.Media.DATA, File(folder, name).absolutePath)
+                val target = File(folder, name)
+                val file = if (target.exists()) File(folder, "${UUID.randomUUID()}.${target.extension}") else target
+                put(MediaStore.Images.Media.DATA, file.absolutePath)
             }
         }
         val resolver = context.contentResolver
         val uri = requireNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)) { "无法保存封面图" }
         try {
-            requireNotNull(resolver.openOutputStream(uri)).use { it.write(image.bytes) }
+            requireNotNull(resolver.openOutputStream(uri)).use(write)
             if (Build.VERSION.SDK_INT >= 29) resolver.update(uri, ContentValues().apply {
                 put(MediaStore.Images.Media.IS_PENDING, 0)
             }, null, null)
         } catch (failure: Exception) {
-            resolver.delete(uri, null, null)
+            try { resolver.delete(uri, null, null) } catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
             throw failure
         }
     }
@@ -197,13 +258,7 @@ internal fun BrowseCoverDialog(
         if (state.saved) { vm.clearResult(); onDismiss() }
         state.share?.let { result ->
             try {
-                val uri = Uri.parse(result.uri)
-                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
-                    type = result.mime
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    clipData = ClipData.newRawUri("封面图", uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }, "分享"))
+                result.launch(context, "封面图")
                 vm.clearResult()
                 onDismiss()
             } catch (_: Exception) { vm.clearResult(); vm.error("无法分享封面图") }

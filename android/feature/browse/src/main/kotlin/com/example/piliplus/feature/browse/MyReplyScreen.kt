@@ -1,6 +1,12 @@
 package com.example.piliplus.feature.browse
 
+import android.Manifest
 import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -18,7 +24,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,9 +32,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.Dialog
 import com.example.piliplus.core.designsystem.RootFeedbackState
+import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.ReplyVisibility
 import com.example.piliplus.core.network.avToBv
@@ -47,14 +54,42 @@ fun MyReplyScreen(
     onBack: () -> Unit, navigate: (String, Map<String, String>) -> Unit,
 ) {
     val context = LocalContext.current
-    val resolver = context.applicationContext.contentResolver
-    val vm: MyReplyViewModel = viewModel { MyReplyViewModel(history, repository, settings, resolver) }
+    val app = context.applicationContext
+    val vm: MyReplyViewModel = viewModel {
+        // Imported picture URLs must never inherit the signed-in API session.
+        MyReplyViewModel(history, repository, settings, app.contentResolver, BrowseCoverRepository(app, BiliApiClient()))
+    }
     val smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat()
     val state by vm.state.collectAsStateWithLifecycle()
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     var dialog by rememberSaveable { mutableStateOf("") }
     var selected by remember { mutableStateOf<JsonObject?>(null) }
     val close = { dialog = ""; selected = null }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.permissionResult(granted)
+        if (!granted) dialog = "permission"
+    }
+    fun pictureAction(urls: List<String>, share: Boolean) {
+        if (!share && Build.VERSION.SDK_INT < 29 &&
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            vm.awaitPermission(urls)
+            permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else vm.pictureAction(urls, share)
+    }
+    LaunchedEffect(state.share) {
+        state.share?.let {
+            vm.shared()
+            try { it.launch(context, "图片") } catch (_: RuntimeException) { vm.notice("分享失败") }
+        }
+    }
+    if (dialog == "permission") AlertDialog(onDismissRequest = close, title = { Text("提示") },
+        text = { Text("存储权限未授权") }, confirmButton = {
+            TextButton({
+                close()
+                try { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + app.packageName))) }
+                catch (_: RuntimeException) { vm.notice("无法打开应用设置") }
+            }) { Text("去授权") }
+        })
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
         if (it == null) vm.notice("取消保存") else vm.export(it)
     }
@@ -97,7 +132,7 @@ fun MyReplyScreen(
                         MyReplyItem(row, preferences, navigate, Modifier.combinedClickable(
                             onClick = { val (route, args) = myReplyDestination(row); navigate(route, args) },
                             onLongClick = { selected = row; dialog = "menu" },
-                        ))
+                        ), onPictureAction = ::pictureAction)
                     }
                 }
             }
@@ -128,7 +163,11 @@ fun MyReplyScreen(
             }
         }
     }
-    val dark = MaterialTheme.colorScheme.surface.luminance() < .5f
+    val dark = when (preferences.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
     val theme = if (dark) "native.theme=2&night=1" else "native.theme=1&night=0"
     val row = selected
     LaunchedEffect(state.rows, row) {
@@ -168,9 +207,7 @@ fun MyReplyScreen(
         }, block = { close(); vm.block(row, notify = false) }) { reason, description, blacklist ->
             vm.report(row, reason, description, blacklist)
         }
-        "copy" -> AlertDialog(onDismissRequest = close,
-            text = { SelectionContainer { Text(row.textAt("content", "message"), Modifier.verticalScroll(rememberScrollState())) } },
-            confirmButton = { TextButton(close) { Text("确定") } })
+        "copy" -> MyReplyCopyDialog(row.obj("content"), preferences, close, navigate, vm::addFilter, feedback::showNotice)
         "save" -> ReplyPoster(myReplyUri(row), close) { MyReplyItem(row, preferences, navigate) }
     }
     state.check?.let { (reply, result) ->

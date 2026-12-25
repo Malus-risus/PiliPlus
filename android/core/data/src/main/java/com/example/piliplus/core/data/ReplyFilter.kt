@@ -23,7 +23,9 @@ internal class ReplyFilter(preferences: AppPreferences) {
     private val onlyMentions = preferences.bool("blockAtOnlyReply")
     private val goods = preferences.bool("antiGoodsReply")
     private val pattern = preferences.banWordForReply.takeIf(String::isNotEmpty)?.let {
-        try { Regex(it, RegexOption.IGNORE_CASE) } catch (_: IllegalArgumentException) { null }
+        try {
+            if (preferences.replyFilterCaseSensitive) Regex(it) else Regex(it, RegexOption.IGNORE_CASE)
+        } catch (_: IllegalArgumentException) { null }
     }
 
     fun blocked(row: JsonObject): Boolean {
@@ -80,6 +82,16 @@ internal class ReplyFilter(preferences: AppPreferences) {
 }
 
 private val goodsKeys = setOf("goods_item_id", "goodsItemId", "goods_prefetched_cache", "goodsPrefetchedCache")
+
+// Dart RegExp.escape stores individual escapes rather than Java's quoted blocks in shared backups.
+fun replyFilterAddition(pattern: String, selection: String): String = buildString {
+    require(selection.isNotEmpty())
+    if (pattern.isNotEmpty()) append('|')
+    for (ch in selection) {
+        if (ch in "()[]{}*+?.^$|\\") append('\\')
+        append(ch)
+    }
+}
 
 data class ReplyPage(
     val rows: List<JsonObject>, val count: Long?, val upperMid: Long,

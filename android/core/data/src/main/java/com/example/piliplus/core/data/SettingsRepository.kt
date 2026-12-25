@@ -169,9 +169,7 @@ class SettingsRepository(
                     publicationMutex.withLock {
                         try {
                             val current = resolvePublication(data)
-                            _preferences.value = AppPreferences(
-                                readSetting(current), parse(current[videoKey], PreferenceBox.VIDEO),
-                            )
+                            _preferences.value = snapshot(current)
                             try { migrateWebDavPassword(current) }
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { _webDavCredentialError.value = "无法保护 WebDAV 密码，请重新保存配置" }
@@ -222,6 +220,20 @@ class SettingsRepository(
                 }
                 publishEdited(saved)
             }
+        }
+    }
+
+    suspend fun addReplyFilter(previous: String, selection: String) = withContext(Dispatchers.IO) {
+        val pattern = previous + replyFilterAddition(previous, selection)
+        Regex(pattern)
+        publicationMutex.withLock {
+            val saved = store.edit { prefs ->
+                val current = settingForEdit(prefs)
+                check(AppPreferences(current).banWordForReply == previous) { "评论过滤已变更，请重新选择" }
+                val updated = JsonObject(current + ("banWordForReply" to JsonPrimitive(pattern)))
+                writeSetting(prefs, updated, preservePassword = true)
+            }
+            publishEdited(saved, fromSelection = true)
         }
     }
 
@@ -296,10 +308,18 @@ class SettingsRepository(
         store.edit { it.remove(settingKey); it.remove(videoKey); it.remove(webDavPasswordKey) }
     }
 
+    // Flutter uses case-sensitive matching only until this filter is edited or the app restarts.
+    private fun snapshot(data: Preferences, fromSelection: Boolean = false): AppPreferences {
+        val previous = _preferences.value
+        val setting = readSetting(data)
+        val keepCase = previous.replyFilterCaseSensitive && setting["banWordForReply"] == previous.setting["banWordForReply"]
+        return AppPreferences(setting, parse(data[videoKey], PreferenceBox.VIDEO), fromSelection || keepCase)
+    }
+
     /** Called under publicationMutex after the DataStore transaction succeeds. */
-    private fun publishEdited(data: Preferences) {
+    private fun publishEdited(data: Preferences, fromSelection: Boolean = false) {
         pendingPublication = data
-        _preferences.value = AppPreferences(readSetting(data), parse(data[videoKey], PreferenceBox.VIDEO))
+        _preferences.value = snapshot(data, fromSelection)
         _storageError.value = null
         _ready.value = true
     }

@@ -2,6 +2,7 @@ package com.example.piliplus.core.data
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -60,6 +61,18 @@ class ReplyFilterTest {
         assertTrue(filter.blocks(goods))
         assertTrue(filter.blocks("""{"content":{"message":"商品","jump_url":{"商品":{"extra":{"goods_cm_control":1}}}}}"""))
         assertFalse(filter.blocks("""{"content":{"message":"商品","jump_url":{"商品":{"extra":{"goods_cm_control":0}}}}}"""))
+    }
+
+    @Test fun selectedTextIsLiteralAndCaseSensitivityDoesNotEnterBackups() {
+        assertEquals("a-b", replyFilterAddition("", "a-b"))
+        assertEquals("|a\\.b\\[c\\]\\|\\\\", replyFilterAddition("old", "a.b[c]|\\"))
+        val active = AppPreferences(json("""{"banWordForReply":"old|A\\.B"}"""), replyFilterCaseSensitive = true)
+        val lower = """{"content":{"message":"a.b"}}"""
+        assertFalse(ReplyFilter(active).blocks(lower))
+        assertTrue(ReplyFilter(active).blocks("""{"content":{"message":"A.B"}}"""))
+        val restored = SettingsJsonCodec.decode(SettingsJsonCodec.encode(active))
+        assertTrue(ReplyFilter(restored).blocks(lower))
+        assertFalse(ReplyFilter(restored).blocks("""{"content":{"message":"a+b"}}"""))
     }
 
     @Test fun keywordRegexIgnoresCaseAndInvalidPatternsAreDisabled() {
