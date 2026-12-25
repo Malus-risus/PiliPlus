@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import android.widget.Toast
+import kotlinx.coroutines.launch
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -8,6 +9,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -36,6 +43,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -93,7 +101,7 @@ internal fun BrowseSearchScreen(
                         factory = BrowseViewModel.Factory(source, route, emptyMap(), mid))
                     SearchTrending(vm, navigate, back)
                 }
-                "searchResult" -> SearchResults(key, args, sessions, source, mid, api, navigate, back, notice)
+                "searchResult" -> SearchResults(key, args, sessions, source, mid, api, navigate, back, notice, feedback)
             }
         }
     }
@@ -110,33 +118,18 @@ private fun SearchResults(
     navigate: SearchNavigate,
     back: () -> Unit,
     notice: (String) -> Unit,
+    feedback: RootFeedbackState?,
 ) {
-    val vm: BrowseViewModel = viewModel(key = key,
-        factory = BrowseViewModel.Factory(source, "searchResult", args, mid))
-    val state by vm.state.collectAsStateWithLifecycle()
-    val navigation by vm.navigation.collectAsStateWithLifecycle()
-    LaunchedEffect(navigation) {
-        navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
-    }
-    LaunchedEffect(state.notice) {
-        state.notice?.let { notice(it); vm.clearNotice() }
-    }
+    val results: SearchResultsViewModel = viewModel(key = key) { SearchResultsViewModel(source, args, mid) }
+    val filters by results.filters.collectAsStateWithLifecycle()
+    val initial = (args["initIndex"]?.toIntOrNull() ?: 0).coerceIn(searchTabs.indices)
+    val pager = rememberPagerState(initialPage = initial, pageCount = { searchTabs.size })
+    val lists = searchTabs.map { rememberLazyListState() }
+    val scope = rememberCoroutineScope()
+    val counts = remember { mutableStateMapOf<Int, Int>() }
     val keyword = args["keyword"].orEmpty()
-    val initial = (args["initIndex"]?.toIntOrNull() ?: 0).coerceIn(0, searchTabs.lastIndex)
-    var selected by rememberSaveable { mutableStateOf(initial) }
-    var queryType by rememberSaveable { mutableStateOf(searchTabs[initial].first) }
-    LaunchedEffect(Unit) {
-        if (initial != 0) {
-            queryType = searchTabs[initial].first
-            vm.filters(searchTabFilters(initial))
-        }
-    }
-    LaunchedEffect(selected) {
-        args["tag"]?.let { sessions.inputs[it]?.initIndex = selected }
-    }
-    val counts = remember { mutableStateMapOf<String, Int>() }
-    LaunchedEffect(queryType, state.totalResults, state.loading, state.error) {
-        if (!state.loading && state.error == null) state.totalResults?.let { counts[queryType] = it }
+    LaunchedEffect(pager.currentPage) {
+        if (args["fromSearch"] == "true") args["tag"]?.let { sessions.inputs[it]?.initIndex = pager.currentPage }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp)
@@ -147,45 +140,66 @@ private fun SearchResults(
             }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .08f))
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            searchTabs.forEachIndexed { index, tab ->
-                val type = tab.first
-                val label = tab.second
-                val active = index == selected
-                val count = counts[type]
-                val suffix = count?.let { " ${if (it > 99) "99+" else it}" }.orEmpty()
-                Text("$label$suffix", Modifier.clip(RoundedCornerShape(20.dp))
-                    .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                    .clickable {
-                        if (index != selected) {
-                            selected = index
-                            queryType = type
-                            vm.filters(searchTabFilters(index))
-                        }
-                    }.padding(horizontal = 12.dp, vertical = 6.dp),
-                    fontSize = 13.sp, maxLines = 1,
-                    color = if (active) MaterialTheme.colorScheme.onSecondaryContainer
-                    else MaterialTheme.colorScheme.outline)
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()
+            .padding(start = 8.dp, end = 8.dp, top = 4.dp)) {
+            searchTabs.forEachIndexed { index, (_, label) ->
+                val active = index == pager.currentPage
+                val requester = remember { BringIntoViewRequester() }
+                LaunchedEffect(active) { if (active) requester.bringIntoView() }
+                val suffix = counts[index]?.let { " ${if (it > 99) "99+" else it}" }.orEmpty()
+                Box(Modifier.bringIntoViewRequester().selectable(active, role = Role.Tab) {
+                    scope.launch {
+                        if (active && !pager.isScrollInProgress) lists[index].animateScrollToItem(0)
+                        else pager.animateScrollToPage(index, animationSpec = browseTabAnimation)
+                    }
+                }.padding(horizontal = 3.dp, vertical = 8.dp).heightIn(min = 30.dp)
+                    .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                        RoundedCornerShape(20.dp)).padding(horizontal = 13.dp), contentAlignment = Alignment.Center) {
+                    Text("$label$suffix", fontSize = 13.sp, maxLines = 1,
+                        color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.outline)
+                }
             }
         }
-        val listState = rememberLazyListState()
-        BrowseFeedList("searchResult", state, vm, navigate, listState, Modifier.weight(1f),
-            onGeometry = {}, onTopAndRefresh = { vm.refresh() }, api = api)
+        HorizontalPager(pager, Modifier.weight(1f), key = { searchTabs[it].first }) { page ->
+            val vm = remember(results, page) { results.panel(page) }
+            val state by vm.state.collectAsStateWithLifecycle()
+            val navigation by vm.navigation.collectAsStateWithLifecycle()
+            val active = pager.currentPage == page
+            val settled = pager.settledPage == page
+            LaunchedEffect(settled, state.loading, state.error, state.totalResults) {
+                if (settled) results.autoTarget(page, state)?.let { navigate(it.first, it.second) }
+            }
+            LaunchedEffect(active, navigation) {
+                if (active) navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
+            }
+            LaunchedEffect(active, state.notice) {
+                if (active) state.notice?.let { notice(it); vm.clearNotice() }
+            }
+            LaunchedEffect(state.totalResults, state.loading, state.error) {
+                if (!state.loading && state.error == null) state.totalResults?.let { counts[page] = it }
+            }
+            val list = lists[page]
+            var filtering by remember { mutableStateOf(false) }
+            if (filtering && state.loading && active) {
+                DisposableEffect(feedback) {
+                    feedback?.showLoading("loading")
+                    onDispose { feedback?.setRemoteLoading(false) }
+                }
+            }
+            LaunchedEffect(state.loading, filtering) { if (!state.loading) filtering = false }
+            Column(Modifier.fillMaxSize()) {
+                SearchResultsFilters(filters[page]) { next, label ->
+                    list.requestScrollToItem(0)
+                    label?.let { notice("「$it」的筛选结果") }
+                    filtering = true
+                    results.apply(page, next)
+                }
+                BrowseFeedList("searchResult", state, vm, navigate, list, Modifier.weight(1f),
+                    onGeometry = {}, onTopAndRefresh = { vm.refresh() }, api = api)
+            }
+        }
     }
 }
-
-private fun searchTabFilters(index: Int): Map<String, String> = mapOf(
-    "type" to searchTabs[index].first,
-    "initialized" to "true",
-    "order" to "",
-    "duration" to "0",
-    "tids" to "0",
-    "user_type" to "0",
-    "order_sort" to "0",
-    "category_id" to "0",
-)
 
 @Composable
 internal fun searchTitle(text: String, bold: Boolean = false): androidx.compose.ui.text.AnnotatedString {
