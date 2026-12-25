@@ -119,7 +119,7 @@ internal fun SearchWord(word: BrowseItem, full: Boolean, modifier: Modifier) {
 private fun LiveIndicator(modifier: Modifier) {
     val resources = LocalContext.current.resources
     val movie = remember(resources) {
-        resources.openRawResource(R.drawable.browse_search_live).use { Movie.decodeStream(it) }
+        resources.openRawResource(R.raw.browse_search_live).use { Movie.decodeStream(it) }
     } ?: return
     var time by remember { mutableIntStateOf(0) }
     LaunchedEffect(movie) {
