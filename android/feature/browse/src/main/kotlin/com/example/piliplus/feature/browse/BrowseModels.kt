@@ -36,6 +36,7 @@ data class BrowsePage(
     val totalResults: Int? = null,
     val nextPage: Int? = null,
     val replySort: Int? = null,
+    val removedReplies: List<BrowseItem> = emptyList(),
 )
 
 data class BrowseState(

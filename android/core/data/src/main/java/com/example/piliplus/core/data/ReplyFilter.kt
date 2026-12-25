@@ -96,6 +96,7 @@ fun replyFilterAddition(pattern: String, selection: String): String = buildStrin
 data class ReplyPage(
     val rows: List<JsonObject>, val count: Long?, val upperMid: Long,
     val nextPage: Int, val nextOffset: String?, val hasMore: Boolean,
+    val removedRows: List<JsonObject> = emptyList(),
 )
 
 private fun JsonObject.replyRows(key: String): List<JsonObject> {
@@ -118,6 +119,7 @@ suspend fun BiliRepository.loadReplyPage(
     val seenPages = mutableSetOf<List<String>>()
     var count: Long? = null
     var upperMid = 0L
+    val removed = mutableListOf<JsonObject>()
     var result: ReplyPage
     do {
         val data = if (root == null) replies(oid, number, type, sort, token) else replyReplies(oid, root, number, type, sort)
@@ -137,7 +139,14 @@ suspend fun BiliRepository.loadReplyPage(
                 addAll(data.replyRows("top_replies"))
             } else if (detailRoot != null) add(detailRoot)
             addAll(raw)
-        }.distinctBy { it.replyId() }.mapNotNull { filter.visible(it, keepRoot = it === detailRoot) }
+        }.distinctBy { it.replyId() }.mapNotNull { row ->
+            val visible = filter.visible(row, keepRoot = row === detailRoot)
+            if (visible == null && root != null) {
+                // Preserve the blocked ancestor's position without retaining its text or attachments.
+                removed += JsonObject(row.filterKeys { it in threadAncestorFields })
+            }
+            visible
+        }
         val next = if (root != null) null else sequenceOf(data.string("offset"), cursor.string("next_offset"),
             cursor.obj("pagination_reply").string("next_offset"), data.obj("pagination_reply").string("next_offset"))
             .firstOrNull(String::isNotBlank)
@@ -155,9 +164,13 @@ suspend fun BiliRepository.loadReplyPage(
         }
         number++
         token = next
-        result = ReplyPage(rows, count, upperMid, number, next, more)
+        result = ReplyPage(rows, count, upperMid, number, next, more, removed)
     } while (result.rows.isEmpty() && result.hasMore)
     result
 }
+
+private val threadAncestorFields = setOf(
+    "rpid", "rpid_str", "root", "root_str", "parent", "parent_str", "dialog", "dialog_str", "ctime", "member", "mid",
+)
 
 private fun JsonObject.replyId() = string("rpid_str").ifBlank { string("rpid") }

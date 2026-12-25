@@ -117,7 +117,7 @@ internal class BrowseMessageSource(
         return BrowsePage(page.rows.map { BrowseParsers.reply(it, args) },
             cursor = page.nextOffset?.let { mapOf("offset" to it) }.orEmpty(), hasMore = page.hasMore,
             totalResults = page.count?.takeIf { it <= Int.MAX_VALUE }?.toInt(), nextPage = page.nextPage,
-            replySort = sort)
+            replySort = sort, removedReplies = page.removedRows.map { BrowseParsers.reply(it, args) })
     }
     private suspend fun loadArticle(request: BrowseRequest): BrowsePage {
         val id = articleId(firstText(request.arguments["id"].orEmpty(), request.arguments["cvid"].orEmpty(),

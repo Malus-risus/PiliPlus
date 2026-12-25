@@ -177,6 +177,24 @@ class BrowseMessageSourceTest {
         assertEquals("10", page.items.last().arguments["root"])
     }
 
+    @Test fun skippedThreadPagesRetainBlockedAncestryButNotTheBlockedMessage() = runBlocking {
+        val fixture = filteredFixture(
+            """{"code":0,"data":{"page":{"num":2,"size":1,"count":3},"replies":[
+                {"rpid_str":"9007199254740993","parent_str":"10","dialog_str":"9007199254740993","ctime":4,
+                 "content":{"message":"广告","pictures":[{"img_src":"//i/a.jpg"}]}}]}}""",
+            """{"code":0,"data":{"page":{"num":3,"size":1,"count":3},"replies":[
+                {"rpid_str":"12","parent_str":"9007199254740993","content":{"message":"正文"}}]}}""",
+        )
+        val args = mapOf("oid" to "123", "type" to "1", "root" to "10")
+        val result = fixture.source.load("replyDetail", request("replyDetail", args, page = 2))
+        assertEquals(listOf("2", "3"), fixture.api().map { it.url.queryParameter("pn") })
+        assertEquals(listOf("12"), result.items.map { it.id })
+        val removed = result.removedReplies.single()
+        assertEquals("9007199254740993", removed.id)
+        assertEquals("10", removed.raw.getValue("parent_str").jsonPrimitive.content)
+        assertTrue("content" !in removed.raw && removed.content.isEmpty() && removed.pictures.isEmpty())
+    }
+
     @Test fun repeatedNumberedPageStopsEvenWhenServerClaimsMoreReplies() = runBlocking {
         val blocked = """{"code":0,"data":{"page":{"size":1,"count":30},
             "replies":[{"rpid_str":"11","content":{"message":"广告"}}]}}"""
