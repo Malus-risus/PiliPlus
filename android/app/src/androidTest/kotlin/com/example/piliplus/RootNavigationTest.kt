@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -50,7 +51,7 @@ class RootNavigationTest {
                 .isEmpty()
         }
         compose.onNodeWithTag(ROOT_NAVIGATION).assertDoesNotExist()
-        compose.onNodeWithText("搜索设置").assertIsDisplayed()
+        compose.onNodeWithText(" 搜索").assertIsDisplayed().assertHasClickAction()
 
         pressBack()
 

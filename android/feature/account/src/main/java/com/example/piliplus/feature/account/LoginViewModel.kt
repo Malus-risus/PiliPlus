@@ -265,7 +265,7 @@ internal class LoginViewModel(
     private fun startTimer() {
         val code = ticket ?: return
         val api = qrApi ?: return
-        qrTimer = viewModelScope.launch {
+        qrTimer = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             while (qrVisible && ticket === code) {
                 val left = ((expiresAt - now() + 999) / 1000).coerceIn(0, 180).toInt()
                 mutable.value = mutable.value.copy(remaining = left)

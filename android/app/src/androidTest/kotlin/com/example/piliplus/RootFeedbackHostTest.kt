@@ -519,26 +519,16 @@ class RootFeedbackHostTest {
     }
 
     private fun feedbackBackgroundSamplePoint(message: String): Point {
-        val bounds = withInteractiveWindows { automation ->
-            var textBounds: Rect? = null
-            compose.waitUntil(timeoutMillis = 5_000) {
-                for (window in automation.windows) {
-                    val match = window.root?.findAccessibilityNodeInfosByText(message)
-                        ?.firstOrNull { it.text?.toString() == message } ?: continue
-                    val candidate = Rect()
-                    match.getBoundsInScreen(candidate)
-                    if (!candidate.isEmpty) {
-                        textBounds = candidate
-                        break
-                    }
-                }
-                textBounds != null
-            }
-            checkNotNull(textBounds)
-        }
+        // The feedback window fills the screen, including the system bar areas.
+        val bounds = compose.onNodeWithText(message).fetchSemanticsNode().boundsInWindow
         val density = compose.activity.resources.displayMetrics.density
-        // Sample bottom body padding, away from glyphs and the animated spinner.
-        return Point(bounds.centerX(), bounds.bottom + (5f * density).roundToInt())
+        return Point(bounds.center.x.roundToInt(), (bounds.bottom + 5f * density).roundToInt())
+    }
+
+    // Compose exposes virtual children that the platform text search can miss.
+    private fun android.view.accessibility.AccessibilityNodeInfo.containsLoading(): Boolean {
+        if (text?.toString() == "loading...") return true
+        return (0 until childCount).any { getChild(it)?.containsLoading() == true }
     }
 
     private fun assertImeAboveLoading(): Rect = withInteractiveWindows { automation ->
@@ -549,8 +539,7 @@ class RootFeedbackHostTest {
             imeWindow = windows.filter { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                 .maxByOrNull { it.layer }
             loadingWindow = windows.firstOrNull { window ->
-                window.root?.findAccessibilityNodeInfosByText("loading...")
-                    ?.any { it.text?.toString() == "loading..." } == true
+                window.root?.containsLoading() == true
             }
             imeWindow != null && loadingWindow != null
         }

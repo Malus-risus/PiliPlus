@@ -37,7 +37,7 @@ class LiveDirectoryNavigationTest {
 
     @Test
     fun liveDirectoryDeepLinkRecreationBackRestoresDynamicsTab() {
-        awaitLiveDirectoryNotice()
+        awaitLiveDirectory()
         pressBack()
         awaitRootNavigation()
         compose.onNodeWithTag("nav-dynamics").performClick()
@@ -48,7 +48,7 @@ class LiveDirectoryNavigationTest {
         scenario.onActivity { activity ->
             activity.startActivity(liveDirectoryIntent().addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
-        awaitLiveDirectoryNotice()
+        awaitLiveDirectory()
         scenario.onActivity { activity ->
             assertSame(originalActivity, activity)
             assertEquals(LIVE_DIRECTORY_URI, activity.intent.data)
@@ -56,7 +56,7 @@ class LiveDirectoryNavigationTest {
 
         scenario.recreate()
 
-        awaitLiveDirectoryNotice()
+        awaitLiveDirectory()
         scenario.onActivity { activity ->
             assertNotSame(originalActivity, activity)
             assertEquals(LIVE_DIRECTORY_URI, activity.intent.data)
@@ -65,15 +65,15 @@ class LiveDirectoryNavigationTest {
 
         awaitRootNavigation()
         compose.onNodeWithTag("nav-dynamics").assertIsSelected()
-        compose.onNodeWithText(LIVE_DIRECTORY_REASON).assertDoesNotExist()
+        compose.onNodeWithText(LIVE_DIRECTORY_TITLE).assertDoesNotExist()
     }
 
-    private fun awaitLiveDirectoryNotice() {
+    private fun awaitLiveDirectory() {
         compose.waitUntil(timeoutMillis = TIMEOUT_MS) {
-            compose.onAllNodesWithText(LIVE_DIRECTORY_REASON)
+            compose.onAllNodesWithText(LIVE_DIRECTORY_TITLE)
                 .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
         }
-        compose.onNodeWithText(LIVE_DIRECTORY_REASON).assertIsDisplayed()
+        compose.onNodeWithText(LIVE_DIRECTORY_TITLE).assertIsDisplayed()
         compose.onNodeWithTag(ROOT_NAVIGATION).assertDoesNotExist()
     }
 
@@ -93,7 +93,7 @@ class LiveDirectoryNavigationTest {
 
     private companion object {
         const val ROOT_NAVIGATION = "root-navigation"
-        const val LIVE_DIRECTORY_REASON = "直播目录尚未完成迁移"
+        const val LIVE_DIRECTORY_TITLE = "直播"
         const val TIMEOUT_MS = 10_000L
         val LIVE_DIRECTORY_URI: Uri = Uri.parse("bilibili://livearea")
 
