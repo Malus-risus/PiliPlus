@@ -237,6 +237,23 @@ class BrowseMessageSourceTest {
         assertEquals(5, fixture.api().size)
     }
 
+    @Test fun threadActionsReturnServerIdentityAndReversibleLikeState() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"reply":{"rpid_str":"9007199254740993",
+            "reply_control":{"action":1},"like":2,"content":{"message":"已发布"}}}}""", OK, OK)
+        val args = mapOf("oid" to "123", "root" to "41", "type" to "1")
+        val posted = requireNotNull(fixture.source.perform(BrowseAction("sendReply", "replyDetail", args,
+            BrowseItem("52", "子评论"), mapOf("message" to "已发布"))).reply)
+        assertEquals("9007199254740993", posted.id)
+        assertEquals("52", posted.raw.str("parent_str"))
+        assertEquals(args, posted.arguments)
+        assertEquals("已发布", posted.content)
+        val unliked = requireNotNull(fixture.source.perform(BrowseAction("likeReply", "replyDetail", args, posted)).reply)
+        val liked = requireNotNull(fixture.source.perform(BrowseAction("likeReply", "replyDetail", args, unliked)).reply)
+        assertEquals(1L, unliked.raw.number("like"))
+        assertEquals(2L, liked.raw.number("like"))
+        assertEquals(listOf("0", "1"), fixture.api().drop(1).map { form(it)["action"] })
+    }
+
     @Test fun replyAndWhisperActionsUseRealPayloads() = runBlocking {
         val fixture = Fixture(OK, OK, OK, OK, OK)
         val reply = BrowseItem("55", "评论", arguments = mapOf("oid" to "123", "type" to "1", "root" to "55"), raw = json("""{"rpid_str":"55","action":0,"member":{"mid":"42"}}"""))

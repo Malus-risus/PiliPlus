@@ -162,12 +162,20 @@ internal class BrowseMessageSource(
             else replyNumber(firstText(action.values["root"].orEmpty(), action.arguments["root"].orEmpty(), itemRoot))
         val parent = replyNumber(firstText(action.values["parent"].orEmpty(), action.item?.id.orEmpty(),
             if (detail) root.toString() else ""))
-        repository.addReply(replyOid(action), message, replyType(action), root, parent)
-        return BrowseActionResult("发送成功")
+        val oid = replyOid(action)
+        val type = replyType(action)
+        val response = repository.addReply(oid, message, type, root, parent)
+        val posted = response["reply"] as? JsonObject
+        val reply = if (detail && posted != null) {
+            val row = JsonObject(posted + ("parent_str" to JsonPrimitive(parent.toString())))
+            BrowseParsers.reply(row, mapOf("oid" to oid.toString(), "type" to type.toString(), "root" to root.toString()))
+                .takeIf { (it.id.toLongOrNull() ?: 0L) > 0L }
+        } else null
+        return BrowseActionResult("发送成功", reply = reply)
     }
     private suspend fun likeReply(action: BrowseAction): BrowseActionResult {
         val raw = action.item?.raw
-        val current = raw?.flag("action") == true || raw?.obj("reply_control")?.flag("action") == true
+        val current = raw?.flag("action") ?: raw?.obj("reply_control")?.flag("action") ?: false
         val requested = firstText(action.values["liked"].orEmpty(), action.values["up"].orEmpty(), action.values["action"].orEmpty()).trim().lowercase()
         val liked = when (requested) {
             "" -> !current
@@ -176,7 +184,17 @@ internal class BrowseMessageSource(
             else -> throw IllegalArgumentException("无效的点赞状态")
         }
         repository.likeReply(replyOid(action), replyRpid(action), liked, replyType(action))
-        return BrowseActionResult(if (liked) "点赞成功" else "取消赞")
+        val updated = action.item?.takeIf { action.route == "replyDetail" }?.let { item ->
+            val count = item.raw.number("like") + when {
+                current == liked -> 0
+                liked -> 1
+                else -> -1
+            }
+            val row = JsonObject(item.raw + mapOf("action" to JsonPrimitive(if (liked) 1 else 0),
+                "like" to JsonPrimitive(count.coerceAtLeast(0))))
+            BrowseParsers.reply(row, item.arguments)
+        }
+        return BrowseActionResult(if (liked) "点赞成功" else "取消赞", reply = updated)
     }
     private suspend fun deleteReply(action: BrowseAction): BrowseActionResult {
         repository.deleteReply(replyOid(action), replyRpid(action), replyType(action))

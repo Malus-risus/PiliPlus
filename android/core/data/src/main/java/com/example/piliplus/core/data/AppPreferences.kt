@@ -102,6 +102,7 @@ data class AppPreferences(
     val defaultDynamicType: Int get() = int("defaultDynamicType", 0)
     val defaultReplySort: Int get() = int("replySortType", 1).takeIf { it in 0..1 } ?: 1
     val defaultThreadSort: Int get() = int("reply2SortType").takeIf { it in 0..1 } ?: 0
+    val foldDepth: Int get() = int("foldDepth")
     val banWordForRecommend: String get() = string("banWordForRecommend")
     val banWordForReply: String get() = string("banWordForReply")
     val banWordForDyn: String get() = string("banWordForDyn")

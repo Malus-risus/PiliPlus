@@ -38,6 +38,124 @@ class BrowseViewModelTest {
         return vm
     }
 
+    private fun threadSource(count: Int?, calls: MutableList<Int>, failOnce: Boolean = false) =
+        object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                calls += request.page
+                if (failOnce && calls.size == 2) error("稍后重试")
+                val rows = buildList {
+                    if (request.page == 1) add(BrowseItem("10", "根", kind = BrowseKind.Reply, arguments = request.arguments))
+                    add(BrowseItem((10 + request.page).toString(), "子", kind = BrowseKind.Reply, arguments = request.arguments))
+                }
+                return BrowsePage(rows, totalResults = count, hasMore = request.page < 3)
+            }
+        }
+
+    @Test fun bulkThreadConfirmsFiveRemainingPagesAndUnknownTotals() = runTest(dispatcher) {
+        for (count in listOf(101, null)) {
+            val calls = mutableListOf<Int>()
+            val model = vm(threadSource(count, calls), mapOf("root" to "10"), "replyDetail")
+            runCurrent()
+            model.toggleThread()
+            assertTrue(model.state.value.threadConfirmation)
+            model.confirmThread(false)
+            advanceUntilIdle()
+            assertEquals(listOf(1), calls)
+            model.toggleThread()
+            model.confirmThread(true)
+            runCurrent()
+            model.toggleThread()
+            assertEquals("正在拉取评论，请稍后", model.state.value.notice)
+            advanceTimeBy(299)
+            assertEquals(listOf(1, 2), calls)
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(model.state.value.showThread)
+            model.refresh()
+            model.filters(mapOf("threadSort" to "1"))
+            model.toggleThread()
+            assertFalse(model.state.value.showThread)
+            model.toggleThread()
+            advanceUntilIdle()
+            assertEquals(listOf(1, 2, 3), calls)
+            assertEquals("0", model.state.value.filters["threadSort"])
+        }
+    }
+
+    @Test fun shortThreadExcludesRootFromProgressAndRetriesOnlyFailedPage() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val model = vm(threadSource(100, calls, failOnce = true), mapOf("root" to "10"), "replyDetail")
+        runCurrent()
+        assertEquals(0.01f, model.state.value.threadProgress, 0.0001f)
+        model.toggleThread()
+        advanceUntilIdle()
+        assertEquals("稍后重试", model.state.value.error)
+        assertFalse(model.state.value.fetchingThread)
+        model.retry()
+        runCurrent()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2, 3), calls)
+        assertTrue(model.state.value.showThread)
+    }
+
+    @Test fun threadEditsUpdateBothViewsWithoutLosingHiddenChildrenOrReloading() = runTest(dispatcher) {
+        val args = mapOf("root" to "10")
+        fun row(id: String, parent: String) = BrowseItem(id, id, kind = BrowseKind.Reply, arguments = args,
+            raw = JsonObject(mapOf("parent_str" to JsonPrimitive(parent))))
+        val child = row("12", "11")
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("sendReply", "likeReply", "deleteReply")
+            override val replySettings = com.example.piliplus.core.data.AppPreferences(
+                setting = JsonObject(mapOf("foldDepth" to JsonPrimitive(1))))
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(listOf(row("10", "0"), row("11", "10"), child, row("13", "12")))
+            }
+            override suspend fun perform(action: BrowseAction) = BrowseActionResult("ok", reply = when (action.name) {
+                "sendReply" -> row("14", "12")
+                "likeReply" -> child.copy(subtitle = "1赞")
+                else -> null
+            })
+        }
+        val model = vm(source, args, "replyDetail")
+        fun nodes() = requireNotNull(model.state.value.replyTree).rows
+        runCurrent()
+        model.toggleThread()
+        assertEquals(1, nodes().last().collapsed)
+        model.perform("likeReply", child)
+        runCurrent()
+        assertEquals("1赞", nodes().last().item.subtitle)
+        assertEquals("1赞", model.state.value.items[2].subtitle)
+        model.toggleThread()
+        model.perform("sendReply", child)
+        runCurrent()
+        assertEquals(listOf("10", "11", "12", "14", "13"), model.state.value.items.map { it.id })
+        model.toggleThread()
+        assertEquals(2, nodes().last().collapsed)
+        model.perform("deleteReply", child)
+        runCurrent()
+        assertEquals("已删除", nodes().last().reason)
+        assertFalse(model.state.value.items.any { it.id == "12" })
+        model.toggleCollapse("12")
+        assertEquals(listOf("11", "12", "13", "14"), nodes().map { it.item.id })
+        assertEquals(1, loads)
+    }
+
+    @Test fun refreshingDuringThreadDelayCancelsTheNextRound() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val model = vm(threadSource(51, calls), mapOf("root" to "10"), "replyDetail")
+        runCurrent()
+        model.toggleThread()
+        runCurrent()
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 1), calls)
+        assertFalse(model.state.value.threadReady)
+        assertFalse(model.state.value.fetchingThread)
+    }
+
     @Test fun replyOrderIsReadyBeforeLoadingAndSurvivesFailureAndRetry() = runTest(dispatcher) {
         var savedThread = 1
         val requests = mutableListOf<BrowseRequest>()

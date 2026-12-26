@@ -3,6 +3,7 @@ package com.example.piliplus
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -11,6 +12,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.feature.browse.BrowseDataSource
 import com.example.piliplus.feature.browse.BrowseItem
@@ -19,6 +21,8 @@ import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -124,6 +128,66 @@ class BrowseNavigationTest {
                 assertEquals(1, request.page)
                 assertEquals(emptyMap<String, String>(), request.cursor)
             }
+        }
+    }
+
+    @Test fun threadCollapseSurvivesSwitchingToFlatRepliesWithoutReloading() {
+        val args = mapOf("oid" to "123", "root" to "10")
+        fun reply(id: Int, parent: Int, dialog: Int, title: String) = BrowseItem(
+            id.toString(), title, kind = BrowseKind.Reply, content = title + "正文", arguments = args,
+            raw = buildJsonObject {
+                put("parent", parent)
+                put("dialog", dialog)
+                put("ctime", id)
+            },
+        )
+        val rows = listOf(reply(10, 0, 0, "根评论"), reply(11, 10, 11, "父评论"), reply(12, 11, 11, "子评论"))
+        val list = LazyListState()
+        var loads = 0
+        show("replyDetail", args, list) {
+            loads++
+            BrowsePage(rows, totalResults = 2)
+        }
+        compose.onNodeWithText("根评论正文").assertIsDisplayed()
+        compose.runOnIdle { list.requestScrollToItem(1) }
+        val toggle = compose.onNodeWithContentDescription("线程化展示")
+        val header = compose.runOnIdle { list.layoutInfo.visibleItemsInfo.single { it.key == "thread-sort" } }
+        fun replyRow(position: Int, text: String): SemanticsNodeInteraction {
+            compose.runOnIdle { list.requestScrollToItem(header.index + position, -header.size) }
+            return compose.onNodeWithText(text).performScrollTo().assertIsDisplayed()
+        }
+
+        fun assertFlat() {
+            replyRow(1, "父评论正文")
+            compose.onNodeWithText("折叠").assertDoesNotExist()
+            compose.onNodeWithText("展开 1 条评论").assertDoesNotExist()
+            replyRow(2, "子评论正文")
+        }
+
+        fun assertCollapsed(expandedCount: Int) {
+            replyRow(1, "父评论正文")
+            replyRow(1, "展开 1 条评论")
+            compose.onNodeWithText("子评论正文").assertDoesNotExist()
+            compose.runOnIdle { assertEquals(expandedCount - 1, list.layoutInfo.totalItemsCount) }
+        }
+
+        assertFlat()
+        toggle.assertIsDisplayed().performClick()
+        replyRow(2, "子评论正文")
+        val expandedCount = compose.runOnIdle { list.layoutInfo.totalItemsCount }
+        replyRow(1, "折叠").performClick()
+        assertCollapsed(expandedCount)
+        toggle.performClick()
+        assertFlat()
+        toggle.performClick()
+        assertCollapsed(expandedCount)
+        compose.onNodeWithText("展开 1 条评论").performClick()
+        replyRow(1, "折叠")
+        replyRow(1, "父评论正文")
+        replyRow(2, "子评论正文")
+        compose.runOnIdle {
+            assertEquals(expandedCount, list.layoutInfo.totalItemsCount)
+            assertEquals(1, loads)
         }
     }
 

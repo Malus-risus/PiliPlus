@@ -37,6 +37,7 @@ class BiliBrowseDataSource(
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
     override val preferences: BrowsePreferences get() = preferenceProvider()
+    override val replySettings: AppPreferences get() = replyPreferences()
     override fun initialReplySort(detail: Boolean): Int {
         val prefs = replyPreferences()
         return if (detail) prefs.defaultThreadSort else prefs.defaultReplySort

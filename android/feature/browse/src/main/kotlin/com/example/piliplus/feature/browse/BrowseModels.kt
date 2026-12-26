@@ -56,7 +56,24 @@ data class BrowseState(
     val endless: Boolean = false,
     val liveSelectionVersion: Int = 0,
     val totalResults: Int? = null,
-)
+    val fetchingThread: Boolean = false,
+    val threadConfirmation: Boolean = false,
+    val replyTree: ReplyTree? = null,
+    val showThread: Boolean = false,
+    val removedReplies: List<BrowseItem> = emptyList(),
+) {
+    internal val threadReady: Boolean get() = replyTree != null
+    internal val threadRoot: BrowseItem?
+        get() = items.firstOrNull()?.takeIf { it.kind == BrowseKind.Reply && it.id == it.arguments["root"] }
+
+    internal val threadProgress: Float
+        get() {
+            if (!hasMore || threadReady) return 1f
+            val count = totalResults?.takeIf { it > 0 } ?: return 0f
+            val children = items.size - if (threadRoot == null) 0 else 1
+            return (children.toFloat() / count).coerceIn(0f, 1f)
+        }
+}
 
 object BrowseRoutes {
     val supported = setOf(
