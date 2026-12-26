@@ -9,6 +9,17 @@ internal fun JsonObject.obj(key: String): JsonObject = get(key) as? JsonObject ?
 internal fun JsonObject.objects(key: String): List<JsonObject> = (get(key) as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
 internal fun https(url: String): String = when { url.startsWith("//") -> "https:$url"; url.startsWith("http://") -> "https://" + url.removePrefix("http://"); else -> url }
 
+internal fun videoReplyTarget(
+    source: PlaybackSource?, aid: Long?, activeEpisodeId: Long?, activeBvid: String, selectedCid: Long,
+): Pair<Long, Int>? {
+    if (source == null || selectedCid > 0 && source.cid != selectedCid ||
+        activeEpisodeId != null && source.episodeId != activeEpisodeId ||
+        activeEpisodeId == null && activeBvid.isNotBlank() && source.bvid != activeBvid
+    ) return null
+    if (source.pugvAid != null) return source.episodeId?.takeIf { it > 0 }?.let { it to 33 }
+    return aid?.takeIf { it > 0 }?.let { it to 1 }
+}
+
 data class PlaybackPosition(val bvid: String, val cid: Long, val positionMs: Long, val durationMs: Long, val title: String, val cover: String)
 
 interface PlaybackProgressStore {

@@ -2,8 +2,8 @@ package com.example.piliplus.feature.browse
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -18,10 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
@@ -51,12 +48,22 @@ internal fun ReplyDetailItem(
     onToggle: (() -> Unit)? = null,
     divider: Boolean = true,
     preferences: AppPreferences,
+    onOpenThread: ((String?) -> Unit)? = null,
+    onMore: ((BrowseItem) -> Unit)? = null,
 ) {
     val mid = item.raw.obj("member").number("mid", item.raw.number("mid"))
     val delete = onDelete?.takeIf { reason == null && mid > 0 && mid == currentMid }
-    val gestures = if (delete == null) Modifier else Modifier
-        .semantics { onLongClick("删除") { delete(); true } }
-        .pointerInput(delete) { detectTapGestures(onLongPress = { delete() }) }
+    val longPress: (() -> Unit)? = when {
+        onMore != null -> ({ onMore(item) })
+        delete != null -> delete
+        else -> null
+    }
+    val gestures = if (onOpenThread != null || longPress != null) Modifier.combinedClickable(
+        onClickLabel = if (onOpenThread != null) "查看回复" else null,
+        onClick = { onOpenThread?.invoke(null) },
+        onLongClickLabel = if (onMore != null) "更多" else if (delete != null) "删除" else null,
+        onLongClick = longPress,
+    ) else Modifier
     val profile = if (reason == null && mid > 0) Modifier.clickable(onClickLabel = "用户主页") {
         navigate("member", mapOf("mid" to mid.toString()))
     } else Modifier
@@ -65,9 +72,12 @@ internal fun ReplyDetailItem(
         header = { ReplyHeaderLayout(item, profile, preferences) },
         content = {
             if (reason != null) Text(reason, color = colors.error, fontSize = 14.sp, lineHeight = 24.5.sp)
-            else ReplyDetailContent(item, navigate, preferences)
+            else ReplyDetailContent(item, navigate, preferences, maxLines = if (onOpenThread != null) 6 else Int.MAX_VALUE,
+                overflow = if (onOpenThread != null) TextOverflow.Visible else TextOverflow.Clip)
         },
-    ) {
+        preview = if (onOpenThread == null || !replyPreviewData(item).visible) null
+            else ({ ReplyPreview(item, preferences, navigate, onOpenThread, onMore) }),
+        actions = {
         val fold = if (collapsed == 0) "折叠" else "展开 $collapsed 条评论"
         if (reason != null) {
             if (onToggle != null) ReplyAction(fold, onToggle)
@@ -93,13 +103,15 @@ internal fun ReplyDetailItem(
             Spacer(Modifier.width(4.dp))
             Text(shortCount(item.raw.number("like")), color = tint, fontSize = 11.sp, maxLines = 1)
         }
-    }
+        },
+    )
 }
 
 @Composable
 private fun ReplyItemLayout(
     modifier: Modifier, divider: Boolean, root: Boolean,
-    header: @Composable () -> Unit, content: @Composable () -> Unit, actions: @Composable RowScope.() -> Unit,
+    header: @Composable () -> Unit, content: @Composable () -> Unit, preview: (@Composable () -> Unit)?,
+    actions: @Composable RowScope.() -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(modifier.fillMaxWidth()) {
@@ -114,6 +126,7 @@ private fun ReplyItemLayout(
             Row(Modifier.fillMaxWidth().padding(start = if (pad) 50.dp else 4.dp, end = if (pad) 9.dp else 8.dp,
                 top = 4.dp, bottom = 5.dp).height(32.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically, content = actions)
+            if (preview != null) Column(inset.padding(top = 5.dp, bottom = 12.dp)) { preview() }
             if (divider) HorizontalDivider(inset, thickness = .3.dp, color = colors.outline.copy(alpha = .08f))
         }
     }
@@ -192,13 +205,15 @@ private fun ReplyHeaderLayout(item: BrowseItem, profile: Modifier, preferences: 
 }
 
 @Composable
-private fun ReplyDetailContent(
+internal fun ReplyDetailContent(
     item: BrowseItem, navigate: (String, Map<String, String>) -> Unit, preferences: AppPreferences,
+    maxLines: Int = Int.MAX_VALUE, prefix: androidx.compose.ui.text.AnnotatedString = androidx.compose.ui.text.AnnotatedString(""),
+    includeExtras: Boolean = true, overflow: TextOverflow = TextOverflow.Clip,
 ) {
     val content = item.raw.obj("content")
     val control = item.raw.obj("reply_control")
     val vote = control.obj("vote_option")
-    if (vote.isNotEmpty()) {
+    if (includeExtras && vote.isNotEmpty()) {
         val (label, tint) = when (vote.str("label_kind")) {
             "RED" -> "红方  " to PiliPlusTheme.colors.vipColor
             "BLUE" -> "蓝方  " to PiliPlusTheme.colors.blue
@@ -210,7 +225,7 @@ private fun ReplyDetailContent(
         }, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp, lineHeight = 21.sp)
     }
     if (content.str("message").isEmpty()) {
-        Text(item.content, fontSize = 14.sp, lineHeight = 24.5.sp)
+        Text(prefix + androidx.compose.ui.text.AnnotatedString(item.content), fontSize = 14.sp, lineHeight = 24.5.sp, maxLines = maxLines, overflow = overflow)
     } else {
         val message = remember(content) {
             buildJsonObject {
@@ -245,9 +260,10 @@ private fun ReplyDetailContent(
                 put("isNoteV2", control.flag("is_note_v2") == true)
             }
         }
-        MyReplyMessage(message, flags, preferences.bool("enableWordRe"), preferences.bool("enableEmoteTooltip"), navigate)
+        MyReplyMessage(message, flags, preferences.bool("enableWordRe"), preferences.bool("enableEmoteTooltip"), navigate,
+            maxLines = maxLines, prefix = prefix, overflow = overflow)
     }
-    if (item.pictures.isNotEmpty()) {
+    if (includeExtras && item.pictures.isNotEmpty()) {
         val pictures = remember(item.pictures, content) {
             val raw = content.list("pictures")
             buildJsonObject {

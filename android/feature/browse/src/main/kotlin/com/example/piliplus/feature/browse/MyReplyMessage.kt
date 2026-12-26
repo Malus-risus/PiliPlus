@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.*
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -94,13 +95,15 @@ internal fun replySpans(content: JsonObject, control: JsonObject, wordSearch: Bo
 @Composable
 internal fun MyReplyMessage(
     content: JsonObject, control: JsonObject, wordSearch: Boolean, enableEmoteTooltip: Boolean,
-    navigate: (String, Map<String, String>) -> Unit,
+    navigate: (String, Map<String, String>) -> Unit, maxLines: Int = Int.MAX_VALUE,
+    prefix: AnnotatedString = AnnotatedString(""), overflow: TextOverflow = TextOverflow.Clip,
 ) {
     val spans = remember(content, control, wordSearch) { replySpans(content, control, wordSearch) }
     val inline = mutableMapOf<String, InlineTextContent>()
     val primary = MaterialTheme.colorScheme.primary
     val style = TextLinkStyles(style = SpanStyle(color = primary))
     val message = buildAnnotatedString {
+        append(prefix)
         if (control.flag("isUpTop") == true) withStyle(SpanStyle(color = primary, fontSize = 9.sp)) { append("TOP ") }
         spans.forEachIndexed { index, span ->
             val target = span.target
@@ -138,5 +141,8 @@ internal fun MyReplyMessage(
             }
         }
     }
-    Text(message, inlineContent = inline, fontSize = 14.sp, lineHeight = 24.5.sp)
+    val preview = prefix.isNotEmpty()
+    Text(message, inlineContent = inline, fontSize = 14.sp, lineHeight = if (preview) 22.4.sp else 24.5.sp,
+        color = if (preview) MaterialTheme.colorScheme.onSurface.copy(alpha = .85f) else LocalContentColor.current,
+        maxLines = maxLines, overflow = overflow)
 }

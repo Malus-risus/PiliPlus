@@ -158,7 +158,7 @@ class BrowseViewModelTest {
             }
             val model = vm(source, args, "replyDetail")
             runCurrent()
-            if (bulk) model.toggleThread() else model.loadMore()
+            if (bulk) model.toggleThread() else model.loadFold()
             advanceUntilIdle()
             assertEquals(listOf(emptyMap(), mapOf("fold" to "AQI=")), requests.map { it.cursor })
             assertEquals(2, model.state.value.totalResults)
@@ -168,6 +168,126 @@ class BrowseViewModelTest {
             if (!bulk) model.toggleThread()
             assertEquals(listOf("11", "12"), model.state.value.replyTree?.rows?.map { it.item.id })
         }
+    }
+
+    @Test fun selectedReplyOrderBlocksSortUntilARegularRefresh() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return BrowsePage(emptyList(), replyTitle = if (requests.size == 1) "精选评论" else null)
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        model.filters(mapOf("sort" to "0"))
+        advanceUntilIdle()
+        assertEquals(1, requests.size)
+        assertEquals("1", model.state.value.filters["sort"])
+
+        model.refresh()
+        advanceUntilIdle()
+        model.filters(mapOf("sort" to "0"))
+        advanceUntilIdle()
+        assertEquals(3, requests.size)
+        assertEquals("0", requests.last().filters["sort"])
+    }
+
+    @Test fun manualFoldKeepsRegularPaginationAndLoadMoreResumesItsOffset() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return when (requests.size) {
+                    1 -> BrowsePage(listOf(BrowseItem("a", "a", kind = BrowseKind.Reply)),
+                        cursor = mapOf("offset" to "regular"), hasMore = true, totalResults = 10,
+                        foldToken = "fold-token", foldText = "查看折叠评论")
+                    2 -> BrowsePage(listOf(BrowseItem("b", "b", kind = BrowseKind.Reply)),
+                        cursor = mapOf("offset" to "fold-response"), hasMore = false, totalResults = 999,
+                        nextPage = 99)
+                    else -> BrowsePage(listOf(BrowseItem("c", "c", kind = BrowseKind.Reply)))
+                }
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        model.loadFold()
+        advanceUntilIdle()
+        assertEquals(mapOf("fold" to "fold-token"), requests[1].cursor)
+        assertEquals(1, model.state.value.page)
+        assertEquals(mapOf("offset" to "regular"), model.state.value.cursor)
+        assertTrue(model.state.value.hasMore)
+        assertEquals(11, model.state.value.totalResults)
+        assertNull(model.state.value.foldToken)
+
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(2, requests.last().page)
+        assertEquals(mapOf("offset" to "regular"), requests.last().cursor)
+    }
+
+    @Test fun manualFoldFailureKeepsTheListAndFoldCardAndShowsNotice() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                if (requests.size == 2) error("fold failed")
+                return if (requests.size == 1) BrowsePage(listOf(BrowseItem("regular", "regular", kind = BrowseKind.Reply)),
+                    cursor = mapOf("offset" to "regular"), foldToken = "fold-token", foldText = "查看折叠评论")
+                else BrowsePage(listOf(BrowseItem("folded", "folded", kind = BrowseKind.Reply)))
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(1, requests.size)
+        model.loadFold()
+        advanceUntilIdle()
+        assertEquals("fold failed", model.state.value.notice)
+        assertNull(model.state.value.error)
+        assertFalse(model.state.value.loadingMore)
+        assertEquals(listOf("regular"), model.state.value.items.map { it.id })
+        assertEquals(mapOf("offset" to "regular"), model.state.value.cursor)
+        assertEquals("fold-token", model.state.value.foldToken)
+        assertEquals("查看折叠评论", model.state.value.foldText)
+        model.loadFold()
+        advanceUntilIdle()
+        assertEquals(listOf(emptyMap(), mapOf("fold" to "fold-token"), mapOf("fold" to "fold-token")),
+            requests.map { it.cursor })
+        assertNull(model.state.value.error)
+        assertNull(model.state.value.foldToken)
+    }
+
+    @Test fun bulkThreadContinuesAfterFoldFailureUsingTheSameToken() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val args = mapOf("root" to "10")
+        val root = BrowseItem("10", "根", arguments = args, kind = BrowseKind.Reply)
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return when (requests.size) {
+                    1 -> BrowsePage(listOf(root, root.copy(id = "11")), foldToken = "fold-token")
+                    2 -> error("fold failed")
+                    else -> BrowsePage(listOf(root.copy(id = "12")), foldTitle = "已展开")
+                }
+            }
+        }
+        val model = vm(source, args, "replyDetail")
+        runCurrent()
+        model.toggleThread()
+        runCurrent()
+        assertEquals("fold failed", model.state.value.notice)
+        assertNull(model.state.value.error)
+        assertTrue(model.state.value.fetchingThread)
+        model.clearNotice()
+        advanceTimeBy(299)
+        assertEquals(2, requests.size)
+        advanceUntilIdle()
+        assertEquals(listOf(emptyMap(), mapOf("fold" to "fold-token"), mapOf("fold" to "fold-token")),
+            requests.map { it.cursor })
+        assertNull(model.state.value.notice)
+        assertTrue(model.state.value.showThread)
     }
 
     @Test fun dialogueDoesNotBuildAThreadAndMissingParentShowsFeedback() = runTest(dispatcher) {

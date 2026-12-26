@@ -1,15 +1,15 @@
 {
   "schema_version": 2,
-  "source_commit": "72422c23d816e7d0b227f43f8917b04a1e2c2dd2",
+  "source_commit": "531510cc81f678e9b9344e2b81d0346d12b6a8fa",
   "target_scope": "native Android Compose; build and tests only in GitHub Actions",
   "source_sha256": {
-    "lib/http/api.dart": "04366f7af3ca203f7b169f4ddf865e46e5607dc38fb17889ee40b855d9f979fe",
+    "lib/http/api.dart": "9e35ac3e88c71600ea994ec65dd808ba29940f2301e8672f25ef18c3af75cdd3",
     "lib/http/black.dart": "93cb5b2cad959e5b0379f2cec9614c5acf81f0d4c7a890642899c24c0c3f2e64",
     "lib/http/browser_ua.dart": "550cd85a96056aa740c42291d34cb19073f1dca1c6ff3b4ffdde5ac512818d10",
     "lib/http/constants.dart": "1201c0bf31a411c17e23021206d879d02c5a4cee23079e2ff96da0b0e84f19d8",
     "lib/http/danmaku.dart": "bea0be6da23dc0049ce85979f744c40883e63fed7eee967550b0037971938761",
     "lib/http/danmaku_block.dart": "de2b0a31153ce5c2b5da22501b65453f816a36fd7bf6971d1bc7afe746e98422",
-    "lib/http/download.dart": "f2e59217c32b84bd49a090b4cc07c06821bd36fcf6f7f5f5a0676ea28eb5bd44",
+    "lib/http/download.dart": "b3f847637e77542dd50e0a9c1328bdaef80f1221ef77738a49b56aa2fd5acc4a",
     "lib/http/dynamics.dart": "807de15f44b702113e0d04e2b7cc46e1da13937a314ecd23603e5c9ce2cc379c",
     "lib/http/error_msg.dart": "e5007297b182ec708b14d26f1471c6d1a1b48e77c592c20e9993e276a3921a99",
     "lib/http/fan.dart": "b012875d19c02a9381d687e9c2220fcdb2302a316e7c942c31123e63156b1866",
@@ -18,12 +18,13 @@
     "lib/http/init.dart": "df72587f1fe8370478ea38a9bc0c89ed4b0f4d2a80883d812efbcf3fdb0c1789",
     "lib/http/live.dart": "66f233b315e4901e6f4e249c6b9edaa16a631ebd600878cf812257ce59619660",
     "lib/http/loading_state.dart": "0df5ca36938078a1564cc82a76a952967c11f6693bdbe9afbfcbe3b2a48d1d8c",
-    "lib/http/login.dart": "ab5c55b4272ce93adaf3eb8ded86c27c376603bbea0b1c27871574cccfb326c6",
+    "lib/http/login.dart": "7bc97a2e0563fc556a8c9b6b2b8f82bb8e24b84dcec3d469dbcaf14163f247b3",
     "lib/http/match.dart": "17f4bd1149d804fa2b4c17c518548a49ae11fd0ff64f23927743a7239b254e59",
     "lib/http/member.dart": "d7011e4efbf27eed3a7e4bd3e5e4219afc993c0420d2e5027051b81745f46c8c",
     "lib/http/msg.dart": "fbd20453287e5a90b74d465022390d8ce630d5680f630a604c9aa1c4b337174f",
     "lib/http/music.dart": "d2f4a883ba8b3456f664566348b56e152d13cf6d11afedf604959ea0e995a597",
     "lib/http/pgc.dart": "86dec1f876f75e11fadc709eccc248483ef3302797e8a3205bf487d3b906f220",
+    "lib/http/refresh.dart": "40949571f4b4627094e8a9bd1fed836b0884b620ad0363968701d8a79792cad3",
     "lib/http/reply.dart": "f23c7c19b1abd68ca5ff4de78521fecd15c4e7fc428837050790a402dfab1637",
     "lib/http/retry_interceptor.dart": "ce0817a1c336bd468e5a4a91eee9977941168d42d24da3cc7d977f85047187fe",
     "lib/http/search.dart": "e6f5b6b9aa44d1891f70c77c68aad60dec936a056a1da33175754ccd78b87cd0",
@@ -33,15 +34,15 @@
     "lib/http/validate.dart": "dfbd24590af8a59ca9bbfcb6eadb854233ee3e615c041db21d1dcd8c5d523946",
     "lib/http/video.dart": "c9976a43b6d70f5acb8362f3728df88dac41f7a3c97238ea88df3f2e2194e405",
     "lib/router/app_pages.dart": "aabf38d5d4997304697e84f9797e14082fd76c46552ecbce70abc53b76e64743",
-    "lib/utils/storage_key.dart": "b478c9d39e509d24bd729985c2cbe5cb2022fb44172dca2a3c02f5707f845d50",
+    "lib/utils/storage_key.dart": "a5655d6f83a30805e6405909f1fb0ae1e454c056857fa83782f2c32365e81fe5",
     "README.md": "c93abd16b6aaa9073aa192756c108229c4b3c0bbfed07c6f509277a9361d7f1b"
   },
   "counts": {
     "routes": 71,
-    "settings": 254,
+    "settings": 255,
     "local_cache_keys": 5,
     "readme_features": 156,
-    "http_methods": 295,
+    "http_methods": 300,
     "http_support_methods": 9
   },
   "routes": [
@@ -104,7 +105,7 @@
       "page_class": "VideoDetailPageV",
       "source": "lib/router/app_pages.dart:82",
       "page_sources": [
-        "lib/pages/video/view.dart:90"
+        "lib/pages/video/view.dart:91"
       ],
       "target_module": "android/feature/player",
       "acceptance": [
@@ -806,7 +807,7 @@
       "page_class": "CreateFavPage",
       "source": "lib/router/app_pages.dart:153",
       "page_sources": [
-        "lib/pages/fav_create/view.dart:24"
+        "lib/pages/fav_create/view.dart:25"
       ],
       "target_module": "android/feature/browse",
       "acceptance": [
@@ -1353,7 +1354,7 @@
       "references": [
         "lib/pages/setting/models/video_settings.dart:263",
         "lib/pages/video/widgets/header_control.dart:831",
-        "lib/plugin/pl_player/view/view.dart:787",
+        "lib/plugin/pl_player/view/view.dart:796",
         "lib/utils/storage_pref.dart:227"
       ],
       "target_module": "android/core/data",
@@ -1375,7 +1376,7 @@
       "references": [
         "lib/pages/setting/models/video_settings.dart:282",
         "lib/pages/video/widgets/header_control.dart:832",
-        "lib/plugin/pl_player/view/view.dart:788",
+        "lib/plugin/pl_player/view/view.dart:797",
         "lib/utils/storage_pref.dart:232"
       ],
       "target_module": "android/core/data",
@@ -1900,7 +1901,7 @@
       "source": "lib/utils/storage_key.dart:32",
       "references": [
         "lib/pages/setting/models/play_settings.dart:94",
-        "lib/utils/storage_pref.dart:1052"
+        "lib/utils/storage_pref.dart:1057"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -1920,7 +1921,7 @@
       "source": "lib/utils/storage_key.dart:33",
       "references": [
         "lib/pages/setting/models/play_settings.dart:496",
-        "lib/utils/storage_pref.dart:1086"
+        "lib/utils/storage_pref.dart:1091"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -1940,7 +1941,7 @@
       "source": "lib/utils/storage_key.dart:34",
       "references": [
         "lib/pages/setting/models/play_settings.dart:518",
-        "lib/utils/storage_pref.dart:1089"
+        "lib/utils/storage_pref.dart:1094"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -2202,7 +2203,7 @@
       "source": "lib/utils/storage_key.dart:48",
       "references": [
         "lib/pages/setting/models/play_settings.dart:402",
-        "lib/plugin/pl_player/controller.dart:1328",
+        "lib/plugin/pl_player/controller.dart:1330",
         "lib/utils/storage_pref.dart:674"
       ],
       "target_module": "android/core/data",
@@ -2223,7 +2224,7 @@
       "source": "lib/utils/storage_key.dart:49",
       "references": [
         "lib/pages/setting/models/play_settings.dart:334",
-        "lib/plugin/pl_player/controller.dart:1720",
+        "lib/plugin/pl_player/controller.dart:1735",
         "lib/utils/storage_pref.dart:929"
       ],
       "target_module": "android/core/data",
@@ -3287,7 +3288,7 @@
       "source": "lib/utils/storage_key.dart:102",
       "references": [
         "lib/pages/setting/models/play_settings.dart:564",
-        "lib/plugin/pl_player/controller.dart:817",
+        "lib/plugin/pl_player/controller.dart:819",
         "lib/utils/storage_pref.dart:486"
       ],
       "target_module": "android/core/data",
@@ -4246,12 +4247,32 @@
     },
     {
       "box": "SettingBoxKey",
-      "symbol": "setSystemBrightness",
-      "storage_key": "setSystemBrightness",
+      "symbol": "enableTwoFingerDoubleTapDm",
+      "storage_key": "enableTwoFingerDoubleTapDm",
       "source": "lib/utils/storage_key.dart:150",
       "references": [
+        "lib/pages/setting/models/dm_settings.dart:36",
+        "lib/utils/storage_pref.dart:1040"
+      ],
+      "target_module": "android/core/data",
+      "acceptance": [
+        "Preserve the setting's type, default, range and persisted key.",
+        "The native feature consumes the setting and its behavior is exercised.",
+        "Persist/restart behavior is verified by Android GitHub Actions tests."
+      ],
+      "implementation_status": "unverified",
+      "verification_status": "unverified",
+      "evidence": [],
+      "native_source": null
+    },
+    {
+      "box": "SettingBoxKey",
+      "symbol": "setSystemBrightness",
+      "storage_key": "setSystemBrightness",
+      "source": "lib/utils/storage_key.dart:151",
+      "references": [
         "lib/pages/setting/models/play_settings.dart:120",
-        "lib/utils/storage_pref.dart:1043"
+        "lib/utils/storage_pref.dart:1048"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4268,12 +4289,12 @@
       "box": "SettingBoxKey",
       "symbol": "downloadPath",
       "storage_key": "downloadPath",
-      "source": "lib/utils/storage_key.dart:151",
+      "source": "lib/utils/storage_key.dart:152",
       "references": [
         "lib/main.dart:69",
         "lib/pages/setting/models/extra_settings.dart:311",
         "lib/pages/setting/models/extra_settings.dart:329",
-        "lib/utils/storage_pref.dart:1045"
+        "lib/utils/storage_pref.dart:1050"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4290,10 +4311,10 @@
       "box": "SettingBoxKey",
       "symbol": "cachePlayInfo",
       "storage_key": "cachePlayInfo",
-      "source": "lib/utils/storage_key.dart:152",
+      "source": "lib/utils/storage_key.dart:153",
       "references": [
         "lib/services/download/download_service.dart:71",
-        "lib/utils/storage_pref.dart:1121"
+        "lib/utils/storage_pref.dart:1126"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4310,9 +4331,9 @@
       "box": "SettingBoxKey",
       "symbol": "imageSavePath",
       "storage_key": "imageSavePath",
-      "source": "lib/utils/storage_key.dart:153",
+      "source": "lib/utils/storage_key.dart:154",
       "references": [
-        "lib/utils/storage_pref.dart:1047"
+        "lib/utils/storage_pref.dart:1052"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4329,10 +4350,10 @@
       "box": "SettingBoxKey",
       "symbol": "followOrderType",
       "storage_key": "followOrderType",
-      "source": "lib/utils/storage_key.dart:154",
+      "source": "lib/utils/storage_key.dart:155",
       "references": [
         "lib/pages/follow/controller.dart:36",
-        "lib/utils/storage_pref.dart:1058"
+        "lib/utils/storage_pref.dart:1063"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4349,10 +4370,10 @@
       "box": "SettingBoxKey",
       "symbol": "enableImgMenu",
       "storage_key": "enableImgMenu",
-      "source": "lib/utils/storage_key.dart:155",
+      "source": "lib/utils/storage_key.dart:156",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:164",
-        "lib/utils/storage_pref.dart:1063"
+        "lib/utils/storage_pref.dart:1068"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4369,10 +4390,10 @@
       "box": "SettingBoxKey",
       "symbol": "showDynDispute",
       "storage_key": "showDynDispute",
-      "source": "lib/utils/storage_key.dart:156",
+      "source": "lib/utils/storage_key.dart:157",
       "references": [
         "lib/pages/setting/models/dyn_settings.dart:32",
-        "lib/utils/storage_pref.dart:1066"
+        "lib/utils/storage_pref.dart:1071"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4389,10 +4410,10 @@
       "box": "SettingBoxKey",
       "symbol": "touchSlopH",
       "storage_key": "touchSlopH",
-      "source": "lib/utils/storage_key.dart:157",
+      "source": "lib/utils/storage_key.dart:158",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:365",
-        "lib/utils/storage_pref.dart:1069"
+        "lib/utils/storage_pref.dart:1074"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4409,10 +4430,10 @@
       "box": "SettingBoxKey",
       "symbol": "floatingNavBar",
       "storage_key": "floatingNavBar",
-      "source": "lib/utils/storage_key.dart:158",
+      "source": "lib/utils/storage_key.dart:159",
       "references": [
         "lib/pages/setting/models/style_settings.dart:146",
-        "lib/utils/storage_pref.dart:1077"
+        "lib/utils/storage_pref.dart:1082"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4429,10 +4450,10 @@
       "box": "SettingBoxKey",
       "symbol": "removeSafeArea",
       "storage_key": "removeSafeArea",
-      "source": "lib/utils/storage_key.dart:159",
+      "source": "lib/utils/storage_key.dart:160",
       "references": [
         "lib/pages/setting/models/style_settings.dart:181",
-        "lib/utils/storage_pref.dart:1080"
+        "lib/utils/storage_pref.dart:1085"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4449,10 +4470,10 @@
       "box": "SettingBoxKey",
       "symbol": "angleDegrees",
       "storage_key": "angleDegrees",
-      "source": "lib/utils/storage_key.dart:160",
+      "source": "lib/utils/storage_key.dart:161",
       "references": [
         "lib/pages/setting/models/play_settings.dart:481",
-        "lib/utils/storage_pref.dart:1083"
+        "lib/utils/storage_pref.dart:1088"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4469,10 +4490,10 @@
       "box": "SettingBoxKey",
       "symbol": "liveStream",
       "storage_key": "liveStream",
-      "source": "lib/utils/storage_key.dart:161",
+      "source": "lib/utils/storage_key.dart:162",
       "references": [
         "lib/pages/live_room/widgets/header_control.dart:463",
-        "lib/utils/storage_pref.dart:1091"
+        "lib/utils/storage_pref.dart:1096"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4489,10 +4510,10 @@
       "box": "SettingBoxKey",
       "symbol": "enableDocProvider",
       "storage_key": "enableDocProvider",
-      "source": "lib/utils/storage_key.dart:162",
+      "source": "lib/utils/storage_key.dart:163",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:60",
-        "lib/utils/storage_pref.dart:1094"
+        "lib/utils/storage_pref.dart:1099"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4509,10 +4530,10 @@
       "box": "SettingBoxKey",
       "symbol": "enableEmoteTooltip",
       "storage_key": "enableEmoteTooltip",
-      "source": "lib/utils/storage_key.dart:163",
+      "source": "lib/utils/storage_key.dart:164",
       "references": [
         "lib/pages/setting/models/style_settings.dart:167",
-        "lib/utils/storage_pref.dart:1097"
+        "lib/utils/storage_pref.dart:1102"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4529,10 +4550,10 @@
       "box": "SettingBoxKey",
       "symbol": "mineTabs",
       "storage_key": "mineTabs",
-      "source": "lib/utils/storage_key.dart:164",
+      "source": "lib/utils/storage_key.dart:165",
       "references": [
         "lib/pages/setting/models/style_settings.dart:937",
-        "lib/utils/storage_pref.dart:1100"
+        "lib/utils/storage_pref.dart:1105"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4549,9 +4570,9 @@
       "box": "SettingBoxKey",
       "symbol": "buvid",
       "storage_key": "buvid",
-      "source": "lib/utils/storage_key.dart:165",
+      "source": "lib/utils/storage_key.dart:166",
       "references": [
-        "lib/utils/accounts/account.dart:187",
+        "lib/utils/accounts/account.dart:297",
         "lib/utils/storage_pref.dart:960",
         "lib/utils/storage_pref.dart:963",
         "lib/utils/storage_pref.dart:965",
@@ -4573,10 +4594,10 @@
       "box": "SettingBoxKey",
       "symbol": "blockAtOnlyReply",
       "storage_key": "blockAtOnlyReply",
-      "source": "lib/utils/storage_key.dart:166",
+      "source": "lib/utils/storage_key.dart:167",
       "references": [
         "lib/pages/setting/models/reply_settings.dart:82",
-        "lib/utils/storage_pref.dart:1106"
+        "lib/utils/storage_pref.dart:1111"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4593,10 +4614,10 @@
       "box": "SettingBoxKey",
       "symbol": "blockReplyAtCount",
       "storage_key": "blockReplyAtCount",
-      "source": "lib/utils/storage_key.dart:167",
+      "source": "lib/utils/storage_key.dart:168",
       "references": [
         "lib/pages/setting/models/reply_settings.dart:197",
-        "lib/utils/storage_pref.dart:1109"
+        "lib/utils/storage_pref.dart:1114"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4613,10 +4634,10 @@
       "box": "SettingBoxKey",
       "symbol": "filterIntro",
       "storage_key": "filterIntro",
-      "source": "lib/utils/storage_key.dart:168",
+      "source": "lib/utils/storage_key.dart:169",
       "references": [
         "lib/pages/setting/models/reply_settings.dart:88",
-        "lib/utils/storage_pref.dart:1112"
+        "lib/utils/storage_pref.dart:1117"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4633,10 +4654,10 @@
       "box": "SettingBoxKey",
       "symbol": "showRefreshFAB",
       "storage_key": "showRefreshFAB",
-      "source": "lib/utils/storage_key.dart:169",
+      "source": "lib/utils/storage_key.dart:170",
       "references": [
         "lib/pages/setting/models/style_settings.dart:118",
-        "lib/utils/storage_pref.dart:1118"
+        "lib/utils/storage_pref.dart:1123"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4653,10 +4674,10 @@
       "box": "SettingBoxKey",
       "symbol": "autoWearMedal",
       "storage_key": "autoWearMedal",
-      "source": "lib/utils/storage_key.dart:170",
+      "source": "lib/utils/storage_key.dart:171",
       "references": [
         "lib/pages/setting/models/play_settings.dart:283",
-        "lib/utils/storage_pref.dart:1124"
+        "lib/utils/storage_pref.dart:1129"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4673,7 +4694,7 @@
       "box": "SettingBoxKey",
       "symbol": "superChatType",
       "storage_key": "superChatType",
-      "source": "lib/utils/storage_key.dart:172",
+      "source": "lib/utils/storage_key.dart:173",
       "references": [
         "lib/pages/setting/models/play_settings.dart:292",
         "lib/utils/storage_pref.dart:980"
@@ -4693,7 +4714,7 @@
       "box": "SettingBoxKey",
       "symbol": "enableFullScreenSC",
       "storage_key": "enableFullScreenSC",
-      "source": "lib/utils/storage_key.dart:173",
+      "source": "lib/utils/storage_key.dart:174",
       "references": [
         "lib/pages/setting/pages/fullscreen_sc.dart:70",
         "lib/pages/setting/pages/fullscreen_sc.dart:81",
@@ -4714,7 +4735,7 @@
       "box": "SettingBoxKey",
       "symbol": "fullScreenSCOpacity",
       "storage_key": "fullScreenSCOpacity",
-      "source": "lib/utils/storage_key.dart:174",
+      "source": "lib/utils/storage_key.dart:175",
       "references": [
         "lib/pages/setting/pages/fullscreen_sc.dart:72",
         "lib/pages/setting/pages/fullscreen_sc.dart:90",
@@ -4735,7 +4756,7 @@
       "box": "SettingBoxKey",
       "symbol": "fullScreenSCScale",
       "storage_key": "fullScreenSCScale",
-      "source": "lib/utils/storage_key.dart:175",
+      "source": "lib/utils/storage_key.dart:176",
       "references": [
         "lib/pages/setting/pages/fullscreen_sc.dart:73",
         "lib/pages/setting/pages/fullscreen_sc.dart:99",
@@ -4756,7 +4777,7 @@
       "box": "SettingBoxKey",
       "symbol": "fullScreenSCWidth",
       "storage_key": "fullScreenSCWidth",
-      "source": "lib/utils/storage_key.dart:176",
+      "source": "lib/utils/storage_key.dart:177",
       "references": [
         "lib/pages/setting/pages/fullscreen_sc.dart:71",
         "lib/pages/setting/pages/fullscreen_sc.dart:259",
@@ -4777,7 +4798,7 @@
       "box": "SettingBoxKey",
       "symbol": "minimizeOnExit",
       "storage_key": "minimizeOnExit",
-      "source": "lib/utils/storage_key.dart:178",
+      "source": "lib/utils/storage_key.dart:179",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:45",
         "lib/utils/storage_pref.dart:999"
@@ -4797,7 +4818,7 @@
       "box": "SettingBoxKey",
       "symbol": "windowSize",
       "storage_key": "windowSize",
-      "source": "lib/utils/storage_key.dart:179",
+      "source": "lib/utils/storage_key.dart:180",
       "references": [
         "lib/utils/desktop/window_controller.dart:119",
         "lib/utils/storage_pref.dart:1002"
@@ -4817,7 +4838,7 @@
       "box": "SettingBoxKey",
       "symbol": "windowPosition",
       "storage_key": "windowPosition",
-      "source": "lib/utils/storage_key.dart:180",
+      "source": "lib/utils/storage_key.dart:181",
       "references": [
         "lib/utils/desktop/window_controller.dart:108",
         "lib/utils/desktop/window_controller.dart:120",
@@ -4838,7 +4859,7 @@
       "box": "SettingBoxKey",
       "symbol": "isWindowMaximized",
       "storage_key": "isWindowMaximized",
-      "source": "lib/utils/storage_key.dart:181",
+      "source": "lib/utils/storage_key.dart:182",
       "references": [
         "lib/utils/desktop/window_controller.dart:26",
         "lib/utils/storage_pref.dart:1011"
@@ -4858,7 +4879,7 @@
       "box": "SettingBoxKey",
       "symbol": "showWindowTitleBar",
       "storage_key": "showWindowTitleBar",
-      "source": "lib/utils/storage_key.dart:182",
+      "source": "lib/utils/storage_key.dart:183",
       "references": [
         "lib/pages/setting/models/style_settings.dart:58",
         "lib/utils/storage_pref.dart:1020"
@@ -4878,11 +4899,11 @@
       "box": "SettingBoxKey",
       "symbol": "desktopVolume",
       "storage_key": "desktopVolume",
-      "source": "lib/utils/storage_key.dart:183",
+      "source": "lib/utils/storage_key.dart:184",
       "references": [
         "lib/pages/audio/base_controller.dart:113",
         "lib/pages/setting/models/play_settings.dart:515",
-        "lib/plugin/pl_player/controller.dart:1303",
+        "lib/plugin/pl_player/controller.dart:1305",
         "lib/utils/storage_pref.dart:1023"
       ],
       "target_module": "android/core/data",
@@ -4900,10 +4921,10 @@
       "box": "SettingBoxKey",
       "symbol": "showTrayIcon",
       "storage_key": "showTrayIcon",
-      "source": "lib/utils/storage_key.dart:184",
+      "source": "lib/utils/storage_key.dart:185",
       "references": [
         "lib/pages/setting/models/style_settings.dart:65",
-        "lib/utils/storage_pref.dart:1040"
+        "lib/utils/storage_pref.dart:1045"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -4920,7 +4941,7 @@
       "box": "SettingBoxKey",
       "symbol": "uiScale",
       "storage_key": "uiScale",
-      "source": "lib/utils/storage_key.dart:185",
+      "source": "lib/utils/storage_key.dart:186",
       "references": [
         "lib/pages/setting/models/style_settings.dart:529",
         "lib/pages/setting/models/style_settings.dart:547",
@@ -4941,7 +4962,7 @@
       "box": "SettingBoxKey",
       "symbol": "subtitlePreferenceV2",
       "storage_key": "subtitlePreferenceV2",
-      "source": "lib/utils/storage_key.dart:187",
+      "source": "lib/utils/storage_key.dart:188",
       "references": [
         "lib/pages/setting/models/play_settings.dart:439",
         "lib/utils/storage_pref.dart:216"
@@ -4961,7 +4982,7 @@
       "box": "SettingBoxKey",
       "symbol": "enableDragSubtitle",
       "storage_key": "enableDragSubtitle",
-      "source": "lib/utils/storage_key.dart:188",
+      "source": "lib/utils/storage_key.dart:189",
       "references": [
         "lib/pages/setting/models/play_settings.dart:158",
         "lib/utils/storage_pref.dart:608"
@@ -4981,9 +5002,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitlePaddingH",
       "storage_key": "subtitlePaddingH",
-      "source": "lib/utils/storage_key.dart:189",
+      "source": "lib/utils/storage_key.dart:190",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1622",
+        "lib/plugin/pl_player/controller.dart:1637",
         "lib/utils/storage_pref.dart:434"
       ],
       "target_module": "android/core/data",
@@ -5001,9 +5022,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitlePaddingB",
       "storage_key": "subtitlePaddingB",
-      "source": "lib/utils/storage_key.dart:190",
+      "source": "lib/utils/storage_key.dart:191",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1623",
+        "lib/plugin/pl_player/controller.dart:1638",
         "lib/utils/storage_pref.dart:437"
       ],
       "target_module": "android/core/data",
@@ -5021,9 +5042,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitleBgOpacity",
       "storage_key": "subtitleBgOpaticy",
-      "source": "lib/utils/storage_key.dart:191",
+      "source": "lib/utils/storage_key.dart:192",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1624",
+        "lib/plugin/pl_player/controller.dart:1639",
         "lib/utils/storage_pref.dart:440"
       ],
       "target_module": "android/core/data",
@@ -5041,9 +5062,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitleStrokeWidth",
       "storage_key": "subtitleStrokeWidth",
-      "source": "lib/utils/storage_key.dart:192",
+      "source": "lib/utils/storage_key.dart:193",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1625",
+        "lib/plugin/pl_player/controller.dart:1640",
         "lib/utils/storage_pref.dart:443"
       ],
       "target_module": "android/core/data",
@@ -5061,9 +5082,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitleFontScale",
       "storage_key": "subtitleFontScale",
-      "source": "lib/utils/storage_key.dart:193",
+      "source": "lib/utils/storage_key.dart:194",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1620",
+        "lib/plugin/pl_player/controller.dart:1635",
         "lib/utils/storage_pref.dart:380"
       ],
       "target_module": "android/core/data",
@@ -5081,9 +5102,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitleFontScaleFS",
       "storage_key": "subtitleFontScaleFS",
-      "source": "lib/utils/storage_key.dart:194",
+      "source": "lib/utils/storage_key.dart:195",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1621",
+        "lib/plugin/pl_player/controller.dart:1636",
         "lib/utils/storage_pref.dart:383"
       ],
       "target_module": "android/core/data",
@@ -5101,9 +5122,9 @@
       "box": "SettingBoxKey",
       "symbol": "subtitleFontWeight",
       "storage_key": "subtitleFontWeight",
-      "source": "lib/utils/storage_key.dart:195",
+      "source": "lib/utils/storage_key.dart:196",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1626",
+        "lib/plugin/pl_player/controller.dart:1641",
         "lib/utils/storage_pref.dart:446"
       ],
       "target_module": "android/core/data",
@@ -5121,7 +5142,7 @@
       "box": "SettingBoxKey",
       "symbol": "webdavUri",
       "storage_key": "webdavUri",
-      "source": "lib/utils/storage_key.dart:197",
+      "source": "lib/utils/storage_key.dart:198",
       "references": [
         "lib/pages/webdav/view.dart:140",
         "lib/utils/storage_pref.dart:617"
@@ -5141,7 +5162,7 @@
       "box": "SettingBoxKey",
       "symbol": "webdavUsername",
       "storage_key": "webdavUsername",
-      "source": "lib/utils/storage_key.dart:198",
+      "source": "lib/utils/storage_key.dart:199",
       "references": [
         "lib/pages/webdav/view.dart:141",
         "lib/utils/storage_pref.dart:620"
@@ -5161,7 +5182,7 @@
       "box": "SettingBoxKey",
       "symbol": "webdavPassword",
       "storage_key": "webdavPassword",
-      "source": "lib/utils/storage_key.dart:199",
+      "source": "lib/utils/storage_key.dart:200",
       "references": [
         "lib/pages/webdav/view.dart:142",
         "lib/utils/storage_pref.dart:623"
@@ -5181,7 +5202,7 @@
       "box": "SettingBoxKey",
       "symbol": "webdavDirectory",
       "storage_key": "webdavDirectory",
-      "source": "lib/utils/storage_key.dart:200",
+      "source": "lib/utils/storage_key.dart:201",
       "references": [
         "lib/pages/webdav/view.dart:143",
         "lib/utils/storage_pref.dart:626"
@@ -5201,7 +5222,7 @@
       "box": "SettingBoxKey",
       "symbol": "enableSponsorBlock",
       "storage_key": "enableSponsorBlock",
-      "source": "lib/utils/storage_key.dart:202",
+      "source": "lib/utils/storage_key.dart:203",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:72",
         "lib/utils/storage_pref.dart:797"
@@ -5221,7 +5242,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockSettings",
       "storage_key": "blockSettings",
-      "source": "lib/utils/storage_key.dart:203",
+      "source": "lib/utils/storage_key.dart:204",
       "references": [
         "lib/pages/sponsor_block/view.dart:566",
         "lib/utils/storage_pref.dart:117"
@@ -5241,7 +5262,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockLimit",
       "storage_key": "blockLimit",
-      "source": "lib/utils/storage_key.dart:204",
+      "source": "lib/utils/storage_key.dart:205",
       "references": [
         "lib/pages/sponsor_block/view.dart:106",
         "lib/utils/storage_pref.dart:324"
@@ -5261,7 +5282,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockColor",
       "storage_key": "blockColor",
-      "source": "lib/utils/storage_key.dart:205",
+      "source": "lib/utils/storage_key.dart:206",
       "references": [
         "lib/pages/sponsor_block/view.dart:441",
         "lib/utils/storage_pref.dart:136"
@@ -5281,7 +5302,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockUserID",
       "storage_key": "blockUserID",
-      "source": "lib/utils/storage_key.dart:206",
+      "source": "lib/utils/storage_key.dart:207",
       "references": [
         "lib/pages/sponsor_block/view.dart:180",
         "lib/pages/sponsor_block/view.dart:199",
@@ -5303,7 +5324,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockToast",
       "storage_key": "blockToast",
-      "source": "lib/utils/storage_key.dart:207",
+      "source": "lib/utils/storage_key.dart:208",
       "references": [
         "lib/pages/sponsor_block/view.dart:218",
         "lib/utils/storage_pref.dart:343"
@@ -5323,7 +5344,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockServer",
       "storage_key": "blockServer",
-      "source": "lib/utils/storage_key.dart:208",
+      "source": "lib/utils/storage_key.dart:209",
       "references": [
         "lib/pages/sponsor_block/view.dart:331",
         "lib/pages/sponsor_block/view.dart:349",
@@ -5344,7 +5365,7 @@
       "box": "SettingBoxKey",
       "symbol": "blockTrack",
       "storage_key": "blockTrack",
-      "source": "lib/utils/storage_key.dart:209",
+      "source": "lib/utils/storage_key.dart:210",
       "references": [
         "lib/pages/sponsor_block/view.dart:248",
         "lib/utils/storage_pref.dart:351"
@@ -5364,12 +5385,13 @@
       "box": "SettingBoxKey",
       "symbol": "enableShowDanmaku",
       "storage_key": "enableShowDanmaku",
-      "source": "lib/utils/storage_key.dart:211",
+      "source": "lib/utils/storage_key.dart:212",
       "references": [
         "lib/pages/setting/models/dm_settings.dart:21",
-        "lib/pages/video/view.dart:1418",
+        "lib/pages/video/view.dart:1422",
         "lib/pages/video/widgets/header_control.dart:1702",
         "lib/pages/video/widgets/player_focus.dart:216",
+        "lib/plugin/pl_player/controller.dart:1385",
         "lib/utils/storage_pref.dart:736"
       ],
       "target_module": "android/core/data",
@@ -5387,12 +5409,13 @@
       "box": "SettingBoxKey",
       "symbol": "enableShowLiveDanmaku",
       "storage_key": "enableShowLiveDanmaku",
-      "source": "lib/utils/storage_key.dart:212",
+      "source": "lib/utils/storage_key.dart:213",
       "references": [
         "lib/pages/live_room/controller.dart:384",
         "lib/pages/live_room/view.dart:683",
         "lib/pages/live_room/widgets/bottom_control.dart:112",
         "lib/pages/video/widgets/player_focus.dart:215",
+        "lib/plugin/pl_player/controller.dart:1384",
         "lib/utils/storage_pref.dart:739"
       ],
       "target_module": "android/core/data",
@@ -5410,7 +5433,7 @@
       "box": "SettingBoxKey",
       "symbol": "pipNoDanmaku",
       "storage_key": "pipNoDanmaku",
-      "source": "lib/utils/storage_key.dart:213",
+      "source": "lib/utils/storage_key.dart:214",
       "references": [
         "lib/pages/setting/models/play_settings.dart:359",
         "lib/utils/storage_pref.dart:689"
@@ -5430,9 +5453,9 @@
       "box": "SettingBoxKey",
       "symbol": "showVipDanmaku",
       "storage_key": "showVipDanmaku",
-      "source": "lib/utils/storage_key.dart:214",
+      "source": "lib/utils/storage_key.dart:215",
       "references": [
-        "lib/pages/setting/models/dm_settings.dart:45",
+        "lib/pages/setting/models/dm_settings.dart:53",
         "lib/utils/storage_pref.dart:470"
       ],
       "target_module": "android/core/data",
@@ -5450,9 +5473,9 @@
       "box": "SettingBoxKey",
       "symbol": "mergeDanmaku",
       "storage_key": "mergeDanmaku",
-      "source": "lib/utils/storage_key.dart:215",
+      "source": "lib/utils/storage_key.dart:216",
       "references": [
-        "lib/pages/setting/models/dm_settings.dart:52",
+        "lib/pages/setting/models/dm_settings.dart:60",
         "lib/utils/storage_pref.dart:473"
       ],
       "target_module": "android/core/data",
@@ -5470,7 +5493,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuWeight",
       "storage_key": "danmakuWeight",
-      "source": "lib/utils/storage_key.dart:216",
+      "source": "lib/utils/storage_key.dart:217",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:63",
         "lib/utils/storage_pref.dart:807"
@@ -5490,7 +5513,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuBlockType",
       "storage_key": "danmakuBlockType",
-      "source": "lib/utils/storage_key.dart:217",
+      "source": "lib/utils/storage_key.dart:218",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:51",
         "lib/utils/storage_pref.dart:803"
@@ -5510,7 +5533,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuShowArea",
       "storage_key": "danmakuShowArea",
-      "source": "lib/utils/storage_key.dart:218",
+      "source": "lib/utils/storage_key.dart:219",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:52",
         "lib/utils/storage_pref.dart:810"
@@ -5530,7 +5553,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuOpacity",
       "storage_key": "danmakuOpacity",
-      "source": "lib/utils/storage_key.dart:219",
+      "source": "lib/utils/storage_key.dart:220",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:64",
         "lib/utils/storage_pref.dart:813"
@@ -5550,7 +5573,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuFontScale",
       "storage_key": "danmakuFontScale",
-      "source": "lib/utils/storage_key.dart:220",
+      "source": "lib/utils/storage_key.dart:221",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:53",
         "lib/utils/storage_pref.dart:816"
@@ -5570,7 +5593,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuFontScaleFS",
       "storage_key": "danmakuFontScaleFS",
-      "source": "lib/utils/storage_key.dart:221",
+      "source": "lib/utils/storage_key.dart:222",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:54",
         "lib/utils/storage_pref.dart:366"
@@ -5590,7 +5613,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuDuration",
       "storage_key": "danmakuDuration",
-      "source": "lib/utils/storage_key.dart:222",
+      "source": "lib/utils/storage_key.dart:223",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:55",
         "lib/utils/storage_pref.dart:821"
@@ -5610,7 +5633,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuStaticDuration",
       "storage_key": "danmakuStaticDuration",
-      "source": "lib/utils/storage_key.dart:223",
+      "source": "lib/utils/storage_key.dart:224",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:56",
         "lib/utils/storage_pref.dart:824"
@@ -5630,7 +5653,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuMassiveMode",
       "storage_key": "danmakuMassiveMode",
-      "source": "lib/utils/storage_key.dart:224",
+      "source": "lib/utils/storage_key.dart:225",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:60",
         "lib/utils/storage_pref.dart:371"
@@ -5650,7 +5673,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuFixedV",
       "storage_key": "danmakuFixedV",
-      "source": "lib/utils/storage_key.dart:225",
+      "source": "lib/utils/storage_key.dart:226",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:62",
         "lib/utils/storage_pref.dart:374"
@@ -5670,7 +5693,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuStatic2Scroll",
       "storage_key": "danmakuStatic2Scroll",
-      "source": "lib/utils/storage_key.dart:226",
+      "source": "lib/utils/storage_key.dart:227",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:61",
         "lib/utils/storage_pref.dart:377"
@@ -5690,9 +5713,9 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuLineHeight",
       "storage_key": "danmakuLineHeight",
-      "source": "lib/utils/storage_key.dart:227",
+      "source": "lib/utils/storage_key.dart:228",
       "references": [
-        "lib/pages/setting/models/dm_settings.dart:86",
+        "lib/pages/setting/models/dm_settings.dart:94",
         "lib/plugin/pl_player/utils/danmaku_options.dart:59",
         "lib/utils/storage_pref.dart:425"
       ],
@@ -5711,7 +5734,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuStrokeWidth",
       "storage_key": "strokeWidth",
-      "source": "lib/utils/storage_key.dart:228",
+      "source": "lib/utils/storage_key.dart:229",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:57",
         "lib/utils/storage_pref.dart:827"
@@ -5731,7 +5754,7 @@
       "box": "SettingBoxKey",
       "symbol": "danmakuFontWeight",
       "storage_key": "fontWeight",
-      "source": "lib/utils/storage_key.dart:229",
+      "source": "lib/utils/storage_key.dart:230",
       "references": [
         "lib/plugin/pl_player/utils/danmaku_options.dart:58",
         "lib/utils/storage_pref.dart:832"
@@ -5751,7 +5774,7 @@
       "box": "SettingBoxKey",
       "symbol": "systemProxyHost",
       "storage_key": "systemProxyHost",
-      "source": "lib/utils/storage_key.dart:231",
+      "source": "lib/utils/storage_key.dart:232",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:551",
         "lib/utils/storage_pref.dart:307"
@@ -5771,7 +5794,7 @@
       "box": "SettingBoxKey",
       "symbol": "systemProxyPort",
       "storage_key": "systemProxyPort",
-      "source": "lib/utils/storage_key.dart:232",
+      "source": "lib/utils/storage_key.dart:233",
       "references": [
         "lib/pages/setting/models/extra_settings.dart:555",
         "lib/utils/storage_pref.dart:310"
@@ -5791,7 +5814,7 @@
       "box": "SettingBoxKey",
       "symbol": "themeMode",
       "storage_key": "themeMode",
-      "source": "lib/utils/storage_key.dart:234",
+      "source": "lib/utils/storage_key.dart:235",
       "references": [
         "lib/pages/mine/controller.dart:281",
         "lib/pages/setting/models/style_settings.dart:865",
@@ -5813,7 +5836,7 @@
       "box": "SettingBoxKey",
       "symbol": "defaultTextScale",
       "storage_key": "textScale",
-      "source": "lib/utils/storage_key.dart:235",
+      "source": "lib/utils/storage_key.dart:236",
       "references": [
         "lib/pages/setting/pages/font_setting.dart:86",
         "lib/utils/storage_pref.dart:695"
@@ -5833,7 +5856,7 @@
       "box": "SettingBoxKey",
       "symbol": "appFontWeightV2",
       "storage_key": "appFontWeightV2",
-      "source": "lib/utils/storage_key.dart:236",
+      "source": "lib/utils/storage_key.dart:237",
       "references": [
         "lib/pages/setting/pages/font_setting.dart:85",
         "lib/utils/storage_pref.dart:595",
@@ -5854,7 +5877,7 @@
       "box": "SettingBoxKey",
       "symbol": "dynamicColor",
       "storage_key": "dynamicColor",
-      "source": "lib/utils/storage_key.dart:237",
+      "source": "lib/utils/storage_key.dart:238",
       "references": [
         "lib/main.dart:407",
         "lib/pages/setting/pages/color_select.dart:65",
@@ -5875,7 +5898,7 @@
       "box": "SettingBoxKey",
       "symbol": "customColor",
       "storage_key": "customColor",
-      "source": "lib/utils/storage_key.dart:238",
+      "source": "lib/utils/storage_key.dart:239",
       "references": [
         "lib/pages/setting/pages/color_select.dart:215",
         "lib/pages/setting/pages/color_select.dart:256",
@@ -5896,7 +5919,7 @@
       "box": "SettingBoxKey",
       "symbol": "displayMode",
       "storage_key": "displayMode",
-      "source": "lib/utils/storage_key.dart:239",
+      "source": "lib/utils/storage_key.dart:240",
       "references": [
         "lib/main.dart:158",
         "lib/pages/setting/pages/display_mode.dart:39",
@@ -5917,7 +5940,7 @@
       "box": "SettingBoxKey",
       "symbol": "smallCardWidth",
       "storage_key": "smallCardWidth",
-      "source": "lib/utils/storage_key.dart:240",
+      "source": "lib/utils/storage_key.dart:241",
       "references": [
         "lib/pages/setting/models/style_settings.dart:735",
         "lib/utils/storage_pref.dart:185"
@@ -5937,7 +5960,7 @@
       "box": "SettingBoxKey",
       "symbol": "recommendCardWidth",
       "storage_key": "recommendCardWidth",
-      "source": "lib/utils/storage_key.dart:241",
+      "source": "lib/utils/storage_key.dart:242",
       "references": [
         "lib/pages/setting/models/style_settings.dart:734",
         "lib/utils/storage_pref.dart:188"
@@ -5957,7 +5980,7 @@
       "box": "SettingBoxKey",
       "symbol": "dynamicsWaterfallFlow",
       "storage_key": "dynamicsWaterfallFlow",
-      "source": "lib/utils/storage_key.dart:242",
+      "source": "lib/utils/storage_key.dart:243",
       "references": [
         "lib/pages/setting/models/style_settings.dart:194",
         "lib/utils/storage_pref.dart:701"
@@ -5977,7 +6000,7 @@
       "box": "SettingBoxKey",
       "symbol": "upPanelPosition",
       "storage_key": "upPanelPosition",
-      "source": "lib/utils/storage_key.dart:243",
+      "source": "lib/utils/storage_key.dart:244",
       "references": [
         "lib/pages/setting/models/style_settings.dart:205",
         "lib/utils/storage_pref.dart:192"
@@ -5997,7 +6020,7 @@
       "box": "SettingBoxKey",
       "symbol": "dynamicsShowAllFollowedUp",
       "storage_key": "dynamicsShowAllFollowedUp",
-      "source": "lib/utils/storage_key.dart:244",
+      "source": "lib/utils/storage_key.dart:245",
       "references": [
         "lib/pages/setting/models/style_settings.dart:213",
         "lib/utils/storage_pref.dart:731"
@@ -6017,7 +6040,7 @@
       "box": "SettingBoxKey",
       "symbol": "useSideBar",
       "storage_key": "useSideBar",
-      "source": "lib/utils/storage_key.dart:245",
+      "source": "lib/utils/storage_key.dart:246",
       "references": [
         "lib/pages/setting/models/style_settings.dart:83",
         "lib/utils/storage_pref.dart:725"
@@ -6037,7 +6060,7 @@
       "box": "SettingBoxKey",
       "symbol": "hideSideBarLabel",
       "storage_key": "hideSideBarLabel",
-      "source": "lib/utils/storage_key.dart:246",
+      "source": "lib/utils/storage_key.dart:247",
       "references": [
         "lib/pages/setting/models/style_settings.dart:91",
         "lib/utils/storage_pref.dart:728"
@@ -6057,7 +6080,7 @@
       "box": "SettingBoxKey",
       "symbol": "enableMYBar",
       "storage_key": "enableMYBar",
-      "source": "lib/utils/storage_key.dart:247",
+      "source": "lib/utils/storage_key.dart:248",
       "references": [
         "lib/pages/setting/models/style_settings.dart:139",
         "lib/utils/storage_pref.dart:779"
@@ -6077,7 +6100,7 @@
       "box": "SettingBoxKey",
       "symbol": "hideTopBar",
       "storage_key": "hideSearchBar",
-      "source": "lib/utils/storage_key.dart:248",
+      "source": "lib/utils/storage_key.dart:249",
       "references": [
         "lib/pages/setting/models/style_settings.dart:274",
         "lib/utils/storage_pref.dart:706"
@@ -6097,7 +6120,7 @@
       "box": "SettingBoxKey",
       "symbol": "hideBottomBar",
       "storage_key": "hideTabBar",
-      "source": "lib/utils/storage_key.dart:249",
+      "source": "lib/utils/storage_key.dart:250",
       "references": [
         "lib/pages/setting/models/style_settings.dart:282",
         "lib/utils/storage_pref.dart:711"
@@ -6117,7 +6140,7 @@
       "box": "SettingBoxKey",
       "symbol": "barHideType",
       "storage_key": "barHideType",
-      "source": "lib/utils/storage_key.dart:250",
+      "source": "lib/utils/storage_key.dart:251",
       "references": [
         "lib/pages/setting/models/style_settings.dart:252",
         "lib/utils/storage_pref.dart:717"
@@ -6137,7 +6160,7 @@
       "box": "SettingBoxKey",
       "symbol": "tabBarSort",
       "storage_key": "tabBarSort",
-      "source": "lib/utils/storage_key.dart:251",
+      "source": "lib/utils/storage_key.dart:252",
       "references": [
         "lib/pages/home/controller.dart:66",
         "lib/pages/setting/models/style_settings.dart:400"
@@ -6157,7 +6180,7 @@
       "box": "SettingBoxKey",
       "symbol": "dynamicBadgeMode",
       "storage_key": "dynamicBadgeMode",
-      "source": "lib/utils/storage_key.dart:252",
+      "source": "lib/utils/storage_key.dart:253",
       "references": [
         "lib/pages/setting/models/style_settings.dart:746",
         "lib/utils/storage_pref.dart:157",
@@ -6178,7 +6201,7 @@
       "box": "SettingBoxKey",
       "symbol": "msgBadgeMode",
       "storage_key": "msgBadgeMode",
-      "source": "lib/utils/storage_key.dart:253",
+      "source": "lib/utils/storage_key.dart:254",
       "references": [
         "lib/pages/setting/models/style_settings.dart:758",
         "lib/utils/storage_pref.dart:163"
@@ -6198,7 +6221,7 @@
       "box": "SettingBoxKey",
       "symbol": "msgUnReadTypeV2",
       "storage_key": "msgUnReadTypeV2",
-      "source": "lib/utils/storage_key.dart:254",
+      "source": "lib/utils/storage_key.dart:255",
       "references": [
         "lib/pages/setting/models/style_settings.dart:780",
         "lib/utils/storage_pref.dart:168"
@@ -6218,7 +6241,7 @@
       "box": "SettingBoxKey",
       "symbol": "navBarSort",
       "storage_key": "navBarSort",
-      "source": "lib/utils/storage_key.dart:255",
+      "source": "lib/utils/storage_key.dart:256",
       "references": [
         "lib/pages/main/controller.dart:230",
         "lib/pages/setting/models/style_settings.dart:413"
@@ -6238,7 +6261,7 @@
       "box": "SettingBoxKey",
       "symbol": "tempPlayerConf",
       "storage_key": "tempPlayerConf",
-      "source": "lib/utils/storage_key.dart:256",
+      "source": "lib/utils/storage_key.dart:257",
       "references": [
         "lib/pages/setting/models/play_settings.dart:420",
         "lib/utils/storage_pref.dart:940"
@@ -6258,7 +6281,7 @@
       "box": "SettingBoxKey",
       "symbol": "reduceLuxColor",
       "storage_key": "reduceLuxColor",
-      "source": "lib/utils/storage_key.dart:257",
+      "source": "lib/utils/storage_key.dart:258",
       "references": [
         "lib/pages/setting/models/style_settings.dart:805",
         "lib/pages/setting/models/style_settings.dart:812",
@@ -6279,11 +6302,11 @@
       "box": "SettingBoxKey",
       "symbol": "liveCdnUrl",
       "storage_key": "liveCdnUrl",
-      "source": "lib/utils/storage_key.dart:258",
+      "source": "lib/utils/storage_key.dart:259",
       "references": [
         "lib/pages/setting/models/video_settings.dart:238",
         "lib/pages/setting/models/video_settings.dart:243",
-        "lib/utils/storage_pref.dart:1049"
+        "lib/utils/storage_pref.dart:1054"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -6300,10 +6323,10 @@
       "box": "SettingBoxKey",
       "symbol": "saveReply",
       "storage_key": "saveReply",
-      "source": "lib/utils/storage_key.dart:259",
+      "source": "lib/utils/storage_key.dart:260",
       "references": [
         "lib/pages/setting/models/reply_settings.dart:45",
-        "lib/utils/storage_pref.dart:1074"
+        "lib/utils/storage_pref.dart:1079"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -6320,7 +6343,7 @@
       "box": "SettingBoxKey",
       "symbol": "appFont",
       "storage_key": "appFont",
-      "source": "lib/utils/storage_key.dart:260",
+      "source": "lib/utils/storage_key.dart:261",
       "references": [
         "lib/pages/setting/pages/font_setting.dart:84",
         "lib/utils/config_archive.dart:146",
@@ -6342,10 +6365,10 @@
       "box": "SettingBoxKey",
       "symbol": "foldDepth",
       "storage_key": "foldDepth",
-      "source": "lib/utils/storage_key.dart:261",
+      "source": "lib/utils/storage_key.dart:262",
       "references": [
         "lib/pages/setting/models/reply_settings.dart:260",
-        "lib/utils/storage_pref.dart:1115"
+        "lib/utils/storage_pref.dart:1120"
       ],
       "target_module": "android/core/data",
       "acceptance": [
@@ -6362,10 +6385,10 @@
       "box": "VideoBoxKey",
       "symbol": "playRepeat",
       "storage_key": "playRepeat",
-      "source": "lib/utils/storage_key.dart:273",
+      "source": "lib/utils/storage_key.dart:274",
       "references": [
         "lib/pages/setting/models/play_settings.dart:413",
-        "lib/plugin/pl_player/controller.dart:1615",
+        "lib/plugin/pl_player/controller.dart:1630",
         "lib/utils/storage_pref.dart:921"
       ],
       "target_module": "android/core/data",
@@ -6383,7 +6406,7 @@
       "box": "VideoBoxKey",
       "symbol": "playSpeedDefault",
       "storage_key": "playSpeedDefault",
-      "source": "lib/utils/storage_key.dart:274",
+      "source": "lib/utils/storage_key.dart:275",
       "references": [
         "lib/pages/setting/pages/play_speed_set.dart:160",
         "lib/utils/storage_pref.dart:899"
@@ -6403,7 +6426,7 @@
       "box": "VideoBoxKey",
       "symbol": "longPressSpeedDefault",
       "storage_key": "longPressSpeedDefault",
-      "source": "lib/utils/storage_key.dart:275",
+      "source": "lib/utils/storage_key.dart:276",
       "references": [
         "lib/pages/setting/pages/play_speed_set.dart:164",
         "lib/utils/storage_pref.dart:902"
@@ -6423,7 +6446,7 @@
       "box": "VideoBoxKey",
       "symbol": "speedsList",
       "storage_key": "speedsList",
-      "source": "lib/utils/storage_key.dart:276",
+      "source": "lib/utils/storage_key.dart:277",
       "references": [
         "lib/pages/setting/pages/play_speed_set.dart:100",
         "lib/pages/setting/pages/play_speed_set.dart:175",
@@ -6445,9 +6468,9 @@
       "box": "VideoBoxKey",
       "symbol": "cacheVideoFit",
       "storage_key": "cacheVideoFit",
-      "source": "lib/utils/storage_key.dart:277",
+      "source": "lib/utils/storage_key.dart:278",
       "references": [
-        "lib/plugin/pl_player/controller.dart:1311",
+        "lib/plugin/pl_player/controller.dart:1313",
         "lib/utils/storage_pref.dart:926"
       ],
       "target_module": "android/core/data",
@@ -6467,7 +6490,7 @@
       "box": "LocalCacheKey",
       "symbol": "historyPause",
       "storage_key": "historyPause",
-      "source": "lib/utils/storage_key.dart:265",
+      "source": "lib/utils/storage_key.dart:266",
       "references": [
         "lib/pages/history/base_controller.dart:80",
         "lib/pages/history/controller.dart:87",
@@ -6489,7 +6512,7 @@
       "box": "LocalCacheKey",
       "symbol": "blackMids",
       "storage_key": "blackMids",
-      "source": "lib/utils/storage_key.dart:266",
+      "source": "lib/utils/storage_key.dart:267",
       "references": [
         "lib/utils/storage_pref.dart:63",
         "lib/utils/storage_pref.dart:66",
@@ -6511,7 +6534,7 @@
       "box": "LocalCacheKey",
       "symbol": "danmakuFilterRules",
       "storage_key": "danmakuFilterRules",
-      "source": "lib/utils/storage_key.dart:267",
+      "source": "lib/utils/storage_key.dart:268",
       "references": [
         "lib/pages/danmaku_block/view.dart:42",
         "lib/pages/video/widgets/header_control.dart:149",
@@ -6532,7 +6555,7 @@
       "box": "LocalCacheKey",
       "symbol": "mixinKey",
       "storage_key": "mixinKey",
-      "source": "lib/utils/storage_key.dart:268",
+      "source": "lib/utils/storage_key.dart:269",
       "references": [
         "lib/utils/wbi_sign.dart:87",
         "lib/utils/wbi_sign.dart:101"
@@ -6552,7 +6575,7 @@
       "box": "LocalCacheKey",
       "symbol": "timeStamp",
       "storage_key": "timeStamp",
-      "source": "lib/utils/storage_key.dart:269",
+      "source": "lib/utils/storage_key.dart:270",
       "references": [
         "lib/utils/wbi_sign.dart:98",
         "lib/utils/wbi_sign.dart:106"
@@ -11348,7 +11371,7 @@
     {
       "method": "sendSmsCode",
       "source": "lib/http/login.dart:95",
-      "signature": "static Future sendSmsCode({ required Object cid, required String tel, String? geeChallenge, String? geeSeccode, String? geeValidate, String? recaptchaToken, })",
+      "signature": "static Future sendSmsCode({ required Object cid, required String tel, String? geeChallenge, String? geeSeccode, String? geeValidate, String? recaptchaToken, String? lotNumber, String? captchaOutput, String? passToken, String? genTime, })",
       "endpoint_symbols": [
         "appSmsCode"
       ],
@@ -11367,8 +11390,8 @@
     },
     {
       "method": "loginByPwd",
-      "source": "lib/http/login.dart:192",
-      "signature": "static Future loginByPwd({ required String username, required String password, required String key, required String salt, String? geeChallenge, String? geeSeccode, String? geeValidate, String? recaptchaToken, })",
+      "source": "lib/http/login.dart:200",
+      "signature": "static Future loginByPwd({ required String username, required String password, required String key, required String salt, String? geeChallenge, String? geeSeccode, String? geeValidate, String? recaptchaToken, String? lotNumber, String? captchaOutput, String? passToken, String? genTime, })",
       "endpoint_symbols": [
         "loginByPwdApi"
       ],
@@ -11387,7 +11410,7 @@
     },
     {
       "method": "loginBySms",
-      "source": "lib/http/login.dart:267",
+      "source": "lib/http/login.dart:283",
       "signature": "static Future loginBySms({ required String captchaKey, required String tel, required String code, required Object cid, required String key, })",
       "endpoint_symbols": [
         "logInByAppSms"
@@ -11407,7 +11430,7 @@
     },
     {
       "method": "safeCenterGetInfo",
-      "source": "lib/http/login.dart:329",
+      "source": "lib/http/login.dart:345",
       "signature": "static Future safeCenterGetInfo({ required String tmpCode, })",
       "endpoint_symbols": [
         "safeCenterGetInfo"
@@ -11427,7 +11450,7 @@
     },
     {
       "method": "isGeetestConfigUnavailable",
-      "source": "lib/http/login.dart:351",
+      "source": "lib/http/login.dart:366",
       "signature": "static Future<bool> isGeetestConfigUnavailable(String gt)",
       "endpoint_symbols": [],
       "verbs_observed": [],
@@ -11443,7 +11466,7 @@
     },
     {
       "method": "preCapture",
-      "source": "lib/http/login.dart:369",
+      "source": "lib/http/login.dart:384",
       "signature": "static Future preCapture()",
       "endpoint_symbols": [
         "preCapture"
@@ -11463,8 +11486,8 @@
     },
     {
       "method": "safeCenterSmsCode",
-      "source": "lib/http/login.dart:385",
-      "signature": "static Future safeCenterSmsCode({ String? smsType, required String tmpCode, String? geeChallenge, String? geeSeccode, String? geeValidate, String? recaptchaToken, required String refererUrl, })",
+      "source": "lib/http/login.dart:400",
+      "signature": "static Future safeCenterSmsCode({ String? smsType, required String tmpCode, String? geeChallenge, String? geeSeccode, String? geeValidate, String? recaptchaToken, String? lotNumber, String? captchaOutput, String? passToken, String? genTime, required String refererUrl, })",
       "endpoint_symbols": [
         "safeCenterSmsCode"
       ],
@@ -11483,7 +11506,7 @@
     },
     {
       "method": "safeCenterSmsVerify",
-      "source": "lib/http/login.dart:428",
+      "source": "lib/http/login.dart:458",
       "signature": "static Future safeCenterSmsVerify({ String? type, required String code, required String tmpCode, required String requestId, required String source, required String captchaKey, required String refererUrl, })",
       "endpoint_symbols": [
         "safeCenterSmsVerify"
@@ -11502,8 +11525,48 @@
       "native_source": null
     },
     {
+      "method": "safeCenterSecVerify",
+      "source": "lib/http/login.dart:500",
+      "signature": "static Future safeCenterSecVerify({ String? verifyType, required String tmpCode, required String captchaKey, required String code, })",
+      "endpoint_symbols": [
+        "safeCenterSecVerify"
+      ],
+      "verbs_observed": [
+        "post"
+      ],
+      "target_module": "android/core/network",
+      "acceptance": [
+        "Preserve request arguments, identity/signing, response interpretation and failure handling.",
+        "Exercise the corresponding native user operation; API declaration alone is insufficient."
+      ],
+      "implementation_status": "unverified",
+      "verification_status": "unverified",
+      "evidence": [],
+      "native_source": null
+    },
+    {
+      "method": "webExchangeCookie",
+      "source": "lib/http/login.dart:533",
+      "signature": "static Future webExchangeCookie({ required String source, required String code, required String goUrl, })",
+      "endpoint_symbols": [
+        "webExchangeCookie"
+      ],
+      "verbs_observed": [
+        "post"
+      ],
+      "target_module": "android/core/network",
+      "acceptance": [
+        "Preserve request arguments, identity/signing, response interpretation and failure handling.",
+        "Exercise the corresponding native user operation; API declaration alone is insufficient."
+      ],
+      "implementation_status": "unverified",
+      "verification_status": "unverified",
+      "evidence": [],
+      "native_source": null
+    },
+    {
       "method": "oauth2AccessToken",
-      "source": "lib/http/login.dart:470",
+      "source": "lib/http/login.dart:572",
       "signature": "static Future oauth2AccessToken({ required String code, })",
       "endpoint_symbols": [
         "oauth2AccessToken"
@@ -11523,7 +11586,7 @@
     },
     {
       "method": "logout",
-      "source": "lib/http/login.dart:513",
+      "source": "lib/http/login.dart:615",
       "signature": "static Future<LoadingState<void>> logout(LoginAccount account)",
       "endpoint_symbols": [
         "logout"
@@ -11543,7 +11606,7 @@
     },
     {
       "method": "loginDevices",
-      "source": "lib/http/login.dart:529",
+      "source": "lib/http/login.dart:631",
       "signature": "static Future<LoadingState<LoginDevicesData>> loginDevices()",
       "endpoint_symbols": [
         "loginDevices"
@@ -12925,6 +12988,66 @@
       ],
       "verbs_observed": [
         "get"
+      ],
+      "target_module": "android/core/network",
+      "acceptance": [
+        "Preserve request arguments, identity/signing, response interpretation and failure handling.",
+        "Exercise the corresponding native user operation; API declaration alone is insufficient."
+      ],
+      "implementation_status": "unverified",
+      "verification_status": "unverified",
+      "evidence": [],
+      "native_source": null
+    },
+    {
+      "method": "oauthInfo",
+      "source": "lib/http/refresh.dart:11",
+      "signature": "static Future<LoadingState<Map>> oauthInfo(LoginAccount account)",
+      "endpoint_symbols": [
+        "oauthInfo"
+      ],
+      "verbs_observed": [
+        "get"
+      ],
+      "target_module": "android/core/network",
+      "acceptance": [
+        "Preserve request arguments, identity/signing, response interpretation and failure handling.",
+        "Exercise the corresponding native user operation; API declaration alone is insufficient."
+      ],
+      "implementation_status": "unverified",
+      "verification_status": "unverified",
+      "evidence": [],
+      "native_source": null
+    },
+    {
+      "method": "refreshToken",
+      "source": "lib/http/refresh.dart:34",
+      "signature": "static Future<LoadingState<Map>> refreshToken(LoginAccount account)",
+      "endpoint_symbols": [
+        "refreshToken"
+      ],
+      "verbs_observed": [
+        "post"
+      ],
+      "target_module": "android/core/network",
+      "acceptance": [
+        "Preserve request arguments, identity/signing, response interpretation and failure handling.",
+        "Exercise the corresponding native user operation; API declaration alone is insufficient."
+      ],
+      "implementation_status": "unverified",
+      "verification_status": "unverified",
+      "evidence": [],
+      "native_source": null
+    },
+    {
+      "method": "confirmRefresh",
+      "source": "lib/http/refresh.dart:58",
+      "signature": "static Future<LoadingState<void>> confirmRefresh( LoginAccount account, { required String session, })",
+      "endpoint_symbols": [
+        "confirmRefresh"
+      ],
+      "verbs_observed": [
+        "post"
       ],
       "target_module": "android/core/network",
       "acceptance": [

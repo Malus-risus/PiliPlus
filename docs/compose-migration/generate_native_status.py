@@ -156,7 +156,7 @@ def main() -> None:
     lines += [f"| `{test['source']}` | {test['test_methods_written']} | See GitHub Actions for the revision |" for test in instrumentation_tests]
     lines += ["", "Required UI contract: `root-navigation` appears on the root page, `nav-home`/`nav-dynamics`/`nav-profile` tag the original three selectable NavigationBarItems, and `profile-settings` tags the Profile settings action. Opening settings removes the root navigation; returning restores the selected Profile tab. Messages and favorites remain Profile actions rather than additional bottom tabs.", "",
               "## Settings and HTTP acceptance", "",
-              "The original baseline contains 249 SettingBoxKey declarations and five VideoBoxKey declarations. Catalogue/editor coverage, persistence and native feature consumption are independent requirements. Preserve distinct boxes and the `sliderDuration` symbol whose stored key is `sliderOffset`.", "",
+              "The baseline contains the persisted setting declarations listed in baseline.json. Catalogue/editor coverage, persistence and native feature consumption are independent requirements. Preserve distinct boxes and the `sliderDuration` symbol whose stored key is `sliderOffset`.", "",
               "Every public HTTP-layer method in baseline.json retains source location and observed endpoint references. Confirm request signing, identity, pagination, mutations and failure behavior through relevant tests and in-app flows before updating validation evidence.", ""]
     (HERE / "NATIVE_STATUS.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(json.dumps({"routes_mapped": len(records), "missing_entrypoint_candidates": sum(not row["source_exists"] for row in records),

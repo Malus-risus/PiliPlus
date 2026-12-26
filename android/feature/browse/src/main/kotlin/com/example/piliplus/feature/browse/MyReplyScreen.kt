@@ -163,12 +163,7 @@ fun MyReplyScreen(
             }
         }
     }
-    val dark = when (preferences.themeMode) {
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-    }
-    val theme = if (dark) "native.theme=2&night=1" else "native.theme=1&night=0"
+    val theme = replyWebTheme(preferences)
     val row = selected
     LaunchedEffect(state.rows, row) {
         if (row != null && state.rows?.contains(row) == false) close()
@@ -211,30 +206,49 @@ fun MyReplyScreen(
         "save" -> ReplyPoster(myReplyUri(row), close) { MyReplyItem(row, preferences, navigate) }
     }
     state.check?.let { (reply, result) ->
-        val hidden = result != ReplyVisibility.Public
-        val color = if (hidden) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-        val message = reply.textAt("content", "message")
-        val description = when (result) {
-            ReplyVisibility.Public -> "无账号状态下找到了你的评论，评论正常！\n\n你的评论：$message"
-            ReplyVisibility.AuthorOnly -> "你的评论被shadow ban（仅自己可见）！\n\n你的评论: $message"
-            ReplyVisibility.Missing -> if (reply.number("root") == 0L) "无法找到你的评论。\n\n你的评论：$message" else "评论不可见: $message"
-            is ReplyVisibility.Unavailable -> "评论不可见(" + result.reason + "): $message"
-        }
-        AlertDialog(onDismissRequest = vm::dismissCheck, title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (hidden) Icons.Outlined.HighlightOff else Icons.Outlined.CheckCircle, null, Modifier.size(22.dp), tint = color)
-                Text(" 评论检查结果", color = color)
-            }
-        }, text = { SelectionContainer { Text(description, Modifier.verticalScroll(rememberScrollState())) } }, confirmButton = {
-            if (hidden) TextButton({
-                vm.dismissCheck()
-                val oid = reply.number("oid")
-                when (reply.number("type")) {
-                    1L -> if (oid in 1..2_251_799_813_685_247L) copy(avToBv(oid))
-                    17L -> copy("https://www.bilibili.com/opus/$oid")
-                }
-                navigate("webview", mapOf("url" to "https://www.bilibili.com/h5/comment/appeal?$theme"))
-            }) { Text("申诉") }
-        })
+        ReplyCheckDialog(reply, result, theme, ::copy, navigate, vm::dismissCheck)
     }
+}
+
+@Composable
+internal fun replyWebTheme(preferences: AppPreferences): String {
+    val dark = when (preferences.themeMode) {
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    return if (dark) "native.theme=2&night=1" else "native.theme=1&night=0"
+}
+
+@Composable
+internal fun ReplyCheckDialog(
+    reply: JsonObject, result: ReplyVisibility, theme: String, copy: (String) -> Unit,
+    navigate: (String, Map<String, String>) -> Unit, dismiss: () -> Unit,
+    arguments: Map<String, String> = emptyMap(),
+) {
+    val hidden = result != ReplyVisibility.Public
+    val color = if (hidden) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val message = reply.textAt("content", "message")
+    val description = when (result) {
+        ReplyVisibility.Public -> "无账号状态下找到了你的评论，评论正常！\n\n你的评论：$message"
+        ReplyVisibility.AuthorOnly -> "你的评论被shadow ban（仅自己可见）！\n\n你的评论: $message"
+        ReplyVisibility.Missing -> if (reply.number("root_str", reply.number("root")) == 0L) "无法找到你的评论。\n\n你的评论：$message" else "评论不可见: $message"
+        is ReplyVisibility.Unavailable -> "评论不可见(" + result.reason + "): $message"
+    }
+    AlertDialog(onDismissRequest = dismiss, title = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (hidden) Icons.Outlined.HighlightOff else Icons.Outlined.CheckCircle, null, Modifier.size(22.dp), tint = color)
+            Text(" 评论检查结果", color = color)
+        }
+    }, text = { SelectionContainer { Text(description, Modifier.verticalScroll(rememberScrollState())) } }, confirmButton = {
+        if (hidden) TextButton({
+            dismiss()
+            val oid = reply.number("oid", arguments["oid"]?.toLongOrNull() ?: 0L)
+            when (reply.number("type", arguments["type"]?.toLongOrNull() ?: 0L)) {
+                1L -> if (oid in 1..2_251_799_813_685_247L) copy(avToBv(oid))
+                17L -> copy("https://www.bilibili.com/opus/$oid")
+            }
+            navigate("webview", mapOf("url" to "https://www.bilibili.com/h5/comment/appeal?$theme"))
+        }) { Text("申诉") }
+    })
 }

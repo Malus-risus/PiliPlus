@@ -1,8 +1,15 @@
 package com.example.piliplus
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -11,9 +18,16 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.media3.common.util.UnstableApi
+import androidx.test.espresso.Espresso.pressBack
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.browse.BrowseDataSource
 import com.example.piliplus.feature.browse.BrowseItem
 import com.example.piliplus.feature.browse.BrowseKind
@@ -21,8 +35,13 @@ import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
+import com.example.piliplus.feature.player.VideoScreen
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -36,7 +55,8 @@ class BrowseNavigationTest {
     private val destination get() = destinations.lastOrNull()
 
     private fun show(
-        route: String, args: Map<String, String>, list: LazyListState = LazyListState(), page: (BrowseRequest) -> BrowsePage,
+        route: String, args: Map<String, String>, list: LazyListState = LazyListState(),
+        videoReplies: Boolean = false, page: (BrowseRequest) -> BrowsePage,
     ) {
         val api = BiliApiClient()
         val source = object : BrowseDataSource {
@@ -44,8 +64,17 @@ class BrowseNavigationTest {
         }
         compose.setContent {
             MaterialTheme {
-                BrowseScreen(route, args, { name, params -> destinations += name to params }, api,
-                    currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false, listState = list)
+                val thread = remember { mutableStateOf<Map<String, String>?>(null) }
+                Box(Modifier.fillMaxSize()) {
+                    BrowseScreen(route, args, { name, params -> destinations += name to params }, api,
+                        currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false,
+                        listState = list, videoReplies = videoReplies, onOpenVideoThread = { thread.value = it })
+                    thread.value?.let { target ->
+                        BrowseScreen("replyDetail", target, { name, params -> destinations += name to params }, api,
+                            currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false,
+                            dismissVideoThread = { thread.value = null })
+                    }
+                }
             }
         }
     }
@@ -95,7 +124,7 @@ class BrowseNavigationTest {
         }
         compose.runOnIdle { list.requestScrollToItem(0) }
         compose.onNodeWithText("第 0 条正文").assertIsDisplayed()
-        compose.onNodeWithText("刷新").performClick()
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
         compose.onNodeWithText("刷新后：第 0 条正文").assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(2, loads)
@@ -132,6 +161,130 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun videoAnchorOpensTheChildOnceAndReturnsToTheEmbeddedList() {
+        val root = "9007199254740993"
+        val child = "9007199254740995"
+        val target = mapOf("oid" to "123", "type" to "1", "root" to root)
+        val args = target - "root" + mapOf("rootRpId" to root, "secondRpId" to child)
+        val calls = mutableListOf<BrowseRequest>()
+        val row = BrowseItem(root, "作者", kind = BrowseKind.Reply, content = "视频主评论", arguments = target)
+        show("reply", args, videoReplies = true) { request ->
+            calls += request
+            if (request.route == "reply") BrowsePage(listOf(row), replyUpperMid = 99, replySort = 1)
+            else BrowsePage(listOf(row, row.copy(id = child, content = "定位到的回复")), totalResults = 1)
+        }
+        compose.onNodeWithText("评论详情").assertIsDisplayed()
+        compose.onNodeWithText("定位到的回复").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭").performClick()
+        compose.onNodeWithText("最热评论").assertIsDisplayed()
+        compose.onNodeWithText("视频主评论").assertIsDisplayed()
+        compose.onNodeWithText("评论详情").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals(listOf("reply", "replyDetail"), calls.map { it.route })
+            assertEquals(target + mapOf("secondRpId" to child, "upMid" to "99"), calls.last().arguments)
+            assertEquals(null, destination)
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun playerPaneDismissesTheThreadWithoutReloadingComments() {
+        val root = "9007199254740993"
+        val target = mapOf("oid" to "170001", "type" to "1", "root" to root)
+        val calls = mutableListOf<BrowseRequest>()
+        lateinit var commentList: LazyListState
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                calls += request
+                val replies = if (request.route == "reply") List(20) { index ->
+                    val id = if (index == 3) root else (index + 100).toString()
+                    BrowseItem(id, "作者", kind = BrowseKind.Reply,
+                        content = if (index == 3) "播放器内主评论" else "评论样本 $index",
+                        arguments = target + ("root" to id))
+                } else listOf(BrowseItem(root, "作者", kind = BrowseKind.Reply,
+                    content = "播放器内评论详情", arguments = target))
+                return BrowsePage(replies, replySort = 1)
+            }
+        }
+        val show = mutableStateOf(true)
+        var backs = 0
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val data = when (request.url.encodedPath) {
+                        BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"测试视频","pages":[{"page":1,"cid":42}]}"""
+                        BiliEndpoints.ugcUrl -> """{"timelength":40000,"durl":[{"length":40000,"url":"${server.url("/video.mp4")}"}]}"""
+                        "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
+                        "/video.mp4" -> return MockResponse.Builder().code(404).build()
+                        else -> "{}"
+                    }
+                    return MockResponse.Builder().addHeader("Content-Type", "application/json")
+                        .body("""{"code":0,"data":$data}""").build()
+                }
+            }
+            server.start()
+            val api = BiliApiClient(baseUrl = server.url("/").toString())
+            val repository = BiliRepository(api)
+            compose.setContent {
+                MaterialTheme {
+                    if (show.value) VideoScreen(repository, "BV17x411w7KC", onHome = {}, onBack = { backs++ },
+                        replies = { args, list, _, _, _, openThread ->
+                            commentList = list
+                            BrowseScreen("reply", args, { _, _ -> }, api, dataSource = source,
+                                showTopBar = false, showRouteLinks = false, listState = list,
+                                videoReplies = true, onOpenVideoThread = openThread)
+                        },
+                        replyThread = { args, origin, position, dismiss ->
+                            BrowseScreen("replyDetail", args, { _, _ -> }, api, dataSource = source,
+                                showTopBar = false, showRouteLinks = false, replyOrigin = origin,
+                                videoPositionMs = position, dismissVideoThread = dismiss)
+                        }, mediaCover = { _, _, _ -> })
+                }
+            }
+            try {
+                val tab = hasText("评论")
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(tab).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                }
+                compose.onNode(tab).performClick()
+                val comment = hasText("播放器内主评论", substring = true)
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasText("评论样本 0", substring = true)).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.runOnIdle { commentList.requestScrollToItem(4, 12) }
+                compose.waitUntil(10_000) { compose.onAllNodes(comment).fetchSemanticsNodes().isNotEmpty() }
+                val scroll = compose.runOnIdle { commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset }
+                assertEquals(4 to 12, scroll)
+                compose.onNode(comment).assertIsDisplayed().performClick()
+                val heading = compose.onNodeWithText("评论详情").assertIsDisplayed()
+                compose.onNodeWithText("发弹幕").assertDoesNotExist()
+                pressBack()
+                heading.assertDoesNotExist()
+                compose.runOnIdle {
+                    assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
+                }
+                compose.onNode(comment).assertIsDisplayed().performClick()
+                val bounds = heading.fetchSemanticsNode().boundsInRoot
+                val rootNode = compose.onRoot()
+                val rootOrigin = rootNode.fetchSemanticsNode().boundsInRoot.topLeft
+                rootNode.performTouchInput {
+                    val start = bounds.center - rootOrigin
+                    swipe(start, Offset(start.x, bottom - 1), durationMillis = 140)
+                }
+                heading.assertDoesNotExist()
+                compose.onNodeWithText("发弹幕").assertIsDisplayed()
+                compose.runOnIdle {
+                    assertEquals(0, backs)
+                    assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
+                    assertEquals(1, calls.count { it.route == "reply" })
+                    assertEquals(target, calls.first { it.route == "replyDetail" }.arguments)
+                }
+            } finally {
+                compose.runOnIdle { show.value = false }
+                compose.waitForIdle()
+            }
+        }
+    }
+
     @Test fun dialogueOpensWithoutTheThreadAnchorAndReturnsWithoutReloading() {
         val args = mapOf("oid" to "123", "type" to "1", "root" to "10", "secondRpId" to "12")
         val calls = mutableListOf<BrowseRequest>()
@@ -151,7 +304,7 @@ class BrowseNavigationTest {
         compose.onNodeWithText("对话列表").assertIsDisplayed()
         compose.onNodeWithText("跳转回复").performScrollTo().performClick()
         compose.onNodeWithText("对话父回复").assertIsDisplayed()
-        compose.onNodeWithContentDescription("关闭").performClick()
+        pressBack()
         compose.onNodeWithText("对话列表").assertDoesNotExist()
         compose.onNodeWithText("原列表回复").assertIsDisplayed()
         compose.runOnIdle {

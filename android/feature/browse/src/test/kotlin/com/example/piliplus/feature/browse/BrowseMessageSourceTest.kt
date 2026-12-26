@@ -9,6 +9,7 @@ import java.util.ArrayDeque
 import java.util.Collections
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -36,14 +37,13 @@ class BrowseMessageSourceTest {
                 .body(body.toByteArray().toResponseBody("application/json".toMediaType())).build()
         }.build()
         private val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession = this
             override val csrf: String = "main-csrf"
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String = "DEDEUSERID=42; SESSDATA=main-cookie"
         }
-        val source = BrowseMessageSource(
-            BiliRepository(BiliApiClient(session = session, client = client, clock = { 1702204169L })),
-            replyPreferences = replyPreferences,
-        )
+        val repository = BiliRepository(BiliApiClient(session = session, client = client, clock = { 1702204169L }))
+        val source = BrowseMessageSource(repository, replyPreferences = replyPreferences)
         fun api(): List<Request> = requests.filter { it.url.encodedPath != "/x/web-interface/nav" }
     }
 
@@ -177,6 +177,45 @@ class BrowseMessageSourceTest {
         assertEquals("10", page.items.last().arguments["root"])
     }
 
+    @Test fun videoIntroFilterRemovesMatchingMainRepliesAndPinsWithoutChangingCount() = runBlocking {
+        val body = """{"code":0,"data":{"page":{"num":1,"size":20,"count":4},
+            "top_replies":[{"rpid_str":"10","content":{"message":" 简介文案 "}},
+                {"rpid_str":"11","content":{"message":"置顶保留"}}],
+            "replies":[{"rpid_str":"12","content":{"message":"简介文案"}},
+                {"rpid_str":"13","content":{"message":"普通评论"}}]}}"""
+        fun fixture(enabled: Boolean) = Fixture(body, replyPreferences = {
+            AppPreferences(setting = json("""{"filterIntro":$enabled}"""))
+        })
+
+        val filtered = fixture(true).source.load("reply", request("reply",
+            mapOf("oid" to "123", "type" to "1", "intro" to "简介文案")))
+        assertEquals(listOf("11", "13"), filtered.items.map { it.id })
+        assertEquals(4, filtered.totalResults)
+
+        val folded = Fixture(body, replyPreferences = {
+            AppPreferences(setting = json("""{"filterIntro":true}"""))
+        }).source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1",
+            "intro" to "简介文案"), cursor = mapOf("fold" to "fold-token")))
+        assertEquals(listOf("11", "13"), folded.items.map { it.id })
+        assertEquals(4, folded.totalResults)
+        assertEquals(filtered.nextPage, folded.nextPage)
+        assertEquals(filtered.hasMore, folded.hasMore)
+
+        val unfiltered = fixture(false).source.load("reply", request("reply",
+            mapOf("oid" to "123", "type" to "1", "intro" to "简介文案")))
+        assertEquals(listOf("10", "11", "12", "13"), unfiltered.items.map { it.id })
+        assertEquals(4, unfiltered.totalResults)
+
+        val detail = Fixture(
+            """{"code":0,"data":{"page":{"num":1,"size":20,"count":1},
+                "root":{"rpid_str":"20","content":{"message":"根评论"}},
+                "replies":[{"rpid_str":"21","root_str":"20","content":{"message":"简介文案"}}]}}""",
+            replyPreferences = { AppPreferences(setting = json("""{"filterIntro":true}""")) },
+        ).source.load("replyDetail", request("replyDetail", mapOf("oid" to "123", "type" to "1",
+            "root" to "20", "intro" to "简介文案")))
+        assertEquals(listOf("20", "21"), detail.items.map { it.id })
+    }
+
     @Test fun skippedThreadPagesRetainBlockedAncestryButNotTheBlockedMessage() = runBlocking {
         val fixture = filteredFixture(
             """{"code":0,"data":{"page":{"num":2,"size":1,"count":3},"replies":[
@@ -237,6 +276,54 @@ class BrowseMessageSourceTest {
         assertEquals(5, fixture.api().size)
     }
 
+    @Test fun childReplyUsesExactFormAndKeepsTheThreadRoot() = runBlocking {
+        val fixture = Fixture(OK, OK)
+        val args = mapOf("oid" to "123", "type" to "47", "root" to "41")
+        val item = BrowseItem("52", "子评论", arguments = mapOf("root" to "41"),
+            raw = json("""{"root":41,"member":{"name":"甲"}}"""))
+        fixture.source.perform(BrowseAction("sendReply", "replyDetail", args, item,
+            mapOf("message" to "  原文  ", "parent" to "999")))
+        val fields = form(fixture.api().single())
+        assertEquals(mapOf("oid" to "123", "type" to "47", "root" to "52", "parent" to "52",
+            "message" to " 回复 @甲 :   原文  ", "csrf" to "main-csrf", "csrf_token" to "main-csrf"), fields)
+        val stringRoot = item.copy(raw = json("""{"root_str":"41","member":{"uname":"甲"}}"""))
+        fixture.source.perform(BrowseAction("sendReply", "replyDetail", args, stringRoot,
+            mapOf("message" to "  原文  ")))
+        assertEquals(fields, form(fixture.api().last()))
+    }
+
+    @Test fun ordinaryReplyKeepsTypeAndSerializesMentionsAndDynamicSync() = runBlocking {
+        val fixture = Fixture(OK)
+        fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "123", "type" to "47"),
+            values = mapOf("message" to "正文"), mentions = mapOf("甲" to 42L), syncToDynamic = true))
+        val fields = form(fixture.api().single())
+        assertEquals("123", fields["oid"])
+        assertEquals("47", fields["type"])
+        assertEquals("正文", fields["message"])
+        assertEquals(mapOf("甲" to "42"), json(fields.getValue("at_name_to_mid")).mapValues { it.value.jsonPrimitive.content })
+        assertEquals("1", fields["sync_to_dynamic"])
+        assertTrue("root" !in fields && "parent" !in fields)
+    }
+
+    @Test fun replyTypeAliasAndItemTypePrecedenceArePreserved() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"replies":[]}}""", OK, OK, OK, OK)
+        fixture.source.load("reply", request("reply", mapOf("oid" to "123", "replyType" to "47")))
+        fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "123",
+            "type" to "3", "replyType" to "47"), values = mapOf("message" to "回复")))
+        val item = BrowseItem("55", "评论", arguments = mapOf("type" to "1"),
+            raw = json("""{"rpid_str":"55","type":1}"""))
+        fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "123", "type" to "47"),
+            item, mapOf("message" to "回复")))
+        fixture.source.perform(BrowseAction("likeReply", "reply", mapOf("oid" to "123", "type" to "47"), item))
+        fixture.source.perform(BrowseAction("deleteReply", "reply", mapOf("oid" to "123", "type" to "47"), item))
+        val sent = fixture.api()
+        assertEquals("47", sent[0].url.queryParameter("type"))
+        assertEquals("3", form(sent[1])["type"])
+        assertEquals("1", form(sent[2])["type"])
+        assertEquals("1", form(sent[3])["type"])
+        assertEquals("1", form(sent[4])["type"])
+    }
+
     @Test fun threadActionsReturnServerIdentityAndReversibleLikeState() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"reply":{"rpid_str":"9007199254740993",
             "reply_control":{"action":1},"like":2,"content":{"message":"已发布"}}}}""", OK, OK)
@@ -280,6 +367,26 @@ class BrowseMessageSourceTest {
         assertTrue(runCatching { fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "1"), values = mapOf("message" to " "))) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { fixture.source.perform(BrowseAction("delete", "reply", emptyMap())) }.exceptionOrNull() is UnsupportedOperationException)
         assertTrue(fixture.requests.isEmpty())
+    }
+
+    @Test fun addReplySerializesMentionsSyncAndUploadedPicturesAndStopsOnUploadFailure() = runBlocking {
+        val fixture = Fixture(OK)
+        fixture.repository.addReply(123, "正文", type = 1, mentions = mapOf("甲" to 42L),
+            syncToDynamic = true, upload = {
+                Json.parseToJsonElement("""[{"img_src":"https://i.example/a.jpg","img_width":640,"img_height":480}]""") as JsonArray
+            })
+        val fields = form(fixture.api().single())
+        assertEquals("42", json(fields.getValue("at_name_to_mid")).getValue("甲").jsonPrimitive.content)
+        assertEquals("1", fields["sync_to_dynamic"])
+        assertEquals("https://i.example/a.jpg", Json.parseToJsonElement(fields.getValue("pictures")).jsonArray.single()
+            .jsonObject.getValue("img_src").jsonPrimitive.content)
+
+        val failed = Fixture()
+        val error = runCatching {
+            failed.repository.addReply(123, "正文", upload = { throw IllegalStateException("upload failed") })
+        }.exceptionOrNull()
+        assertEquals("upload failed", error?.message)
+        assertTrue(failed.api().isEmpty())
     }
 
     private companion object {

@@ -67,7 +67,7 @@ internal fun isPlaybackMedia(mediaId: String?, downloadId: String): Boolean =
 private fun JsonObject.pgcEpisodes(): List<JsonObject> =
     objects("episodes") + objects("section").flatMap { it.objects("episodes") }
 
-private fun JsonObject.findPgcEpisode(episodeId: Long?, pugv: Boolean, aidHint: Long? = null): JsonObject? {
+internal fun JsonObject.findPgcEpisode(episodeId: Long?, pugv: Boolean, aidHint: Long? = null): JsonObject? {
     val episodes = pgcEpisodes()
     if (episodeId != null) return episodes.firstOrNull { episode ->
         if (pugv) episode.number("id") == episodeId

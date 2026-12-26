@@ -2,22 +2,46 @@ package com.example.piliplus.feature.player
 
 import android.content.Context
 import android.content.Intent
-import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -39,9 +63,11 @@ fun VideoScreen(
     repository: BiliRepository,
     bvid: String,
     onBack: () -> Unit = {},
+    onHome: () -> Unit,
     onVideo: (String) -> Unit = {},
     onUploader: (Long) -> Unit = {},
-    onReplies: (Long) -> Unit = {},
+    replies: @Composable (Map<String, String>, LazyListState, (Int) -> Unit, () -> Long, suspend () -> android.graphics.Bitmap?, (Map<String, String>) -> Unit) -> Unit,
+    replyThread: @Composable (Map<String, String>, Map<String, String>, () -> Long, () -> Unit) -> Unit,
     episodeId: Long? = null,
     cid: Long? = null,
     page: Int? = null,
@@ -62,6 +88,7 @@ fun VideoScreen(
     val context = LocalContext.current
     val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
     val savedSettings by settingsModel.state.collectAsStateWithLifecycle()
+    val settingsReady by settingsModel.ready.collectAsStateWithLifecycle()
     val savedVoiceBalance = (savedSettings.value("audioNormalization") as? JsonPrimitive)?.contentOrNull?.let { it != "0" }
     val resolvedPreferences = preferences.withSettings(savedSettings).copy(voiceBalance = savedVoiceBalance ?: preferences.voiceBalance)
     val settingsError by settingsModel.error.collectAsStateWithLifecycle()
@@ -77,6 +104,7 @@ fun VideoScreen(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var controller by remember { mutableStateOf<MediaController?>(null) }
+    var playing by remember { mutableStateOf(false) }
     val ui by model.state.collectAsStateWithLifecycle()
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
     val detail = ui.detail
@@ -104,24 +132,89 @@ fun VideoScreen(
     var repeatMenu by remember { mutableStateOf(false) }
     var subtitleMenu by remember { mutableStateOf(false) }
     var sendOptions by remember { mutableStateOf(false) }
+    var shootDanmaku by remember { mutableStateOf(false) }
+    val view = LocalView.current
+    var playerBounds by remember { mutableStateOf(Rect.Zero) }
     val related = ui.related
     val progressPreferences = remember(context) { context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE) }
-    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val configuration = LocalConfiguration.current
     val pip = context.activity()?.isInPictureInPictureMode == true
     var expanded by remember { mutableStateOf(false) }
-    var landscapeExited by remember { mutableStateOf(false) }
-    val fullPlayer = pip || expanded || landscape && !landscapeExited
-    LaunchedEffect(landscape) { if (!landscape) landscapeExited = false }
+    val horizontalScreen = savedSettings.bool(
+        "horizontalScreen",
+        configuration.smallestScreenWidthDp >= 600,
+    )
+    val horizontalLayout = videoUsesHorizontalLayout(horizontalScreen, configuration.screenWidthDp, configuration.screenHeightDp)
+    val fullPlayer = pip || expanded
+    val landscapePanels = horizontalLayout && !fullPlayer
     val actionBvid = source?.bvid?.takeIf(String::isNotBlank) ?: activeBvid
-    val episode = detail?.objects("episodes")?.firstOrNull { it.number("id") == activeEpisodeId }
-    val actionAid = detail?.number("aid")?.takeIf { it > 0 } ?: episode?.number("aid") ?: 0
-    val ugc = activeEpisodeId == null && actionBvid.isNotBlank()
+    val ugc = activeEpisodeId == null && seasonId == null && pugvAid == null && pugv != true
+    val showRelatedContent = ugc && savedSettings.bool("showRelatedVideo", true)
+    val showRelatedTab = horizontalLayout && showRelatedContent
+    val episode = if (ugc) null else detail?.findPgcEpisode(activeEpisodeId, ui.source?.pugvAid != null, pugvAid)
+    val actionAid = episode?.number("aid")?.takeIf { it > 0 } ?: detail?.number("aid") ?: 0
+    val replyTarget = videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
+    var threadTarget by rememberSaveable(activeBvid, aid, activeEpisodeId, selectedCid, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
+    val showReplies = savedSettings.bool(if (ugc) "showVideoReply" else "showBangumiReply", true)
+    val rootReply = mediaArguments["rootRpId"] ?: mediaArguments["comment_root_id"]
+    val childReply = mediaArguments["secondRpId"] ?: mediaArguments["comment_secondary_id"] ?: mediaArguments["anchor"]
+    var originalVideo by rememberSaveable(model) { mutableStateOf(true) }
+    val replyArgs = remember(replyTarget, detail, originalVideo, rootReply, childReply, ugc, ui.source?.cid, ui.source?.episodeId) {
+        replyTarget?.let { (oid, type) ->
+            buildMap {
+                put("oid", oid.toString())
+                put("type", type.toString())
+                if (ugc) {
+                    val part = detail?.objects("pages")?.indexOfFirst { it.number("cid") == ui.source?.cid } ?: -1
+                    put("videoPart", (part + 1).coerceAtLeast(1).toString())
+                } else {
+                    (ui.source?.episodeId ?: activeEpisodeId)?.let { put("videoEpisode", it.toString()) }
+                }
+                if (originalVideo && rootReply != null) {
+                    put("rootRpId", rootReply)
+                    if (childReply != null) put("secondRpId", childReply)
+                }
+                if (ugc && detail != null) {
+                    put("intro", detail.text("desc").trim())
+                    val owner = detail.obj("owner")
+                    if (owner.number("mid") > 0) {
+                        put("uploaderMid", owner.number("mid").toString())
+                        put("uploaderName", owner.text("name"))
+                        put("uploaderFace", owner.text("face"))
+                    }
+                }
+            }
+        }
+    }
+    val introList = rememberLazyListState()
+    val commentList = key(replyTarget) { rememberLazyListState() }
+    val relatedList = rememberLazyListState()
+    val playlistList = rememberLazyListState()
+    var commentCount by remember(replyTarget) { mutableStateOf<Long?>(null) }
+    val count = commentCount ?: if (ugc) detail?.obj("stat")?.number("reply", -1) else null
+    val playlist = videoPlaylist(detail, source)
+    val horizontalSeasonPanel = savedSettings.bool(
+        "horizontalSeasonPanel",
+        horizontalScreen,
+    )
+    val showPlaylistTab = horizontalLayout && horizontalSeasonPanel && playlist.size > 1
+    val tabLabels = buildList {
+        if (!horizontalLayout) add("简介") else if (showRelatedTab) add("相关视频")
+        if (showReplies) add(if (count == null || count < 0) "评论" else "评论 ${mediaCount(count)}")
+        if (showPlaylistTab) add("播放列表")
+    }
+    val replyTab = if (!horizontalLayout || showRelatedTab) 1 else 0
+    val playlistTab = replyTab + if (showReplies) 1 else 0
+    val showCommentInitially = showReplies && (rootReply != null || savedSettings.bool("defaultShowComment"))
+    val pager = if (settingsReady) rememberPagerState(
+        initialPage = if (showCommentInitially) replyTab else 0,
+    ) { tabLabels.size.coerceAtLeast(1) } else null
+    val selectedPage = pager?.currentPage?.coerceIn(0, tabLabels.lastIndex.coerceAtLeast(0)) ?: 0
     val queueModel: MediaQueueViewModel = viewModel(key = "media-$bvid-$aid-$episodeId-$mediaArguments") {
         MediaQueueViewModel(repository, MediaQueue.from(mediaArguments))
     }
     val queue by queueModel.state.collectAsStateWithLifecycle()
     var showQueue by rememberSaveable { mutableStateOf(false) }
-    val playlist = videoPlaylist(detail, source)
     val playback = remember(queue, actionBvid, playlist, detail) {
         val parts = if (detail?.objects("pages").orEmpty().size > 1) playlist else emptyList()
         queuePlayback(queue, actionBvid, parts).ifEmpty { playlist }
@@ -135,6 +228,7 @@ fun VideoScreen(
     }
 
     fun selectPlayback(item: VideoPlaylistItem) {
+        if (item.bvid != activeBvid || item.episodeId != activeEpisodeId) originalVideo = false
         activeBvid = item.bvid
         activeEpisodeId = item.episodeId
         selectedCid = item.cid
@@ -218,6 +312,7 @@ fun VideoScreen(
         }
         lifecycle.addObserver(observer)
         val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlayerError(exception: PlaybackException) {
                 runOnMain { if (PlaybackTransport.ownerToken == ownershipToken) error = "播放失败：${exception.errorCodeName} · ${exception.message.orEmpty()}" }
             }
@@ -233,7 +328,10 @@ fun VideoScreen(
                 }
             }
         }
-        runOnMain { player?.addListener(listener) }
+        runOnMain {
+            playing = player?.isPlaying == true
+            player?.addListener(listener)
+        }
         onDispose { runOnMain { lifecycle.removeObserver(observer); player?.removeListener(listener) } }
     }
     LaunchedEffect(activeBvid, aid, activeEpisodeId, selectedCid, quality, reload, page, startMs, seasonId, pugvAid, pugv, resolvedPreferences.voiceBalance) {
@@ -255,7 +353,9 @@ fun VideoScreen(
     }
     LaunchedEffect(controller, ui.source, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
         val media = ui.source ?: return@LaunchedEffect
-        if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid || media.episodeId != activeEpisodeId || activeEpisodeId == null && activeBvid.isNotBlank() && media.bvid != activeBvid) return@LaunchedEffect
+        if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid ||
+            activeEpisodeId != null && media.episodeId != activeEpisodeId ||
+            ugc && activeBvid.isNotBlank() && media.bvid != activeBvid) return@LaunchedEffect
         withContext(Dispatchers.Main.immediate) {
         val player = controller ?: return@withContext
         loading = true; error = null
@@ -315,10 +415,17 @@ fun VideoScreen(
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
     LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
-    LaunchedEffect(actions.sentDanmaku) { actions.sentDanmaku?.let(model::addSentDanmaku) }
+    LaunchedEffect(actions.sentDanmaku) {
+        actions.sentDanmaku?.let { shootDanmaku = false; model.addSentDanmaku(it) }
+    }
     LaunchedEffect(downloadState.notice) { downloadState.notice?.let { snackbar.showSnackbar(it); downloadModel.clearNotice() } }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settingsModel.clearError() } }
-    fun changeFullscreen(value: Boolean) { expanded = value; landscapeExited = !value && landscape }
+    fun changeFullscreen(value: Boolean) { expanded = value }
+    val threadVisible = !fullPlayer && showReplies && replyArgs != null && threadTarget != null
+    val dismissThread = { threadTarget = null }
+    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+    val backFromPane = if (threadVisible) ({ dispatcher?.onBackPressed() ?: dismissThread() }) else onBack
+    BackHandler(threadVisible, onBack = dismissThread)
     BackHandler(fullPlayer && !pip) {
         changeFullscreen(false)
         fullscreenExitOrientation(resolvedPreferences.fullscreenMode)?.let { context.activity()?.requestedOrientation = it }
@@ -378,7 +485,7 @@ fun VideoScreen(
                 source?.subtitles?.forEachIndexed { i, track -> DropdownMenuItem(text = { Text(track.name) }, onClick = { selectedSubtitle = i; subtitleMenu = false }) }
             }
         }
-        FilterChip(selected = showDanmaku, onClick = { showDanmaku = !showDanmaku; settingsModel.set("enableShowDanmaku", JsonPrimitive(showDanmaku)) }, label = { Text("弹幕") })
+        if (fullPlayer) FilterChip(selected = showDanmaku, onClick = { showDanmaku = !showDanmaku; settingsModel.set("enableShowDanmaku", JsonPrimitive(showDanmaku)) }, label = { Text("弹幕") })
         TextButton(onClick = { danmakuSettings = true }) { Text("弹幕设置") }
         FilterChip(selected = background, onClick = { background = !background; settingsModel.set("continuePlayInBackground", JsonPrimitive(background)) }, label = { Text("后台播放") })
         TextButton(onClick = { source?.let { downloadModel.show(it, playlist, resolvedPreferences, savedSettings.bool("cachePlayInfo", true)) } }, enabled = source != null) { Text("缓存") }
@@ -393,71 +500,208 @@ fun VideoScreen(
         }, enabled = ugc && source?.audio?.isNotEmpty() == true) { Text("听视频") }
     }
 
-    Scaffold(modifier = modifier, snackbarHost = { SnackbarHost(snackbar) }, topBar = {
-        if (!fullPlayer) TopAppBar(title = { Text("播放") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } })
-    }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+    @Composable
+    fun introContent() {
+        LazyColumn(Modifier.fillMaxSize(), state = introList, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (loading || ui.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            (error ?: ui.error)?.let { text -> item { Text(text, color = MaterialTheme.colorScheme.error); TextButton(onClick = { reload++ }) { Text("重试") } } }
+            item {
+                Text(source?.title ?: detail?.text("title") ?: bvid, style = MaterialTheme.typography.titleLarge)
+                val owner = detail?.obj("owner")
+                TextButton(onClick = { owner?.number("mid")?.let(onUploader) }, enabled = owner?.number("mid") != null && owner.number("mid") > 0) { Text(owner?.text("name") ?: "UP主") }
+                Text(detail?.text("desc").orEmpty(), style = MaterialTheme.typography.bodyMedium)
+            }
+            item {
+                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) { streamControls() }
+            }
+            item {
+                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    TripleLikeButton(actions.liked, ugc && !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { tripling = it }
+                    TextButton(onClick = actionsModel::showCoins, enabled = ugc && !actions.busy) { Text("投币") }
+                    Box(Modifier.combinedClickable(
+                        enabled = ugc && actionAid > 0 && !actions.busy,
+                        onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"), savedSettings.long("quickFavId").takeIf { it > 0 }) },
+                        onLongClick = if (savedSettings.bool("enableQuickFav")) ({ actionsModel.showFavorites() }) else null,
+                    ).padding(horizontal = 12.dp, vertical = 12.dp)) { Text("收藏", color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) }
+                    TextButton(onClick = {
+                        val url = if (episodeId != null) "https://www.bilibili.com/bangumi/play/ep$episodeId" else "https://www.bilibili.com/video/$actionBvid"
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${source?.title.orEmpty()} $url"), "分享视频"))
+                    }) { Text("分享") }
+                }
+            }
+            if (!showPlaylistTab && playlist.size > 1) item { Text(if (activeEpisodeId != null) "选集" else if (detail?.objects("pages").orEmpty().size > 1) "分P" else "合集", style = MaterialTheme.typography.titleMedium) }
+            if (!showPlaylistTab) items(playlist, key = { "playlist-" + it.cid }) { item ->
+                if (playlist.size > 1) OutlinedButton(onClick = { selectPlayback(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.title + if (source?.cid == item.cid) " · 正在播放" else "") }
+            }
+            if (!showRelatedTab && showRelatedContent && related.isNotEmpty()) item { Text("相关推荐", style = MaterialTheme.typography.titleMedium) }
+            if (!showRelatedTab && showRelatedContent) items(related, key = { "related-${it.text("bvid")}" }) { item ->
+                OutlinedCard(onClick = { onVideo(item.text("bvid")) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(item.text("title")); Text(item.obj("owner").text("name"), style = MaterialTheme.typography.bodySmall) } }
+            }
+        }
+    }
+
+    val metadata = ui.source
+    val track = metadata?.video?.firstOrNull()?.takeIf { it.width > 0 && it.height > 0 }
+    val dimension = if (ugc && track == null) detail?.objects("pages")
+        ?.firstOrNull { it.number("cid") == (metadata?.cid ?: selectedCid) }?.obj("dimension") else null
+    val width = dimension?.number("width") ?: 0L
+    val height = dimension?.number("height") ?: 0L
+    val ratio = when {
+        track != null -> track.width.toFloat() / track.height
+        width > 0 && height > 0 -> if (dimension?.number("rotate") == 1L) height.toFloat() / width else width.toFloat() / height
+        mediaArguments["isVertical"] == "true" -> 9f / 16f
+        else -> 16f / 9f
+    }
+    val header = remember(model) { VideoHeaderScroll(0f, ratio) }
+    SideEffect { header.updateRatio(ratio, fullPlayer) }
+    Scaffold(
+        modifier = modifier,
+        snackbarHost = { SnackbarHost(snackbar) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { padding ->
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding)) {
+            val safeArea = if (!fullPlayer && !savedSettings.bool("removeSafeArea")) WindowInsets.safeDrawing.asPaddingValues() else PaddingValues(0.dp)
+            val leftInset = safeArea.calculateLeftPadding(LocalLayoutDirection.current)
+            val rightInset = safeArea.calculateRightPadding(LocalLayoutDirection.current)
+            val topInset = safeArea.calculateTopPadding()
+            val leftWidth = if (landscapePanels) videoLeftPanelWidth(maxWidth.value, maxHeight.value).dp else maxWidth
+            val playerWidth = if (landscapePanels) (leftWidth - leftInset).coerceAtLeast(0.dp) else maxWidth
+            val availableHeight = (maxHeight - topInset).coerceAtLeast(0.dp)
+            val shortSide = minOf(maxWidth, maxHeight)
+            val longSide = maxOf(maxWidth, maxHeight)
+            val normalHeight = shortSide / (16f / 9f)
+            val expandedHeight = when {
+                fullPlayer -> maxHeight
+                landscapePanels -> playerWidth / (16f / 9f)
+                else -> portraitVideoHeight(shortSide.value, longSide.value, ratio).dp
+            }.coerceAtMost(availableHeight)
+            val pinnedHeight = if (playing) normalHeight else 56.dp
+            val density = LocalDensity.current
+            val collapsible = !fullPlayer && !landscapePanels
+            val limit = with(density) { (expandedHeight - pinnedHeight).toPx().coerceAtLeast(0f) }
+            val shouldExpand = playing && header.collapsed > 0f && collapsedVideoOverlaps(
+                expandedHeight.value, pinnedHeight.value, with(density) { header.collapsed.toDp().value },
+            )
+            if (collapsible) SideEffect { header.updateLimit(limit, shouldExpand) }
+            val collapsed = if (!collapsible || shouldExpand) 0f else header.collapsed.coerceAtMost(limit)
+            val playerHeight = expandedHeight - with(density) { collapsed.toDp() }
+            val playerModifier = Modifier.absoluteOffset(x = if (landscapePanels) leftInset else 0.dp, y = topInset)
+                .size(playerWidth, playerHeight)
+            if (topInset > 0.dp) Box(Modifier.fillMaxWidth().height(topInset).background(Color.Black))
             val player = controller
-            if (player != null && ownsCurrentMedia && activeOwner == ownershipToken) PlayerSurface(player, modifier = if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+            if (player != null && ownsCurrentMedia && activeOwner == ownershipToken) PlayerSurface(player,
+                modifier = playerModifier
+                    .onGloballyPositioned { playerBounds = it.boundsInWindow() },
                 danmaku = ui.danmaku, showDanmaku = showDanmaku, blockedWords = blockedWords, subtitles = ui.subtitleCues, preferences = resolvedPreferences, ownershipToken = ownershipToken,
-                onPosition = { position = it }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen, error = error ?: ui.error, onRetry = { reload++ },
+                onPosition = { position = it }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen,
+                fullscreenVideoIsVertical = ratio < 1f, error = error ?: ui.error, onRetry = { reload++ },
                 onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } },
                 seekPreview = ui.seekPreview, onSpeed = { settingsModel.set("playSpeedDefault", JsonPrimitive(it), PreferenceBox.VIDEO) },
                 onPrevious = if (playback.size > 1) ({ movePlayback(-1) }) else null,
                 onNext = if (playback.size > 1) ({ movePlayback(1) }) else null,
-                interactionActive = tripling, extraControls = { if (fullPlayer) streamControls() })
-            else Box(if (fullPlayer) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                interactionActive = tripling, onBack = backFromPane, onHome = onHome,
+                extraControls = { if (fullPlayer) streamControls() })
+            else Box(playerModifier, contentAlignment = Alignment.Center) {
+                if (!pip) IconButton(backFromPane, Modifier.align(Alignment.TopStart)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回")
+                }
                 if (error == null && ui.error == null) CircularProgressIndicator()
                 else Column { Text(error ?: ui.error.orEmpty()); TextButton(onClick = { reload++ }) { Text("重试") } }
             }
-            if (!fullPlayer) LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (loading || ui.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                (error ?: ui.error)?.let { text -> item { Text(text, color = MaterialTheme.colorScheme.error); TextButton(onClick = { reload++ }) { Text("重试") } } }
-                item {
-                    Text(source?.title ?: detail?.text("title") ?: bvid, style = MaterialTheme.typography.titleLarge)
-                    val owner = detail?.obj("owner")
-                    TextButton(onClick = { owner?.number("mid")?.let(onUploader) }, enabled = owner?.number("mid") != null && owner.number("mid") > 0) { Text(owner?.text("name") ?: "UP主") }
-                    Text(detail?.text("desc").orEmpty(), style = MaterialTheme.typography.bodyMedium)
+            if (landscapePanels) {
+                Box(Modifier.absoluteOffset(x = leftInset, y = topInset + playerHeight)
+                    .size(playerWidth, (maxHeight - topInset - playerHeight).coerceAtLeast(0.dp))) {
+                    introContent()
                 }
-                item {
-                    Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) { streamControls() }
-                }
-                item {
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
-                        TripleLikeButton(actions.liked, ugc && !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { tripling = it }
-                        TextButton(onClick = actionsModel::showCoins, enabled = ugc && !actions.busy) { Text("投币") }
-                        Box(Modifier.combinedClickable(
-                            enabled = ugc && actionAid > 0 && !actions.busy,
-                            onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"), savedSettings.long("quickFavId").takeIf { it > 0 }) },
-                            onLongClick = if (savedSettings.bool("enableQuickFav")) ({ actionsModel.showFavorites() }) else null,
-                        ).padding(horizontal = 12.dp, vertical = 12.dp)) { Text("收藏", color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) }
-                        TextButton(onClick = { actionAid.takeIf { it > 0 }?.let(onReplies) }, enabled = actionAid > 0) { Text("评论 ${detail?.obj("stat")?.number("reply") ?: 0}") }
-                        TextButton(onClick = {
-                            val url = if (episodeId != null) "https://www.bilibili.com/bangumi/play/ep$episodeId" else "https://www.bilibili.com/video/$actionBvid"
-                            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${source?.title.orEmpty()} $url"), "分享视频"))
-                        }) { Text("分享") }
+            }
+            if (!fullPlayer) Box(
+                (if (landscapePanels) Modifier.absoluteOffset(x = leftWidth, y = topInset)
+                    .size((maxWidth - leftWidth - rightInset).coerceAtLeast(0.dp), (maxHeight - topInset).coerceAtLeast(0.dp))
+                else Modifier.offset(y = topInset + playerHeight).size(maxWidth, (availableHeight - playerHeight).coerceAtLeast(0.dp))
+                    .nestedScroll(header)).clipToBounds(),
+            ) {
+                Column(Modifier.fillMaxSize().then(if (threadVisible) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)) {
+                    if (pager != null) {
+                        VideoTabs(tabLabels, selectedPage, showDanmaku,
+                            onSelect = { index ->
+                                scope.launch {
+                                    if (selectedPage != index) pager.animateScrollToPage(index)
+                                    else {
+                                        if (!landscapePanels) header.expand()
+                                        when {
+                                            showReplies && index == replyTab -> commentList
+                                            showPlaylistTab && index == playlistTab -> playlistList
+                                            showRelatedTab -> relatedList
+                                            else -> introList
+                                        }.animateScrollToItem(0)
+                                    }
+                                }
+                            },
+                            onShoot = { shootDanmaku = true },
+                            onToggle = {
+                                showDanmaku = !showDanmaku
+                                settingsModel.set("enableShowDanmaku", JsonPrimitive(showDanmaku))
+                            },
+                        )
+                        if (tabLabels.isNotEmpty()) HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.Top) { tab ->
+                            if (!landscapePanels && tab == 0) {
+                                introContent()
+                                return@HorizontalPager
+                            }
+                            if (showRelatedTab && tab == 0) {
+                                LazyColumn(Modifier.fillMaxSize(), state = relatedList, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    items(related, key = { "related-tab-${it.text("bvid")}" }) { item ->
+                                        OutlinedCard(onClick = { onVideo(item.text("bvid")) }, modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.padding(12.dp)) { Text(item.text("title")); Text(item.obj("owner").text("name"), style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                    }
+                                }
+                                return@HorizontalPager
+                            }
+                            if (showPlaylistTab && tab == playlistTab) {
+                                LazyColumn(Modifier.fillMaxSize(), state = playlistList, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(playlist, key = { "playlist-tab-${it.cid}" }) { item ->
+                                        OutlinedButton(onClick = { selectPlayback(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.title + if (source?.cid == item.cid) " · 正在播放" else "") }
+                                    }
+                                }
+                                return@HorizontalPager
+                            }
+                            if (showReplies && tab == replyTab) {
+                                if (replyArgs != null) {
+                                    replies(replyArgs, commentList, { commentCount = it.toLong() }, { position }, {
+                                        if (PlaybackTransport.ownerToken == ownershipToken && source?.downloadId == ui.source?.downloadId)
+                                            captureVideoFrame(view, playerBounds) else null
+                                    }, { threadTarget = it })
+                                } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    val failure = ui.error
+                                    if (failure == null) CircularProgressIndicator()
+                                    else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(failure)
+                                        TextButton(onClick = { reload++ }) { Text("重试") }
+                                    }
+                                }
+                                return@HorizontalPager
+                            }
+                        }
+                    } else if (!landscapePanels) {
+                        introContent()
                     }
                 }
-                item {
-                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                        OutlinedTextField(value = actions.message, onValueChange = actionsModel::setMessage, placeholder = { Text("发送弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { sendOptions = !sendOptions }) { Text("样式") }
-                        TextButton(onClick = { source?.let { actionsModel.sendDanmaku(it.cid, position) } }, enabled = actions.message.isNotBlank() && source?.bvid?.isNotBlank() == true && !actions.busy) { Text("发送") }
-                    }
-                }
-                if (sendOptions) item {
-                    DanmakuSendOptions(actions, actionsModel::setDanmakuMode, actionsModel::setDanmakuFontSize, actionsModel::setDanmakuColor)
-                }
-                if (playlist.size > 1) item { Text(if (activeEpisodeId != null) "选集" else if (detail?.objects("pages").orEmpty().size > 1) "分P" else "合集", style = MaterialTheme.typography.titleMedium) }
-                items(playlist, key = { "playlist-" + it.cid }) { item ->
-                    if (playlist.size > 1) OutlinedButton(onClick = { selectPlayback(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.title + if (source?.cid == item.cid) " · 正在播放" else "") }
-                }
-                if (related.isNotEmpty()) item { Text("相关推荐", style = MaterialTheme.typography.titleMedium) }
-                items(related, key = { "related-${it.text("bvid")}" }) { item ->
-                    OutlinedCard(onClick = { onVideo(item.text("bvid")) }, modifier = Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text(item.text("title")); Text(item.obj("owner").text("name"), style = MaterialTheme.typography.bodySmall) } }
+                if (threadVisible) {
+                    val target = threadTarget
+                    if (target != null && replyArgs != null) replyThread(target, replyArgs, { position }, dismissThread)
                 }
             }
         }
+    }
+    if (shootDanmaku) ModalBottomSheet(onDismissRequest = { shootDanmaku = false }, dragHandle = null) {
+        Row(Modifier.fillMaxWidth().imePadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(value = actions.message, onValueChange = actionsModel::setMessage, placeholder = { Text("发送弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
+            TextButton(onClick = { sendOptions = !sendOptions }) { Text("样式") }
+            TextButton(onClick = { source?.let { actionsModel.sendDanmaku(it.cid, position, it.bvid) } },
+                enabled = actions.message.isNotBlank() && source?.bvid?.isNotBlank() == true && !actions.busy) { Text("发送") }
+        }
+        if (sendOptions) DanmakuSendOptions(actions, actionsModel::setDanmakuMode, actionsModel::setDanmakuFontSize, actionsModel::setDanmakuColor)
     }
     VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settingsModel.set("coinWithLike", JsonPrimitive(it)) }
     if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settingsModel::saveDanmaku)
@@ -468,4 +712,37 @@ fun VideoScreen(
     VideoDownloadDialog(downloadModel, downloadState, source, { settingsModel.set("cachePlayInfo", JsonPrimitive(it)) }) {
         action { context.startActivity(Intent("com.example.piliplus.SHORTCUT", android.net.Uri.parse("piliplus://download")).setPackage(context.packageName)) }
     }
+}
+
+@Composable
+private fun VideoTabs(
+    labels: List<String>, selected: Int, showDanmaku: Boolean,
+    onSelect: (Int) -> Unit, onShoot: () -> Unit, onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().height(45.dp).padding(end = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            if (labels.isNotEmpty()) PrimaryTabRow(selectedTabIndex = selected, modifier = Modifier.widthIn(max = (96 * labels.size).dp),
+                divider = {}, indicator = {
+                    if (labels.size > 1) TabRowDefaults.PrimaryIndicator(Modifier.tabIndicatorOffset(selected, matchContentSize = true))
+                }) {
+                labels.forEachIndexed { index, label ->
+                    Tab(selected == index, onClick = { onSelect(index) }, modifier = Modifier.height(45.dp),
+                        selectedContentColor = if (labels.size == 1) colors.onSurface else colors.primary,
+                        unselectedContentColor = colors.onSurfaceVariant) {
+                        Text(label, fontSize = 13.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+        TextButton(onShoot, modifier = Modifier.height(32.dp), contentPadding = PaddingValues(0.dp)) {
+            Text("发弹幕", fontSize = 12.sp, color = colors.onSurfaceVariant)
+        }
+        IconButton(onToggle, Modifier.size(38.dp).semantics { contentDescription = if (showDanmaku) "关闭弹幕" else "开启弹幕" }) {
+            val icons = remember { FontFamily(Font(com.example.piliplus.core.designsystem.R.font.custom_icon)) }
+            Text(if (showDanmaku) "\ue802" else "\ue801", fontFamily = icons, fontSize = 22.sp,
+                color = if (showDanmaku) colors.secondary else colors.outline)
+        }
+    }
+    HorizontalDivider(color = colors.outlineVariant.copy(alpha = .1f))
 }

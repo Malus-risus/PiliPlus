@@ -38,7 +38,9 @@ data class BrowsePage(
     val replySort: Int? = null,
     val foldToken: String? = null, val foldText: String? = null, val foldTitle: String? = null,
     val inputDisabled: Boolean = false, val rootText: String? = null,
+    val replyTitle: String? = null,
     val removedReplies: List<BrowseItem> = emptyList(),
+    val replyUpperMid: Long = 0,
 )
 
 data class BrowseState(
@@ -61,14 +63,28 @@ data class BrowseState(
     val fetchingThread: Boolean = false,
     val foldToken: String? = null, val foldText: String? = null,
     val inputDisabled: Boolean = false, val rootText: String? = null,
+    val replyTitle: String? = null,
     val threadConfirmation: Boolean = false,
     val replyTree: ReplyTree? = null,
     val showThread: Boolean = false,
     val removedReplies: List<BrowseItem> = emptyList(),
+    val replyUpperMid: Long = 0,
 ) {
+    internal val featuredReplies: Boolean get() = replyTitle == "精选评论"
     internal val threadReady: Boolean get() = replyTree != null
     internal val threadRoot: BrowseItem?
         get() = items.firstOrNull()?.takeIf { it.kind == BrowseKind.Reply && it.id == it.arguments["root"] }
+
+    internal fun parentChain(item: BrowseItem): List<BrowseItem> {
+        val chain = mutableListOf(item)
+        for (index in items.indexOfFirst { it.id == item.id } - 1 downTo 0) {
+            val row = items[index]
+            val child = chain.last().raw
+            if (row.id == firstText(child.str("parent_str"), child.str("parent"))) chain.add(row)
+        }
+        threadRoot?.takeIf { it.id != chain.last().id }?.let(chain::add)
+        return chain.asReversed()
+    }
 
     internal val threadProgress: Float
         get() {
@@ -129,7 +145,7 @@ object BrowseRoutes {
         "message" -> "消息"
         "whisper" -> "私信"
         "whisperDetail" -> "私信会话"
-        "reply" -> "评论"
+        "reply" -> "查看评论"
         "replyDetail" -> "评论详情"
         "article", "articleList" -> "专栏"
         "subscription", "subscriptionDetail" -> "订阅合集"

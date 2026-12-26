@@ -338,6 +338,7 @@ private fun PiliPlusApp(
                             route, graph, preferences, navigate, back,
                             stack.firstOrNull() == route, tab.route, feedback,
                             bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
+                            onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
                         )
                     }
                 },
@@ -484,6 +485,17 @@ private fun homeBrowsePreferences(preferences: AppPreferences): BrowsePreference
     )
 }
 
+@Composable
+private fun rememberReplySource(graph: AppGraph): BiliBrowseDataSource {
+    val context = LocalContext.current.applicationContext
+    return remember(graph) {
+        BiliBrowseDataSource(graph.repository,
+            replyGrpc = com.example.piliplus.core.data.ReplyGrpc(graph.api, graph.settings::grpcBuvid),
+            replyContext = context,
+            replyPreferences = { graph.settings.preferences.value })
+    }
+}
+
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun AppDestination(
@@ -502,6 +514,7 @@ private fun AppDestination(
     onMine: () -> Unit,
     onMessage: () -> Unit,
     onTabFeedback: () -> Unit,
+    onHome: () -> Unit,
 ) {
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
     val playerPreferences = remember(preferences) {
@@ -603,6 +616,7 @@ private fun AppDestination(
             onOpenOwner = { mid, _ -> navigate("member", mapOf("mid" to mid.toString())) },
         )
         "video" -> {
+            val replySource = rememberReplySource(graph)
             val bvid = args["bvid"].orEmpty()
             val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
             val episodeId = args["epId"]?.toLongOrNull()?.takeIf { it > 0 }
@@ -632,9 +646,25 @@ private fun AppDestination(
                     else -> null
                 },
                 onBack = onBack,
+                onHome = onHome,
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
-                onReplies = { navigate("reply", mapOf("oid" to it.toString(), "type" to "1")) },
+                replies = { target, list, onCount, position, frame, openThread ->
+                    BrowseScreen(
+                        "reply", target - listOf("videoPart", "videoEpisode"), navigate, graph.api, currentMid = account?.mid,
+                        replyOrigin = target,
+                        dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                        listState = list, searchSettings = graph.settings, searchFeedback = feedback,
+                        videoReplies = true, onReplyCount = onCount, videoPositionMs = position, videoFrame = frame,
+                        onOpenVideoThread = openThread,
+                    )
+                },
+                replyThread = { target, origin, position, dismiss ->
+                    BrowseScreen("replyDetail", target, navigate, graph.api, currentMid = account?.mid,
+                        dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                        searchSettings = graph.settings, searchFeedback = feedback, videoPositionMs = position,
+                        replyOrigin = origin, dismissVideoThread = dismiss)
+                },
                 onAudio = { videoId, cid, startMs ->
                     navigate("audio", buildMap {
                         put("bvid", videoId)
@@ -800,11 +830,7 @@ private fun AppDestination(
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
                         dataSource = if (name == "reply" || name == "replyDetail") {
-                            remember(graph) {
-                                BiliBrowseDataSource(graph.repository,
-                                    replyGrpc = com.example.piliplus.core.data.ReplyGrpc(graph.api, graph.settings::grpcBuvid),
-                                    replyPreferences = { graph.settings.preferences.value })
-                            }
+                            rememberReplySource(graph)
                         } else BrowseDataSource.Unavailable,
                         currentMid = account?.mid, showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,

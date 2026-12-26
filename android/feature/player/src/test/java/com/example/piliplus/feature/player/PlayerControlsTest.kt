@@ -1,9 +1,69 @@
 package com.example.piliplus.feature.player
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerControlsTest {
+    @Test fun portraitHeaderShrinksBeforeTheListAndExpandsOnlyAfterItReachesTheTop() {
+        val header = VideoHeaderScroll(100f)
+        val drag = NestedScrollSource.UserInput
+        assertEquals(Offset(0f, -100f), header.onPreScroll(Offset(24f, -130f), drag))
+        assertEquals(Offset.Zero, header.onPreScroll(Offset(0f, 80f), drag))
+        assertEquals(Offset(0f, 50f), header.onPostScroll(Offset(0f, 30f), Offset(0f, 50f), drag))
+        assertEquals(50f, header.collapsed, 0f)
+        header.expand()
+        assertEquals(0f, header.collapsed, 0f)
+        assertEquals(Offset.Zero, VideoHeaderScroll(0f).onPreScroll(Offset(0f, -30f), drag))
+    }
+
+    @Test fun portraitVideoHeightUsesMediaRatioAndViewportCap() {
+        assertEquals(225f, portraitVideoHeight(400f, 800f, 16f / 9f), 0.01f)
+        assertEquals(300f, portraitVideoHeight(400f, 800f, 4f / 3f), 0.01f)
+        assertEquals(520f, portraitVideoHeight(400f, 800f, 9f / 16f), 0.01f)
+    }
+
+    @Test fun playbackOnlyExpandsAHeaderThatWouldOverlapTheContent() {
+        val header = VideoHeaderScroll(300f)
+        val drag = NestedScrollSource.UserInput
+        header.onPreScroll(Offset(0f, -40f), drag)
+        header.updateLimit(100f, shouldExpand = collapsedVideoOverlaps(300f, 200f, header.collapsed))
+        assertEquals(40f, header.collapsed, 0f)
+        header.updateLimit(300f, shouldExpand = false)
+        assertEquals(40f, header.collapsed, 0f)
+        header.onPreScroll(Offset(0f, -100f), drag)
+        header.updateLimit(100f, shouldExpand = collapsedVideoOverlaps(300f, 200f, header.collapsed))
+        assertEquals(0f, header.collapsed, 0f)
+        assertFalse(collapsedVideoOverlaps(300f, 200f, 100.004f))
+        assertTrue(collapsedVideoOverlaps(300f, 200f, 100.006f))
+    }
+
+    @Test fun mediaRatioChangeWhileFullscreenPreservesThePreviousHeaderOffset() {
+        val header = VideoHeaderScroll(200f)
+        header.onPreScroll(Offset(0f, -40f), NestedScrollSource.UserInput)
+        header.updateRatio(4f / 3f, fullscreen = true)
+        header.updateRatio(4f / 3f, fullscreen = false)
+        assertEquals(40f, header.collapsed, 0f)
+        header.updateRatio(9f / 16f, fullscreen = false)
+        assertEquals(0f, header.collapsed, 0f)
+    }
+
+    @Test fun videoUsesHorizontalLayoutOnlyForEnabledWideWindows() {
+        assertFalse(videoUsesHorizontalLayout(false, 900, 600))
+        assertFalse(videoUsesHorizontalLayout(true, 599, 400))
+        assertFalse(videoUsesHorizontalLayout(true, 600, 600))
+        assertTrue(videoUsesHorizontalLayout(true, 600, 599))
+    }
+
+    @Test fun videoPanelWidthMatchesTheOriginalRatioAndWideWindowLimits() {
+        assertEquals(350f, videoLeftPanelWidth(700f, 300f), 0.01f)
+        assertEquals(432f, videoLeftPanelWidth(700f, 400f), 0.01f)
+        assertEquals(490f, videoLeftPanelWidth(700f, 600f), 0.01f)
+        assertEquals(360f, videoLeftPanelWidth(720f, 600f), 0.01f)
+        assertEquals(575f, videoLeftPanelWidth(1000f, 400f), 0.01f)
+    }
+
     @Test fun doubleTapKeepsTheOriginalQuarterScreenZones() {
         assertEquals(DoubleTapAction.BACKWARD, doubleTapAction(0.24f, false, false, true))
         assertEquals(DoubleTapAction.TOGGLE, doubleTapAction(0.25f, false, false, true))
@@ -63,11 +123,11 @@ class PlayerControlsTest {
         assertEquals(true, gestureFullscreen(-3f, false))
         assertEquals(false, gestureFullscreen(-3f, true))
         assertNull(gestureFullscreen(2f, false))
-        assertNull(fullscreenOrientation(1, 1920, 1080, 2f))
-        assertNull(fullscreenOrientation(5, 1920, 1080, 2f))
+        assertNull(fullscreenOrientation(1, isVertical = false, 2f))
+        assertNull(fullscreenOrientation(5, isVertical = false, 2f))
         assertNull(fullscreenExitOrientation(1))
         assertEquals(1, fullscreenExitOrientation(0))
-        assertEquals(1, fullscreenOrientation(0, 1080, 1920, 2f))
-        assertEquals(0, fullscreenOrientation(0, 1920, 1080, 2f))
+        assertEquals(1, fullscreenOrientation(0, isVertical = true, 2f))
+        assertEquals(0, fullscreenOrientation(0, isVertical = false, 2f))
     }
 }

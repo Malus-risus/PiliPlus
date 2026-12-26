@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.Pause
@@ -62,6 +64,7 @@ internal fun PlayerSurface(
     preferences: PlayerPreferences = PlayerPreferences(),
     onFullscreen: (Boolean) -> Unit = {},
     fullscreen: Boolean = false,
+    fullscreenVideoIsVertical: Boolean? = null,
     error: String? = null,
     onRetry: () -> Unit = {},
     ownershipToken: String? = null,
@@ -70,6 +73,8 @@ internal fun PlayerSurface(
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     interactionActive: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    onHome: (() -> Unit)? = null,
     extraControls: @Composable RowScope.() -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -94,22 +99,33 @@ internal fun PlayerSurface(
     var seekPosition by remember { mutableStateOf<Long?>(null) }
     var quickSeek by remember { mutableIntStateOf(0) }
     val currentOnPosition by rememberUpdatedState(onPosition)
+    val currentOnFullscreen by rememberUpdatedState(onFullscreen)
     val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val previousBrightness = remember(activity) { PlaybackTransport.baselineBrightness
         ?: (activity?.window?.attributes?.screenBrightness ?: -1f).also { PlaybackTransport.baselineBrightness = it } }
     val previousOrientation = remember(activity) { activity?.requestedOrientation }
+    val screenRatio by rememberUpdatedState(
+        maxOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat() /
+            minOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1),
+    )
 
     fun ownsPlayer(): Boolean = ownershipToken == null || PlaybackTransport.ownerToken == ownershipToken
     fun showControls() { controls = true; interaction++ }
     fun setFullscreen(expanded: Boolean) {
         if (!ownsPlayer()) return
-        onFullscreen(expanded)
+        currentOnFullscreen(expanded)
         if (expanded) {
-            val ratio = maxOf(configuration.screenWidthDp, configuration.screenHeightDp).toFloat() /
-                minOf(configuration.screenWidthDp, configuration.screenHeightDp).coerceAtLeast(1)
-            fullscreenOrientation(preferences.fullscreenMode, player.videoSize.width, player.videoSize.height, ratio)
-                ?.let { activity?.requestedOrientation = it }
+            if (fullscreenVideoIsVertical == null) {
+                fullscreenOrientation(preferences.fullscreenMode, player.videoSize.height > player.videoSize.width, screenRatio)
+                    ?.let { activity?.requestedOrientation = it }
+            }
         } else fullscreenExitOrientation(preferences.fullscreenMode)?.let { activity?.requestedOrientation = it }
+    }
+    LaunchedEffect(activity, fullscreen, ownsPlayback, preferences.fullscreenMode, fullscreenVideoIsVertical) {
+        if (fullscreen && !pip && ownsPlayer() && fullscreenVideoIsVertical != null) {
+            fullscreenOrientation(preferences.fullscreenMode, fullscreenVideoIsVertical, screenRatio)
+                ?.let { if (activity?.requestedOrientation != it) activity?.requestedOrientation = it }
+        }
     }
     fun togglePlayback() {
         if (!ownsPlayer()) return
@@ -303,6 +319,21 @@ internal fun PlayerSurface(
             }
         }
         if (controls && !pip && fullscreen) TextButton(onClick = { locked = !locked; showControls() }, modifier = Modifier.align(Alignment.CenterStart)) { Text(if (locked) "解锁" else "锁定", color = Color.White) }
+        if (onBack != null && !pip && !locked && (controls || !playing)) {
+            Row(Modifier.align(Alignment.TopStart)) {
+                IconButton(onClick = { if (fullscreen) setFullscreen(false) else onBack() }, modifier = Modifier.size(42.dp, 34.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", Modifier.size(15.dp), tint = Color.White)
+                }
+                if (onHome != null && (!fullscreen || configuration.screenWidthDp > configuration.screenHeightDp)) {
+                    IconButton(onClick = {
+                        if (ownsPlayer()) player.pause()
+                        onHome()
+                    }, modifier = Modifier.size(42.dp, 34.dp)) {
+                        Icon(Icons.Filled.Home, "返回主页", Modifier.size(15.dp), tint = Color.White)
+                    }
+                }
+            }
+        }
         if (controls && !pip && !locked) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 8.dp)) {
             if (!live) Slider(
                 value = (seekPosition ?: position ?: 0).toFloat().coerceIn(0f, duration.coerceAtLeast(1).toFloat()),

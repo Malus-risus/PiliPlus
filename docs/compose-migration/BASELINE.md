@@ -2,9 +2,9 @@
 
 This is a source inventory and acceptance matrix, not a completion report. All native implementation and verification statuses start as `unverified`. Source checkboxes describe the old app only.
 
-Source commit: `72422c23d816e7d0b227f43f8917b04a1e2c2dd2`. Target scope: native Android only; compilation and tests run only in GitHub Actions.
+Source commit: `531510cc81f678e9b9344e2b81d0346d12b6a8fa`. Target scope: native Android only; compilation and tests run only in GitHub Actions.
 
-Inventoried: **71 registered routes**, **254 persisted setting declarations**, **156 README checklist entries**, **295 public static HTTP-layer methods**.
+Inventoried: **71 registered routes**, **255 persisted setting declarations**, **156 README checklist entries**, **300 public static HTTP-layer methods**.
 
 Also inventoried: **5 local-cache keys** and **9 typed instance/top-level HTTP support methods**. These are separate from application settings and static domain APIs.
 
@@ -17,7 +17,7 @@ Also inventoried: **5 local-cache keys** and **9 typed instance/top-level HTTP s
 | `/` | `MainApp` — `lib/pages/main/view.dart:25` | `android/app` | unverified |
 | `/home` | `HomePage` — `lib/pages/home/view.dart:15` | `android/feature/browse` | unverified |
 | `/hot` | `HotPage` — `lib/pages/hot/view.dart:18` | `android/feature/browse` | unverified |
-| `/videoV` | `VideoDetailPageV` — `lib/pages/video/view.dart:90` | `android/feature/player` | unverified |
+| `/videoV` | `VideoDetailPageV` — `lib/pages/video/view.dart:91` | `android/feature/player` | unverified |
 | `/webview` | `WebviewPage` — `lib/pages/webview/view.dart:31` | `android/feature/tools` | unverified |
 | `/setting` | `SettingPage` — `lib/pages/setting/view.dart:34` | `android/feature/settings` | unverified |
 | `/fav` | `FavPage` — `lib/pages/fav/view.dart:16` | `android/feature/browse` | unverified |
@@ -56,7 +56,7 @@ Also inventoried: **5 local-cache keys** and **9 typed instance/top-level HTTP s
 | `/subDetail` | `SubDetailPage` — `lib/pages/subscription_detail/view.dart:19` | `android/feature/browse` | unverified |
 | `/danmakuBlock` | `DanmakuBlockPage` — `lib/pages/danmaku_block/view.dart:21` | `android/feature/tools` | unverified |
 | `/sponsorBlock` | `SponsorBlockPage` — `lib/pages/sponsor_block/view.dart:25` | `android/feature/tools` | unverified |
-| `/createFav` | `CreateFavPage` — `lib/pages/fav_create/view.dart:24` | `android/feature/browse` | unverified |
+| `/createFav` | `CreateFavPage` — `lib/pages/fav_create/view.dart:25` | `android/feature/browse` | unverified |
 | `/editProfile` | `EditProfilePage` — `lib/pages/member_profile/view.dart:37` | `android/feature/browse` | unverified |
 | `/settingsSearch` | `SettingsSearchPage` — `lib/pages/settings_search/view.dart:22` | `android/feature/settings` | unverified |
 | `/searchTrending` | `SearchTrendingPage` — `lib/pages/search_trending/view.dart:26` | `android/feature/browse` | unverified |
@@ -237,115 +237,116 @@ A persisted key appearing in native source does not prove that its feature consu
 | `SettingBoxKey.showMemberShop` | `showMemberShop` | `lib/utils/storage_key.dart:147` | unverified |
 | `SettingBoxKey.enablePlayAll` | `enablePlayAll` | `lib/utils/storage_key.dart:148` | unverified |
 | `SettingBoxKey.enableTapDm` | `enableTapDm` | `lib/utils/storage_key.dart:149` | unverified |
-| `SettingBoxKey.setSystemBrightness` | `setSystemBrightness` | `lib/utils/storage_key.dart:150` | unverified |
-| `SettingBoxKey.downloadPath` | `downloadPath` | `lib/utils/storage_key.dart:151` | unverified |
-| `SettingBoxKey.cachePlayInfo` | `cachePlayInfo` | `lib/utils/storage_key.dart:152` | unverified |
-| `SettingBoxKey.imageSavePath` | `imageSavePath` | `lib/utils/storage_key.dart:153` | unverified |
-| `SettingBoxKey.followOrderType` | `followOrderType` | `lib/utils/storage_key.dart:154` | unverified |
-| `SettingBoxKey.enableImgMenu` | `enableImgMenu` | `lib/utils/storage_key.dart:155` | unverified |
-| `SettingBoxKey.showDynDispute` | `showDynDispute` | `lib/utils/storage_key.dart:156` | unverified |
-| `SettingBoxKey.touchSlopH` | `touchSlopH` | `lib/utils/storage_key.dart:157` | unverified |
-| `SettingBoxKey.floatingNavBar` | `floatingNavBar` | `lib/utils/storage_key.dart:158` | unverified |
-| `SettingBoxKey.removeSafeArea` | `removeSafeArea` | `lib/utils/storage_key.dart:159` | unverified |
-| `SettingBoxKey.angleDegrees` | `angleDegrees` | `lib/utils/storage_key.dart:160` | unverified |
-| `SettingBoxKey.liveStream` | `liveStream` | `lib/utils/storage_key.dart:161` | unverified |
-| `SettingBoxKey.enableDocProvider` | `enableDocProvider` | `lib/utils/storage_key.dart:162` | unverified |
-| `SettingBoxKey.enableEmoteTooltip` | `enableEmoteTooltip` | `lib/utils/storage_key.dart:163` | unverified |
-| `SettingBoxKey.mineTabs` | `mineTabs` | `lib/utils/storage_key.dart:164` | unverified |
-| `SettingBoxKey.buvid` | `buvid` | `lib/utils/storage_key.dart:165` | unverified |
-| `SettingBoxKey.blockAtOnlyReply` | `blockAtOnlyReply` | `lib/utils/storage_key.dart:166` | unverified |
-| `SettingBoxKey.blockReplyAtCount` | `blockReplyAtCount` | `lib/utils/storage_key.dart:167` | unverified |
-| `SettingBoxKey.filterIntro` | `filterIntro` | `lib/utils/storage_key.dart:168` | unverified |
-| `SettingBoxKey.showRefreshFAB` | `showRefreshFAB` | `lib/utils/storage_key.dart:169` | unverified |
-| `SettingBoxKey.autoWearMedal` | `autoWearMedal` | `lib/utils/storage_key.dart:170` | unverified |
-| `SettingBoxKey.superChatType` | `superChatType` | `lib/utils/storage_key.dart:172` | unverified |
-| `SettingBoxKey.enableFullScreenSC` | `enableFullScreenSC` | `lib/utils/storage_key.dart:173` | unverified |
-| `SettingBoxKey.fullScreenSCOpacity` | `fullScreenSCOpacity` | `lib/utils/storage_key.dart:174` | unverified |
-| `SettingBoxKey.fullScreenSCScale` | `fullScreenSCScale` | `lib/utils/storage_key.dart:175` | unverified |
-| `SettingBoxKey.fullScreenSCWidth` | `fullScreenSCWidth` | `lib/utils/storage_key.dart:176` | unverified |
-| `SettingBoxKey.minimizeOnExit` | `minimizeOnExit` | `lib/utils/storage_key.dart:178` | unverified |
-| `SettingBoxKey.windowSize` | `windowSize` | `lib/utils/storage_key.dart:179` | unverified |
-| `SettingBoxKey.windowPosition` | `windowPosition` | `lib/utils/storage_key.dart:180` | unverified |
-| `SettingBoxKey.isWindowMaximized` | `isWindowMaximized` | `lib/utils/storage_key.dart:181` | unverified |
-| `SettingBoxKey.showWindowTitleBar` | `showWindowTitleBar` | `lib/utils/storage_key.dart:182` | unverified |
-| `SettingBoxKey.desktopVolume` | `desktopVolume` | `lib/utils/storage_key.dart:183` | unverified |
-| `SettingBoxKey.showTrayIcon` | `showTrayIcon` | `lib/utils/storage_key.dart:184` | unverified |
-| `SettingBoxKey.uiScale` | `uiScale` | `lib/utils/storage_key.dart:185` | unverified |
-| `SettingBoxKey.subtitlePreferenceV2` | `subtitlePreferenceV2` | `lib/utils/storage_key.dart:187` | unverified |
-| `SettingBoxKey.enableDragSubtitle` | `enableDragSubtitle` | `lib/utils/storage_key.dart:188` | unverified |
-| `SettingBoxKey.subtitlePaddingH` | `subtitlePaddingH` | `lib/utils/storage_key.dart:189` | unverified |
-| `SettingBoxKey.subtitlePaddingB` | `subtitlePaddingB` | `lib/utils/storage_key.dart:190` | unverified |
-| `SettingBoxKey.subtitleBgOpacity` | `subtitleBgOpaticy` | `lib/utils/storage_key.dart:191` | unverified |
-| `SettingBoxKey.subtitleStrokeWidth` | `subtitleStrokeWidth` | `lib/utils/storage_key.dart:192` | unverified |
-| `SettingBoxKey.subtitleFontScale` | `subtitleFontScale` | `lib/utils/storage_key.dart:193` | unverified |
-| `SettingBoxKey.subtitleFontScaleFS` | `subtitleFontScaleFS` | `lib/utils/storage_key.dart:194` | unverified |
-| `SettingBoxKey.subtitleFontWeight` | `subtitleFontWeight` | `lib/utils/storage_key.dart:195` | unverified |
-| `SettingBoxKey.webdavUri` | `webdavUri` | `lib/utils/storage_key.dart:197` | unverified |
-| `SettingBoxKey.webdavUsername` | `webdavUsername` | `lib/utils/storage_key.dart:198` | unverified |
-| `SettingBoxKey.webdavPassword` | `webdavPassword` | `lib/utils/storage_key.dart:199` | unverified |
-| `SettingBoxKey.webdavDirectory` | `webdavDirectory` | `lib/utils/storage_key.dart:200` | unverified |
-| `SettingBoxKey.enableSponsorBlock` | `enableSponsorBlock` | `lib/utils/storage_key.dart:202` | unverified |
-| `SettingBoxKey.blockSettings` | `blockSettings` | `lib/utils/storage_key.dart:203` | unverified |
-| `SettingBoxKey.blockLimit` | `blockLimit` | `lib/utils/storage_key.dart:204` | unverified |
-| `SettingBoxKey.blockColor` | `blockColor` | `lib/utils/storage_key.dart:205` | unverified |
-| `SettingBoxKey.blockUserID` | `blockUserID` | `lib/utils/storage_key.dart:206` | unverified |
-| `SettingBoxKey.blockToast` | `blockToast` | `lib/utils/storage_key.dart:207` | unverified |
-| `SettingBoxKey.blockServer` | `blockServer` | `lib/utils/storage_key.dart:208` | unverified |
-| `SettingBoxKey.blockTrack` | `blockTrack` | `lib/utils/storage_key.dart:209` | unverified |
-| `SettingBoxKey.enableShowDanmaku` | `enableShowDanmaku` | `lib/utils/storage_key.dart:211` | unverified |
-| `SettingBoxKey.enableShowLiveDanmaku` | `enableShowLiveDanmaku` | `lib/utils/storage_key.dart:212` | unverified |
-| `SettingBoxKey.pipNoDanmaku` | `pipNoDanmaku` | `lib/utils/storage_key.dart:213` | unverified |
-| `SettingBoxKey.showVipDanmaku` | `showVipDanmaku` | `lib/utils/storage_key.dart:214` | unverified |
-| `SettingBoxKey.mergeDanmaku` | `mergeDanmaku` | `lib/utils/storage_key.dart:215` | unverified |
-| `SettingBoxKey.danmakuWeight` | `danmakuWeight` | `lib/utils/storage_key.dart:216` | unverified |
-| `SettingBoxKey.danmakuBlockType` | `danmakuBlockType` | `lib/utils/storage_key.dart:217` | unverified |
-| `SettingBoxKey.danmakuShowArea` | `danmakuShowArea` | `lib/utils/storage_key.dart:218` | unverified |
-| `SettingBoxKey.danmakuOpacity` | `danmakuOpacity` | `lib/utils/storage_key.dart:219` | unverified |
-| `SettingBoxKey.danmakuFontScale` | `danmakuFontScale` | `lib/utils/storage_key.dart:220` | unverified |
-| `SettingBoxKey.danmakuFontScaleFS` | `danmakuFontScaleFS` | `lib/utils/storage_key.dart:221` | unverified |
-| `SettingBoxKey.danmakuDuration` | `danmakuDuration` | `lib/utils/storage_key.dart:222` | unverified |
-| `SettingBoxKey.danmakuStaticDuration` | `danmakuStaticDuration` | `lib/utils/storage_key.dart:223` | unverified |
-| `SettingBoxKey.danmakuMassiveMode` | `danmakuMassiveMode` | `lib/utils/storage_key.dart:224` | unverified |
-| `SettingBoxKey.danmakuFixedV` | `danmakuFixedV` | `lib/utils/storage_key.dart:225` | unverified |
-| `SettingBoxKey.danmakuStatic2Scroll` | `danmakuStatic2Scroll` | `lib/utils/storage_key.dart:226` | unverified |
-| `SettingBoxKey.danmakuLineHeight` | `danmakuLineHeight` | `lib/utils/storage_key.dart:227` | unverified |
-| `SettingBoxKey.danmakuStrokeWidth` | `strokeWidth` | `lib/utils/storage_key.dart:228` | unverified |
-| `SettingBoxKey.danmakuFontWeight` | `fontWeight` | `lib/utils/storage_key.dart:229` | unverified |
-| `SettingBoxKey.systemProxyHost` | `systemProxyHost` | `lib/utils/storage_key.dart:231` | unverified |
-| `SettingBoxKey.systemProxyPort` | `systemProxyPort` | `lib/utils/storage_key.dart:232` | unverified |
-| `SettingBoxKey.themeMode` | `themeMode` | `lib/utils/storage_key.dart:234` | unverified |
-| `SettingBoxKey.defaultTextScale` | `textScale` | `lib/utils/storage_key.dart:235` | unverified |
-| `SettingBoxKey.appFontWeightV2` | `appFontWeightV2` | `lib/utils/storage_key.dart:236` | unverified |
-| `SettingBoxKey.dynamicColor` | `dynamicColor` | `lib/utils/storage_key.dart:237` | unverified |
-| `SettingBoxKey.customColor` | `customColor` | `lib/utils/storage_key.dart:238` | unverified |
-| `SettingBoxKey.displayMode` | `displayMode` | `lib/utils/storage_key.dart:239` | unverified |
-| `SettingBoxKey.smallCardWidth` | `smallCardWidth` | `lib/utils/storage_key.dart:240` | unverified |
-| `SettingBoxKey.recommendCardWidth` | `recommendCardWidth` | `lib/utils/storage_key.dart:241` | unverified |
-| `SettingBoxKey.dynamicsWaterfallFlow` | `dynamicsWaterfallFlow` | `lib/utils/storage_key.dart:242` | unverified |
-| `SettingBoxKey.upPanelPosition` | `upPanelPosition` | `lib/utils/storage_key.dart:243` | unverified |
-| `SettingBoxKey.dynamicsShowAllFollowedUp` | `dynamicsShowAllFollowedUp` | `lib/utils/storage_key.dart:244` | unverified |
-| `SettingBoxKey.useSideBar` | `useSideBar` | `lib/utils/storage_key.dart:245` | unverified |
-| `SettingBoxKey.hideSideBarLabel` | `hideSideBarLabel` | `lib/utils/storage_key.dart:246` | unverified |
-| `SettingBoxKey.enableMYBar` | `enableMYBar` | `lib/utils/storage_key.dart:247` | unverified |
-| `SettingBoxKey.hideTopBar` | `hideSearchBar` | `lib/utils/storage_key.dart:248` | unverified |
-| `SettingBoxKey.hideBottomBar` | `hideTabBar` | `lib/utils/storage_key.dart:249` | unverified |
-| `SettingBoxKey.barHideType` | `barHideType` | `lib/utils/storage_key.dart:250` | unverified |
-| `SettingBoxKey.tabBarSort` | `tabBarSort` | `lib/utils/storage_key.dart:251` | unverified |
-| `SettingBoxKey.dynamicBadgeMode` | `dynamicBadgeMode` | `lib/utils/storage_key.dart:252` | unverified |
-| `SettingBoxKey.msgBadgeMode` | `msgBadgeMode` | `lib/utils/storage_key.dart:253` | unverified |
-| `SettingBoxKey.msgUnReadTypeV2` | `msgUnReadTypeV2` | `lib/utils/storage_key.dart:254` | unverified |
-| `SettingBoxKey.navBarSort` | `navBarSort` | `lib/utils/storage_key.dart:255` | unverified |
-| `SettingBoxKey.tempPlayerConf` | `tempPlayerConf` | `lib/utils/storage_key.dart:256` | unverified |
-| `SettingBoxKey.reduceLuxColor` | `reduceLuxColor` | `lib/utils/storage_key.dart:257` | unverified |
-| `SettingBoxKey.liveCdnUrl` | `liveCdnUrl` | `lib/utils/storage_key.dart:258` | unverified |
-| `SettingBoxKey.saveReply` | `saveReply` | `lib/utils/storage_key.dart:259` | unverified |
-| `SettingBoxKey.appFont` | `appFont` | `lib/utils/storage_key.dart:260` | unverified |
-| `SettingBoxKey.foldDepth` | `foldDepth` | `lib/utils/storage_key.dart:261` | unverified |
-| `VideoBoxKey.playRepeat` | `playRepeat` | `lib/utils/storage_key.dart:273` | unverified |
-| `VideoBoxKey.playSpeedDefault` | `playSpeedDefault` | `lib/utils/storage_key.dart:274` | unverified |
-| `VideoBoxKey.longPressSpeedDefault` | `longPressSpeedDefault` | `lib/utils/storage_key.dart:275` | unverified |
-| `VideoBoxKey.speedsList` | `speedsList` | `lib/utils/storage_key.dart:276` | unverified |
-| `VideoBoxKey.cacheVideoFit` | `cacheVideoFit` | `lib/utils/storage_key.dart:277` | unverified |
+| `SettingBoxKey.enableTwoFingerDoubleTapDm` | `enableTwoFingerDoubleTapDm` | `lib/utils/storage_key.dart:150` | unverified |
+| `SettingBoxKey.setSystemBrightness` | `setSystemBrightness` | `lib/utils/storage_key.dart:151` | unverified |
+| `SettingBoxKey.downloadPath` | `downloadPath` | `lib/utils/storage_key.dart:152` | unverified |
+| `SettingBoxKey.cachePlayInfo` | `cachePlayInfo` | `lib/utils/storage_key.dart:153` | unverified |
+| `SettingBoxKey.imageSavePath` | `imageSavePath` | `lib/utils/storage_key.dart:154` | unverified |
+| `SettingBoxKey.followOrderType` | `followOrderType` | `lib/utils/storage_key.dart:155` | unverified |
+| `SettingBoxKey.enableImgMenu` | `enableImgMenu` | `lib/utils/storage_key.dart:156` | unverified |
+| `SettingBoxKey.showDynDispute` | `showDynDispute` | `lib/utils/storage_key.dart:157` | unverified |
+| `SettingBoxKey.touchSlopH` | `touchSlopH` | `lib/utils/storage_key.dart:158` | unverified |
+| `SettingBoxKey.floatingNavBar` | `floatingNavBar` | `lib/utils/storage_key.dart:159` | unverified |
+| `SettingBoxKey.removeSafeArea` | `removeSafeArea` | `lib/utils/storage_key.dart:160` | unverified |
+| `SettingBoxKey.angleDegrees` | `angleDegrees` | `lib/utils/storage_key.dart:161` | unverified |
+| `SettingBoxKey.liveStream` | `liveStream` | `lib/utils/storage_key.dart:162` | unverified |
+| `SettingBoxKey.enableDocProvider` | `enableDocProvider` | `lib/utils/storage_key.dart:163` | unverified |
+| `SettingBoxKey.enableEmoteTooltip` | `enableEmoteTooltip` | `lib/utils/storage_key.dart:164` | unverified |
+| `SettingBoxKey.mineTabs` | `mineTabs` | `lib/utils/storage_key.dart:165` | unverified |
+| `SettingBoxKey.buvid` | `buvid` | `lib/utils/storage_key.dart:166` | unverified |
+| `SettingBoxKey.blockAtOnlyReply` | `blockAtOnlyReply` | `lib/utils/storage_key.dart:167` | unverified |
+| `SettingBoxKey.blockReplyAtCount` | `blockReplyAtCount` | `lib/utils/storage_key.dart:168` | unverified |
+| `SettingBoxKey.filterIntro` | `filterIntro` | `lib/utils/storage_key.dart:169` | unverified |
+| `SettingBoxKey.showRefreshFAB` | `showRefreshFAB` | `lib/utils/storage_key.dart:170` | unverified |
+| `SettingBoxKey.autoWearMedal` | `autoWearMedal` | `lib/utils/storage_key.dart:171` | unverified |
+| `SettingBoxKey.superChatType` | `superChatType` | `lib/utils/storage_key.dart:173` | unverified |
+| `SettingBoxKey.enableFullScreenSC` | `enableFullScreenSC` | `lib/utils/storage_key.dart:174` | unverified |
+| `SettingBoxKey.fullScreenSCOpacity` | `fullScreenSCOpacity` | `lib/utils/storage_key.dart:175` | unverified |
+| `SettingBoxKey.fullScreenSCScale` | `fullScreenSCScale` | `lib/utils/storage_key.dart:176` | unverified |
+| `SettingBoxKey.fullScreenSCWidth` | `fullScreenSCWidth` | `lib/utils/storage_key.dart:177` | unverified |
+| `SettingBoxKey.minimizeOnExit` | `minimizeOnExit` | `lib/utils/storage_key.dart:179` | unverified |
+| `SettingBoxKey.windowSize` | `windowSize` | `lib/utils/storage_key.dart:180` | unverified |
+| `SettingBoxKey.windowPosition` | `windowPosition` | `lib/utils/storage_key.dart:181` | unverified |
+| `SettingBoxKey.isWindowMaximized` | `isWindowMaximized` | `lib/utils/storage_key.dart:182` | unverified |
+| `SettingBoxKey.showWindowTitleBar` | `showWindowTitleBar` | `lib/utils/storage_key.dart:183` | unverified |
+| `SettingBoxKey.desktopVolume` | `desktopVolume` | `lib/utils/storage_key.dart:184` | unverified |
+| `SettingBoxKey.showTrayIcon` | `showTrayIcon` | `lib/utils/storage_key.dart:185` | unverified |
+| `SettingBoxKey.uiScale` | `uiScale` | `lib/utils/storage_key.dart:186` | unverified |
+| `SettingBoxKey.subtitlePreferenceV2` | `subtitlePreferenceV2` | `lib/utils/storage_key.dart:188` | unverified |
+| `SettingBoxKey.enableDragSubtitle` | `enableDragSubtitle` | `lib/utils/storage_key.dart:189` | unverified |
+| `SettingBoxKey.subtitlePaddingH` | `subtitlePaddingH` | `lib/utils/storage_key.dart:190` | unverified |
+| `SettingBoxKey.subtitlePaddingB` | `subtitlePaddingB` | `lib/utils/storage_key.dart:191` | unverified |
+| `SettingBoxKey.subtitleBgOpacity` | `subtitleBgOpaticy` | `lib/utils/storage_key.dart:192` | unverified |
+| `SettingBoxKey.subtitleStrokeWidth` | `subtitleStrokeWidth` | `lib/utils/storage_key.dart:193` | unverified |
+| `SettingBoxKey.subtitleFontScale` | `subtitleFontScale` | `lib/utils/storage_key.dart:194` | unverified |
+| `SettingBoxKey.subtitleFontScaleFS` | `subtitleFontScaleFS` | `lib/utils/storage_key.dart:195` | unverified |
+| `SettingBoxKey.subtitleFontWeight` | `subtitleFontWeight` | `lib/utils/storage_key.dart:196` | unverified |
+| `SettingBoxKey.webdavUri` | `webdavUri` | `lib/utils/storage_key.dart:198` | unverified |
+| `SettingBoxKey.webdavUsername` | `webdavUsername` | `lib/utils/storage_key.dart:199` | unverified |
+| `SettingBoxKey.webdavPassword` | `webdavPassword` | `lib/utils/storage_key.dart:200` | unverified |
+| `SettingBoxKey.webdavDirectory` | `webdavDirectory` | `lib/utils/storage_key.dart:201` | unverified |
+| `SettingBoxKey.enableSponsorBlock` | `enableSponsorBlock` | `lib/utils/storage_key.dart:203` | unverified |
+| `SettingBoxKey.blockSettings` | `blockSettings` | `lib/utils/storage_key.dart:204` | unverified |
+| `SettingBoxKey.blockLimit` | `blockLimit` | `lib/utils/storage_key.dart:205` | unverified |
+| `SettingBoxKey.blockColor` | `blockColor` | `lib/utils/storage_key.dart:206` | unverified |
+| `SettingBoxKey.blockUserID` | `blockUserID` | `lib/utils/storage_key.dart:207` | unverified |
+| `SettingBoxKey.blockToast` | `blockToast` | `lib/utils/storage_key.dart:208` | unverified |
+| `SettingBoxKey.blockServer` | `blockServer` | `lib/utils/storage_key.dart:209` | unverified |
+| `SettingBoxKey.blockTrack` | `blockTrack` | `lib/utils/storage_key.dart:210` | unverified |
+| `SettingBoxKey.enableShowDanmaku` | `enableShowDanmaku` | `lib/utils/storage_key.dart:212` | unverified |
+| `SettingBoxKey.enableShowLiveDanmaku` | `enableShowLiveDanmaku` | `lib/utils/storage_key.dart:213` | unverified |
+| `SettingBoxKey.pipNoDanmaku` | `pipNoDanmaku` | `lib/utils/storage_key.dart:214` | unverified |
+| `SettingBoxKey.showVipDanmaku` | `showVipDanmaku` | `lib/utils/storage_key.dart:215` | unverified |
+| `SettingBoxKey.mergeDanmaku` | `mergeDanmaku` | `lib/utils/storage_key.dart:216` | unverified |
+| `SettingBoxKey.danmakuWeight` | `danmakuWeight` | `lib/utils/storage_key.dart:217` | unverified |
+| `SettingBoxKey.danmakuBlockType` | `danmakuBlockType` | `lib/utils/storage_key.dart:218` | unverified |
+| `SettingBoxKey.danmakuShowArea` | `danmakuShowArea` | `lib/utils/storage_key.dart:219` | unverified |
+| `SettingBoxKey.danmakuOpacity` | `danmakuOpacity` | `lib/utils/storage_key.dart:220` | unverified |
+| `SettingBoxKey.danmakuFontScale` | `danmakuFontScale` | `lib/utils/storage_key.dart:221` | unverified |
+| `SettingBoxKey.danmakuFontScaleFS` | `danmakuFontScaleFS` | `lib/utils/storage_key.dart:222` | unverified |
+| `SettingBoxKey.danmakuDuration` | `danmakuDuration` | `lib/utils/storage_key.dart:223` | unverified |
+| `SettingBoxKey.danmakuStaticDuration` | `danmakuStaticDuration` | `lib/utils/storage_key.dart:224` | unverified |
+| `SettingBoxKey.danmakuMassiveMode` | `danmakuMassiveMode` | `lib/utils/storage_key.dart:225` | unverified |
+| `SettingBoxKey.danmakuFixedV` | `danmakuFixedV` | `lib/utils/storage_key.dart:226` | unverified |
+| `SettingBoxKey.danmakuStatic2Scroll` | `danmakuStatic2Scroll` | `lib/utils/storage_key.dart:227` | unverified |
+| `SettingBoxKey.danmakuLineHeight` | `danmakuLineHeight` | `lib/utils/storage_key.dart:228` | unverified |
+| `SettingBoxKey.danmakuStrokeWidth` | `strokeWidth` | `lib/utils/storage_key.dart:229` | unverified |
+| `SettingBoxKey.danmakuFontWeight` | `fontWeight` | `lib/utils/storage_key.dart:230` | unverified |
+| `SettingBoxKey.systemProxyHost` | `systemProxyHost` | `lib/utils/storage_key.dart:232` | unverified |
+| `SettingBoxKey.systemProxyPort` | `systemProxyPort` | `lib/utils/storage_key.dart:233` | unverified |
+| `SettingBoxKey.themeMode` | `themeMode` | `lib/utils/storage_key.dart:235` | unverified |
+| `SettingBoxKey.defaultTextScale` | `textScale` | `lib/utils/storage_key.dart:236` | unverified |
+| `SettingBoxKey.appFontWeightV2` | `appFontWeightV2` | `lib/utils/storage_key.dart:237` | unverified |
+| `SettingBoxKey.dynamicColor` | `dynamicColor` | `lib/utils/storage_key.dart:238` | unverified |
+| `SettingBoxKey.customColor` | `customColor` | `lib/utils/storage_key.dart:239` | unverified |
+| `SettingBoxKey.displayMode` | `displayMode` | `lib/utils/storage_key.dart:240` | unverified |
+| `SettingBoxKey.smallCardWidth` | `smallCardWidth` | `lib/utils/storage_key.dart:241` | unverified |
+| `SettingBoxKey.recommendCardWidth` | `recommendCardWidth` | `lib/utils/storage_key.dart:242` | unverified |
+| `SettingBoxKey.dynamicsWaterfallFlow` | `dynamicsWaterfallFlow` | `lib/utils/storage_key.dart:243` | unverified |
+| `SettingBoxKey.upPanelPosition` | `upPanelPosition` | `lib/utils/storage_key.dart:244` | unverified |
+| `SettingBoxKey.dynamicsShowAllFollowedUp` | `dynamicsShowAllFollowedUp` | `lib/utils/storage_key.dart:245` | unverified |
+| `SettingBoxKey.useSideBar` | `useSideBar` | `lib/utils/storage_key.dart:246` | unverified |
+| `SettingBoxKey.hideSideBarLabel` | `hideSideBarLabel` | `lib/utils/storage_key.dart:247` | unverified |
+| `SettingBoxKey.enableMYBar` | `enableMYBar` | `lib/utils/storage_key.dart:248` | unverified |
+| `SettingBoxKey.hideTopBar` | `hideSearchBar` | `lib/utils/storage_key.dart:249` | unverified |
+| `SettingBoxKey.hideBottomBar` | `hideTabBar` | `lib/utils/storage_key.dart:250` | unverified |
+| `SettingBoxKey.barHideType` | `barHideType` | `lib/utils/storage_key.dart:251` | unverified |
+| `SettingBoxKey.tabBarSort` | `tabBarSort` | `lib/utils/storage_key.dart:252` | unverified |
+| `SettingBoxKey.dynamicBadgeMode` | `dynamicBadgeMode` | `lib/utils/storage_key.dart:253` | unverified |
+| `SettingBoxKey.msgBadgeMode` | `msgBadgeMode` | `lib/utils/storage_key.dart:254` | unverified |
+| `SettingBoxKey.msgUnReadTypeV2` | `msgUnReadTypeV2` | `lib/utils/storage_key.dart:255` | unverified |
+| `SettingBoxKey.navBarSort` | `navBarSort` | `lib/utils/storage_key.dart:256` | unverified |
+| `SettingBoxKey.tempPlayerConf` | `tempPlayerConf` | `lib/utils/storage_key.dart:257` | unverified |
+| `SettingBoxKey.reduceLuxColor` | `reduceLuxColor` | `lib/utils/storage_key.dart:258` | unverified |
+| `SettingBoxKey.liveCdnUrl` | `liveCdnUrl` | `lib/utils/storage_key.dart:259` | unverified |
+| `SettingBoxKey.saveReply` | `saveReply` | `lib/utils/storage_key.dart:260` | unverified |
+| `SettingBoxKey.appFont` | `appFont` | `lib/utils/storage_key.dart:261` | unverified |
+| `SettingBoxKey.foldDepth` | `foldDepth` | `lib/utils/storage_key.dart:262` | unverified |
+| `VideoBoxKey.playRepeat` | `playRepeat` | `lib/utils/storage_key.dart:274` | unverified |
+| `VideoBoxKey.playSpeedDefault` | `playSpeedDefault` | `lib/utils/storage_key.dart:275` | unverified |
+| `VideoBoxKey.longPressSpeedDefault` | `longPressSpeedDefault` | `lib/utils/storage_key.dart:276` | unverified |
+| `VideoBoxKey.speedsList` | `speedsList` | `lib/utils/storage_key.dart:277` | unverified |
+| `VideoBoxKey.cacheVideoFit` | `cacheVideoFit` | `lib/utils/storage_key.dart:278` | unverified |
 
 ## Original README checklist
 
@@ -637,16 +638,18 @@ Verb and endpoint columns are statically observed references, not runtime traces
 | `lib/http/login.dart:57` `codePoll` | qrcodePoll | post | unverified |
 | `lib/http/login.dart:85` `getWebKey` | getWebKey | get | unverified |
 | `lib/http/login.dart:95` `sendSmsCode` | appSmsCode | post | unverified |
-| `lib/http/login.dart:192` `loginByPwd` | loginByPwdApi | post | unverified |
-| `lib/http/login.dart:267` `loginBySms` | logInByAppSms | post | unverified |
-| `lib/http/login.dart:329` `safeCenterGetInfo` | safeCenterGetInfo | get | unverified |
-| `lib/http/login.dart:351` `isGeetestConfigUnavailable` |  |  | unverified |
-| `lib/http/login.dart:369` `preCapture` | preCapture | post | unverified |
-| `lib/http/login.dart:385` `safeCenterSmsCode` | safeCenterSmsCode | post | unverified |
-| `lib/http/login.dart:428` `safeCenterSmsVerify` | safeCenterSmsVerify | post | unverified |
-| `lib/http/login.dart:470` `oauth2AccessToken` | oauth2AccessToken | post | unverified |
-| `lib/http/login.dart:513` `logout` | logout | post | unverified |
-| `lib/http/login.dart:529` `loginDevices` | loginDevices | get | unverified |
+| `lib/http/login.dart:200` `loginByPwd` | loginByPwdApi | post | unverified |
+| `lib/http/login.dart:283` `loginBySms` | logInByAppSms | post | unverified |
+| `lib/http/login.dart:345` `safeCenterGetInfo` | safeCenterGetInfo | get | unverified |
+| `lib/http/login.dart:366` `isGeetestConfigUnavailable` |  |  | unverified |
+| `lib/http/login.dart:384` `preCapture` | preCapture | post | unverified |
+| `lib/http/login.dart:400` `safeCenterSmsCode` | safeCenterSmsCode | post | unverified |
+| `lib/http/login.dart:458` `safeCenterSmsVerify` | safeCenterSmsVerify | post | unverified |
+| `lib/http/login.dart:500` `safeCenterSecVerify` | safeCenterSecVerify | post | unverified |
+| `lib/http/login.dart:533` `webExchangeCookie` | webExchangeCookie | post | unverified |
+| `lib/http/login.dart:572` `oauth2AccessToken` | oauth2AccessToken | post | unverified |
+| `lib/http/login.dart:615` `logout` | logout | post | unverified |
+| `lib/http/login.dart:631` `loginDevices` | loginDevices | get | unverified |
 | `lib/http/match.dart:8` `matchInfo` | matchInfo | get | unverified |
 | `lib/http/member.dart:42` `reportMember` | reportMember | post | unverified |
 | `lib/http/member.dart:64` `spaceArticle` | spaceArticle | get | unverified |
@@ -716,6 +719,9 @@ Verb and endpoint columns are statically observed references, not runtime traces
 | `lib/http/pgc.dart:202` `pgcReviewMod` | pgcReviewMod | post | unverified |
 | `lib/http/pgc.dart:226` `pgcReviewDel` | pgcReviewDel | post | unverified |
 | `lib/http/pgc.dart:246` `seasonStatus` | seasonStatus | get | unverified |
+| `lib/http/refresh.dart:11` `oauthInfo` | oauthInfo | get | unverified |
+| `lib/http/refresh.dart:34` `refreshToken` | refreshToken | post | unverified |
+| `lib/http/refresh.dart:58` `confirmRefresh` | confirmRefresh | post | unverified |
 | `lib/http/reply.dart:21` `replyList` | replyList | get | unverified |
 | `lib/http/reply.dart:59` `replyReplyList` | replyReplyList | get | unverified |
 | `lib/http/reply.dart:91` `hateReply` | hateReply | post | unverified |

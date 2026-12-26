@@ -77,6 +77,26 @@ import kotlinx.coroutines.withContext
 /** A distinct manifest component avoids colliding with the host's own FileProvider. */
 class BrowseCoverFileProvider : FileProvider()
 
+internal fun newReplyImage(context: Context, extension: String): File {
+    val folder = File(context.cacheDir, "browse-covers")
+    check(folder.isDirectory || folder.mkdirs()) { "无法保存截图" }
+    return File.createTempFile("reply-", extension, folder)
+}
+
+internal fun replyImageUri(context: Context, file: File): String =
+    FileProvider.getUriForFile(context, context.packageName + ".browse.cover", file).toString()
+
+internal fun cacheReplyFrame(context: Context, bitmap: android.graphics.Bitmap): File {
+    val file = newReplyImage(context, ".png")
+    try {
+        file.outputStream().use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) { "无法保存截图" } }
+        return file
+    } catch (failure: Exception) {
+        file.delete()
+        throw failure
+    }
+}
+
 internal data class BrowseCoverShare(val uri: String, val mime: String)
 
 internal fun BrowseCoverShare.launch(context: Context, label: String) {

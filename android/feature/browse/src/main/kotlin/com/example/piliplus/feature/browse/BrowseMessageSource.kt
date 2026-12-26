@@ -14,6 +14,7 @@ internal class BrowseMessageSource(
     private val repository: BiliRepository,
     private val replyPreferences: () -> AppPreferences = { AppPreferences() },
     private val grpc: com.example.piliplus.core.data.ReplyGrpc? = null,
+    private val context: android.content.Context? = null,
 ) {
     val routes: Set<String> = setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList")
     val capabilities: Set<String> = setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession")
@@ -125,12 +126,17 @@ internal class BrowseMessageSource(
         else repository.loadReplyPage(preferences, oid, type, request.page, sort, request.cursor["offset"], root)
         val args = mapOf("oid" to oid.toString(), "type" to type.toString()) +
             if (root == null) emptyMap() else mapOf("root" to root.toString())
-        return BrowsePage(page.rows.map { BrowseParsers.reply(it, args) },
+        val intro = request.arguments["intro"]?.trim()?.takeIf {
+            !detail && it.isNotEmpty() && preferences.bool("filterIntro")
+        }
+        val rows = if (intro == null) page.rows else page.rows.filterNot { it.textAt("content", "message").trim() == intro }
+        return BrowsePage(rows.map { BrowseParsers.reply(it, args) },
             cursor = page.nextOffset?.let { mapOf("offset" to it) }.orEmpty(), hasMore = page.hasMore,
-            totalResults = page.count?.takeIf { it <= Int.MAX_VALUE }?.toInt(), nextPage = page.nextPage,
+            totalResults = page.count?.takeIf { it in 0L..Int.MAX_VALUE.toLong() }?.toInt(), nextPage = page.nextPage,
             replySort = sort, removedReplies = page.removedRows.map { BrowseParsers.reply(it, args) },
             foldToken = page.foldToken, foldText = page.foldText, foldTitle = page.foldTitle,
-            inputDisabled = page.inputDisabled, rootText = page.rootText)
+            inputDisabled = page.inputDisabled, rootText = page.rootText, replyTitle = page.replyTitle,
+            replyUpperMid = page.upperMid)
     }
     private suspend fun loadArticle(request: BrowseRequest): BrowsePage {
         val id = articleId(firstText(request.arguments["id"].orEmpty(), request.arguments["cvid"].orEmpty(),
@@ -167,21 +173,34 @@ internal class BrowseMessageSource(
         return BrowsePage(BrowseParsers.objects(data, "articles").map(BrowseParsers::article), hasMore = false, advancePage = false)
     }
     private suspend fun sendReply(action: BrowseAction): BrowseActionResult {
-        val message = firstText(action.values["message"].orEmpty(), action.arguments["message"].orEmpty()).trim()
-        require(message.isNotBlank()) { "评论内容不能为空" }
+        val message = action.values["message"] ?: action.arguments["message"].orEmpty()
+        require(message.isNotBlank() || action.pictureUris.isNotEmpty()) { "评论内容不能为空" }
         val detail = BrowseRoutes.normalize(action.route) == "replyDetail"
-        val itemRoot = action.item?.arguments?.get("root").orEmpty()
+        val item = action.item
+        val itemRoot = item?.arguments?.get("root").orEmpty()
         val root = if (detail) threadRoot(action.arguments, firstText(action.values["root"].orEmpty(), itemRoot))
             else replyNumber(firstText(action.values["root"].orEmpty(), action.arguments["root"].orEmpty(), itemRoot))
-        val parent = replyNumber(firstText(action.values["parent"].orEmpty(), action.item?.id.orEmpty(),
-            if (detail) root.toString() else ""))
+        val parent = if (item != null) positiveId(item.id, "评论标识无效")
+            else replyNumber(firstText(action.values["parent"].orEmpty(), if (detail) root.toString() else ""))
+        val text = if (item != null && item.raw.number("root_str", item.raw.number("root")) != 0L) {
+            val member = item.raw.obj("member")
+            val author = firstText(member.str("name"), member.str("uname"))
+            " 回复 @$author : $message"
+        } else message
         val oid = replyOid(action)
         val type = replyType(action)
-        val response = repository.addReply(oid, message, type, root, parent)
+        val upload = action.pictureUris.isNotEmpty()
+        require(!upload || root == 0L && parent == 0L && action.pictureUris.size <= REPLY_PICTURE_LIMIT) { "当前评论区不支持发送图片" }
+        val response = repository.addReply(oid, text, type, if (item != null) parent else root, parent,
+            mentions = action.mentions, syncToDynamic = action.syncToDynamic,
+            upload = if (!upload) null else { client ->
+                uploadReplyPictures(requireNotNull(context), client, action.pictureUris)
+            })
         val posted = response["reply"] as? JsonObject
-        val reply = if (detail && posted != null) {
+        val reply = if (posted != null) {
             val row = JsonObject(posted + ("parent_str" to JsonPrimitive(parent.toString())))
-            BrowseParsers.reply(row, mapOf("oid" to oid.toString(), "type" to type.toString(), "root" to root.toString()))
+            val args = mapOf("oid" to oid.toString(), "type" to type.toString())
+            BrowseParsers.reply(row, if (root > 0) args + ("root" to root.toString()) else args)
                 .takeIf { (it.id.toLongOrNull() ?: 0L) > 0L }
         } else null
         return BrowseActionResult("发送成功", reply = reply)
@@ -197,7 +216,7 @@ internal class BrowseMessageSource(
             else -> throw IllegalArgumentException("无效的点赞状态")
         }
         repository.likeReply(replyOid(action), replyRpid(action), liked, replyType(action))
-        val updated = action.item?.takeIf { action.route == "replyDetail" }?.let { item ->
+        val updated = action.item?.let { item ->
             val count = item.raw.number("like") + when {
                 current == liked -> 0
                 liked -> 1
@@ -246,14 +265,17 @@ internal class BrowseMessageSource(
     private fun replyRpid(action: BrowseAction): Long = positiveId(firstText(
         action.item?.raw?.str("rpid_str").orEmpty(), action.item?.raw?.str("rpid").orEmpty(),
         action.item?.id.orEmpty(), action.values["rpid"].orEmpty(), action.arguments["rpid"].orEmpty()), "评论标识缺失")
-    private fun replyType(action: BrowseAction): Int = firstText(
-        action.item?.arguments?.get("type").orEmpty(), action.item?.raw?.str("type").orEmpty(),
-        action.arguments["type"].orEmpty(), action.values["type"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it > 0 }
-        ?: throw IllegalArgumentException("评论区类型无效")
+    private fun replyType(action: BrowseAction): Int = replyTypeValue(action.arguments, action.item, action.values)
     private fun replyTarget(args: Map<String, String>, fallback: Map<String, String>): Long = positiveId(
         firstText(args["oid"].orEmpty(), args["id"].orEmpty(), args["subjectId"].orEmpty(), fallback["oid"].orEmpty()), "评论目标缺失")
-    private fun replyTypeValue(parameters: Map<String, String>): Int =
-        firstText(parameters["type"].orEmpty(), "1").trim().toIntOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException("评论区类型无效")
+    private fun replyTypeValue(parameters: Map<String, String>, item: BrowseItem? = null, values: Map<String, String> = emptyMap()): Int {
+        return firstText(item?.arguments?.get("type").orEmpty(), item?.raw?.str("type").orEmpty(),
+            item?.arguments?.get("replyType").orEmpty(), item?.raw?.str("replyType").orEmpty(),
+            parameters["type"].orEmpty(), values["type"].orEmpty(),
+            parameters["replyType"].orEmpty(), values["replyType"].orEmpty(), "1")
+            .trim().toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IllegalArgumentException("评论区类型无效")
+    }
     private fun threadRoot(args: Map<String, String>, fallback: String?): Long = positiveId(firstText(
         args["root"].orEmpty(), args["rootRpId"].orEmpty(), args["comment_root_id"].orEmpty(),
         args["rpid"].orEmpty(), fallback.orEmpty()), "评论标识缺失")

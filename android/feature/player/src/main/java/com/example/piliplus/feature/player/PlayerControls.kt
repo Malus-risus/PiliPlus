@@ -1,5 +1,12 @@
 package com.example.piliplus.feature.player
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 internal val DEFAULT_PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 3f)
@@ -74,13 +81,56 @@ internal fun adjacentPlaybackIndex(index: Int, count: Int, direction: Int, cycle
     return if (next in 0 until count) next else if (cycle) Math.floorMod(next, count) else null
 }
 
+internal fun videoUsesHorizontalLayout(enabled: Boolean, widthDp: Int, heightDp: Int): Boolean =
+    enabled && widthDp >= 600 && widthDp > heightDp
+
+internal fun portraitVideoHeight(shortSide: Float, longSide: Float, ratio: Float): Float =
+    if (ratio < 16f / 9f) minOf(longSide * .65f, shortSide / ratio) else shortSide / (16f / 9f)
+
+internal fun collapsedVideoOverlaps(expandedHeight: Float, pinnedHeight: Float, collapsedHeight: Float): Boolean =
+    ((expandedHeight - collapsedHeight) * 100).roundToInt() < (pinnedHeight * 100).roundToInt()
+
+internal class VideoHeaderScroll(private var limit: Float, private var ratio: Float = 16f / 9f) : NestedScrollConnection {
+    fun updateRatio(ratio: Float, fullscreen: Boolean) {
+        if (this.ratio != ratio && !fullscreen) expand()
+        this.ratio = ratio
+    }
+
+    fun updateLimit(limit: Float, shouldExpand: Boolean) {
+        this.limit = limit
+        if (shouldExpand) expand() else if (collapsed > limit) collapsed = limit
+    }
+
+    var collapsed by mutableFloatStateOf(0f)
+        private set
+
+    fun expand() { collapsed = 0f }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+        if (available.y < 0f) consume(available.y) else Offset.Zero
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        if (available.y > 0f) consume(available.y) else Offset.Zero
+
+    private fun consume(delta: Float): Offset {
+        val before = collapsed
+        collapsed = (before - delta).coerceIn(0f, limit)
+        return Offset(0f, before - collapsed)
+    }
+}
+
+internal fun videoLeftPanelWidth(widthDp: Float, heightDp: Float): Float {
+    val leftWidth = (heightDp / widthDp * 1.08f).coerceIn(0.5f, 0.7f) * widthDp
+    return if (widthDp >= 720f) widthDp - (widthDp - leftWidth).coerceIn(360f, 425f) else leftWidth
+}
+
 internal fun fullscreenExitOrientation(mode: Int): Int? = if (mode == 1) null else 1 // Portrait, except no-rotation mode.
 
-internal fun fullscreenOrientation(mode: Int, videoWidth: Int, videoHeight: Int, screenRatio: Float): Int? = when (mode) {
+internal fun fullscreenOrientation(mode: Int, isVertical: Boolean, screenRatio: Float): Int? = when (mode) {
     1 -> null
     2 -> 1 // ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     3 -> 0 // ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-    4 -> if (videoHeight > videoWidth || screenRatio < 1.2f) 1 else 0
+    4 -> if (isVertical || screenRatio < 1.2f) 1 else 0
     5 -> null
-    else -> if (videoHeight > videoWidth && videoHeight > 0) 1 else 0
+    else -> if (isVertical) 1 else 0
 }

@@ -45,6 +45,9 @@ data class BrowseAction(
     val item: BrowseItem? = null,
     val values: Map<String, String> = emptyMap(),
     val currentMid: Long? = null,
+    val mentions: Map<String, Long> = emptyMap(),
+    val pictureUris: List<String> = emptyList(),
+    val syncToDynamic: Boolean = false,
 )
 
 data class BrowseActionResult(

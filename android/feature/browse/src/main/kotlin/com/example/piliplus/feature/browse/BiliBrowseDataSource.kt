@@ -28,13 +28,14 @@ class BiliBrowseDataSource(
     private val accountMetadata: (NetworkSession, String) -> BrowseAccountMetadata = ::browseAccountMetadata,
     clockSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     replyGrpc: com.example.piliplus.core.data.ReplyGrpc? = null,
+    replyContext: android.content.Context? = null,
     private val replyPreferences: () -> AppPreferences = { AppPreferences() },
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     private val dynamicSource = BrowseDynamicSource(repository)
     private val memberSource = BrowseMemberSource(repository)
     private val librarySource = BrowseLibrarySource(repository)
-    private val messageSource = BrowseMessageSource(repository, replyPreferences, replyGrpc)
+    private val messageSource = BrowseMessageSource(repository, replyPreferences, replyGrpc, replyContext?.applicationContext)
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
     override val preferences: BrowsePreferences get() = preferenceProvider()

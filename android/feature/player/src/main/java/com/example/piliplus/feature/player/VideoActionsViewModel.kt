@@ -200,10 +200,10 @@ internal class VideoActionsViewModel(private val repository: BiliRepository) : V
     fun setDanmakuMode(mode: Int) = mutableState.update { if (mode in listOf(1, 4, 5)) it.copy(danmakuMode = mode) else it }
     fun setDanmakuFontSize(size: Int) = mutableState.update { if (size in listOf(18, 25)) it.copy(danmakuFontSize = size) else it }
     fun setDanmakuColor(color: Int) = mutableState.update { if (color in 0..0xffffff) it.copy(danmakuColor = color) else it }
-    fun sendDanmaku(cid: Long, positionMs: Long) = action {
+    fun sendDanmaku(cid: Long, positionMs: Long, bvid: String) = action {
         val current = state.value
         require(current.message.isNotBlank()) { "请输入弹幕" }
-        val response = repository.sendDanmaku(cid, current.message, positionMs, current.bvid, current.danmakuColor, current.danmakuMode, current.danmakuFontSize)
+        val response = repository.sendDanmaku(cid, current.message, positionMs, bvid, current.danmakuColor, current.danmakuMode, current.danmakuFontSize)
         val sent = Danmaku(response.number("dmid").takeIf { it > 0 } ?: System.nanoTime(), positionMs, current.danmakuMode, current.danmakuColor, current.message, current.danmakuFontSize)
         mutableState.update { it.copy(message = "", sentDanmaku = sent, notice = "发送成功") }
     }

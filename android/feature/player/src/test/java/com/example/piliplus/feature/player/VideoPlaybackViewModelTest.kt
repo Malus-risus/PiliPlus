@@ -177,6 +177,26 @@ class VideoPlaybackViewModelTest {
     }
 }
 
+class VideoReplyTargetTest {
+    @Test fun pugvUsesCurrentEpisodeAndRejectsStaleEpisode() {
+        val source = PlaybackSource("", 42, episodeId = 10, title = "", durationMs = 0,
+            video = emptyList(), audio = emptyList(), pugvAid = 170001)
+
+        assertEquals(10L to 33, videoReplyTarget(source, 170001, 10, "", 42))
+        assertNull(videoReplyTarget(source, 170001, 11, "", 42))
+        assertNull(videoReplyTarget(source.copy(episodeId = null), 170001, null, "", 42))
+    }
+
+    @Test fun regularVideosAndSeasonsUseAidOnlyForMatchingMedia() {
+        val source = PlaybackSource("BV1", 42, title = "", durationMs = 0, video = emptyList(), audio = emptyList())
+        assertEquals(170001L to 1, videoReplyTarget(source, 170001, null, "BV1", 42))
+        assertEquals(170002L to 1, videoReplyTarget(source.copy(episodeId = 10), 170002, 10, "", 42))
+        assertNull(videoReplyTarget(source, 170001, null, "BV2", 42))
+        assertNull(videoReplyTarget(source, 170001, null, "BV1", 43))
+        assertNull(videoReplyTarget(source, 0, null, "BV1", 42))
+    }
+}
+
 class VideoPlaybackIntentTest {
     private val first = VideoPlaybackConfiguration("BV17x411w7KC-42", 80, 30251, listOf("AVC"))
     private val next = first.copy(mediaId = "BV17x411w7KC-84")

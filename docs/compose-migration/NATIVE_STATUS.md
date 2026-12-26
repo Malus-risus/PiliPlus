@@ -11,7 +11,7 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/` | `lib/pages/main/view.dart:25` | `android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/home` | `lib/pages/home/view.dart:15` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseHomeScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/hot` | `lib/pages/hot/view.dart:18` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
-| `/videoV` | `lib/pages/video/view.dart:90` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/VideoScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/videoV` | `lib/pages/video/view.dart:91` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/VideoScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/webview` | `lib/pages/webview/view.dart:31` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/BrowserScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/setting` | `lib/pages/setting/view.dart:34` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/fav` | `lib/pages/fav/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
@@ -50,7 +50,7 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/subDetail` | `lib/pages/subscription_detail/view.dart:19` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/danmakuBlock` | `lib/pages/danmaku_block/view.dart:21` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/sponsorBlock` | `lib/pages/sponsor_block/view.dart:25` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/SponsorBlockScreen.kt` | present; parity unverified | unverified / unverified | unverified |
-| `/createFav` | `lib/pages/fav_create/view.dart:24` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/CreateFavScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/createFav` | `lib/pages/fav_create/view.dart:25` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/CreateFavScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/editProfile` | `lib/pages/member_profile/view.dart:37` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/EditProfileScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/settingsSearch` | `lib/pages/settings_search/view.dart:22` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsSearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/searchTrending` | `lib/pages/search_trending/view.dart:26` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
@@ -115,7 +115,7 @@ Written tool state sources: `android/feature/tools/src/main/kotlin/com/example/p
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/BrowserScreenTest.kt` | 4 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuCloudClientTest.kt` | 7 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuRuleFilterTest.kt` | 6 | See GitHub Actions for the revision |
-| `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt` | 35 | See GitHub Actions for the revision |
+| `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt` | 36 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaClientTest.kt` | 6 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaControlUrlTest.kt` | 3 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/MusicAndLogsTest.kt` | 4 | See GitHub Actions for the revision |
@@ -131,12 +131,13 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 
 | Test source | Methods written | Execution |
 |---|---|---|
-| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 6 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 12 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/FloatingNavigationShapeTest.kt` | 2 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/HomeMotionTest.kt` | 12 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/HomeNavigationParityTest.kt` | 9 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/LiveDirectoryNavigationTest.kt` | 1 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/MainReplyScreenTest.kt` | 4 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/MyReplyScreenTest.kt` | 2 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt` | 9 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt` | 4 | See GitHub Actions for the revision |
@@ -149,6 +150,6 @@ Required UI contract: `root-navigation` appears on the root page, `nav-home`/`na
 
 ## Settings and HTTP acceptance
 
-The original baseline contains 249 SettingBoxKey declarations and five VideoBoxKey declarations. Catalogue/editor coverage, persistence and native feature consumption are independent requirements. Preserve distinct boxes and the `sliderDuration` symbol whose stored key is `sliderOffset`.
+The baseline contains the persisted setting declarations listed in baseline.json. Catalogue/editor coverage, persistence and native feature consumption are independent requirements. Preserve distinct boxes and the `sliderDuration` symbol whose stored key is `sliderOffset`.
 
 Every public HTTP-layer method in baseline.json retains source location and observed endpoint references. Confirm request signing, identity, pagination, mutations and failure behavior through relevant tests and in-app flows before updating validation evidence.

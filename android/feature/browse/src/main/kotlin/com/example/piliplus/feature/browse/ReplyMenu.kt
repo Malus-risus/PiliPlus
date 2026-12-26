@@ -1,0 +1,261 @@
+package com.example.piliplus.feature.browse
+
+import android.content.ClipboardManager
+import android.content.pm.ApplicationInfo
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.CopyAll
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VerticalAlignTop
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.ReplyVisibility
+import com.example.piliplus.core.network.checkReply
+import com.example.piliplus.feature.tools.DeepLinkParser
+import com.example.piliplus.feature.tools.ReplyPoster
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+
+internal data class ReplyMenuPermissions(
+    val delete: Boolean, val block: Boolean, val report: Boolean, val pin: Boolean, val check: Boolean,
+)
+
+internal fun replyId(raw: kotlinx.serialization.json.JsonObject, fallback: String = "") =
+    raw.number("rpid_str", raw.number("id", raw.number("rpid", fallback.toLongOrNull() ?: 0L)))
+internal fun replyId(item: BrowseItem) = replyId(item.raw, item.id)
+
+internal fun replyMenuPermissions(item: BrowseItem, mid: Long?, upMid: Long, main: Boolean, debug: Boolean = false) =
+    ReplyMenuPermissions(
+        delete = mid != null && mid > 0 && (mid == upMid || mid == item.raw.obj("member").number("mid", item.raw.number("mid"))),
+        block = mid == null || mid == 0L, report = mid != null && mid != 0L,
+        pin = main && mid != null && mid > 0 && mid == upMid,
+        check = debug || mid != null && mid > 0 && mid == item.raw.obj("member").number("mid", item.raw.number("mid")),
+    )
+
+internal fun replyTopParameters(item: BrowseItem, pinned: Boolean): Map<String, Any> {
+    val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
+    val type = item.raw.number("type", item.arguments["type"]?.toLongOrNull() ?: 0L)
+    val id = replyId(item)
+    require(oid > 0 && type in 1..Int.MAX_VALUE.toLong() && id > 0) { "评论标识缺失" }
+    return mapOf("oid" to oid, "type" to type.toInt(), "rpid" to id, "action" to if (pinned) 0 else 1)
+}
+
+internal fun replyCheckParameters(item: BrowseItem, main: Boolean): Map<String, Any> {
+    val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
+    val type = item.raw.number("type", item.arguments["type"]?.toLongOrNull() ?: 0L)
+    val id = replyId(item)
+    val fallbackRoot = item.arguments["root"]?.toLongOrNull()?.takeUnless { main || it == id } ?: 0L
+    val root = item.raw.number("root_str", item.raw.number("root", fallbackRoot))
+    require(oid > 0 && type in 1..Int.MAX_VALUE.toLong() && id > 0 && root >= 0) { "评论标识缺失" }
+    return mapOf("oid" to oid, "type" to type.toInt(), "rpid" to id, "root" to root)
+}
+
+internal fun replyPosterUri(rows: List<BrowseItem>, origin: Map<String, String> = emptyMap()): String {
+    val row = requireNotNull(rows.firstOrNull()) { "评论链为空" }
+    val params = replyCheckParameters(row, row.id == row.arguments["root"])
+    val root = params.getValue("root") as Long
+    val id = params.getValue("rpid") as Long
+    val type = params.getValue("type") as Int
+    val oid = params.getValue("oid") as Long
+    val target = if (root > 0) root else id
+    val episode = origin["videoEpisode"]?.toLongOrNull()?.takeIf { it > 0 }
+    if (type == 1 && episode == null && origin.isNotEmpty()) {
+        val part = origin["videoPart"]?.toIntOrNull() ?: 1
+        return "https://www.bilibili.com/video/av$oid?comment_on=1&comment_root_id=$target" +
+            (if (root > 0) "&comment_secondary_id=$id" else "") + (if (part > 1) "&p=$part" else "")
+    }
+    val source = origin["enterUri"]?.takeIf { DeepLinkParser.commentSource(it) != null }
+    val query = buildList {
+        if (root > 0) add("anchor=$id")
+        when {
+            episode != null -> add("enterUri=bilibili://pgc/season/ep/$episode")
+            source != null -> add("enterUri=" + java.net.URLEncoder.encode(source, "UTF-8"))
+            type in setOf(11, 12, 17) -> add("enterUri=bilibili://following/detail/$oid")
+        }
+    }
+    return "bilibili://comment/detail/$type/$oid/$target/" + if (query.isEmpty()) "" else query.joinToString("&", "?")
+}
+
+internal suspend fun <T> replyMenuAction(action: suspend () -> T, success: (T) -> Unit) = success(action())
+internal fun replyMenuShouldDismiss(completed: Boolean, dismissOnSuccess: Boolean) = !completed || dismissOnSuccess
+
+internal class ReplyMenuViewModel(private val api: BiliApiClient, private val settings: SettingsRepository) : ViewModel() {
+    private val repository = BiliRepository(api)
+
+    private fun <T> act(notice: (String) -> Unit, dismiss: () -> Unit, dismissOnSuccess: Boolean = true, success: (T) -> Unit = {}, action: suspend () -> T) {
+        viewModelScope.launch {
+            var completed = false
+            try { replyMenuAction(action, success); completed = true }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { notice("操作失败：" + error.message.orEmpty()) }
+            finally { if (replyMenuShouldDismiss(completed, dismissOnSuccess)) dismiss() }
+        }
+    }
+
+    fun block(item: BrowseItem, notice: (String) -> Unit, dismiss: () -> Unit, remove: () -> Unit) = act(notice, dismiss, success = { _ ->
+        remove(); notice("屏蔽成功")
+    }) {
+        val mid = item.raw.obj("member").number("mid", item.raw.number("mid"))
+        require(mid > 0) { "用户标识缺失" }
+        settings.set("blackMids", JsonArray((settings.preferences.value.blackMids + mid).map(::JsonPrimitive)))
+    }
+
+    fun report(item: BrowseItem, reason: Int, description: String?, blacklist: Boolean,
+        notice: (String) -> Unit, dismiss: () -> Unit, remove: () -> Unit) = act(notice, dismiss, success = { _ ->
+        remove(); notice("举报成功")
+    }) {
+        val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
+        val id = replyId(item)
+        require(oid > 0 && id > 0) { "评论标识缺失" }
+        repository.reportReply(oid, id, reason, description, blacklist)
+    }
+
+    fun pin(item: BrowseItem, currentlyPinned: Boolean, notice: (String) -> Unit, dismiss: () -> Unit,
+        pinned: (Boolean) -> Unit) = act(notice, dismiss, success = { _ ->
+        pinned(!currentlyPinned); notice(if (currentlyPinned) "已取消置顶" else "置顶成功")
+    }) { api.post(BiliEndpoints.replyTop, replyTopParameters(item, currentlyPinned)) }
+
+    fun check(item: BrowseItem, main: Boolean, notice: (String) -> Unit, dismiss: () -> Unit, result: (ReplyVisibility) -> Unit) = act(notice, dismiss, dismissOnSuccess = false, success = {
+        result(it)
+    }) {
+        val parameters = replyCheckParameters(item, main)
+        repository.checkReply(parameters.getValue("oid") as Long, parameters.getValue("type") as Int,
+            parameters.getValue("rpid") as Long, parameters.getValue("root") as Long)
+    }
+
+    fun addFilter(before: String, selected: String, notice: (String) -> Unit, dismiss: () -> Unit) = act(notice, dismiss, success = { _ ->
+        notice("已保存")
+    }) { settings.addReplyFilter(before, selected) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReplyMenu(
+    item: BrowseItem, mid: Long?, upMid: Long, main: Boolean, chain: List<BrowseItem>, origin: Map<String, String>, api: BiliApiClient,
+    settings: SettingsRepository, preferences: AppPreferences, navigate: (String, Map<String, String>) -> Unit,
+    dismiss: () -> Unit, remove: () -> Unit, deleted: () -> Unit, pinned: (Boolean) -> Unit, notice: (String) -> Unit,
+) {
+    val vm: ReplyMenuViewModel = viewModel(key = "reply-menu-" + item.id) { ReplyMenuViewModel(api, settings) }
+    val context = LocalContext.current
+    val theme = replyWebTheme(preferences)
+    val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    fun copy(value: String) {
+        try { clipboard?.copyBrowseText(value, notice) }
+        catch (_: RuntimeException) { notice("复制失败") }
+    }
+    val permission = replyMenuPermissions(item, mid, upMid, main, context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+    val message = item.raw.textAt("content", "message")
+    val member = item.raw.obj("member")
+    var dialog by remember { mutableStateOf("") }
+    var checkResult by remember { mutableStateOf<ReplyVisibility?>(null) }
+    var showMenu by remember { mutableStateOf(true) }
+    var poster by remember { mutableStateOf<Pair<String, List<BrowseItem>>?>(null) }
+    fun save(rows: List<BrowseItem>) {
+        showMenu = false
+        try {
+            poster = replyPosterUri(rows, origin) to rows
+        } catch (error: IllegalArgumentException) {
+            notice(error.message ?: "评论标识缺失")
+            dismiss()
+        }
+    }
+    if (showMenu) ModalBottomSheet(onDismissRequest = dismiss) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            if (permission.delete) ListItem({ Text("删除", color = MaterialTheme.colorScheme.error) },
+                Modifier.clickable { showMenu = false; dialog = "delete" },
+                leadingContent = { Icon(Icons.Outlined.Delete, null, tint = MaterialTheme.colorScheme.error) })
+            if (permission.block) ListItem({ Text("屏蔽", color = MaterialTheme.colorScheme.error) }, Modifier.clickable {
+                showMenu = false
+                vm.block(item, notice, dismiss, remove)
+            }, leadingContent = { Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error) })
+            if (permission.report) ListItem({ Text("举报", color = MaterialTheme.colorScheme.error) },
+                Modifier.clickable { showMenu = false; dialog = "report" },
+                leadingContent = { Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error) })
+            if (permission.pin) {
+                val isPinned = item.raw.obj("reply_control").flag("is_up_top") == true
+                ListItem({ Text(if (isPinned) "取消置顶" else "置顶") }, Modifier.clickable {
+                    showMenu = false
+                    vm.pin(item, isPinned, notice, dismiss, pinned)
+                }, leadingContent = { Icon(Icons.Outlined.VerticalAlignTop, null) })
+            }
+            ListItem({ Text("复制全部") }, Modifier.clickable { dismiss(); copy(message) },
+                leadingContent = { Icon(Icons.Outlined.CopyAll, null) })
+            ListItem({ Text("自由复制") }, Modifier.clickable { showMenu = false; dialog = "copy" },
+                leadingContent = { Icon(Icons.Outlined.ContentCopy, null) })
+            ListItem({ Text("保存评论") }, Modifier.clickable { save(listOf(item)) },
+                leadingContent = { Icon(Icons.Outlined.SaveAlt, null) })
+            if (chain.isNotEmpty()) ListItem({ Text("保存评论链") }, Modifier.clickable { save(chain) },
+                leadingContent = { Icon(Icons.Outlined.SaveAlt, null) })
+            if (permission.check) ListItem({ Text("检查评论") }, Modifier.clickable {
+                showMenu = false
+                vm.check(item, main, notice, dismiss) { checkResult = it }
+            }, leadingContent = { Icon(Icons.Outlined.Shield, null) })
+        }
+    }
+    when (dialog) {
+        "delete" -> AlertDialog(onDismissRequest = { dialog = ""; dismiss() }, title = { Text("删除评论") },
+            text = { Text(buildAnnotatedString {
+                append("确定删除这条评论吗？\n\n")
+                if (mid != member.number("mid", item.raw.number("mid"))) {
+                    withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary)) { append("@" + member.str("uname", member.str("name"))) }
+                    append(":\n")
+                }
+                append(message)
+            }) },
+            dismissButton = { TextButton({ dialog = ""; dismiss() }) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
+            confirmButton = { TextButton({ dialog = ""; dismiss(); deleted() }) { Text("确定") } })
+        "report" -> MyReplyReport(dismiss = { dialog = ""; dismiss() }, web = {
+            val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
+            val type = item.raw.number("type", item.arguments["type"]?.toLongOrNull() ?: 0L)
+            val url = "https://www.bilibili.com/h5/comment/report?oid=$oid&pageType=$type&rpid=${replyId(item)}&platform=android&build=8430300&$theme"
+            navigate("webview", mapOf("url" to url))
+            dismiss()
+        }, block = { dialog = ""; vm.block(item, notice, dismiss, remove) }) { reason, description, blacklist ->
+            dialog = ""
+            vm.report(item, reason, description, blacklist, notice, dismiss, remove)
+        }
+        "copy" -> MyReplyCopyDialog(item.raw.obj("content"), preferences, { dialog = ""; dismiss() }, navigate,
+            { before, selected -> vm.addFilter(before, selected, notice, dismiss) }, notice)
+    }
+    poster?.let { (uri, rows) ->
+        ReplyPoster(uri, dismiss) { rows.forEach { MyReplyItem(it.raw, preferences, navigate) } }
+    }
+    checkResult?.let { result ->
+        ReplyCheckDialog(item.raw, result, theme, ::copy, navigate, dismiss, item.arguments)
+    }
+}

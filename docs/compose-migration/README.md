@@ -1,8 +1,10 @@
 # Android Compose migration
 
 The native Android migration lives in the existing android/ build on
-compose/native-android. The original lib/ Flutter implementation remains the
-feature baseline at revision 72422c23d816e7d0b227f43f8917b04a1e2c2dd2.
+compose/native-android. The Flutter implementation on Malus-risus/PiliPlus main is the acceptance
+baseline. The current snapshot is 531510cc81f678e9b9344e2b81d0346d12b6a8fa.
+Confirm and record the remote SHA before refreshing the inventories; run the
+baseline generator against that source snapshot, not the Compose checkout.
 
 Only the framework may change: native screens are written in Kotlin and must
 preserve the original functionality, layouts, navigation, interactions and

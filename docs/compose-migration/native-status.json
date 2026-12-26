@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "source_commit": "72422c23d816e7d0b227f43f8917b04a1e2c2dd2",
+  "source_commit": "531510cc81f678e9b9344e2b81d0346d12b6a8fa",
   "evidence_scope": "File existence and manually selected entrypoint candidates only. No compile or runtime evidence. No screenshot or interaction equivalence evidence; source mapping does not establish feature or UX parity.",
   "routes": [
     {
@@ -48,7 +48,7 @@
     {
       "route": "/videoV",
       "original_sources": [
-        "lib/pages/video/view.dart:90"
+        "lib/pages/video/view.dart:91"
       ],
       "native_entrypoint_candidate": "android/feature/player/src/main/java/com/example/piliplus/feature/player/VideoScreen.kt",
       "source_exists": true,
@@ -594,7 +594,7 @@
     {
       "route": "/createFav",
       "original_sources": [
-        "lib/pages/fav_create/view.dart:24"
+        "lib/pages/fav_create/view.dart:25"
       ],
       "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/CreateFavScreen.kt",
       "source_exists": true,
@@ -1058,7 +1058,7 @@
     },
     {
       "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt",
-      "test_methods_written": 35,
+      "test_methods_written": 36,
       "execution_status": "See GitHub Actions for the revision"
     },
     {
@@ -1095,7 +1095,7 @@
   "app_instrumentation_tests": [
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt",
-      "test_methods_written": 6,
+      "test_methods_written": 12,
       "execution_status": "See GitHub Actions for the revision"
     },
     {
@@ -1121,6 +1121,11 @@
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/LiveDirectoryNavigationTest.kt",
       "test_methods_written": 1,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MainReplyScreenTest.kt",
+      "test_methods_written": 4,
       "execution_status": "See GitHub Actions for the revision"
     },
     {
