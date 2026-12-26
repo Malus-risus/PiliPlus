@@ -83,7 +83,7 @@ private class ReplyParser(private val tokens: MutableList<Token>) {
     private fun sequence(end: String? = null): List<Node> {
         val items = mutableListOf<Node>()
         while (true) {
-            val token = peek() ?: if (end != null) throw ReplyParseError("缺少闭合定界符 " + if (end == "{") "}" else "]") else return items
+            val token = peek() ?: if (end != null) throw ReplyParseError("缺少闭合定界符 $end") else return items
             if (end != null && token.value == end && token.kind in listOf(Kind.BRACE, Kind.BRACK)) { pos++; return items }
             items += attachScripts(parseItem(), items.lastOrNull() is Script)
         }

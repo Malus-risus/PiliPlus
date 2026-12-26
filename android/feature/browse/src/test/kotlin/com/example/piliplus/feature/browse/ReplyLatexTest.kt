@@ -5,7 +5,7 @@ import org.junit.Test
 
 class ReplyLatexTest {
     @Test fun convertsInlineDisplayAndEscapedDelimiters() {
-        val text = "A $" + "x_i^2$ / $$\\frac{a+b}{c}$$ / \\$literal"
+        val text = "A $" + "x_i^2$ / $$\\frac{a+b}{c}$$ / \\\$literal"
         val (formulas, warnings) = replyFormulas(text)
         assertEquals(listOf("xᵢ²", "(a+b)/c"), formulas.map { it.converted })
         assertEquals(listOf("\$x_i^2\$", "\$\$\\frac{a+b}{c}\$\$"), formulas.map { text.substring(it.start, it.end) })

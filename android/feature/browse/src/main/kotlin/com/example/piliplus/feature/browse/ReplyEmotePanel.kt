@@ -10,9 +10,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -146,11 +148,16 @@ internal fun ReplyEmotePanel(api: BiliApiClient, navigate: (String, Map<String, 
                                 else AsyncImage(emote.imageUrl, contentDescription = emote.text, modifier = Modifier.size(size.dp), contentScale = ContentScale.Fit)
                                 if (preview == emote && emote.imageUrl != null) {
                                     Popup(
-                                        popupPositionProvider = PopupPositionProvider { anchor, window, _, popup ->
-                                            replyEmotePreviewPosition(anchor, window, popup)
+                                        popupPositionProvider = object : PopupPositionProvider {
+                                            override fun calculatePosition(
+                                                anchorBounds: IntRect,
+                                                windowSize: IntSize,
+                                                layoutDirection: LayoutDirection,
+                                                popupContentSize: IntSize,
+                                            ) = replyEmotePreviewPosition(anchorBounds, windowSize, popupContentSize)
                                         },
                                         onDismissRequest = { preview = null },
-                                        focusable = true,
+                                        properties = PopupProperties(focusable = true),
                                     ) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
@@ -185,4 +192,5 @@ internal fun ReplyEmotePanel(api: BiliApiClient, navigate: (String, Map<String, 
             }
             Spacer(Modifier.navigationBarsPadding())
         }
+    }
 }
