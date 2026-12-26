@@ -276,7 +276,7 @@ object DeepLinkParser {
     private fun comment(query: Map<String, String>, appLink: Boolean = false): DeepLinkTarget? {
         val oid = query["oid"]?.numeric() ?: return null
         val root = query["root"]?.numeric() ?: return null
-        val anchor = query["comment_secondary_id"] ?: query["anchor"]
+        val anchor = query["anchor"] ?: query["comment_secondary_id"]
         val args = mapOf("rootRpId" to root, "comment_root_id" to root) +
             (anchor?.numeric()?.let { mapOf("secondRpId" to it, "comment_secondary_id" to it) } ?: emptyMap())
         val type = query["pageType"]

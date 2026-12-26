@@ -129,6 +129,12 @@ class DeepLinkParserTest {
             assertNull(link, DeepLinkParser.parse(link))
     }
 
+    @Test fun commentLinkPrefersAppAnchorWhenBothAnchorKeysArePresent() {
+        val target = DeepLinkParser.parse("bilibili://comment/detail/1/170001/44?anchor=55&comment_secondary_id=66")!!
+        assertEquals("55", target.arguments["secondRpId"])
+        assertEquals("55", target.arguments["comment_secondary_id"])
+    }
+
     @Test fun commentLinkKeepsDynamicCommentAnchor() {
         val target = DeepLinkParser.parse("bilibili://comment/detail/17/832703053858603029/238686570016?anchor=238686628816")!!
         assertEquals("/dynamicDetail", target.route)
