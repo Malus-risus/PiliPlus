@@ -143,6 +143,45 @@ class BrowseViewModelTest {
         assertEquals(1, loads)
     }
 
+    @Test fun threadFetchesFoldedRowsBeforeBuildingAndManualOpenShowsTitle() = runTest(dispatcher) {
+        val args = mapOf("oid" to "123", "root" to "10")
+        for (bulk in listOf(true, false)) {
+            val requests = mutableListOf<BrowseRequest>()
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    requests += request
+                    val root = BrowseItem("10", "根", arguments = args, kind = BrowseKind.Reply)
+                    return if (request.page == 1) BrowsePage(listOf(root, root.copy(id = "11")),
+                        totalResults = 1, foldToken = "AQI=", foldText = "查看折叠评论")
+                    else BrowsePage(listOf(root.copy(id = "12")), foldTitle = "已展开")
+                }
+            }
+            val model = vm(source, args, "replyDetail")
+            runCurrent()
+            if (bulk) model.toggleThread() else model.loadMore()
+            advanceUntilIdle()
+            assertEquals(listOf(emptyMap(), mapOf("fold" to "AQI=")), requests.map { it.cursor })
+            assertEquals(2, model.state.value.totalResults)
+            assertNull(model.state.value.foldToken)
+            assertEquals(if (bulk) null else "已展开", model.state.value.notice)
+            assertEquals(bulk, model.state.value.showThread)
+            if (!bulk) model.toggleThread()
+            assertEquals(listOf("11", "12"), model.state.value.replyTree?.rows?.map { it.item.id })
+        }
+    }
+
+    @Test fun dialogueDoesNotBuildAThreadAndMissingParentShowsFeedback() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val model = vm(threadSource(100, calls), mapOf("root" to "10", "dialog" to "11"), "replyDetail")
+        runCurrent()
+        model.toggleThread()
+        model.missingReplyParent()
+        advanceUntilIdle()
+        assertEquals("评论可能已被删除", model.state.value.notice)
+        assertFalse(model.state.value.showThread)
+        assertEquals(listOf(1), calls)
+    }
+
     @Test fun refreshingDuringThreadDelayCancelsTheNextRound() = runTest(dispatcher) {
         val calls = mutableListOf<Int>()
         val model = vm(threadSource(51, calls), mapOf("root" to "10"), "replyDetail")

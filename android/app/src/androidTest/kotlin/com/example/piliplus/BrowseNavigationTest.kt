@@ -131,6 +131,35 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun dialogueOpensWithoutTheThreadAnchorAndReturnsWithoutReloading() {
+        val args = mapOf("oid" to "123", "type" to "1", "root" to "10", "secondRpId" to "12")
+        val calls = mutableListOf<BrowseRequest>()
+        fun reply(id: Int, parent: Int, body: String) = BrowseItem(
+            id.toString(), "作者", kind = BrowseKind.Reply, content = body, arguments = args,
+            raw = buildJsonObject {
+                put("parent", parent)
+                put("dialog", 11)
+            },
+        )
+        show("replyDetail", args) { request ->
+            calls += request
+            if (request.arguments["dialog"] == null) BrowsePage(listOf(reply(12, 11, "原列表回复")))
+            else BrowsePage(listOf(reply(11, 10, "对话父回复"), reply(12, 11, "对话子回复")))
+        }
+        compose.onNodeWithText("查看对话").performScrollTo().performClick()
+        compose.onNodeWithText("对话列表").assertIsDisplayed()
+        compose.onNodeWithText("跳转回复").performScrollTo().performClick()
+        compose.onNodeWithText("对话父回复").assertIsDisplayed()
+        compose.onNodeWithContentDescription("关闭").performClick()
+        compose.onNodeWithText("对话列表").assertDoesNotExist()
+        compose.onNodeWithText("原列表回复").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf(args, args - "secondRpId" + ("dialog" to "11")), calls.map { it.arguments })
+            assertEquals(listOf(1, 1), calls.map { it.page })
+            assertEquals(null, destination)
+        }
+    }
+
     @Test fun threadCollapseSurvivesSwitchingToFlatRepliesWithoutReloading() {
         val args = mapOf("oid" to "123", "root" to "10")
         fun reply(id: Int, parent: Int, dialog: Int, title: String) = BrowseItem(

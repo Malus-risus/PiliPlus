@@ -37,7 +37,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -111,7 +114,8 @@ fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
 /**
  * Public integration point. The default reader uses the supplied API and its bound account session.
  */
-@OptIn(ExperimentalCoroutinesApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun BrowseScreen(
     route: String,
@@ -159,7 +163,9 @@ fun BrowseScreen(
     )
     // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.
     val state = vm.state.collectAsStateWithLifecycle().value
-    val thread = normalized == "replyDetail" && args["dialog"].isNullOrBlank()
+    val detail = normalized == "replyDetail"
+    val thread = detail && args["dialog"].isNullOrBlank()
+    var openDialog by rememberSaveable(vm) { mutableStateOf<String?>(null) }
     val threadRoot = if (thread) state.threadRoot else null
     val tree = state.replyTree?.takeIf { state.showThread }
     var parentTarget by remember(vm, state.showThread) { mutableStateOf<String?>(null) }
@@ -290,8 +296,8 @@ fun BrowseScreen(
                     LazyColumn(
                         modifier = Modifier.weight(1f).nestedScroll(scrollConnection),
                         state = listState,
-                        contentPadding = PaddingValues(if (thread) 0.dp else 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (thread) 0.dp else 10.dp),
+                        contentPadding = PaddingValues(if (detail) 0.dp else 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (detail) 0.dp else 10.dp),
                     ) {
                         state.header?.let { header ->
                             item(key = "header") {
@@ -319,14 +325,14 @@ fun BrowseScreen(
                                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(error, color = MaterialTheme.colorScheme.error)
                                         OutlinedButton(onClick = {
-                                            if (thread) vm.retry()
+                                            if (normalized == "replyDetail" || normalized == "reply") vm.retry()
                                             else if (state.items.isEmpty()) vm.refresh() else vm.loadMore()
                                         }) { Text("重试") }
                                     }
                                 }
                             }
                         }
-                        if (state.items.isEmpty() && !state.loading && state.error == null) {
+                        if (state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
                             item(key = "empty") {
                                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(if (thread) "还没有评论" else "暂无内容", style = MaterialTheme.typography.titleMedium)
@@ -352,10 +358,19 @@ fun BrowseScreen(
                             else -> state.items.subList(1, state.items.size)
                         }
                         itemsIndexed(rows, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { index, item ->
-                            if (thread) {
+                            if (detail) {
                                 val highlight = replyHighlight?.takeIf { it.first == item.id.toLongOrNull() }?.second
+                                val dialogId = firstText(item.raw.str("dialog_str"), item.raw.str("dialog"))
+                                val parentId = firstText(item.raw.str("parent_str"), item.raw.str("parent"))
                                 Box(Modifier.background(highlight ?: Color.Transparent)) {
-                                    ThreadRow(item, currentMid, vm, navigate) { prompt = it }
+                                    ThreadRow(item, currentMid, vm, navigate, dialogue = !thread, onDialog = when {
+                                        thread && dialogId != item.id && (dialogId.toLongOrNull() ?: 0) > 0 -> ({ openDialog = dialogId })
+                                        !thread && parentId != item.arguments["root"] && (parentId.toLongOrNull() ?: 0) > 0 -> ({
+                                            if (state.items.any { it.id == parentId }) parentTarget = parentId
+                                            else vm.missingReplyParent()
+                                        })
+                                        else -> null
+                                    }) { prompt = it }
                                 }
                             } else if (normalized == "vote" && item.kind == BrowseKind.Vote) {
                                 OutlinedCard(Modifier.fillMaxWidth().clickable {
@@ -379,9 +394,18 @@ fun BrowseScreen(
                                     onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
                             }
                         }
-                        if (thread) {
-                            if (!state.loading && state.error == null && state.items.isNotEmpty()) item(key = "thread-footer") {
-                                if (state.hasMore && !state.threadConfirmation) {
+                        if (normalized == "replyDetail" || normalized == "reply") {
+                            if (!state.loading && state.error == null && state.foldToken != null && !state.hasMore) {
+                                item(key = "folded-replies") {
+                                    Box(Modifier.fillMaxWidth().height(125.dp), contentAlignment = Alignment.TopCenter) {
+                                        Text(state.foldText.orEmpty(), Modifier.fillMaxWidth()
+                                            .clickable(enabled = !state.loadingMore, onClick = vm::loadMore).padding(vertical = 12.dp),
+                                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                            fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                    }
+                                }
+                            } else if (!state.loading && state.error == null && state.items.isNotEmpty()) item(key = "thread-footer") {
+                                if (state.hasMore && !state.threadConfirmation && !state.fetchingThread) {
                                     LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
                                 }
                                 Box(Modifier.fillMaxWidth().height(125.dp), contentAlignment = Alignment.Center) {
@@ -408,7 +432,10 @@ fun BrowseScreen(
                     }
                 }
                 when (normalized) {
-                    "reply", "replyDetail" -> TextComposer("写评论", state.busy, "sendReply" in vm.capabilities) { text ->
+                    "reply", "replyDetail" -> TextComposer(
+                        state.rootText?.takeIf { "可发" in it || "可见" in it } ?: "写评论",
+                        state.busy, "sendReply" in vm.capabilities,
+                    ) { text ->
                         vm.perform("sendReply", values = mapOf("message" to text))
                     }
                     "whisperDetail" -> TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
@@ -421,6 +448,23 @@ fun BrowseScreen(
                     ) { Text("提交投票") }
                 }
             }
+        }
+    }
+    openDialog?.let { dialog ->
+        ModalBottomSheet(
+            onDismissRequest = { openDialog = null }, dragHandle = null,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Row(Modifier.fillMaxWidth().height(45.dp).padding(start = 12.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("对话列表", Modifier.weight(1f))
+                IconButton(onClick = { openDialog = null }) { Icon(Icons.Outlined.Close, "关闭", Modifier.size(20.dp)) }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .1f))
+            // A dialogue has its own cursor and scroll target, independent of the opening deep link.
+            val dialogArgs = args - listOf("secondRpId", "comment_secondary_id", "anchor") + ("dialog" to dialog)
+            BrowseScreen("replyDetail", dialogArgs, navigate, api, currentMid = currentMid,
+                dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false)
         }
     }
     if (state.threadConfirmation) AlertDialog(
@@ -443,7 +487,8 @@ private fun detailReplyHighlight(
     args: Map<String, String>, currentMid: Long?, state: BrowseState, list: LazyListState, hasSortHeader: Boolean,
     parentTarget: String?, onParentShown: () -> Unit,
 ): Pair<Long, Color>? {
-    val target = (parentTarget ?: args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"])
+    val initial = if (hasSortHeader) args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"] else null
+    val target = (parentTarget ?: initial)
         ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
     var consumed by rememberSaveable(args, currentMid) { mutableStateOf(false) }
     var highlight by remember(args, currentMid, parentTarget) { mutableStateOf<Float?>(null) }
@@ -500,6 +545,7 @@ private data class ActionPrompt(
 private fun ThreadRow(
     item: BrowseItem, currentMid: Long?, vm: BrowseViewModel, navigate: (String, Map<String, String>) -> Unit,
     root: Boolean = false, node: ReplyTreeNode? = null, toggle: (() -> Unit)? = null,
+    dialogue: Boolean = false, onDialog: (() -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
     val actions = vm.capabilities
@@ -514,6 +560,7 @@ private fun ThreadRow(
             prompt(ActionPrompt("deleteReply", "删除这条评论？", item))
         }) else null,
         reason = node?.reason, collapsed = node?.collapsed ?: 0, onToggle = toggle,
+        dialogue = dialogue, onDialog = onDialog,
         divider = !root && node == null, preferences = vm.replySettings,
     )
 }

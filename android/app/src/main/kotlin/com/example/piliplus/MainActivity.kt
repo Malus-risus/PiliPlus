@@ -800,7 +800,11 @@ private fun AppDestination(
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
                         dataSource = if (name == "reply" || name == "replyDetail") {
-                            remember(graph) { BiliBrowseDataSource(graph.repository, replyPreferences = { graph.settings.preferences.value }) }
+                            remember(graph) {
+                                BiliBrowseDataSource(graph.repository,
+                                    replyGrpc = com.example.piliplus.core.data.ReplyGrpc(graph.api, graph.settings::grpcBuvid),
+                                    replyPreferences = { graph.settings.preferences.value })
+                            }
                         } else BrowseDataSource.Unavailable,
                         currentMid = account?.mid, showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,

@@ -191,6 +191,22 @@ class SettingsRepository(
         }
     }
 
+    suspend fun grpcBuvid(): String {
+        ready.first { it }
+        storageError.value?.let { throw IllegalStateException(it) }
+        preferences.value.buvid?.takeIf(String::isNotBlank)?.let { return it }
+        // Player and browse may initialize at the same time through separate repository instances.
+        val saved = store.edit { prefs ->
+            val current = settingForEdit(prefs)
+            if (!AppPreferences(current).buvid.isNullOrBlank()) return@edit
+            val hex = ByteArray(16).also(java.security.SecureRandom()::nextBytes)
+                .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }.uppercase()
+            val value = "XY${hex[2]}${hex[12]}${hex[22]}$hex"
+            writeSetting(prefs, JsonObject(current + ("buvid" to JsonPrimitive(value))), preservePassword = true)
+        }
+        return checkNotNull(AppPreferences(settingForEdit(saved)).buvid)
+    }
+
     suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) {
         require(key.isNotBlank() && key.length <= 128)
         validateSettingValue(key, value)

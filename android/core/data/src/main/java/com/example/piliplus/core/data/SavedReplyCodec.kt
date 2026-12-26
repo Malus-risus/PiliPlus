@@ -78,8 +78,10 @@ internal object SavedReplyCodec {
         return SavedReply(id.toString(), bytes, replyCreationTime(bytes))
     }
 
-    fun decode(record: SavedReply): JsonObject {
-        val message = DynamicMessage.parseFrom(schema, record.proto)
+    fun decode(record: SavedReply): JsonObject = decodeReply(record.proto)
+
+    fun decodeReply(bytes: ByteArray): JsonObject {
+        val message = DynamicMessage.parseFrom(schema, bytes)
         return Json.parseToJsonElement(JsonFormat.printer().omittingInsignificantWhitespace().print(message)).jsonObject
     }
 }

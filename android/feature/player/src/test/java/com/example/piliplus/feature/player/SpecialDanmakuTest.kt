@@ -1,5 +1,7 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.data.grpcProto as listenerProto
+
 import org.junit.Assert.*
 import org.junit.Test
 

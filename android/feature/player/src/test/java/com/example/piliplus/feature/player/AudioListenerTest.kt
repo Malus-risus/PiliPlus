@@ -1,5 +1,9 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.data.grpcProto as listenerProto
+import com.example.piliplus.core.data.grpcFrame as listenerFrame
+import com.example.piliplus.core.data.grpcPayload
+
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
@@ -17,6 +21,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AudioListenerTest {
+    private fun listenerReply(frame: ByteArray) = ListenerMessage(grpcPayload(frame))
     private fun song(id: Long) = listenerProto(
         1 to auPlayItem(id), 2 to listenerProto(2 to "song$id", 3 to "//cover.invalid/$id", 5 to 60, 9 to "au$id"),
         4 to listenerProto(1 to 999, 2 to "artist"), 5 to listenerProto(7 to 1),

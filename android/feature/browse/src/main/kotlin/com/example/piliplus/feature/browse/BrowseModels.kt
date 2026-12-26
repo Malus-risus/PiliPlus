@@ -36,6 +36,8 @@ data class BrowsePage(
     val totalResults: Int? = null,
     val nextPage: Int? = null,
     val replySort: Int? = null,
+    val foldToken: String? = null, val foldText: String? = null, val foldTitle: String? = null,
+    val inputDisabled: Boolean = false, val rootText: String? = null,
     val removedReplies: List<BrowseItem> = emptyList(),
 )
 
@@ -57,6 +59,8 @@ data class BrowseState(
     val liveSelectionVersion: Int = 0,
     val totalResults: Int? = null,
     val fetchingThread: Boolean = false,
+    val foldToken: String? = null, val foldText: String? = null,
+    val inputDisabled: Boolean = false, val rootText: String? = null,
     val threadConfirmation: Boolean = false,
     val replyTree: ReplyTree? = null,
     val showThread: Boolean = false,

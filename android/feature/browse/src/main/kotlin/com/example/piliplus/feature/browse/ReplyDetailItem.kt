@@ -45,6 +45,7 @@ internal fun ReplyDetailItem(
     onLike: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     onDialog: (() -> Unit)? = null,
+    dialogue: Boolean = false,
     reason: String? = null,
     collapsed: Int = 0,
     onToggle: (() -> Unit)? = null,
@@ -74,15 +75,14 @@ internal fun ReplyDetailItem(
         }
         if (onReply != null) ReplyAction("回复", onReply, reply = true)
         val control = item.raw.obj("reply_control")
-        val dialog = firstText(item.raw.str("dialog_str"), item.raw.str("dialog"))
-        val showDialog = divider && onDialog != null && dialog != item.id
+        val showDialog = onDialog != null
         val labels = item.raw.list("card_label").map { it.str("text_content") }.filter(String::isNotBlank)
         if (labels.isNotEmpty()) {
             Text(if (showDialog || onToggle != null) labels.first() else labels.joinToString("  "),
                 Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 fontSize = 12.sp, color = colors.secondary)
         }
-        if (showDialog) ReplyAction("查看对话", onDialog)
+        if (showDialog) ReplyAction(if (dialogue) "跳转回复" else "查看对话", onDialog)
         else if (onToggle != null) ReplyAction(fold, onToggle)
         Spacer(Modifier.weight(1f))
         val liked = item.raw.flag("action") ?: control.flag("action") ?: false

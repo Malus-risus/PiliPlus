@@ -84,6 +84,7 @@ open class BrowseViewModel(
             it.copy(
                 loading = true, loadingMore = false, error = null, page = 1,
                 fetchingThread = false, threadConfirmation = false, replyTree = null,
+                foldToken = null, foldText = null,
                 removedReplies = emptyList(),
                 filters = if (route == "searchResult" && generation > 1) it.filters + ("initialized" to "true")
                     else it.filters,
@@ -102,6 +103,8 @@ open class BrowseViewModel(
         }
     }
 
+    internal fun missingReplyParent() = mutableState.update { it.copy(notice = "评论可能已被删除") }
+
     internal fun toggleThread() {
         if (route != "replyDetail" || !arguments["dialog"].isNullOrBlank()) return
         val current = state.value
@@ -109,6 +112,7 @@ open class BrowseViewModel(
             current.threadReady -> mutableState.update { it.copy(showThread = !it.showThread) }
             current.fetchingThread -> mutableState.update { it.copy(notice = "正在拉取评论，请稍后") }
             current.loading || current.error != null -> return
+            current.foldToken != null -> startThread()
             !current.hasMore -> finishThread()
             current.totalResults?.let { (it.toLong() + 19) / 20 - current.page < 5 } == true -> startThread()
             else -> mutableState.update { it.copy(threadConfirmation = true) }
@@ -122,7 +126,7 @@ open class BrowseViewModel(
     }
 
     private fun startThread() {
-        if (!state.value.hasMore) return finishThread()
+        if (!state.value.hasMore && state.value.foldToken == null) return finishThread()
         mutableState.update { it.copy(fetchingThread = true) }
         loadMore()
     }
@@ -144,11 +148,12 @@ open class BrowseViewModel(
 
     fun loadMore() {
         val state = mutableState.value
-        if (state.loading || state.loadingMore || !state.hasMore || state.showThread || state.threadConfirmation) return
+        if (state.loading || state.loadingMore || state.showThread || state.threadConfirmation) return
+        val cursor = if (state.hasMore) state.cursor else mapOf("fold" to (state.foldToken ?: return))
         threadDelay?.cancel()
         threadDelay = null
         mutableState.update { it.copy(loadingMore = true, error = null) }
-        load(nextPage, state.cursor, append = true)
+        load(nextPage, cursor, append = true)
     }
 
     private fun load(page: Int, cursor: Map<String, String>, append: Boolean, liveSelection: Boolean = false) {
@@ -170,15 +175,22 @@ open class BrowseViewModel(
                         else -> result.items.map(::snapshotBrowseItem)
                     }
                     val noProgress = append && items.size == old.items.size && result.cursor == cursor
+                    val folded = "fold" in cursor && (route == "reply" || route == "replyDetail")
                     old.copy(
                         items = items, header = result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
                         loading = false, loadingMore = false, error = null,
                         page = result.nextPage?.minus(1) ?: page, cursor = result.cursor.toMap(),
                         totalResults = when {
+                            folded -> old.totalResults?.plus(result.items.size)
                             !append -> result.totalResults
                             route == "replyDetail" -> result.totalResults ?: old.totalResults
                             else -> old.totalResults
                         },
+                        foldToken = if (folded) null else result.foldToken ?: old.foldToken,
+                        foldText = if (folded) null else result.foldText ?: old.foldText,
+                        notice = if (folded && !old.fetchingThread) result.foldTitle ?: old.notice else old.notice,
+                        inputDisabled = if (append) old.inputDisabled else result.inputDisabled,
+                        rootText = if (append) old.rootText else result.rootText,
                         removedReplies = if (route != "replyDetail") emptyList() else
                             (if (append) old.removedReplies else emptyList()) + result.removedReplies.map(::snapshotBrowseItem),
                         filters = result.replySort?.let { sort ->
@@ -205,7 +217,7 @@ open class BrowseViewModel(
                     )
                 }
                 if (state.value.fetchingThread) {
-                    if (!state.value.hasMore) finishThread()
+                    if (!state.value.hasMore && state.value.foldToken == null) finishThread()
                     else threadDelay = viewModelScope.launch {
                         delay(300)
                         threadDelay = null
@@ -315,6 +327,10 @@ open class BrowseViewModel(
 
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
         if (mutableState.value.busy) return
+        if (name == "sendReply" && state.value.inputDisabled) {
+            mutableState.update { it.copy(notice = it.rootText) }
+            return
+        }
         if (name !in source.capabilities) {
             mutableState.update { it.copy(notice = "此操作的数据适配尚未完成") }
             return

@@ -97,6 +97,8 @@ data class ReplyPage(
     val rows: List<JsonObject>, val count: Long?, val upperMid: Long,
     val nextPage: Int, val nextOffset: String?, val hasMore: Boolean,
     val removedRows: List<JsonObject> = emptyList(),
+    val foldText: String? = null, val foldToken: String? = null, val foldTitle: String? = null,
+    val inputDisabled: Boolean = false, val rootText: String? = null,
 )
 
 private fun JsonObject.replyRows(key: String): List<JsonObject> {
@@ -169,7 +171,7 @@ suspend fun BiliRepository.loadReplyPage(
     result
 }
 
-private val threadAncestorFields = setOf(
+internal val threadAncestorFields = setOf(
     "rpid", "rpid_str", "root", "root_str", "parent", "parent_str", "dialog", "dialog_str", "ctime", "member", "mid",
 )
 
