@@ -155,7 +155,8 @@ fun BrowseScreen(
             ":" + System.identityHashCode(source),
         factory = factory,
     )
-    val state by vm.state.collectAsStateWithLifecycle()
+    // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.
+    val state = vm.state.collectAsStateWithLifecycle().value
     val thread = normalized == "replyDetail" && args["dialog"].isNullOrBlank()
     val threadRoot = if (thread) state.items.firstOrNull()?.takeIf {
         it.kind == BrowseKind.Reply && it.id == it.arguments["root"]
