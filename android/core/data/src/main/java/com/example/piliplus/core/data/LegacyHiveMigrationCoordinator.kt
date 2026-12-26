@@ -1,0 +1,204 @@
+package com.example.piliplus.core.data
+
+import android.content.Context
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+
+/** Run before publishing the app graph, while no login or player writes can race the import. */
+class LegacyHiveMigrationCoordinator(
+    context: Context,
+    private val settings: SettingsRepository,
+    private val sessions: SessionRepository,
+    private val history: LocalHistoryRepository,
+) {
+    private val app = context.applicationContext
+
+    suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
+        settings.ready.first { it }
+        sessions.awaitReady()
+        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory) { name, data ->
+            when (name) {
+                "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
+                "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
+                "localcache" -> settings.importLegacyPreferences(data.cachedPreferences(), PreferenceBox.SETTING)
+                "account" -> {
+                    // importAccounts permits recovery of unreadable storage only for explicit imports.
+                    check(sessions.storageError.value == null)
+                    val missing = data.missingAccounts(sessions.accounts.value, settings.preferences.value.buvid)
+                    if (missing.isNotEmpty()) sessions.importAccounts(missing.toString())
+                }
+                "historyword" -> history.importLegacySearches(data.searchHistory)
+                "reply" -> history.importLegacyReplies(data.legacyReplies())
+                "watchprogress" -> {
+                    // OfflineDownloads reads plain CIDs, independently of online BV/account history.
+                    val store = app.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+                    val editor = store.edit()
+                    data.importProgress(store::contains) { key, position -> editor.putLong(key, position) }
+                    check(editor.commit())
+                }
+                else -> error("Unknown migration target")
+            }
+        }
+        if (history.replyHistoryEnabled) {
+            try {
+                migratePreservedReplies(app.filesDir, history::importLegacyReplies)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                return@withContext issues + LegacyHiveIssue(0, "Unable to migrate saved reply archive", "reply")
+            }
+        }
+        issues
+    }
+}
+
+internal fun LegacyHiveImportResult.importProgress(contains: (String) -> Boolean, put: (String, Long) -> Unit) {
+    val entries = boxes.getValue("watchprogress").entries
+    for ((cid, position) in watchProgress) {
+        val key = cid.toString()
+        // Flutter reads the string key even if an older numeric key still exists.
+        if (!contains(key)) put(key, entries[key] as? Long ?: position)
+    }
+}
+
+internal fun LegacyHiveImportResult.cachedPreferences(): JsonObject = buildJsonObject {
+    val cache = boxes.getValue("localcache").entries
+    (cache["buvid"] as? String)?.let { put("buvid", JsonPrimitive(it)) }
+    (cache["historyPause"] as? Boolean)?.let { put("historyPause", JsonPrimitive(it)) }
+    cache["blackMids"]?.let { ids ->
+        require(ids is Set<*>)
+        put("blackMids", JsonArray(ids.map { id ->
+            require(id is Long)
+            JsonPrimitive(id)
+        }))
+    }
+}
+
+internal fun LegacyHiveImportResult.missingAccounts(existing: List<Account>, buvid: String?): JsonObject {
+    val ids = existing.mapTo(mutableSetOf()) { it.mid }
+    return JsonObject(accounts.filterNot { it.mid in ids }.associate { account ->
+        // A null role on an existing installation is an explicit anonymous selection.
+        account.mid.toString() to account.copy(
+            types = if (ids.isEmpty()) account.types else emptySet(),
+            buvid = account.buvid ?: buvid,
+        ).toJson()
+    })
+}
+
+// Older native versions kept Flutter archives as a file instead of merging them into Room.
+internal suspend fun migratePreservedReplies(filesDir: File, write: suspend (List<SavedReply>) -> Unit) {
+    val file = File(filesDir, "legacy-data-archive/reply.json")
+    if (!file.exists()) return
+    require(!Files.isSymbolicLink(file.parentFile!!.toPath()) && !Files.isSymbolicLink(file.toPath()) && file.isFile)
+    require(file.length() <= 64L * 1024 * 1024)
+    val json = file.readBytes().decodeToString(throwOnInvalidSequence = true)
+    val records = SavedReplyCodec.records(Json.parseToJsonElement(json).jsonArray)
+    write(records)
+    // Do not replay the old snapshot after the user deletes a comment. Keep the original for recovery.
+    Files.move(file.toPath(), File(file.parentFile, "reply.json.migrated").toPath(), StandardCopyOption.ATOMIC_MOVE)
+}
+
+internal fun LegacyHiveImportResult.legacyReplies(): List<SavedReply> =
+    boxes.getValue("reply").entries.map { (key, bytes) ->
+        require(key is String && (key.toLongOrNull() ?: 0L) > 0L)
+        require(bytes is ByteArray)
+        SavedReply(key, bytes, replyCreationTime(bytes))
+    }
+
+// Index only top-level ReplyInfo fields (v1.pb.dart); preserve the entire message for display and export.
+internal fun replyCreationTime(proto: ByteArray): Long {
+    val input = ByteBuffer.wrap(proto)
+    fun varint(): Long {
+        var value = 0L
+        for (shift in 0..63 step 7) {
+            require(input.hasRemaining())
+            val byte = input.get().toInt() and 0xff
+            require(shift != 63 || byte <= 1)
+            value = value or ((byte and 0x7f).toLong() shl shift)
+            if (byte < 128) return value
+        }
+        throw IllegalArgumentException("Invalid reply varint")
+    }
+    var id = 0L
+    var ctime = 0L
+    while (input.hasRemaining()) {
+        val tag = varint()
+        require(tag in 8L..0xffff_ffffL)
+        val field = tag ushr 3
+        val wire = (tag and 7L).toInt()
+        if (field == 2L || field == 10L) require(wire == 0)
+        val skip = when (wire) {
+            0 -> {
+                val number = varint()
+                when (field) {
+                    2L -> id = number
+                    10L -> ctime = number
+                }
+                continue
+            }
+            1 -> 8L
+            2 -> varint()
+            5 -> 4L
+            else -> throw IllegalArgumentException("Unsupported reply wire type")
+        }
+        require(skip in 0L..input.remaining().toLong())
+        input.position(input.position() + skip.toInt())
+    }
+    require(id > 0L)
+    return ctime
+}
+
+private val migrationMutex = Mutex()
+
+internal suspend fun migrateLegacyHive(
+    filesDir: File,
+    saveReply: () -> Boolean = { true },
+    write: suspend (String, LegacyHiveImportResult) -> Unit,
+): List<LegacyHiveIssue> = migrationMutex.withLock {
+    val directory = File(filesDir, "hive")
+    val issues = mutableListOf<LegacyHiveIssue>()
+    for (name in listOf("setting", "video", "localcache", "account", "historyword", "watchprogress", "reply")) {
+        currentCoroutineContext().ensureActive()
+        try {
+            // Read the effective preference after importing settings; a skipped box must remain retryable.
+            if (name == "reply" && (issues.any { it.box == "setting" } || !saveReply())) continue
+            val done = File(filesDir, "legacy-hive-v1.$name")
+            if (done.isFile || !File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
+            val names = if (name == "account") setOf(name, "userinfo") else setOf(name)
+            val data = LegacyHiveImporter.importDirectory(directory, names = names)
+            // A damaged suffix can contain a newer value or a tombstone, including logout.
+            if (data.issues.isNotEmpty()) {
+                issues += data.issues
+                continue
+            }
+            check(name in data.boxes)
+            if (name == "localcache" && issues.any { it.box == "setting" }) continue
+            val pending = File(filesDir, "legacy-hive-v1.$name.pending")
+            check(pending.createNewFile() || (pending.isFile && !Files.isSymbolicLink(pending.toPath())))
+            write(name, data)
+            // Each destination also tolerates a process death between its commit and this marker.
+            Files.move(pending.toPath(), done.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            issues += LegacyHiveIssue(0, "Unable to migrate Hive box", name)
+        }
+    }
+    issues.toList()
+}

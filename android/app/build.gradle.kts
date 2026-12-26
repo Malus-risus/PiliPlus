@@ -1,102 +1,77 @@
-import com.android.build.gradle.internal.api.ApkVariantOutputImpl
-import org.jetbrains.kotlin.konan.properties.Properties
-
 plugins {
-    id("com.android.application")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
-    id("dev.flutter.flutter-gradle-plugin")
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
-
-val agpMajorVersion = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION
-    .substringBefore('.')
-    .toInt()
-val builtInKotlinProperty = providers.gradleProperty("android.builtInKotlin").orNull
-val isBuiltInKotlinEnabled = agpMajorVersion >= 9 &&
-        (builtInKotlinProperty == null || builtInKotlinProperty.toBoolean())
-if (!isBuiltInKotlinEnabled) {
-    apply(plugin = "org.jetbrains.kotlin.android")
-}
-
 android {
     namespace = "com.example.piliplus"
     compileSdk = 37
-    ndkVersion = flutter.ndkVersion
-
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_21
-        targetCompatibility = JavaVersion.VERSION_21
-    }
-
+    compileSdkMinor = 2
     defaultConfig {
         applicationId = "com.example.piliplus"
-        minSdk = flutter.minSdkVersion
+        minSdk = 26
         targetSdk = 37
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionCode = 2
+        versionName = "2.2.1-compose"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
-
-    packagingOptions.jniLibs.useLegacyPackaging = true
-
-    val keyProperties = Properties().also {
-        val properties = rootProject.file("key.properties")
-        if (properties.exists())
-            it.load(properties.inputStream())
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
-
-    val config = keyProperties.getProperty("storeFile")?.let {
-        signingConfigs.create("release") {
-            storeFile = file(it)
-            storePassword = keyProperties.getProperty("storePassword")
-            keyAlias = keyProperties.getProperty("keyAlias")
-            keyPassword = keyProperties.getProperty("keyPassword")
-            enableV1Signing = true
-            enableV2Signing = true
-        }
-    }
-
-    buildFeatures {
-        if (project.hasProperty("dev")) {
-            resValues = true
-        }
-    }
-
+    buildFeatures { compose = true; buildConfig = true }
     buildTypes {
-        all {
-            signingConfig = config ?: signingConfigs["debug"]
+        debug {
+            applicationIdSuffix = ".compose"
+            versionNameSuffix = "-dev"
         }
         release {
-            if (project.hasProperty("dev")) {
-                applicationIdSuffix = ".dev"
-                resValue(
-                    type = "string",
-                    name = "app_name",
-                    value = "PiliPlus dev",
-                )
-            }
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-        }
-        debug {
-            applicationIdSuffix = ".debug"
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-
-    applicationVariants.all {
-        val variant = this
-        variant.outputs.forEach { output ->
-            (output as ApkVariantOutputImpl).versionCodeOverride = flutter.versionCode
-        }
-    }
+    packaging.resources.excludes += setOf("META-INF/AL2.0", "META-INF/LGPL2.1")
 }
-
-kotlin {
-    compilerOptions {
-        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
-    }
-}
-
-flutter {
-    source = "../.."
+dependencies {
+    implementation(project(":core:network"))
+    implementation(project(":core:data"))
+    implementation(project(":core:designsystem"))
+    implementation(project(":feature:account"))
+    implementation(project(":feature:settings"))
+    implementation(project(":feature:browse"))
+    implementation(project(":feature:player"))
+    implementation(project(":feature:download"))
+    implementation(project(":feature:tools"))
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.compose.material.icons.extended)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.savedstate)
+    implementation(libs.androidx.navigation3.runtime)
+    implementation(libs.androidx.navigation3.ui)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.androidx.compose.foundation)
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.lifecycle.viewmodel.navigation3)
+    implementation(libs.androidx.media3.common)
+    implementation(libs.room.runtime)
+    implementation(libs.coil.compose)
+    implementation(libs.coil.network.okhttp)
+    debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+    testImplementation(libs.junit)
+    androidTestImplementation(platform(libs.androidx.compose.bom))
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.espresso.core)
+    androidTestImplementation(libs.androidx.test.rules)
+    androidTestImplementation(libs.androidx.media3.session)
+    androidTestImplementation(libs.androidx.media3.exoplayer)
+    androidTestImplementation(libs.okhttp.mockwebserver)
 }

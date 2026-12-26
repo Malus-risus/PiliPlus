@@ -1,0 +1,1176 @@
+{
+  "schema_version": 2,
+  "source_commit": "531510cc81f678e9b9344e2b81d0346d12b6a8fa",
+  "evidence_scope": "File existence and manually selected entrypoint candidates only. No compile or runtime evidence. No screenshot or interaction equivalence evidence; source mapping does not establish feature or UX parity.",
+  "routes": [
+    {
+      "route": "/",
+      "original_sources": [
+        "lib/pages/main/view.dart:25"
+      ],
+      "native_entrypoint_candidate": "android/app/src/main/kotlin/com/example/piliplus/MainActivity.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/home",
+      "original_sources": [
+        "lib/pages/home/view.dart:15"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseHomeScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/hot",
+      "original_sources": [
+        "lib/pages/hot/view.dart:18"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/videoV",
+      "original_sources": [
+        "lib/pages/video/view.dart:91"
+      ],
+      "native_entrypoint_candidate": "android/feature/player/src/main/java/com/example/piliplus/feature/player/VideoScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/webview",
+      "original_sources": [
+        "lib/pages/webview/view.dart:31"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/BrowserScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/setting",
+      "original_sources": [
+        "lib/pages/setting/view.dart:34"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/fav",
+      "original_sources": [
+        "lib/pages/fav/view.dart:16"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/favDetail",
+      "original_sources": [
+        "lib/pages/fav_detail/view.dart:29"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/later",
+      "original_sources": [
+        "lib/pages/later/view.dart:20"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/history",
+      "original_sources": [
+        "lib/pages/history/view.dart:22"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/search",
+      "original_sources": [
+        "lib/pages/search/view.dart:23"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/searchResult",
+      "original_sources": [
+        "lib/pages/search_result/view.dart:16"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/dynamics",
+      "original_sources": [
+        "lib/pages/dynamics/view.dart:16"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/dynamicDetail",
+      "original_sources": [
+        "lib/pages/dynamics_detail/view.dart:49"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/follow",
+      "original_sources": [
+        "lib/pages/follow/view.dart:23"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/fan",
+      "original_sources": [
+        "lib/pages/fan/view.dart:13"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/liveRoom",
+      "original_sources": [
+        "lib/pages/live_room/view.dart:68"
+      ],
+      "native_entrypoint_candidate": "android/feature/player/src/main/java/com/example/piliplus/feature/player/LiveRoomScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/member",
+      "original_sources": [
+        "lib/pages/member/view.dart:55"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/memberSearch",
+      "original_sources": [
+        "lib/pages/member_search/view.dart:10"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberSearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/blackListPage",
+      "original_sources": [
+        "lib/pages/blacklist/view.dart:37"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/colorSetting",
+      "original_sources": [
+        "lib/pages/setting/pages/color_select.dart:33"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/ColorSelectScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/fontSetting",
+      "original_sources": [
+        "lib/pages/setting/pages/font_setting.dart:19"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/FontSizeSelectScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/displayModeSetting",
+      "original_sources": [
+        "lib/pages/setting/pages/display_mode.dart:15"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/DisplayModeScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/articlePage",
+      "original_sources": [
+        "lib/pages/article/view.dart:50"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/playSpeedSet",
+      "original_sources": [
+        "lib/pages/setting/pages/play_speed_set.dart:16"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/PlaySpeedSetScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/favSearch",
+      "original_sources": [
+        "lib/pages/fav_search/view.dart:14"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/historySearch",
+      "original_sources": [
+        "lib/pages/history_search/view.dart:11"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/laterSearch",
+      "original_sources": [
+        "lib/pages/later_search/view.dart:15"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/LibrarySearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/followSearch",
+      "original_sources": [
+        "lib/pages/follow_search/view.dart:10"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowSearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/whisper",
+      "original_sources": [
+        "lib/pages/whisper/view.dart:18"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/whisperDetail",
+      "original_sources": [
+        "lib/pages/whisper_detail/view.dart:38"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/replyMe",
+      "original_sources": [
+        "lib/pages/msg_feed_top/reply_me/view.dart:23"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/atMe",
+      "original_sources": [
+        "lib/pages/msg_feed_top/at_me/view.dart:23"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/likeMe",
+      "original_sources": [
+        "lib/pages/msg_feed_top/like_me/view.dart:25"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/sysMsg",
+      "original_sources": [
+        "lib/pages/msg_feed_top/sys_msg/view.dart:21"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/loginPage",
+      "original_sources": [
+        "lib/pages/login/view.dart:25"
+      ],
+      "native_entrypoint_candidate": "android/feature/account/src/main/java/com/example/piliplus/feature/account/LoginScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/memberDynamics",
+      "original_sources": [
+        "lib/pages/member_dynamics/view.dart:17"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/logs",
+      "original_sources": [
+        "lib/pages/setting/pages/logs.dart:24"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/LogsScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/subscription",
+      "original_sources": [
+        "lib/pages/subscription/view.dart:13"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/subDetail",
+      "original_sources": [
+        "lib/pages/subscription_detail/view.dart:19"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/danmakuBlock",
+      "original_sources": [
+        "lib/pages/danmaku_block/view.dart:21"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/sponsorBlock",
+      "original_sources": [
+        "lib/pages/sponsor_block/view.dart:25"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/SponsorBlockScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/createFav",
+      "original_sources": [
+        "lib/pages/fav_create/view.dart:25"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/CreateFavScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/editProfile",
+      "original_sources": [
+        "lib/pages/member_profile/view.dart:37"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/EditProfileScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/settingsSearch",
+      "original_sources": [
+        "lib/pages/settings_search/view.dart:22"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsSearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/searchTrending",
+      "original_sources": [
+        "lib/pages/search_trending/view.dart:26"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/dynTopic",
+      "original_sources": [
+        "lib/pages/dynamics_topic/view.dart:40"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/articleList",
+      "original_sources": [
+        "lib/pages/article_list/view.dart:21"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/barSetting",
+      "original_sources": [
+        "lib/pages/setting/pages/bar_set.dart:10"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/BarSettingScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/upowerRank",
+      "original_sources": [
+        "lib/pages/member_upower_rank/view.dart:19"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/spaceSetting",
+      "original_sources": [
+        "lib/pages/space_setting/view.dart:10"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/SpaceSettingScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/dynTopicRcmd",
+      "original_sources": [
+        "lib/pages/dynamics_topic_rcmd/view.dart:13"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/matchInfo",
+      "original_sources": [
+        "lib/pages/match_info/view.dart:17"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MatchInfoScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/msgLikeDetail",
+      "original_sources": [
+        "lib/pages/msg_feed_top/like_detail/view.dart:19"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/liveDmBlockPage",
+      "original_sources": [
+        "lib/pages/live_dm_block/view.dart:16"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/createVote",
+      "original_sources": [
+        "lib/pages/dynamics_create_vote/view.dart:21"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/musicDetail",
+      "original_sources": [
+        "lib/pages/music/view.dart:42"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/MusicScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/popularSeries",
+      "original_sources": [
+        "lib/pages/popular_series/view.dart:26"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/popularPrecious",
+      "original_sources": [
+        "lib/pages/popular_precious/view.dart:17"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/audio",
+      "original_sources": [
+        "lib/pages/audio/view.dart:58"
+      ],
+      "native_entrypoint_candidate": "android/feature/player/src/main/java/com/example/piliplus/feature/player/AudioScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/mainReply",
+      "original_sources": [
+        "lib/pages/main_reply/view.dart:25"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/followed",
+      "original_sources": [
+        "lib/pages/follow_type/followed/view.dart:9"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowRelationExtraScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/sameFollowing",
+      "original_sources": [
+        "lib/pages/follow_type/follow_same/view.dart:9"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FollowRelationExtraScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/download",
+      "original_sources": [
+        "lib/pages/download/download/view.dart:28"
+      ],
+      "native_entrypoint_candidate": "android/feature/download/src/main/java/com/example/piliplus/feature/download/DownloadScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/dlna",
+      "original_sources": [
+        "lib/pages/dlna/view.dart:15"
+      ],
+      "native_entrypoint_candidate": "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DlnaScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/myReply",
+      "original_sources": [
+        "lib/pages/my_reply/view.dart:27"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MyReplyScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/videoWeb",
+      "original_sources": [
+        "lib/pages/member_video_web/archive/view.dart:11"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/ssWeb",
+      "original_sources": [
+        "lib/pages/member_video_web/season_series/view.dart:10"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/memberGuard",
+      "original_sources": [
+        "lib/pages/member_guard/view.dart:17"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/MemberExtraScreens.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/bubble",
+      "original_sources": [
+        "lib/pages/bubble/view.dart:21"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BubbleScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/fansMedal",
+      "original_sources": [
+        "lib/pages/fans_medal/view.dart:21"
+      ],
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FansMedalScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    }
+  ],
+  "native_route_aliases": [
+    {
+      "route": "/webdavSetting",
+      "canonical_route": "/webdav",
+      "mapping_scope": "Native alias for a directly opened source page; outside the named source route baseline.",
+      "original_sources": [
+        "lib/pages/webdav/view.dart:13"
+      ],
+      "source_navigation_sources": [
+        "lib/pages/setting/view.dart:121",
+        "lib/pages/setting/view.dart:140"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    },
+    {
+      "route": "/webdav",
+      "canonical_route": "/webdav",
+      "mapping_scope": "Native alias for a directly opened source page; outside the named source route baseline.",
+      "original_sources": [
+        "lib/pages/webdav/view.dart:13"
+      ],
+      "source_navigation_sources": [
+        "lib/pages/setting/view.dart:121",
+        "lib/pages/setting/view.dart:140"
+      ],
+      "native_entrypoint_candidate": "android/feature/settings/src/main/java/com/example/piliplus/feature/settings/WebDavScreen.kt",
+      "source_exists": true,
+      "implementation_status": "source_present_parity_unverified",
+      "still_flutter_entrypoint": false,
+      "original_behavior_parity": "unverified",
+      "ux_parity": "unverified",
+      "ci_validation": "unverified",
+      "evidence": []
+    }
+  ],
+  "tools_tests": [
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/BrowserScreenTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuCloudClientTest.kt",
+      "test_methods_written": 7,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DanmakuRuleFilterTest.kt",
+      "test_methods_written": 6,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt",
+      "test_methods_written": 36,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaClientTest.kt",
+      "test_methods_written": 6,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaControlUrlTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/MusicAndLogsTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/SponsorBlockClientTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/SponsorBlockConfigTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/ToolsHttpTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
+    }
+  ],
+  "app_instrumentation_tests": [
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt",
+      "test_methods_written": 13,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt",
+      "test_methods_written": 1,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/FloatingNavigationShapeTest.kt",
+      "test_methods_written": 2,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/HomeMotionTest.kt",
+      "test_methods_written": 12,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/HomeNavigationParityTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/LiveDirectoryNavigationTest.kt",
+      "test_methods_written": 1,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MainReplyScreenTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MyReplyScreenTest.kt",
+      "test_methods_written": 2,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt",
+      "test_methods_written": 9,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt",
+      "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt",
+      "test_methods_written": 17,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/SavedReplyMigrationTest.kt",
+      "test_methods_written": 1,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/SessionDeletionOrderTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/WebDavRepositorySourceTest.kt",
+      "test_methods_written": 3,
+      "execution_status": "See GitHub Actions for the revision"
+    }
+  ],
+  "tools_state_sources_present": [
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DlnaViewModel.kt",
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/SponsorBlockViewModel.kt",
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/DanmakuRulesViewModel.kt",
+    "android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/ToolLogsViewModel.kt"
+  ],
+  "browse_adapter_candidates": [
+    "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BiliBrowseDataSource.kt"
+  ]
+}

@@ -1,0 +1,669 @@
+package com.example.piliplus.feature.browse
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.network.ApiException
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+open class BrowseViewModel(
+    private val source: BrowseDataSource,
+    private val route: String,
+    arguments: Map<String, String>,
+    private val currentMid: Long?,
+    loadImmediately: Boolean = true,
+) : ViewModel() {
+    private val arguments = arguments.toMap()
+    private val initialFilters = when (route) {
+        "replyDetail" -> arguments + ("threadSort" to source.initialReplySort(detail = true).toString())
+        "reply" -> if (arguments["sort"].isNullOrBlank()) {
+            arguments + ("sort" to source.initialReplySort(detail = false).toString())
+        } else arguments.toMap()
+        else -> arguments.toMap()
+    }
+    private val mutableState = MutableStateFlow(BrowseState(filters = initialFilters))
+    private val drafts = mutableMapOf<String?, ReplyDraft>()
+    private val mutableEditor = MutableStateFlow<ReplyDraft?>(null)
+    internal val editor = mutableEditor.asStateFlow()
+    val state: StateFlow<BrowseState> = mutableState.asStateFlow()
+    val capabilities: Set<String> get() = source.capabilities
+    val preferences: BrowsePreferences get() = source.preferences
+    internal val replySettings get() = source.replySettings
+    private var loadJob: Job? = null
+    private var failedCursor: Map<String, String>? = null
+    internal var replyTargetShown = false
+    private var threadDelay: Job? = null
+    private var resumeThreadOnRetry = false
+    private var nextPage = 1
+    private val sectionJobs = mutableMapOf<String, Job>()
+    private val sectionGenerations = mutableMapOf<String, Int>()
+    private var generation = 0
+    private val mutableNavigation = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
+    val navigation: StateFlow<Pair<String, Map<String, String>>?> = mutableNavigation.asStateFlow()
+
+    init {
+        if (loadImmediately && route != "dynamicEditor") refresh()
+    }
+
+    protected fun discardItems(items: Set<BrowseItem>) {
+        mutableState.update { state -> state.copy(items = state.items.filterNot { it in items }) }
+    }
+
+    fun clearSearch() {
+        generation++
+        loadJob?.cancel()
+        mutableState.value = BrowseState(filters = arguments, hasMore = false)
+    }
+
+    fun filters(values: Map<String, String>) {
+        if (state.value.showThread) return
+        if (route == "reply" && state.value.featuredReplies && "sort" in values) return
+        mutableState.update {
+            val changedArea = "area_id" in values || "parent_area_id" in values
+            it.copy(filters = it.filters + values,
+                sections = if (changedArea) it.sections.filterNot { section -> section.id == "liveTags" } else it.sections)
+        }
+        if (route == "liveHome") beginRefresh(clear = false, liveSelection = true)
+        else refresh(clear = true)
+    }
+
+    fun refresh(clear: Boolean = false) = beginRefresh(clear, liveSelection = false)
+
+    internal fun applyFavoriteFolderResult(raw: String): Boolean {
+        if (route != "favorite" && route != "favoriteFolder") return true
+        val oldState = state.value
+        if (oldState.loading || oldState.loadingMore || route == "favoriteFolder" && oldState.header == null) return false
+        val folder = (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject) ?: return true
+        val id = folder.str("id").ifBlank { folder.str("media_id") }
+        if (id.toLongOrNull()?.let { it > 0 } != true) return true
+        mutableState.update { old ->
+            if (route == "favorite") {
+                val items = old.items.filterNot { it.kind == BrowseKind.Folder && it.id == id }.toMutableList()
+                val item = BrowseParsers.folder(JsonObject(folder + ("id" to JsonPrimitive(id))))
+                items.add(minOf(items.size, 1), item)
+                old.copy(items = items, error = null, totalResults = old.totalResults?.plus(items.size - old.items.size))
+            } else {
+                val header = old.header?.takeIf { it.id == id && currentMid != null && it.metadata.ownerMid == currentMid }
+                    ?: return@update old
+                val info = JsonObject(header.raw + folder + ("id" to JsonPrimitive(id)))
+                old.copy(header = header.copy(
+                    title = info.str("title"), subtitle = favoriteFolderSubtitle(info),
+                    cover = secureImage(info.str("cover")), content = info.str("intro"), raw = info,
+                ), totalResults = info.str("media_count").toIntOrNull() ?: old.totalResults)
+            }
+        }
+        return true
+    }
+
+    private fun beginRefresh(clear: Boolean, liveSelection: Boolean) {
+        if (state.value.showThread) return
+        threadDelay?.cancel()
+        resumeThreadOnRetry = false
+        failedCursor = null
+        loadJob?.cancel()
+        sectionJobs.values.forEach { it.cancel() }
+        sectionJobs.clear()
+        generation += 1
+        nextPage = 1
+        mutableState.update {
+            it.copy(
+                loading = true, loadingMore = false, error = null, page = 1,
+                fetchingThread = false, threadConfirmation = false, replyTree = null,
+                foldToken = null, foldText = null, replyTitle = null,
+                inputDisabled = false, rootText = null,
+                removedReplies = emptyList(),
+                filters = if (route == "searchResult" && generation > 1) it.filters + ("initialized" to "true")
+                    else it.filters,
+                cursor = emptyMap(), hasMore = true,
+                items = if (clear) emptyList() else it.items,
+                header = if (clear) null else it.header,
+                lastRecommendAt = if (clear) null else it.lastRecommendAt,
+                sections = it.sections.map { section -> section.copy(loading = false) },
+            )
+        }
+        load(1, emptyMap(), append = false, liveSelection = liveSelection)
+        val request = request(1, emptyMap())
+        source.sectionIds(request).forEach { id ->
+            // LiveController queries the top only on refresh, retaining it during area/tag selection.
+            if (!(liveSelection && id == "liveTop")) loadSection(id, request, append = false)
+        }
+    }
+
+    internal fun missingReplyParent() = mutableState.update { it.copy(notice = "评论可能已被删除") }
+
+    internal fun toggleThread() {
+        if (route != "replyDetail" || !arguments["dialog"].isNullOrBlank()) return
+        val current = state.value
+        when {
+            current.threadReady -> mutableState.update { it.copy(showThread = !it.showThread) }
+            current.fetchingThread -> mutableState.update { it.copy(notice = "正在拉取评论，请稍后") }
+            current.loading || current.error != null -> return
+            current.foldToken != null -> startThread()
+            !current.hasMore -> finishThread()
+            current.totalResults?.let { (it.toLong() + 19) / 20 - current.page < 5 } == true -> startThread()
+            else -> mutableState.update { it.copy(threadConfirmation = true) }
+        }
+    }
+
+    internal fun confirmThread(accepted: Boolean) {
+        if (!state.value.threadConfirmation) return
+        mutableState.update { it.copy(threadConfirmation = false) }
+        if (accepted && state.value.error == null) startThread()
+    }
+
+    private fun startThread() {
+        if (!state.value.hasMore && state.value.foldToken == null) return finishThread()
+        mutableState.update { it.copy(fetchingThread = true) }
+        loadMore()
+    }
+
+    private fun finishThread() {
+        mutableState.update { current ->
+            val root = current.threadRoot
+            val rows = if (root == null) current.items else current.items.subList(1, current.items.size)
+            val rootId = root?.id ?: rows.firstOrNull()?.arguments?.get("root") ?: arguments["root"]
+            val tree = if (rootId.isNullOrBlank() || rows.isEmpty()) null else
+                ReplyTree.build(rootId, rows, current.removedReplies, replySettings.foldDepth)
+            current.copy(fetchingThread = false, replyTree = tree, showThread = tree != null)
+        }
+    }
+
+    internal fun toggleCollapse(id: String) {
+        mutableState.update { if (it.showThread) it.copy(replyTree = it.replyTree?.toggle(id)) else it }
+    }
+
+    fun loadMore() {
+        val state = mutableState.value
+        if (state.hasMore) appendPage(state.cursor) else if (state.fetchingThread) loadFold()
+    }
+
+    internal fun loadFold() {
+        val token = state.value.foldToken ?: return
+        appendPage(mapOf("fold" to token))
+    }
+
+    private fun appendPage(cursor: Map<String, String>) {
+        val current = state.value
+        if (current.loading || current.loadingMore || current.showThread || current.threadConfirmation) return
+        threadDelay?.cancel()
+        threadDelay = null
+        mutableState.update { it.copy(loadingMore = true, error = null) }
+        load(nextPage, cursor, append = true)
+    }
+
+    private fun load(page: Int, cursor: Map<String, String>, append: Boolean, liveSelection: Boolean = false) {
+        val requestGeneration = generation
+        val request = request(page, cursor)
+        val replies = route == "reply" || route == "replyDetail"
+        val folded = replies && "fold" in cursor
+        loadJob = viewModelScope.launch {
+            try {
+                val result = source.load(request)
+                if (generation != requestGeneration) return@launch
+                failedCursor = null
+                if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
+                mutableState.update { old ->
+                    val saved = !append && result.endless && result.items.isNotEmpty() &&
+                        preferences.saveLastRecommend && old.items.isNotEmpty()
+                    val items = when {
+                        append && (result.endless || result.retainDuplicates) -> old.items + result.items.map(::snapshotBrowseItem)
+                        append -> (old.items + result.items.map(::snapshotBrowseItem)).distinctBy { it.kind to it.id }
+                        saved -> result.items.map(::snapshotBrowseItem) + if (old.items.size > 200) old.items.take(50) else old.items
+                        else -> result.items.map(::snapshotBrowseItem)
+                    }
+                    val noProgress = append && items.size == old.items.size && result.cursor == cursor
+                    val total = when {
+                        folded -> old.totalResults?.plus(result.items.size)
+                        !append -> result.totalResults
+                        replies -> result.totalResults ?: old.totalResults
+                        else -> old.totalResults
+                    }
+                    val shown = items.size - if (route == "replyDetail" && items.firstOrNull()?.let {
+                        it.id == it.arguments["root"]
+                    } == true) 1 else 0
+                    val reachedCount = replies && total != null && total >= 0 && shown > 0 && shown >= total
+                    old.copy(
+                        items = items, header = result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
+                        loading = false, loadingMore = false, error = null,
+                        page = if (folded) old.page else result.nextPage?.minus(1) ?: page,
+                        cursor = if (folded) old.cursor else result.cursor.toMap(),
+                        totalResults = total,
+                        foldToken = if (folded) null else result.foldToken ?: old.foldToken,
+                        foldText = if (folded) null else result.foldText ?: old.foldText,
+                        notice = if (folded && !old.fetchingThread) result.foldTitle ?: old.notice else old.notice,
+                        replyTitle = if (append) old.replyTitle else result.replyTitle,
+                        replyUpperMid = if (append) old.replyUpperMid else result.replyUpperMid,
+                        inputDisabled = if (append) old.inputDisabled else result.inputDisabled,
+                        rootText = if (append) old.rootText else result.rootText,
+                        removedReplies = if (route != "replyDetail") emptyList() else
+                            (if (append) old.removedReplies else emptyList()) + result.removedReplies.map(::snapshotBrowseItem),
+                        filters = result.replySort?.let { sort ->
+                            old.filters + ((if (route == "replyDetail") "threadSort" else "sort") to sort.toString())
+                        } ?: old.filters,
+                        hasMore = if (folded) old.hasMore else !reachedCount && result.hasMore &&
+                            (result.endless || result.retainDuplicates || !noProgress),
+                        sections = mergeSections(
+                            if (!append && route == "liveHome" && request.parameters["area_id"].isNullOrEmpty() &&
+                                request.parameters["parent_area_id"].isNullOrEmpty())
+                                old.sections.filterNot { it.id in setOf("liveTop", "liveFollow", "liveAreas", "liveTags") }
+                            else if (!append && route == "searchResult") emptyList()
+                            else old.sections,
+                            result.sections.map { section -> section.copy(refreshVersion =
+                                if (append) old.sections.firstOrNull { it.id == section.id }?.refreshVersion ?: 0
+                                else (old.sections.firstOrNull { it.id == section.id }?.refreshVersion ?: 0) + 1) },
+                        ),
+                        lastRecommendAt = when {
+                            saved && preferences.savedRecommendTip -> result.items.size
+                            append -> old.lastRecommendAt
+                            else -> null
+                        },
+                        endless = result.endless,
+                        liveSelectionVersion = old.liveSelectionVersion + if (liveSelection) 1 else 0,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation != requestGeneration) return@launch
+                val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
+                if (folded) {
+                    mutableState.update { it.copy(loadingMore = false, notice = message) }
+                } else {
+                    failedCursor = cursor.takeIf { append }
+                    resumeThreadOnRetry = append && state.value.fetchingThread
+                    val disabled = !append && replies &&
+                        failure is ApiException && (failure.code == 12061 || failure.code == 12002)
+                    mutableState.update {
+                        it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
+                            inputDisabled = disabled || it.inputDisabled,
+                            rootText = if (disabled) failure.message else it.rootText,
+                            items = if (!append && route == "searchResult") emptyList() else it.items,
+                            error = if (!append && it.endless && preferences.saveLastRecommend && it.items.isNotEmpty()) null
+                                else message)
+                    }
+                }
+            }
+            if (state.value.fetchingThread) {
+                if (!state.value.hasMore && state.value.foldToken == null) finishThread()
+                else threadDelay = viewModelScope.launch {
+                    delay(300)
+                    threadDelay = null
+                    if (generation == requestGeneration && state.value.fetchingThread) loadMore()
+                }
+            }
+        }
+    }
+
+    fun retry() {
+        if (resumeThreadOnRetry) {
+            resumeThreadOnRetry = false
+            startThread()
+        } else failedCursor?.let(::appendPage) ?: refresh()
+    }
+
+    private fun request(page: Int, cursor: Map<String, String>): BrowseRequest {
+        val args = if (replyTargetShown) arguments - listOf("rootRpId", "comment_root_id", "secondRpId", "comment_secondary_id", "anchor")
+            else arguments
+        return BrowseRequest(route, args, mutableState.value.filters.toMap(), page, cursor.toMap(), currentMid)
+    }
+
+    fun refreshSection(id: String) {
+        if (id !in source.sectionIds(request(1, emptyMap()))) return
+        loadSection(id, request(1, emptyMap()), append = false)
+    }
+
+    fun loadMoreSection(id: String) {
+        val section = mutableState.value.sections.firstOrNull { it.id == id } ?: return
+        if (section.loading || !section.hasMore) return
+        loadSection(id, request(section.page + 1, mapOf("loaded" to section.items.size.toString())), append = true)
+    }
+
+    private fun loadSection(id: String, request: BrowseRequest, append: Boolean) {
+        sectionJobs[id]?.cancel()
+        val sectionGeneration = (sectionGenerations[id] ?: 0) + 1
+        sectionGenerations[id] = sectionGeneration
+        val requestGeneration = generation
+        mutableState.update { state ->
+            val old = state.sections.firstOrNull { it.id == id } ?: BrowseSection(id)
+            state.copy(sections = mergeSections(state.sections, listOf(old.copy(loading = true, error = null))))
+        }
+        sectionJobs[id] = viewModelScope.launch {
+            try {
+                val result = source.loadSection(id, request)
+                if (generation != requestGeneration || sectionGenerations[id] != sectionGeneration) return@launch
+                mutableState.update { state ->
+                    val old = state.sections.firstOrNull { it.id == id }
+                    val items = if (append) old?.items.orEmpty() + result.items.map(::snapshotBrowseItem)
+                        else result.items.map(::snapshotBrowseItem)
+                    state.copy(sections = mergeSections(
+                        if (id == "liveTop") state.sections.filterNot { it.id in setOf("liveFollow", "liveAreas") }
+                        else state.sections,
+                        listOf(result.copy(items = items, page = request.page, loading = false, error = null,
+                            refreshVersion = (old?.refreshVersion ?: 0) + if (append) 0 else 1))))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation == requestGeneration && sectionGenerations[id] == sectionGeneration) mutableState.update { state ->
+                    state.copy(sections = state.sections.map { section ->
+                        if (section.id == id) section.copy(loading = false,
+                            error = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试")
+                        else section
+                    })
+                }
+            }
+        }
+    }
+
+    private fun mergeSections(old: List<BrowseSection>, updates: List<BrowseSection>): List<BrowseSection> =
+        old.filterNot { section -> updates.any { it.id == section.id } } + updates.map { section ->
+            section.copy(items = section.items.map(::snapshotBrowseItem),
+                filters = section.filters.map { it.copy(values = it.values.toMap()) },
+                timeline = section.timeline.map { it.copy(episodes = it.episodes.map(::snapshotBrowseItem)) })
+        }
+
+    fun open(item: BrowseItem) {
+        if (mutableState.value.busy || item.destination == null) return
+        val selected = snapshotBrowseItem(item)
+        mutableState.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val target = source.resolveDestination(selected, currentMid)
+                mutableState.update { it.copy(busy = false, notice = if (target == null) "视频资源获取失败" else it.notice) }
+                target?.let { mutableNavigation.value = it.first to it.second.toMap() }
+            } catch (cancelled: CancellationException) {
+                mutableState.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(busy = false,
+                    notice = failure.message?.takeIf(String::isNotBlank) ?: "视频资源获取失败") }
+            }
+        }
+    }
+
+    internal fun openReplyEditor(item: BrowseItem?) {
+        if (state.value.inputDisabled) {
+            mutableState.update { it.copy(notice = it.rootText) }
+            return
+        }
+        if (!state.value.busy) mutableEditor.value = (drafts[item?.id] ?: ReplyDraft()).copy(item = item)
+    }
+
+    internal fun changeReply(draft: ReplyDraft) {
+        if (!state.value.busy) setReplyDraft(draft)
+    }
+
+    // Only delete our cache files, never the user's photo-picker originals.
+    private val replyImageFiles = mutableMapOf<String, File>()
+
+    private fun setReplyDraft(draft: ReplyDraft?) {
+        val pictures = draft?.pictures.orEmpty()
+        for (uri in replyImageFiles.keys - pictures) replyImageFiles.remove(uri)?.delete()
+        mutableEditor.value = draft
+    }
+
+    override fun onCleared() {
+        pendingCrop?.output?.delete()
+        setReplyDraft(null)
+        super.onCleared()
+    }
+
+    private data class PendingCrop(val index: Int, val source: String, val output: File)
+    private var pendingCrop: PendingCrop? = null
+
+    internal fun cropReplyImage(
+        context: android.content.Context, index: Int, launchCrop: (android.net.Uri, android.net.Uri) -> Unit,
+    ) {
+        val source = editor.value?.pictures?.getOrNull(index) ?: return
+        if (state.value.busy || pendingCrop != null) return
+        mutableState.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            var output: File? = null
+            try {
+                withContext(Dispatchers.IO) { output = newReplyImage(context, ".jpg") }
+                val file = checkNotNull(output)
+                pendingCrop = PendingCrop(index, source, file)
+                launchCrop(android.net.Uri.parse(source), android.net.Uri.fromFile(file))
+                output = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                pendingCrop = null
+                replyNotice(error.message ?: "裁剪失败")
+            } finally {
+                output?.delete()
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    internal fun finishReplyCrop(context: android.content.Context, success: Boolean) {
+        val pending = pendingCrop ?: return
+        pendingCrop = null
+        val draft = editor.value
+        if (success && draft != null && !state.value.busy && pending.output.length() > 0) {
+            try {
+                val updated = draft.withCrop(pending.index, pending.source, replyImageUri(context, pending.output))
+                if (updated != null) {
+                    replyImageFiles[updated.pictures[pending.index]] = pending.output
+                    setReplyDraft(updated)
+                    return
+                }
+            } catch (error: IllegalArgumentException) {
+                replyNotice(error.message ?: "裁剪失败")
+            }
+        }
+        pending.output.delete()
+    }
+
+    internal fun addReplyFrame(context: android.content.Context, capture: suspend () -> android.graphics.Bitmap?) {
+        val draft = editor.value ?: return
+        if (draft.item != null || state.value.busy) return
+        if (draft.pictures.size >= REPLY_PICTURE_LIMIT) return replyNotice("最多选择${REPLY_PICTURE_LIMIT}张图片")
+        mutableState.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val bitmap = capture() ?: return@launch
+                var file: File? = null
+                try {
+                    withContext(Dispatchers.IO) { file = cacheReplyFrame(context, bitmap) }
+                    val cached = checkNotNull(file)
+                    val uri = replyImageUri(context, cached)
+                    replyImageFiles[uri] = cached
+                    setReplyDraft(draft.copy(pictures = draft.pictures + uri))
+                    file = null
+                } finally {
+                    file?.delete()
+                    bitmap.recycle()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                replyNotice(failure.message ?: "无法保存截图")
+            } finally {
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
+    internal fun closeReplyEditor() {
+        val draft = editor.value ?: return
+        if (state.value.busy) return
+        if (draft.value.text.isEmpty()) drafts.remove(draft.item?.id)
+        else drafts[draft.item?.id] = draft.copy(item = null, pictures = emptyList(), sync = false)
+        setReplyDraft(null)
+    }
+
+    internal fun replyNotice(text: String) = mutableState.update { it.copy(notice = text) }
+
+    fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
+        if (mutableState.value.busy) return
+        if (name == "sendReply" && state.value.inputDisabled) {
+            mutableState.update { it.copy(notice = it.rootText) }
+            return
+        }
+        if (name !in source.capabilities) {
+            mutableState.update { it.copy(notice = "此操作的数据适配尚未完成") }
+            return
+        }
+        val draft = editor.value?.takeIf { name == "sendReply" && it.item?.id == item?.id }
+        val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem),
+            if (draft == null) values.toMap() else mapOf("message" to draft.message), currentMid,
+            mentions = draft?.mentions.orEmpty(), pictureUris = draft?.pictures.orEmpty().toList(),
+            syncToDynamic = draft?.sync == true)
+        mutableState.update { it.copy(busy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val result = source.perform(action)
+                if (draft != null) {
+                    drafts.remove(item?.id)
+                    setReplyDraft(null)
+                }
+                mutableState.update { it.copy(busy = false, notice = result.message) }
+                result.navigation?.let { mutableNavigation.value = it.first to it.second.toMap() }
+                if (result.refresh && route != "dynamicEditor") {
+                    if (route == "reply" || route == "replyDetail") {
+                        updateThread(action, result.reply?.let(::snapshotBrowseItem))
+                    } else refresh()
+                }
+            } catch (cancelled: CancellationException) {
+                mutableState.update { it.copy(busy = false) }
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(busy = false,
+                    notice = failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试") }
+            }
+        }
+    }
+
+    internal fun removeReply(item: BrowseItem) {
+        if (route == "replyDetail" && item.id == state.value.threadRoot?.id) {
+            mutableState.update { it.copy(items = it.items.drop(1)) }
+        } else updateThread(BrowseAction("deleteReply", route, arguments, item), null)
+    }
+
+    internal fun pinReply(item: BrowseItem, pinned: Boolean) {
+        if (route != "reply") return
+        mutableState.update { current ->
+            val rows = current.items.toMutableList()
+            val index = rows.indexOfFirst { it.id == item.id }
+            if (index < 0) return@update current
+            fun BrowseItem.withPin(value: Boolean): BrowseItem {
+                val control = JsonObject(raw.obj("reply_control") + ("is_up_top" to JsonPrimitive(value)))
+                return copy(raw = JsonObject(raw + ("reply_control" to control)))
+            }
+            val row = rows.removeAt(index).withPin(pinned)
+            if (pinned && rows.firstOrNull()?.raw?.obj("reply_control")?.flag("is_up_top") == true) {
+                rows[0] = rows.first().withPin(false)
+            }
+            rows.add(if (pinned) 0 else index, row)
+            current.copy(items = rows)
+        }
+    }
+
+    private fun updateThread(action: BrowseAction, reply: BrowseItem?) {
+        val current = state.value
+        val tree = current.replyTree
+        val main = route == "reply"
+        val target = action.item?.id ?: if (main) null else current.threadRoot?.id
+        val rows = current.items.toMutableList()
+        val index = rows.indexOfFirst { it.id == target }
+        val delta = when (action.name) {
+            "sendReply" -> 1
+            "deleteReply" -> -1
+            else -> 0
+        }
+        val updated = when {
+            action.name == "likeReply" && index >= 0 && reply != null -> {
+                rows[index] = reply
+                tree?.replace(reply)
+            }
+            main && action.name == "sendReply" && reply != null && target == null -> {
+                if (rows.any { it.id == reply.id }) return
+                val pinned = rows.firstOrNull()?.raw?.obj("reply_control")?.flag("is_up_top") == true
+                rows.add(if (pinned) 1 else 0, reply)
+                null
+            }
+            main && target != null && (action.name == "sendReply" && reply != null || index < 0) -> {
+                val root = action.item?.arguments?.get("root") ?: target
+                val parent = rows.indexOfFirst { it.id == root }
+                if (parent < 0) return refresh()
+                val row = rows[parent]
+                val children = row.raw.list("replies").toMutableList()
+                fun childIndex(id: String) = children.indexOfFirst { it.str("rpid_str", it.str("rpid")) == id }
+                if (action.name == "sendReply" && reply != null) {
+                    if (childIndex(reply.id) >= 0) return
+                    children.add(reply.raw)
+                } else {
+                    val child = childIndex(target)
+                    if (child < 0) return refresh()
+                    if (action.name == "deleteReply") children.removeAt(child)
+                    else if (reply != null) children[child] = reply.raw else return refresh()
+                }
+                val count = (row.raw.number("rcount", row.raw.number("count")) + delta).coerceAtLeast(0)
+                rows[parent] = row.copy(raw = JsonObject(row.raw + mapOf("replies" to JsonArray(children),
+                    "rcount" to JsonPrimitive(count), "count" to JsonPrimitive(count))))
+                null
+            }
+            action.name == "sendReply" && reply != null -> {
+                if (rows.any { it.id == reply.id }) return
+                rows.add(index + 1, reply)
+                tree?.append(reply)
+            }
+            action.name == "deleteReply" && index >= 0 && (main || target != current.threadRoot?.id) -> {
+                val removed = rows.removeAt(index)
+                tree?.remove(removed.id)
+            }
+            else -> {
+                // A successful post without a reply payload cannot be reconstructed locally.
+                mutableState.update { it.copy(showThread = false) }
+                refresh()
+                return
+            }
+        }
+        mutableState.update { it.copy(items = rows, replyTree = updated,
+            totalResults = it.totalResults?.let { count -> (count + delta).coerceAtLeast(0) }) }
+    }
+
+    fun setPlayAll(settings: com.example.piliplus.core.data.SettingsRepository, enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                settings.setBoolean("enablePlayAll", enabled)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(notice = failure.message ?: "保存设置失败") }
+            }
+        }
+    }
+
+    fun clearNotice() = mutableState.update { it.copy(notice = null) }
+    fun clearNavigation() { mutableNavigation.value = null }
+
+    class Factory(
+        private val source: BrowseDataSource,
+        private val route: String,
+        private val args: Map<String, String>,
+        private val currentMid: Long?,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            require(modelClass.isAssignableFrom(BrowseViewModel::class.java))
+            return BrowseViewModel(source, route, args, currentMid) as T
+        }
+    }
+}

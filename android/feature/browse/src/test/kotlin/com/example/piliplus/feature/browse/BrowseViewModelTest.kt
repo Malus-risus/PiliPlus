@@ -1,0 +1,928 @@
+package com.example.piliplus.feature.browse
+
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BrowseViewModelTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val store = ViewModelStore()
+    @Before fun mainDispatcher() { Dispatchers.setMain(dispatcher) }
+    @After fun cleanUp() { store.clear(); Dispatchers.resetMain() }
+    private fun vm(
+        source: BrowseDataSource, args: Map<String, String> = emptyMap(),
+        route: String = "home", mid: Long? = 42L,
+    ): BrowseViewModel {
+        val vm = ViewModelProvider(store, BrowseViewModel.Factory(source, route, args, mid))
+            .get(route + args + mid + System.identityHashCode(source), BrowseViewModel::class.java)
+        return vm
+    }
+
+    private fun threadSource(count: Int?, calls: MutableList<Int>, failOnce: Boolean = false) =
+        object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                calls += request.page
+                if (failOnce && calls.size == 2) error("稍后重试")
+                val rows = buildList {
+                    if (request.page == 1) add(BrowseItem("10", "根", kind = BrowseKind.Reply, arguments = request.arguments))
+                    add(BrowseItem((10 + request.page).toString(), "子", kind = BrowseKind.Reply, arguments = request.arguments))
+                }
+                return BrowsePage(rows, totalResults = count, hasMore = request.page < 3)
+            }
+        }
+
+    @Test fun savedFavoriteFolderIsInsertedAfterDefaultWithoutReloading() = runTest(dispatcher) {
+        val default = BrowseItem("1", "默认收藏夹", kind = BrowseKind.Folder)
+        val existing = BrowseItem("2", "已有收藏夹", kind = BrowseKind.Folder)
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(listOf(default, existing))
+            }
+        }
+        val model = vm(source, route = "favorite")
+        val saved = """{"id":3,"title":"新收藏夹","media_count":0}"""
+        assertTrue(model.state.value.loading)
+        assertFalse(model.applyFavoriteFolderResult(saved))
+        runCurrent()
+        assertTrue(model.applyFavoriteFolderResult(saved))
+        assertTrue(model.applyFavoriteFolderResult(saved))
+        assertEquals(listOf("默认收藏夹", "新收藏夹", "已有收藏夹"), model.state.value.items.map { it.title })
+        assertEquals(0L, model.state.value.items[1].raw.number("media_count"))
+        assertEquals(1, loads)
+    }
+
+    @Test fun savedFavoriteDetailsUpdateOnlyTheMatchingOwnedHeader() = runTest(dispatcher) {
+        val header = BrowseItem("7", "旧名称", metadata = BrowseCardMetadata(ownerMid = 42L))
+        val video = BrowseItem("9", "视频")
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(video), header = header)
+        }
+        val model = vm(source, route = "favoriteFolder")
+        runCurrent()
+        model.applyFavoriteFolderResult("""{"id":8,"title":"无关收藏夹"}""")
+        assertEquals(header, model.state.value.header)
+        model.applyFavoriteFolderResult("""{"id":7,"title":"新名称","intro":"新简介","cover":"","attr":1,"media_count":17}""")
+        assertEquals("新名称", model.state.value.header?.title)
+        assertEquals("新简介", model.state.value.header?.content)
+        assertEquals("共17条视频 · 私密", model.state.value.header?.subtitle)
+        assertEquals(17, model.state.value.totalResults)
+        assertEquals(1L, model.state.value.header?.raw?.number("attr"))
+        assertEquals(listOf(video), model.state.value.items)
+    }
+
+    @Test fun bulkThreadConfirmsFiveRemainingPagesAndUnknownTotals() = runTest(dispatcher) {
+        for (count in listOf(101, null)) {
+            val calls = mutableListOf<Int>()
+            val model = vm(threadSource(count, calls), mapOf("root" to "10"), "replyDetail")
+            runCurrent()
+            model.toggleThread()
+            assertTrue(model.state.value.threadConfirmation)
+            model.confirmThread(false)
+            advanceUntilIdle()
+            assertEquals(listOf(1), calls)
+            model.toggleThread()
+            model.confirmThread(true)
+            runCurrent()
+            model.toggleThread()
+            assertEquals("正在拉取评论，请稍后", model.state.value.notice)
+            advanceTimeBy(299)
+            assertEquals(listOf(1, 2), calls)
+            advanceTimeBy(1)
+            runCurrent()
+            assertTrue(model.state.value.showThread)
+            model.refresh()
+            model.filters(mapOf("threadSort" to "1"))
+            model.toggleThread()
+            assertFalse(model.state.value.showThread)
+            model.toggleThread()
+            advanceUntilIdle()
+            assertEquals(listOf(1, 2, 3), calls)
+            assertEquals("0", model.state.value.filters["threadSort"])
+        }
+    }
+
+    @Test fun shortThreadExcludesRootFromProgressAndRetriesOnlyFailedPage() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val model = vm(threadSource(100, calls, failOnce = true), mapOf("root" to "10"), "replyDetail")
+        runCurrent()
+        assertEquals(0.01f, model.state.value.threadProgress, 0.0001f)
+        model.toggleThread()
+        advanceUntilIdle()
+        assertEquals("稍后重试", model.state.value.error)
+        assertFalse(model.state.value.fetchingThread)
+        model.retry()
+        runCurrent()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2, 3), calls)
+        assertTrue(model.state.value.showThread)
+    }
+
+    @Test fun threadEditsUpdateBothViewsWithoutLosingHiddenChildrenOrReloading() = runTest(dispatcher) {
+        val args = mapOf("root" to "10")
+        fun row(id: String, parent: String) = BrowseItem(id, id, kind = BrowseKind.Reply, arguments = args,
+            raw = JsonObject(mapOf("parent_str" to JsonPrimitive(parent))))
+        val child = row("12", "11")
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("sendReply", "likeReply", "deleteReply")
+            override val replySettings = com.example.piliplus.core.data.AppPreferences(
+                setting = JsonObject(mapOf("foldDepth" to JsonPrimitive(1))))
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(listOf(row("10", "0"), row("11", "10"), child, row("13", "12")))
+            }
+            override suspend fun perform(action: BrowseAction) = BrowseActionResult("ok", reply = when (action.name) {
+                "sendReply" -> row("14", "12")
+                "likeReply" -> child.copy(subtitle = "1赞")
+                else -> null
+            })
+        }
+        val model = vm(source, args, "replyDetail")
+        fun nodes() = requireNotNull(model.state.value.replyTree).rows
+        runCurrent()
+        model.toggleThread()
+        assertEquals(1, nodes().last().collapsed)
+        model.perform("likeReply", child)
+        runCurrent()
+        assertEquals("1赞", nodes().last().item.subtitle)
+        assertEquals("1赞", model.state.value.items[2].subtitle)
+        model.toggleThread()
+        model.perform("sendReply", child)
+        runCurrent()
+        assertEquals(listOf("10", "11", "12", "14", "13"), model.state.value.items.map { it.id })
+        model.toggleThread()
+        assertEquals(2, nodes().last().collapsed)
+        model.perform("deleteReply", child)
+        runCurrent()
+        assertEquals("已删除", nodes().last().reason)
+        assertFalse(model.state.value.items.any { it.id == "12" })
+        model.toggleCollapse("12")
+        assertEquals(listOf("11", "12", "13", "14"), nodes().map { it.item.id })
+        assertEquals(1, loads)
+    }
+
+    @Test fun threadFetchesFoldedRowsBeforeBuildingAndManualOpenShowsTitle() = runTest(dispatcher) {
+        val args = mapOf("oid" to "123", "root" to "10")
+        for (bulk in listOf(true, false)) {
+            val requests = mutableListOf<BrowseRequest>()
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    requests += request
+                    val root = BrowseItem("10", "根", arguments = args, kind = BrowseKind.Reply)
+                    return if (request.page == 1) BrowsePage(listOf(root, root.copy(id = "11")),
+                        totalResults = 1, foldToken = "AQI=", foldText = "查看折叠评论")
+                    else BrowsePage(listOf(root.copy(id = "12")), foldTitle = "已展开")
+                }
+            }
+            val model = vm(source, args, "replyDetail")
+            runCurrent()
+            if (bulk) model.toggleThread() else model.loadFold()
+            advanceUntilIdle()
+            assertEquals(listOf(emptyMap(), mapOf("fold" to "AQI=")), requests.map { it.cursor })
+            assertEquals(2, model.state.value.totalResults)
+            assertNull(model.state.value.foldToken)
+            assertEquals(if (bulk) null else "已展开", model.state.value.notice)
+            assertEquals(bulk, model.state.value.showThread)
+            if (!bulk) model.toggleThread()
+            assertEquals(listOf("11", "12"), model.state.value.replyTree?.rows?.map { it.item.id })
+        }
+    }
+
+    @Test fun selectedReplyOrderBlocksSortUntilARegularRefresh() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return BrowsePage(emptyList(), replyTitle = if (requests.size == 1) "精选评论" else null)
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        model.filters(mapOf("sort" to "0"))
+        advanceUntilIdle()
+        assertEquals(1, requests.size)
+        assertEquals("1", model.state.value.filters["sort"])
+
+        model.refresh()
+        advanceUntilIdle()
+        model.filters(mapOf("sort" to "0"))
+        advanceUntilIdle()
+        assertEquals(3, requests.size)
+        assertEquals("0", requests.last().filters["sort"])
+    }
+
+    @Test fun manualFoldKeepsRegularPaginationAndLoadMoreResumesItsOffset() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return when (requests.size) {
+                    1 -> BrowsePage(listOf(BrowseItem("a", "a", kind = BrowseKind.Reply)),
+                        cursor = mapOf("offset" to "regular"), hasMore = true, totalResults = 10,
+                        foldToken = "fold-token", foldText = "查看折叠评论")
+                    2 -> BrowsePage(listOf(BrowseItem("b", "b", kind = BrowseKind.Reply)),
+                        cursor = mapOf("offset" to "fold-response"), hasMore = false, totalResults = 999,
+                        nextPage = 99)
+                    else -> BrowsePage(listOf(BrowseItem("c", "c", kind = BrowseKind.Reply)))
+                }
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        model.loadFold()
+        advanceUntilIdle()
+        assertEquals(mapOf("fold" to "fold-token"), requests[1].cursor)
+        assertEquals(1, model.state.value.page)
+        assertEquals(mapOf("offset" to "regular"), model.state.value.cursor)
+        assertTrue(model.state.value.hasMore)
+        assertEquals(11, model.state.value.totalResults)
+        assertNull(model.state.value.foldToken)
+
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(2, requests.last().page)
+        assertEquals(mapOf("offset" to "regular"), requests.last().cursor)
+    }
+
+    @Test fun manualFoldFailureKeepsTheListAndFoldCardAndShowsNotice() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                if (requests.size == 2) error("fold failed")
+                return if (requests.size == 1) BrowsePage(listOf(BrowseItem("regular", "regular", kind = BrowseKind.Reply)),
+                    cursor = mapOf("offset" to "regular"), foldToken = "fold-token", foldText = "查看折叠评论")
+                else BrowsePage(listOf(BrowseItem("folded", "folded", kind = BrowseKind.Reply)))
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(1, requests.size)
+        model.loadFold()
+        advanceUntilIdle()
+        assertEquals("fold failed", model.state.value.notice)
+        assertNull(model.state.value.error)
+        assertFalse(model.state.value.loadingMore)
+        assertEquals(listOf("regular"), model.state.value.items.map { it.id })
+        assertEquals(mapOf("offset" to "regular"), model.state.value.cursor)
+        assertEquals("fold-token", model.state.value.foldToken)
+        assertEquals("查看折叠评论", model.state.value.foldText)
+        model.loadFold()
+        advanceUntilIdle()
+        assertEquals(listOf(emptyMap(), mapOf("fold" to "fold-token"), mapOf("fold" to "fold-token")),
+            requests.map { it.cursor })
+        assertNull(model.state.value.error)
+        assertNull(model.state.value.foldToken)
+    }
+
+    @Test fun bulkThreadContinuesAfterFoldFailureUsingTheSameToken() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val args = mapOf("root" to "10")
+        val root = BrowseItem("10", "根", arguments = args, kind = BrowseKind.Reply)
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return when (requests.size) {
+                    1 -> BrowsePage(listOf(root, root.copy(id = "11")), foldToken = "fold-token")
+                    2 -> error("fold failed")
+                    else -> BrowsePage(listOf(root.copy(id = "12")), foldTitle = "已展开")
+                }
+            }
+        }
+        val model = vm(source, args, "replyDetail")
+        runCurrent()
+        model.toggleThread()
+        runCurrent()
+        assertEquals("fold failed", model.state.value.notice)
+        assertNull(model.state.value.error)
+        assertTrue(model.state.value.fetchingThread)
+        model.clearNotice()
+        advanceTimeBy(299)
+        assertEquals(2, requests.size)
+        advanceUntilIdle()
+        assertEquals(listOf(emptyMap(), mapOf("fold" to "fold-token"), mapOf("fold" to "fold-token")),
+            requests.map { it.cursor })
+        assertNull(model.state.value.notice)
+        assertTrue(model.state.value.showThread)
+    }
+
+    @Test fun dialogueDoesNotBuildAThreadAndMissingParentShowsFeedback() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val model = vm(threadSource(100, calls), mapOf("root" to "10", "dialog" to "11"), "replyDetail")
+        runCurrent()
+        model.toggleThread()
+        model.missingReplyParent()
+        advanceUntilIdle()
+        assertEquals("评论可能已被删除", model.state.value.notice)
+        assertFalse(model.state.value.showThread)
+        assertEquals(listOf(1), calls)
+    }
+
+    @Test fun refreshingDuringThreadDelayCancelsTheNextRound() = runTest(dispatcher) {
+        val calls = mutableListOf<Int>()
+        val model = vm(threadSource(51, calls), mapOf("root" to "10"), "replyDetail")
+        runCurrent()
+        model.toggleThread()
+        runCurrent()
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 1), calls)
+        assertFalse(model.state.value.threadReady)
+        assertFalse(model.state.value.fetchingThread)
+    }
+
+    @Test fun replyOrderIsReadyBeforeLoadingAndSurvivesFailureAndRetry() = runTest(dispatcher) {
+        var savedThread = 1
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override fun initialReplySort(detail: Boolean) = if (detail) savedThread else 0
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                if (requests.size == 1) error("暂时无法加载")
+                return BrowsePage(emptyList())
+            }
+        }
+        val args = mapOf("oid" to "123", "root" to "41", "sort" to "0")
+        val thread = vm(source, args, "replyDetail")
+        assertEquals("1", thread.state.value.filters["threadSort"])
+        advanceUntilIdle()
+        assertNotNull(thread.state.value.error)
+        savedThread = 0
+        thread.refresh()
+        advanceUntilIdle()
+        assertNull(thread.state.value.error)
+        assertEquals(listOf("1", "1"), requests.map { it.filters["threadSort"] })
+        assertEquals("0", vm(source, mapOf("oid" to "123"), "reply").state.value.filters["sort"])
+        assertEquals("1", vm(source, mapOf("oid" to "456", "sort" to "1"), "reply").state.value.filters["sort"])
+        assertEquals("0", vm(source, args + ("root" to "42"), "replyDetail").state.value.filters["threadSort"])
+        advanceUntilIdle()
+    }
+
+    @Test fun followSearchWaitsForSubmitAndClearDiscardsAnInFlightPage() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                withContext(NonCancellable) { delay(100) }
+                return BrowsePage(listOf(BrowseItem("7", "作者")))
+            }
+        }
+        val model = BrowseViewModel(source, "following", mapOf("mid" to "123"), 42L, loadImmediately = false)
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        model.filters(mapOf("keyword" to "作者"))
+        runCurrent()
+        model.clearSearch()
+        advanceUntilIdle()
+        assertEquals("123", requests.single().arguments["mid"])
+        assertEquals("作者", requests.single().filters["keyword"])
+        assertTrue(model.state.value.items.isEmpty())
+        assertNull(model.state.value.filters["keyword"])
+        assertFalse(model.state.value.loading)
+    }
+
+    @Test fun staleResponseCannotOverwriteChangedFilters() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                val term = request.filters["keyword"] ?: "old"
+                if (term == "old") withContext(NonCancellable) { delay(100) } else delay(1)
+                return BrowsePage(listOf(BrowseItem(term, term)))
+            }
+        }
+        val vm = vm(source)
+        runCurrent()
+        vm.filters(mapOf("keyword" to "new"))
+        advanceUntilIdle()
+        assertEquals(listOf("new"), vm.state.value.items.map { it.id })
+        assertEquals("new", vm.state.value.filters["keyword"])
+        assertFalse(vm.state.value.loading)
+    }
+
+    @Test fun failedPageDoesNotAdvanceAndRetriesTheSameCursor() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        var failNext = true
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                if (request.page == 1) return BrowsePage(listOf(BrowseItem("a", "a")), mapOf("offset" to "A"), true)
+                if (failNext) { failNext = false; throw IllegalStateException("temporary failure") }
+                return BrowsePage(listOf(BrowseItem("b", "b")), mapOf("offset" to "B"), false)
+            }
+        }
+        val vm = vm(source)
+        advanceUntilIdle()
+        vm.loadMore()
+        advanceUntilIdle()
+        assertEquals(1, vm.state.value.page)
+        assertEquals(listOf("a"), vm.state.value.items.map { it.id })
+        assertEquals("temporary failure", vm.state.value.error)
+        vm.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), requests.map { it.page })
+        assertEquals(mapOf("offset" to "A"), requests[2].cursor)
+        assertEquals(listOf("a", "b"), vm.state.value.items.map { it.id })
+        assertNull(vm.state.value.error)
+    }
+
+    @Test fun repliesResumeAfterPagesSkippedByTheFilter() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                return if (request.page == 1) BrowsePage(listOf(BrowseItem("a", "a")), hasMore = true, nextPage = 3)
+                else BrowsePage(listOf(BrowseItem("b", "b")))
+            }
+        }
+        val model = vm(source, route = "reply")
+        advanceUntilIdle()
+        assertEquals(2, model.state.value.page)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 3), pages)
+        assertEquals(listOf("a", "b"), model.state.value.items.map { it.id })
+    }
+
+    @Test fun duplicateItemsWithAnAdvancedCursorCanStillLoadTheNextPage() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = when (request.page) {
+                1 -> BrowsePage(listOf(BrowseItem("a", "a")), mapOf("offset" to "A"), true)
+                2 -> BrowsePage(listOf(BrowseItem("a", "a")), mapOf("offset" to "B"), true)
+                else -> BrowsePage(listOf(BrowseItem("b", "b")), mapOf("offset" to "C"), false)
+            }
+        }
+        val vm = vm(source)
+        advanceUntilIdle()
+        vm.loadMore()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.hasMore)
+        assertEquals(listOf("a"), vm.state.value.items.map { it.id })
+        vm.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("a", "b"), vm.state.value.items.map { it.id })
+        assertFalse(vm.state.value.hasMore)
+    }
+
+    @Test fun repeatedPageWithoutCursorProgressStops() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(listOf(BrowseItem("a", "a")), mapOf("offset" to "same"), true)
+        }
+        val vm = vm(source)
+        advanceUntilIdle()
+        vm.loadMore()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.hasMore)
+        assertEquals(1, vm.state.value.items.size)
+    }
+
+    @Test fun unsupportedActionCannotClaimSuccessOrCallTheAdapter() = runTest(dispatcher) {
+        var calls = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                calls += 1
+                return BrowseActionResult("success")
+            }
+        }
+        val vm = vm(source)
+        advanceUntilIdle()
+        vm.perform("follow", BrowseItem("9", "用户"))
+        advanceUntilIdle()
+        assertEquals(0, calls)
+        assertTrue(vm.state.value.notice!!.contains("尚未完成"))
+        assertFalse(vm.state.value.busy)
+    }
+
+    @Test fun actionFailurePreservesContentAndClearsBusyState() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("follow")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("a", "a")))
+            override suspend fun perform(action: BrowseAction): BrowseActionResult =
+                throw IllegalStateException("request rejected")
+        }
+        val vm = vm(source)
+        advanceUntilIdle()
+        vm.perform("follow", BrowseItem("9", "用户"))
+        advanceUntilIdle()
+        assertEquals("request rejected", vm.state.value.notice)
+        assertEquals(listOf("a"), vm.state.value.items.map { it.id })
+        assertFalse(vm.state.value.busy)
+    }
+
+    @Test fun currentAccountAndArgumentsReachTheActionBoundary() = runTest(dispatcher) {
+        var captured: BrowseAction? = null
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("follow")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                captured = action
+                return BrowseActionResult("已更新", refresh = false,
+                    navigation = "member" to mapOf("mid" to "9"))
+            }
+        }
+        val vm = vm(source, mapOf("mid" to "9"))
+        advanceUntilIdle()
+        vm.perform("follow", BrowseItem("9", "用户"))
+        advanceUntilIdle()
+        assertEquals(42L, captured!!.currentMid)
+        assertEquals("9", captured.arguments["mid"])
+        assertEquals("follow", captured.name)
+        assertEquals("member", vm.navigation.value!!.first)
+        assertEquals("已更新", vm.state.value.notice)
+    }
+
+    @Test fun allSixFeedsAndZoneForwardArgumentsFiltersAccountAndTheServerCursor() = runTest(dispatcher) {
+        for (route in listOf("liveHome", "home", "hot", "rank", "bangumi", "cinema", "zone")) {
+            val requests = mutableListOf<BrowseRequest>()
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    requests += request
+                    return BrowsePage(listOf(BrowseItem(request.page.toString(), route)),
+                        cursor = mapOf("offset" to "server-" + request.page), hasMore = request.page == 1)
+                }
+            }
+            val model = vm(source, mapOf("rid" to "1005"), route)
+            advanceUntilIdle()
+            model.loadMore()
+            advanceUntilIdle()
+            assertEquals(listOf(1, 2), requests.map { it.page })
+            assertEquals(mapOf("offset" to "server-1"), requests[1].cursor)
+            assertEquals(42L, requests[0].currentMid)
+            assertEquals("1005", requests[0].arguments["rid"])
+            assertEquals("1005", requests[0].filters["rid"])
+            assertEquals(listOf("1", "2"), model.state.value.items.map { it.id })
+        }
+    }
+
+    @Test fun endlessRecommendationsRetainHistoryAndTheRefreshMarkerWithoutDeduplicating() = runTest(dispatcher) {
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(
+                    if (loads == 1) (1..201).map { BrowseItem("old-$it", "old") }
+                    else listOf(BrowseItem("new", "new"), BrowseItem("old-1", "duplicate")),
+                    hasMore = true, endless = true,
+                )
+            }
+        }
+        val model = vm(source)
+        advanceUntilIdle()
+        val previous = model.state.value
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(52, model.state.value.items.size)
+        assertEquals(2, model.state.value.lastRecommendAt)
+        assertEquals(listOf("new", "old-1", "old-1"), model.state.value.items.take(3).map { it.id })
+        assertEquals(201, previous.items.size)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(54, model.state.value.items.size)
+        assertTrue(model.state.value.hasMore)
+        assertEquals(2, model.state.value.lastRecommendAt)
+    }
+
+    @Test fun disablingSavedRecommendationsOrReceivingAnEmptyRefreshClearsHistoryAndTheMarker() = runTest(dispatcher) {
+        for (save in listOf(false, true)) {
+            var loads = 0
+            val source = object : BrowseDataSource {
+                override val preferences = BrowsePreferences(saveLastRecommend = save)
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    loads++
+                    return BrowsePage(if (loads == 1) listOf(BrowseItem("old", "old")) else emptyList(),
+                        hasMore = true, endless = true)
+                }
+            }
+            val model = vm(source)
+            advanceUntilIdle()
+            model.refresh()
+            advanceUntilIdle()
+            assertTrue(model.state.value.items.isEmpty())
+            assertNull(model.state.value.lastRecommendAt)
+        }
+    }
+
+    @Test fun failedRefreshKeepsSavedRecommendationsWhilePageFailureStillRetriesTheSamePage() = runTest(dispatcher) {
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                if (loads > 1) throw IllegalStateException("network failure")
+                return BrowsePage(listOf(BrowseItem("old", "old")), hasMore = true, endless = true)
+            }
+        }
+        val model = vm(source)
+        advanceUntilIdle()
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("old"), model.state.value.items.map { it.id })
+        assertNull(model.state.value.error)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals("network failure", model.state.value.error)
+        assertEquals(1, model.state.value.page)
+        model.retry()
+        advanceUntilIdle()
+        assertEquals(4, loads)
+        assertEquals(1, model.state.value.page)
+    }
+
+    @Test fun primaryPgcFeedDoesNotWaitForFollowOrTimelineAndTheirFailuresStayIndependent() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow", "pgcTimeline")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                delay(1)
+                return BrowsePage(listOf(BrowseItem("index", "推荐")))
+            }
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                delay(if (id == "pgcFollow") 100 else 200)
+                if (id == "pgcFollow") throw IllegalStateException("follow failed")
+                return BrowseSection(id, timeline = listOf(BrowseTimelineDay("12-22", 1, 2, true, emptyList())))
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        runCurrent()
+        advanceTimeBy(1)
+        runCurrent()
+        assertFalse(model.state.value.loading)
+        assertEquals("index", model.state.value.items.single().id)
+        assertTrue(model.state.value.sections.all { it.loading })
+        advanceUntilIdle()
+        assertNull(model.state.value.error)
+        assertEquals("follow failed", model.state.value.sections.first { it.id == "pgcFollow" }.error)
+        assertEquals("12-22", model.state.value.sections.first { it.id == "pgcTimeline" }.timeline.single().date)
+    }
+
+    @Test fun staleSectionCannotOverwriteAFilterRefreshEvenWhenItIgnoresCancellation() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow")
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(listOf(BrowseItem(request.filters["keyword"] ?: "old", "index")))
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                val term = request.filters["keyword"] ?: "old"
+                if (term == "old") withContext(NonCancellable) { delay(100) } else delay(1)
+                return BrowseSection(id, items = listOf(BrowseItem(term, term)))
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        runCurrent()
+        model.filters(mapOf("keyword" to "new"))
+        advanceUntilIdle()
+        assertEquals("new", model.state.value.items.single().id)
+        assertEquals("new", model.state.value.sections.single().items.single().id)
+    }
+
+    @Test fun failedFollowPagePreservesItsOwnPageAndLoadedCountForRetry() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        var fail = true
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("index", "index")))
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                requests += request
+                if (request.page == 2 && fail) { fail = false; throw IllegalStateException("temporary") }
+                return BrowseSection(id, items = listOf(BrowseItem(request.page.toString(), "follow")),
+                    page = request.page, hasMore = request.page == 1)
+            }
+        }
+        val model = vm(source, route = "cinema")
+        advanceUntilIdle()
+        model.loadMoreSection("pgcFollow")
+        advanceUntilIdle()
+        assertEquals(1, model.state.value.sections.single().page)
+        assertEquals("temporary", model.state.value.sections.single().error)
+        assertNull(model.state.value.error)
+        model.loadMoreSection("pgcFollow")
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), requests.map { it.page })
+        assertEquals(mapOf("loaded" to "1"), requests.last().cursor)
+        assertEquals(listOf("1", "2"), model.state.value.sections.single().items.map { it.id })
+        assertFalse(model.state.value.sections.single().hasMore)
+    }
+
+    @Test fun refreshingASectionCancelsItsOldResponseWithoutReloadingTheIndex() = runTest(dispatcher) {
+        var primaryLoads = 0
+        var sectionLoads = 0
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("pgcFollow")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                primaryLoads++
+                return BrowsePage(listOf(BrowseItem("index", "index")))
+            }
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                val load = ++sectionLoads
+                if (load == 1) withContext(NonCancellable) { delay(100) }
+                return BrowseSection(id, items = listOf(BrowseItem(load.toString(), "follow")))
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        runCurrent()
+        model.refreshSection("pgcFollow")
+        advanceUntilIdle()
+        assertEquals(1, primaryLoads)
+        assertEquals("2", model.state.value.sections.single().items.single().id)
+    }
+
+    @Test fun liveAreaSelectionRetainsTheTopAndOnlyExplicitRefreshQueriesModuleSelect() = runTest(dispatcher) {
+        var topLoads = 0
+        var baseLoads = 0
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) =
+                if (!request.filters["area_id"].isNullOrEmpty()) listOf("liveTop") else emptyList()
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (!request.filters["area_id"].isNullOrEmpty()) return BrowsePage(listOf(BrowseItem("area", "area")),
+                    sections = listOf(BrowseSection("liveTags")))
+                baseLoads++
+                return BrowsePage(listOf(BrowseItem("base", "base")),
+                    sections = if (baseLoads == 1) listOf(BrowseSection("liveFollow", count = 2), BrowseSection("liveAreas"))
+                    else listOf(BrowseSection("liveAreas")))
+            }
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                topLoads++
+                return BrowseSection(id, count = 3)
+            }
+        }
+        val model = vm(source, route = "liveHome")
+        advanceUntilIdle()
+        model.filters(mapOf("area_id" to "86", "parent_area_id" to "2"))
+        advanceUntilIdle()
+        assertEquals(0, topLoads)
+        assertTrue(model.state.value.sections.any { it.id == "liveFollow" && it.count == 2L })
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(1, topLoads)
+        assertTrue(model.state.value.sections.any { it.id == "liveTop" && it.count == 3L })
+        model.filters(mapOf("area_id" to "", "parent_area_id" to ""))
+        advanceUntilIdle()
+        assertEquals(listOf("liveAreas"), model.state.value.sections.map { it.id })
+    }
+
+    @Test fun returnedListsAndInitialArgumentsCannotMutateAnAlreadyPublishedState() = runTest(dispatcher) {
+        val arguments = mutableMapOf("rid" to "1005")
+        val items = mutableListOf(BrowseItem("one", "one"))
+        val sectionItems = mutableListOf(BrowseItem("follow", "follow"))
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(items, sections = listOf(BrowseSection("pgcFollow", items = sectionItems)))
+        }
+        val model = vm(source, arguments)
+        advanceUntilIdle()
+        arguments["rid"] = "1003"
+        items.clear()
+        sectionItems.clear()
+        assertEquals("1005", model.state.value.filters["rid"])
+        assertEquals("one", model.state.value.items.single().id)
+        assertEquals("follow", model.state.value.sections.single().items.single().id)
+    }
+
+    @Test fun emptyRecommendationPagesDoNotAdvanceTheZeroBasedFreshnessIndex() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                val empty = requests.size == 2
+                return BrowsePage(if (empty) emptyList() else listOf(BrowseItem(request.page.toString(), "推荐")),
+                    hasMore = true, endless = true, advancePage = !empty)
+            }
+        }
+        val model = vm(source)
+        advanceUntilIdle()
+        repeat(3) { model.loadMore(); advanceUntilIdle() }
+        assertEquals(listOf(1, 2, 2, 3), requests.map { it.page })
+        assertEquals(listOf("1", "2", "3"), model.state.value.items.map { it.id })
+        assertTrue(model.state.value.hasMore)
+    }
+
+    @Test fun baselineHomePaginationRetainsRepeatedCardsButEndsOnTheEmptyResponse() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage = BrowsePage(
+                if (request.page < 3) listOf(BrowseItem("same", "视频")) else emptyList(),
+                hasMore = request.page < 3, retainDuplicates = true, advancePage = request.page < 3,
+            )
+        }
+        val model = vm(source, route = "hot")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("same", "same"), model.state.value.items.map { it.id })
+        assertTrue(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(2, model.state.value.items.size)
+        assertFalse(model.state.value.hasMore)
+    }
+
+    @Test fun nestedCardJsonArgumentsPicturesFiltersAndTimelineAreDefensivelyPublished() = runTest(dispatcher) {
+        val args = mutableMapOf("seasonId" to "10")
+        val pictures = mutableListOf("https://example.com/one.jpg")
+        val nested = mutableMapOf<String, JsonElement>("value" to JsonPrimitive("before"))
+        val array = mutableListOf<JsonElement>(JsonObject(nested))
+        val raw = JsonObject(mapOf("list" to JsonArray(array)))
+        val item = BrowseItem("one", "one", arguments = args, pictures = pictures, raw = raw)
+        val filterValues = mutableMapOf("rid" to "1005")
+        val episodes = mutableListOf(item)
+        val days = mutableListOf(BrowseTimelineDay("12-22", 1, 2, true, episodes))
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(item), header = item,
+                sections = listOf(BrowseSection("pgcTimeline", timeline = days,
+                    filters = listOf(BrowseFilter("one", "one", filterValues)))))
+        }
+        val model = vm(source, route = "bangumi")
+        advanceUntilIdle()
+        val published = model.state.value
+        args["seasonId"] = "99"
+        pictures.clear()
+        nested["value"] = JsonPrimitive("after")
+        array.clear()
+        filterValues["rid"] = "1003"
+        episodes.clear()
+        days.clear()
+        assertEquals("10", published.items.single().arguments["seasonId"])
+        assertEquals(listOf("https://example.com/one.jpg"), published.header!!.pictures)
+        val savedRaw = published.items.single().raw["list"] as JsonArray
+        assertEquals("before", (savedRaw.single() as JsonObject).str("value"))
+        assertEquals("1005", published.sections.single().filters.single().values["rid"])
+        assertEquals("10", published.sections.single().timeline.single().episodes.single().arguments["seasonId"])
+    }
+
+    @Test fun cardNavigationResolvesOnceWithTheCurrentAccountAndSnapshotsBothBoundaries() = runTest(dispatcher) {
+        var calls = 0
+        var captured: BrowseItem? = null
+        var capturedMid: Long? = null
+        val targetArgs = mutableMapOf("epId" to "12", "cid" to "112")
+        val itemArgs = mutableMapOf("seasonId" to "10")
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>> {
+                calls++
+                captured = item
+                capturedMid = currentMid
+                delay(100)
+                return "video" to targetArgs
+            }
+        }
+        val model = vm(source, route = "bangumi")
+        advanceUntilIdle()
+        val item = BrowseItem("10", "番剧", destination = "video", arguments = itemArgs)
+        model.open(item)
+        assertTrue(model.state.value.busy)
+        itemArgs["seasonId"] = "99"
+        runCurrent()
+        model.open(item)
+        advanceUntilIdle()
+        assertEquals(1, calls)
+        assertEquals(42L, capturedMid)
+        assertEquals("10", captured!!.arguments["seasonId"])
+        assertEquals("video", model.navigation.value!!.first)
+        targetArgs["epId"] = "99"
+        assertEquals("12", model.navigation.value!!.second["epId"])
+        assertFalse(model.state.value.busy)
+        model.clearNavigation()
+        assertNull(model.navigation.value)
+    }
+
+    @Test fun failedOrMissingPlaybackResolutionPreservesTheFeedAndClearsBusyState() = runTest(dispatcher) {
+        for (fail in listOf(false, true)) {
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("one", "one")))
+                override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? {
+                    if (fail) throw IllegalStateException("resolution failed")
+                    return null
+                }
+            }
+            val model = vm(source)
+            advanceUntilIdle()
+            model.open(BrowseItem("10", "番剧", destination = "video"))
+            advanceUntilIdle()
+            assertEquals(if (fail) "resolution failed" else "视频资源获取失败", model.state.value.notice)
+            assertEquals("one", model.state.value.items.single().id)
+            assertFalse(model.state.value.busy)
+            assertNull(model.navigation.value)
+        }
+    }
+}

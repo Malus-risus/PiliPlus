@@ -1,0 +1,79 @@
+package com.example.piliplus
+
+import android.app.Application
+import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.data.LocalHistoryRepository
+import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.SessionRepository
+import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.player.PlaybackPosition
+import com.example.piliplus.feature.player.PlaybackProgressStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class PiliPlusApplication : Application() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _graph = MutableStateFlow<AppGraph?>(null)
+    val graph: StateFlow<AppGraph?> = _graph.asStateFlow()
+    private val _startupError = MutableStateFlow<String?>(null)
+    val startupError: StateFlow<String?> = _startupError.asStateFlow()
+
+    override fun onCreate() {
+        super.onCreate()
+        initialize()
+    }
+
+    fun initialize() {
+        if (_graph.value != null) return
+        scope.launch {
+            try {
+                _startupError.value = null
+                val created = AppGraph(this@PiliPlusApplication, scope)
+                LegacyHiveMigrationCoordinator(
+                    this@PiliPlusApplication,
+                    created.settings,
+                    created.sessions,
+                    created.history,
+                ).migrate()
+                _graph.value = created
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                _startupError.value = "无法初始化本地数据，请重试"
+            }
+        }
+    }
+}
+
+class AppGraph(context: Application, val operationScope: CoroutineScope) {
+    val settings = SettingsRepository(context, operationScope)
+    val sessions = SessionRepository(context, operationScope)
+    val database = PiliDatabase.create(context)
+    val history = LocalHistoryRepository(database, sessions, settings)
+    val api = BiliApiClient(sessions)
+    val repository = BiliRepository(api, onReplyDeleted = history::deleteSavedReply, onReplyAdded = history::savePostedReply)
+    internal val mine = MineRepository(this)
+    val progress = object : PlaybackProgressStore {
+        override fun bind(): PlaybackProgressStore {
+            val accountId = history.playbackAccountId()
+            return object : PlaybackProgressStore {
+                override suspend fun read(bvid: String, cid: Long): Long? =
+                    history.progress(bvid, cid, accountId)?.positionMs
+                override suspend fun write(progress: PlaybackPosition) {
+                    history.saveProgress(progress.bvid, progress.cid, progress.positionMs,
+                        progress.durationMs, progress.title, progress.cover, accountId)
+                }
+            }
+        }
+        override suspend fun read(bvid: String, cid: Long): Long? = bind().read(bvid, cid)
+        override suspend fun write(progress: PlaybackPosition) = bind().write(progress)
+    }
+}

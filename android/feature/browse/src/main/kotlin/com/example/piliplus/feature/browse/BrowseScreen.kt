@@ -1,0 +1,1202 @@
+package com.example.piliplus.feature.browse
+
+import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ViewComfy
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
+import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
+import kotlin.math.roundToInt
+
+/** Commands from the original root-tab and Home-tab reselect gestures. */
+enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
+
+/** Image presentation shared with the Home header; account loading remains outside this UI. */
+@Composable
+fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
+    AsyncImage(model = url, contentDescription = null, modifier = modifier.clip(CircleShape), contentScale = ContentScale.Crop)
+}
+
+/**
+ * Public integration point. The default reader uses the supplied API and its bound account session.
+ */
+@OptIn(ExperimentalCoroutinesApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun BrowseScreen(
+    route: String,
+    args: Map<String, String>,
+    navigate: (String, Map<String, String>) -> Unit,
+    api: BiliApiClient,
+    currentMid: Long? = null,
+    modifier: Modifier = Modifier,
+    dataSource: BrowseDataSource = BrowseDataSource.Unavailable,
+    showTopBar: Boolean = true,
+    showRouteLinks: Boolean = true,
+    showRefreshControl: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    scrollActions: Flow<BrowseScrollAction> = emptyFlow(),
+    showHomeTabs: Boolean = showRouteLinks,
+    searchSettings: com.example.piliplus.core.data.SettingsRepository? = null,
+    searchDatabase: com.example.piliplus.core.data.PiliDatabase? = null,
+    searchFeedback: com.example.piliplus.core.designsystem.RootFeedbackState? = null,
+    enablePlayAll: Boolean = true,
+    videoReplies: Boolean = false,
+    onReplyCount: ((Int) -> Unit)? = null,
+    videoPositionMs: (() -> Long)? = null,
+    videoFrame: (suspend () -> android.graphics.Bitmap?)? = null,
+    replyOrigin: Map<String, String> = args,
+    onOpenVideoThread: ((Map<String, String>) -> Unit)? = null,
+    dismissVideoThread: (() -> Unit)? = null,
+    folderResult: String? = null,
+    onFolderResultConsumed: () -> Unit = {},
+) {
+    val normalized = BrowseRoutes.normalize(route)
+    if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
+        BrowseSearchScreen(normalized, args, navigate, api, currentMid, dataSource, modifier,
+            searchSettings, searchDatabase, searchFeedback)
+        return
+    }
+    val source = remember(api, dataSource) {
+        if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api)) else dataSource
+    }
+    if (normalized == "home" && showHomeTabs) {
+        BrowseHomeScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
+        return
+    }
+    if (normalized == "rank") {
+        BrowseRankScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
+        return
+    }
+    val factory = remember(normalized, args, currentMid, source) {
+        BrowseViewModel.Factory(source, normalized, args, currentMid)
+    }
+    val vm: BrowseViewModel = viewModel(
+        key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
+            ":" + System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source),
+        factory = factory,
+    )
+    // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.
+    val state = vm.state.collectAsStateWithLifecycle().value
+    LaunchedEffect(vm, folderResult, state.loading, state.loadingMore, state.header != null) {
+        if (folderResult != null && vm.applyFavoriteFolderResult(folderResult)) onFolderResultConsumed()
+    }
+    val detail = normalized == "replyDetail"
+    val mainReplies = normalized == "reply"
+    val replies = detail || mainReplies
+    if (videoReplies) LaunchedEffect(vm, state.totalResults) {
+        state.totalResults?.let { onReplyCount?.invoke(it) }
+    }
+    val thread = detail && args["dialog"].isNullOrBlank()
+    var openDialog by rememberSaveable(vm) { mutableStateOf<String?>(null) }
+    var menuItem by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
+    fun openThread(item: BrowseItem, child: String?) {
+        val target = buildMap {
+            putAll(item.arguments)
+            if (child != null) put("secondRpId", child)
+            if (state.replyUpperMid > 0) put("upMid", state.replyUpperMid.toString())
+        }
+        onOpenVideoThread?.invoke(target) ?: navigate("replyDetail", target)
+    }
+    val rootTarget = if (videoReplies) args["rootRpId"] ?: args["comment_root_id"] else null
+    val childTarget = args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"]
+    if (rootTarget != null && childTarget != null) {
+        LaunchedEffect(vm, state.loading, state.items) {
+            if (!vm.replyTargetShown && !state.loading && state.error == null) {
+                state.items.firstOrNull { it.id == rootTarget }?.let {
+                    vm.replyTargetShown = true
+                    openThread(it, childTarget)
+                }
+            }
+        }
+    }
+    val threadRoot = if (thread) state.threadRoot else null
+    val tree = state.replyTree?.takeIf { state.showThread }
+    var parentTarget by remember(vm, state.showThread) { mutableStateOf<String?>(null) }
+    val replyHighlight = if (detail || rootTarget != null && childTarget == null) {
+        replyHighlight(if (videoReplies) rootTarget else childTarget.takeIf { thread }, vm, state, listState,
+            hasSortHeader = thread || videoReplies, main = videoReplies, parentTarget = parentTarget) { parentTarget = null }
+    } else null
+    val navigation by vm.navigation.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    var prompt by remember(vm) { mutableStateOf<ActionPrompt?>(null) }
+    fun requestAction(action: ActionPrompt) {
+        if (action.action == "sendReply") vm.openReplyEditor(action.item) else prompt = action
+    }
+    var votes by rememberSaveable(args["id"]) { mutableStateOf(emptyList<String>()) }
+    var scrollPixels by rememberSaveable(normalized, args, currentMid) { mutableFloatStateOf(0f) }
+    var geometry by remember(listState, normalized, args, currentMid) { mutableStateOf<BrowseScrollGeometry?>(null) }
+    val measuredSizes = remember(listState, normalized, args, currentMid) { mutableMapOf<Int, Int>() }
+    val localActions = remember(vm) {
+        MutableSharedFlow<BrowseScrollAction>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    val allActions = remember(scrollActions, localActions) { merge(scrollActions, localActions) }
+    val scrollConnection = remember(listState, normalized, args, currentMid) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                scrollPixels = (scrollPixels - consumed.y).coerceAtLeast(0f)
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(listState, normalized, args, currentMid) {
+        snapshotFlow {
+            geometry to BrowseScrollLayout(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
+                listState.layoutInfo.mainAxisItemSpacing,
+                listState.layoutInfo.visibleItemsInfo.map { it.index to it.size })
+        }.collect { (feedGeometry, layout) ->
+            layout.sizes.forEach { (index, size) -> measuredSizes[index] = size }
+            val measured = feedGeometry?.pixels(layout.index, layout.offset)
+                ?: measuredBrowseScrollPixels(layout.index, layout.offset, layout.spacing, measuredSizes)
+            if (measured != null) scrollPixels = measured
+        }
+    }
+    LaunchedEffect(state.notice) {
+        state.notice?.let {
+            if (replies && searchFeedback != null) searchFeedback.showNotice(it) else snackbar.showSnackbar(it)
+            vm.clearNotice()
+        }
+    }
+    LaunchedEffect(navigation) {
+        navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
+    }
+    LaunchedEffect(vm, listState, allActions) {
+        collectBrowseScrollActions(
+            actions = allActions,
+            position = {
+                BrowseScrollPosition(scrollPixels,
+                    listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset,
+                    listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+            },
+            jumpToTop = { listState.scrollToItem(0); scrollPixels = 0f },
+            animateToTop = { pixels, spec ->
+                listState.scroll {
+                    var previous = 0f
+                    animate(0f, pixels, animationSpec = spec) { value, _ ->
+                        val consumed = scrollBy(previous - value)
+                        scrollPixels = (scrollPixels + consumed).coerceAtLeast(0f)
+                        previous = value
+                    }
+                }
+                listState.scrollToItem(0)
+                scrollPixels = 0f
+            },
+            refresh = { vm.refresh() },
+        )
+    }
+    val library = normalized == "favoriteFolder" || normalized == "later"
+    fun openLibrary(item: BrowseItem, index: Int) {
+        val folder = state.header
+        val context = if (normalized == "favoriteFolder") mapOf(
+            "mediaId" to (folder?.id ?: args["mediaId"].orEmpty()),
+            "title" to folder?.title.orEmpty(),
+            "count" to state.totalResults?.toString().orEmpty(),
+            "isOwner" to (currentMid != null && currentMid == folder?.metadata?.ownerMid).toString(),
+        ) else mapOf(
+            "mid" to currentMid?.toString().orEmpty(),
+            "count" to state.totalResults?.toString().orEmpty(),
+            "asc" to state.filters["asc"].orEmpty(),
+        )
+        vm.open(item.withLibraryPlayback(normalized, context, index, enablePlayAll))
+    }
+    val body: @Composable (Modifier) -> Unit = { bodyModifier ->
+        Scaffold(
+            modifier = bodyModifier,
+            snackbarHost = { SnackbarHost(snackbar) },
+            floatingActionButton = {
+                if (mainReplies && "sendReply" in vm.capabilities) {
+                    val slide by animateFloatAsState(if (listState.lastScrolledForward) 1f else 0f,
+                        tween(100), label = "reply")
+                    FloatingActionButton(onClick = { vm.openReplyEditor(null) },
+                        modifier = Modifier.graphicsLayer { translationY = size.height * slide }) {
+                        Icon(Icons.AutoMirrored.Filled.Reply, if (videoReplies) "发表评论" else "评论")
+                    }
+                }
+                if (library && searchSettings != null && state.items.isNotEmpty()) {
+                    val slide by animateFloatAsState(if (enablePlayAll) 0f else .75f, tween(120), label = "play-all")
+                    ExtendedFloatingActionButton(
+                        modifier = Modifier.graphicsLayer { translationX = size.width * slide }
+                            .pointerInput(vm, enablePlayAll) {
+                                var distance = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { distance = 0f },
+                                    onDragEnd = {
+                                        if (distance != 0f && (distance < 0f) != enablePlayAll)
+                                            vm.setPlayAll(searchSettings, distance < 0f)
+                                    },
+                                ) { change, delta -> change.consume(); distance += delta }
+                            },
+                        onClick = {
+                            if (!enablePlayAll) vm.setPlayAll(searchSettings, true)
+                            else state.firstPlayableLibraryItem()?.let { openLibrary(it, 0) }
+                        },
+                        icon = { Icon(Icons.Outlined.PlaylistPlay, null) },
+                        text = { Text("播放全部") },
+                    )
+                }
+            },
+            contentWindowInsets = if (showTopBar) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
+        ) { padding ->
+            if (normalized == "dynamicEditor") {
+                DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
+            } else {
+                Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                    val homeFeed = normalized in browseHomeFeedRoutes
+                    BrowseControls(normalized, args, state, vm, currentMid, navigate, showTopBar, showRouteLinks,
+                        showRefreshControl && !homeFeed && !replies) { prompt = it }
+                    if (!homeFeed && !replies && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (homeFeed) {
+                        BrowseFeedList(normalized, state, vm, navigate, listState,
+                            Modifier.weight(1f).nestedScroll(scrollConnection),
+                            onGeometry = { geometry = it }, onTopAndRefresh = {
+                                localActions.tryEmit(BrowseScrollAction.SCROLL_TO_TOP)
+                                vm.refresh()
+                            }, api = api)
+                    } else {
+                        val list: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
+                            modifier = listModifier.nestedScroll(scrollConnection),
+                            state = listState,
+                            contentPadding = PaddingValues(if (replies) 0.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (replies) 0.dp else 10.dp),
+                        ) {
+                            state.header?.let { header ->
+                                item(key = "header") {
+                                    BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                                }
+                            }
+                            if (threadRoot != null) {
+                                item(key = "thread-root:" + threadRoot.id) {
+                                    Column {
+                                        ThreadRow(threadRoot, currentMid, vm, navigate, root = true, onMore = showMenu, prompt = ::requestAction)
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(vertical = 7.dp),
+                                            thickness = 6.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.1f),
+                                        )
+                                    }
+                                }
+                            }
+                            if (thread) stickyHeader(key = "thread-sort") {
+                                ReplySortHeader(state, vm, detail = true)
+                            }
+                            if (mainReplies) item(key = "reply-sort") {
+                                ReplySortHeader(state, vm, detail = false, videoReplies = videoReplies)
+                            }
+                            if (replies && state.loading && state.items.isEmpty()) {
+                                items(if (detail) 8 else if (videoReplies) 5 else 10) { VideoReplySkeleton() }
+                            }
+                            state.error?.let { error ->
+                                item(key = "error") {
+                                    OutlinedCard(Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(error, color = MaterialTheme.colorScheme.error)
+                                            OutlinedButton(onClick = {
+                                                if (normalized == "replyDetail" || normalized == "reply") vm.retry()
+                                                else if (state.items.isEmpty()) vm.refresh() else vm.loadMore()
+                                            }) { Text("重试") }
+                                        }
+                                    }
+                                }
+                            }
+                            if (state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
+                                item(key = "empty") {
+                                    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(if (replies) "还没有评论" else "暂无内容", style = MaterialTheme.typography.titleMedium)
+                                        TextButton(onClick = { vm.refresh() }) { Text("刷新") }
+                                    }
+                                }
+                            }
+                            if (tree != null) {
+                                items(tree.rows, key = { "tree:" + it.item.id }) { node ->
+                                    val toggle: (() -> Unit)? = if (node.hasChildren) ({ vm.toggleCollapse(node.item.id) }) else null
+                                    val highlight = replyHighlight?.takeIf { it.first == node.item.id.toLongOrNull() }?.second
+                                    Box(Modifier.background(highlight ?: Color.Transparent)) {
+                                        ReplyThreadIndent(node.depth, toggle,
+                                            if (node.depth > 0) ({ parentTarget = node.parentId }) else null) {
+                                            ThreadRow(node.item, currentMid, vm, navigate, node = node, toggle = toggle,
+                                                onMore = showMenu.takeIf { node.reason == null }, prompt = ::requestAction)
+                                        }
+                                    }
+                                }
+                            }
+                            val rows = when {
+                                tree != null -> emptyList()
+                                threadRoot == null -> state.items
+                                else -> state.items.subList(1, state.items.size)
+                            }
+                            itemsIndexed(rows, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { index, item ->
+                                if (mainReplies) {
+                                    val highlight = replyHighlight?.takeIf { it.first == item.id.toLongOrNull() }?.second
+                                    Box(Modifier.background(highlight ?: Color.Transparent)) {
+                                        ThreadRow(item, currentMid, vm, navigate, onOpenThread = { openThread(item, it) },
+                                            onMore = showMenu, prompt = ::requestAction)
+                                    }
+                                } else if (detail) {
+                                    val highlight = replyHighlight?.takeIf { it.first == item.id.toLongOrNull() }?.second
+                                    val dialogId = firstText(item.raw.str("dialog_str"), item.raw.str("dialog"))
+                                    val parentId = firstText(item.raw.str("parent_str"), item.raw.str("parent"))
+                                    Box(Modifier.background(highlight ?: Color.Transparent)) {
+                                        ThreadRow(item, currentMid, vm, navigate, dialogue = !thread, onDialog = when {
+                                            thread && dialogId != item.id && (dialogId.toLongOrNull() ?: 0) > 0 -> ({ openDialog = dialogId })
+                                            !thread && parentId != item.arguments["root"] && (parentId.toLongOrNull() ?: 0) > 0 -> ({
+                                                if (state.items.any { it.id == parentId }) parentTarget = parentId
+                                                else vm.missingReplyParent()
+                                            })
+                                            else -> null
+                                        }, onMore = showMenu, prompt = ::requestAction)
+                                    }
+                                } else if (normalized == "vote" && item.kind == BrowseKind.Vote) {
+                                    OutlinedCard(Modifier.fillMaxWidth().clickable {
+                                        val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
+                                        votes = if (item.id in votes) votes - item.id
+                                            else if (votes.size < limit) votes + item.id else votes
+                                    }) {
+                                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(checked = item.id in votes, onCheckedChange = null)
+                                            Column { Text(item.title); Text(item.subtitle, style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                    }
+                                } else {
+                                    val displayItem = if (normalized == "topicSearch" && args["returnTo"] == "dynamicEditor" && item.kind == BrowseKind.Topic) {
+                                        item.copy(destination = "dynamicEditor", arguments = args + mapOf(
+                                            "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
+                                        ))
+                                    } else item
+                                    BrowseCard(displayItem, normalized, currentMid, vm, navigate,
+                                        highlight = replyHighlight?.takeIf { it.first == displayItem.id.toLongOrNull() }?.second,
+                                        onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
+                                }
+                            }
+                            if (replies) {
+                                if (!state.loading && state.error == null && state.foldToken != null) {
+                                    item(key = "folded-replies") {
+                                        Box(Modifier.fillMaxWidth().height(125.dp), contentAlignment = Alignment.TopCenter) {
+                                            Text(state.foldText.orEmpty(), Modifier.fillMaxWidth()
+                                                .clickable(enabled = !state.loadingMore && !state.fetchingThread,
+                                                    onClick = vm::loadFold).padding(vertical = 12.dp),
+                                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
+                                        }
+                                    }
+                                } else if (!state.loading && state.error == null && state.items.isNotEmpty()) item(key = "thread-footer") {
+                                    if (state.hasMore && !state.threadConfirmation && !state.fetchingThread) {
+                                        LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
+                                    }
+                                    Box(Modifier.fillMaxWidth().height(125.dp), contentAlignment = Alignment.Center) {
+                                        Text(if (state.hasMore) "加载中..." else "没有更多了", fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.outline)
+                                    }
+                                }
+                            } else if (state.loadingMore) {
+                                item(key = "loadingMore") {
+                                    Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.Center) {
+                                        CircularProgressIndicator(Modifier.size(28.dp))
+                                    }
+                                }
+                            } else if (state.hasMore && !state.loading && state.error == null) {
+                                item(key = "more") {
+                                    OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
+                                }
+                            } else if (state.items.isNotEmpty() && state.error == null) {
+                                item(key = "end") {
+                                    Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
+                                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        } }
+                        if (replies && !state.showThread) {
+                            PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
+                                onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
+                                list(Modifier.fillMaxSize())
+                            }
+                        } else list(Modifier.weight(1f))
+                    }
+                    when (normalized) {
+                        "whisperDetail" -> TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
+                            vm.perform("sendMessage", values = mapOf("message" to text))
+                        }
+                        "vote" -> Button(
+                            onClick = { vm.perform("vote", values = mapOf("votes" to votes.joinToString(","))) },
+                            enabled = votes.isNotEmpty() && "vote" in vm.capabilities && !state.busy,
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        ) { Text("提交投票") }
+                    }
+                }
+            }
+        }
+    }
+    if (!detail) body(modifier)
+    else Box(modifier.fillMaxSize().clipToBounds()) {
+        val dismissDialog = { openDialog = null }
+        BackHandler(openDialog != null, onBack = dismissDialog)
+        val covered = if (openDialog != null) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
+        Box(covered.fillMaxSize()) {
+            if (dismissVideoThread == null) body(Modifier)
+            else VideoReplyThreadSheet("评论详情", dismissVideoThread) { body(Modifier) }
+        }
+        openDialog?.let { dialog ->
+            VideoReplyThreadSheet("对话列表", dismissDialog) {
+                // A dialogue has its own cursor and scroll target, independent of the opening deep link.
+                val dialogArgs = args - listOf("secondRpId", "comment_secondary_id", "anchor") + ("dialog" to dialog)
+                BrowseScreen("replyDetail", dialogArgs, navigate, api, currentMid = currentMid,
+                    dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                    searchSettings = searchSettings, searchFeedback = searchFeedback, videoPositionMs = videoPositionMs,
+                    replyOrigin = replyOrigin)
+            }
+        }
+    }
+    if (searchSettings != null) menuItem?.let { item ->
+        val main = mainReplies && item.id == item.arguments["root"]
+        val chain = if (thread && item.id != threadRoot?.id) state.parentChain(item) else emptyList()
+        ReplyMenu(item, currentMid, state.replyUpperMid.takeIf { it > 0 } ?: args["upMid"]?.toLongOrNull() ?: 0L,
+            main, chain, replyOrigin, api, searchSettings, vm.replySettings, navigate,
+            dismiss = { menuItem = null },
+            remove = { vm.removeReply(item) },
+            deleted = { vm.perform("deleteReply", item) },
+            pinned = { vm.pinReply(item, it) },
+            notice = vm::replyNotice)
+    }
+    if (state.threadConfirmation) AlertDialog(
+        onDismissRequest = { vm.confirmThread(false) },
+        title = { Text("是否加载全部评论以显示线程化评论？") },
+        text = { Text("这将消耗一定流量\n且可能导致IP或账号风控") },
+        confirmButton = { TextButton(onClick = { vm.confirmThread(true) }) { Text("确认") } },
+        dismissButton = { TextButton(onClick = { vm.confirmThread(false) }) { Text("取消") } },
+    )
+    if (replies) vm.editor.collectAsStateWithLifecycle().value?.let { editor ->
+        ReplyEditor(editor, state, vm, api, searchSettings, args, navigate, videoPositionMs, videoFrame)
+    }
+    prompt?.let {
+        ActionDialog(it, vm.capabilities, state.busy, onDismiss = { prompt = null }) { values ->
+            vm.perform(it.action, it.item, it.values + values)
+            prompt = null
+        }
+    }
+}
+
+@Composable
+private fun VideoReplyThreadSheet(title: String, dismiss: () -> Unit, content: @Composable () -> Unit) {
+    var height by remember { mutableFloatStateOf(0f) }
+    var drag by remember { mutableFloatStateOf(0f) }
+    val onDismiss by rememberUpdatedState(dismiss)
+    val fling = with(LocalDensity.current) { 700.dp.toPx() }
+    val headerDrag = Modifier.draggable(
+        state = rememberDraggableState { drag = (drag + it).coerceIn(0f, height) },
+        orientation = Orientation.Vertical,
+        onDragStopped = { velocity ->
+            if (velocity > fling || velocity >= -fling && drag > height / 2) onDismiss()
+            else animate(drag, 0f, animationSpec = tween(150)) { value, _ -> drag = value }
+        },
+    )
+    Column(Modifier.fillMaxSize().onSizeChanged { height = it.height.toFloat() }
+        .graphicsLayer { translationY = drag }
+        .background(MaterialTheme.colorScheme.surface)
+        // Block touches to the covered pane without consuming child gestures.
+        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) {
+        ReplySheetHeader(title, headerDrag, dismiss)
+        Box(Modifier.weight(1f)) { content() }
+    }
+}
+
+@Composable
+private fun ReplySheetHeader(title: String, modifier: Modifier = Modifier, dismiss: () -> Unit) {
+    Box(modifier.fillMaxWidth().height(45.dp)) {
+        Row(Modifier.fillMaxSize().padding(start = 12.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f))
+            IconButton(onClick = dismiss) { Icon(Icons.Outlined.Close, "关闭", Modifier.size(20.dp)) }
+        }
+        HorizontalDivider(Modifier.align(Alignment.BottomCenter), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .1f))
+    }
+}
+
+@Composable
+private fun replyHighlight(
+    initial: String?, vm: BrowseViewModel, state: BrowseState, list: LazyListState, hasSortHeader: Boolean, main: Boolean,
+    parentTarget: String?, onParentShown: () -> Unit,
+): Pair<Long, Color>? {
+    val target = (parentTarget ?: initial)
+        ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
+    var highlight by remember(vm, parentTarget) { mutableStateOf<Float?>(null) }
+    val tree = state.replyTree?.takeIf { state.showThread }
+    val index = remember(target, state.items, tree) {
+        if (tree != null) {
+            val row = tree.rows.indexOfFirst { it.item.id.toLongOrNull() == target }
+            if (row >= 0 && state.threadRoot != null) row + 1 else row
+        } else state.items.indexOfFirst {
+            it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target && (main || it.arguments["root"]?.toLongOrNull() != target)
+        }
+    }
+    val position = index + (if (state.header != null) 1 else 0) + (if (hasSortHeader) 1 else 0)
+    LaunchedEffect(list, vm, parentTarget, position, state.loading, state.error) {
+        if (index < 0) {
+            if (parentTarget != null) onParentShown()
+            return@LaunchedEffect
+        }
+        if ((parentTarget == null && vm.replyTargetShown) || state.loading || state.error != null) return@LaunchedEffect
+        snapshotFlow { list.layoutInfo }.first {
+            it.totalItemsCount > position && it.viewportSize.height > it.beforeContentPadding + it.afterContentPadding
+        }
+        list.scrollToItem(position)
+        val layout = list.layoutInfo
+        val row = layout.visibleItemsInfo.firstOrNull { it.index == position } ?: return@LaunchedEffect
+        val space = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding - row.size
+        val pinned = layout.visibleItemsInfo.firstOrNull { it.key == "thread-sort" }
+        val visibleTop = pinned?.let { it.offset + it.size } ?: 0
+        list.scrollToItem(position, -maxOf(visibleTop, (space * 0.25f).roundToInt()))
+        if (parentTarget == null) vm.replyTargetShown = true
+        highlight = 0f
+    }
+    if (highlight != null) LaunchedEffect(vm, parentTarget) {
+        try {
+            animate(0f, 1f, animationSpec = tween(200, delayMillis = 800, easing = LinearEasing)) { value, _ ->
+                highlight = value
+            }
+        } finally { highlight = null }
+        if (parentTarget != null) onParentShown()
+    }
+    val colors = MaterialTheme.colorScheme
+    return highlight?.let { target to lerp(colors.inverseOnSurface, colors.surface, it) }
+}
+
+private data class ActionPrompt(
+    val action: String,
+    val title: String,
+    val item: BrowseItem? = null,
+    val fields: List<Pair<String, String>> = emptyList(),
+    val values: Map<String, String> = emptyMap(),
+)
+
+@Composable
+private fun ThreadRow(
+    item: BrowseItem, currentMid: Long?, vm: BrowseViewModel, navigate: (String, Map<String, String>) -> Unit,
+    root: Boolean = false, node: ReplyTreeNode? = null, toggle: (() -> Unit)? = null,
+    dialogue: Boolean = false, onDialog: (() -> Unit)? = null,
+    onOpenThread: ((String?) -> Unit)? = null,
+    onMore: ((BrowseItem) -> Unit)? = null,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    val actions = vm.capabilities
+    ReplyDetailItem(
+        item, currentMid, navigate,
+        onReply = if ("sendReply" in actions) ({ vm.openReplyEditor(item) }) else null,
+        onLike = if ("likeReply" in actions) ({ vm.perform("likeReply", item) }) else null,
+        onDelete = if (!root && "deleteReply" in actions) ({
+            prompt(ActionPrompt("deleteReply", "删除这条评论？", item))
+        }) else null,
+        reason = node?.reason, collapsed = node?.collapsed ?: 0, onToggle = toggle,
+        dialogue = dialogue, onDialog = onDialog,
+        onOpenThread = onOpenThread, onMore = onMore,
+        divider = !root && node == null, preferences = vm.replySettings,
+    )
+}
+
+@Composable
+private fun ReplySortHeader(state: BrowseState, vm: BrowseViewModel, detail: Boolean, videoReplies: Boolean = false) {
+    val key = if (detail) "threadSort" else "sort"
+    val hot = state.filters[key]?.let { it == "1" } ?: !detail
+    val secondary = MaterialTheme.colorScheme.secondary
+    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+        .padding(start = 12.dp, end = 6.dp, top = 2.5.dp, bottom = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        val title = when {
+            detail -> state.totalResults?.let { "相关回复共${shortCount(it.toLong())}条" }.orEmpty()
+            !videoReplies -> "${shortCount(state.totalResults?.toLong() ?: 0L)}条回复"
+            state.featuredReplies -> "精选评论"
+            hot -> "最热评论"
+            else -> "最新评论"
+        }
+        if (detail) {
+            Text(title, fontSize = 13.sp)
+            IconButton(onClick = vm::toggleThread, modifier = Modifier.padding(horizontal = 6.dp).size(40.dp)) {
+                Icon(Icons.Outlined.ViewComfy, "线程化展示", Modifier.size(22.dp), tint = MaterialTheme.colorScheme.outline)
+            }
+            val progress = state.threadProgress
+            if (progress > 0f && progress < 1f) {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.weight(1f).clip(CircleShape),
+                    gapSize = 0.dp, drawStopIndicator = {})
+            } else Spacer(Modifier.weight(1f))
+        } else if (videoReplies) Text(title, Modifier.weight(1f), fontSize = 13.sp)
+        else Text(title, Modifier.weight(1f))
+        TextButton(enabled = !state.featuredReplies, onClick = {
+            if (!state.loading && !state.loadingMore) vm.filters(mapOf(key to if (hot) "0" else "1"))
+        }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Sort, null, Modifier.size(16.dp), tint = secondary)
+            Spacer(Modifier.width(4.dp))
+            val label = when {
+                detail -> if (hot) "按热度" else "按时间"
+                state.featuredReplies -> "精选"
+                hot -> "最热"
+                else -> "最新"
+            }
+            Text(label, fontSize = 13.sp, color = secondary)
+        }
+    }
+}
+
+@Composable
+private fun BrowseControls(
+    route: String,
+    args: Map<String, String>,
+    state: BrowseState,
+    vm: BrowseViewModel,
+    currentMid: Long?,
+    navigate: (String, Map<String, String>) -> Unit,
+    showTopBar: Boolean,
+    showRouteLinks: Boolean,
+    showRefreshControl: Boolean,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    val links = when (route) {
+        "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome" ->
+            BrowseHomeTab.entries.map { it.route to it.label }
+        "popularWeekly", "popularPrecious" -> emptyList()
+        "favorite", "favoriteFolder", "later", "history", "subscription" -> listOf(
+            "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
+        )
+        "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
+            "member" to "主页", "memberVideos" to "投稿", "memberDynamics" to "动态",
+            "following" to "关注", "fans" to "粉丝", "followGroups" to "分组", "blacklist" to "黑名单",
+        )
+        "message", "whisper", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
+        "dynamic", "topic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
+        else -> emptyList()
+    }
+    if (showRouteLinks && links.isNotEmpty()) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(links) { (target, label) ->
+            FilterChip(selected = target == route, onClick = { navigate(target, args.filterKeys { it == "mid" }) }, label = { Text(label) })
+        }
+    }
+    val searchable = route in setOf("memberVideos", "topicSearch")
+    if (searchable) {
+        var query by rememberSaveable(route, args["keyword"]) { mutableStateOf(args["keyword"].orEmpty()) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                query, { query = it }, Modifier.weight(1f),
+                label = { Text("关键词") },
+                singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { vm.filters(mapOf("keyword" to query.trim())) }),
+            )
+            TextButton(onClick = { vm.filters(mapOf("keyword" to query.trim())) }) { Text("搜索") }
+        }
+    }
+    when (route) {
+        "dynamic" -> FilterRow(state.filters["type"] ?: "all", listOf("all" to "全部", "video" to "视频")) { vm.filters(mapOf("type" to it)) }
+        "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
+            "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
+        )) { vm.filters(mapOf("type" to it)) }
+        "popularWeekly" -> state.header?.raw?.list("series_list")?.let { editions ->
+            FilterRow(state.header?.arguments?.get("number").orEmpty(),
+                editions.map { it.str("number") to it.str("name") }) { vm.filters(mapOf("number" to it)) }
+        }
+        "later" -> FilterRow(state.filters["viewed"] ?: "0", listOf("0" to "全部", "1" to "未看", "2" to "已看")) { vm.filters(mapOf("viewed" to it)) }
+        "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
+            "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
+        )) { vm.filters(mapOf("type" to it)) }
+        "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
+    }
+    if (showTopBar || showRefreshControl || route in setOf("favorite", "followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (showTopBar) {
+            Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (route in setOf("favorite", "favoriteFolder", "history", "later")) {
+            IconButton(onClick = {
+                when (route) {
+                    "favorite", "favoriteFolder" -> {
+                        val all = route == "favorite"
+                        val folder = if (all) state.items.firstOrNull() else state.header
+                        if (folder != null) navigate("favSearch", mapOf(
+                            "mediaId" to folder.id, "title" to folder.title,
+                            "count" to folder.raw.str("media_count"), "type" to if (all) "1" else "0",
+                            "isOwner" to (all || currentMid != null && folder.metadata.ownerMid == currentMid).toString(),
+                        ))
+                    }
+                    "later" -> navigate("laterSearch", mapOf(
+                        "type" to "0", "mid" to currentMid?.toString().orEmpty(),
+                        "mediaId" to currentMid?.toString().orEmpty(), "title" to "稍后再看",
+                        "count" to state.totalResults?.toString().orEmpty(),
+                    ))
+                    else -> navigate("historySearch", emptyMap())
+                }
+            }) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
+        }
+        when (route) {
+            "favorite" -> IconButton(
+                onClick = { navigate("createFav", emptyMap()) },
+                enabled = currentMid != null,
+            ) { Icon(Icons.Filled.Add, contentDescription = "新建收藏夹") }
+            "favoriteFolder" -> state.header?.let { folder ->
+                val context = LocalContext.current
+                if (isPublicFavoriteFolder(folder.raw.number("attr", -1).toInt())) {
+                    IconButton(onClick = {
+                        val link = "https://www.bilibili.com/medialist/detail/ml${folder.id}"
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), null))
+                    }) { Icon(Icons.Filled.Share, "分享", Modifier.size(22.dp)) }
+                }
+                var sortExpanded by rememberSaveable(folder.id) { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { sortExpanded = true }) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, "排序方式")
+                    }
+                    DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
+                        for ((order, label) in listOf("mtime" to "最近收藏", "view" to "最多播放", "pubtime" to "最近投稿")) {
+                            val selected = (state.filters["order"] ?: "mtime") == order
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                sortExpanded = false
+                                vm.filters(mapOf("order" to order))
+                            }, modifier = if (selected) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest) else Modifier)
+                        }
+                    }
+                }
+                if (currentMid != null && folder.metadata.ownerMid == currentMid) {
+                    var menuExpanded by rememberSaveable(folder.id) { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(Icons.Outlined.MoreVert, "更多", Modifier.size(22.dp))
+                        }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(text = { Text("编辑信息") }, onClick = {
+                                menuExpanded = false
+                                navigate("createFav", mapOf("mediaId" to folder.id))
+                            })
+                        }
+                    }
+                }
+            }
+            "following" -> IconButton(onClick = { navigate("followSearch", args) }) {
+                Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
+            }
+            "followGroups" -> TextButton(onClick = {
+                prompt(ActionPrompt("createGroup", "新建关注分组", fields = listOf("name" to "分组名")))
+            }, enabled = "createGroup" in vm.capabilities) { Text("新建") }
+            "history" -> TextButton(onClick = {
+                prompt(ActionPrompt("clearHistory", "清空观看历史？"))
+            }, enabled = "clearHistory" in vm.capabilities) { Text("清空") }
+            "later" -> TextButton(onClick = {
+                prompt(ActionPrompt("clearLater", "移除已看内容？", values = mapOf("clean_type" to "2")))
+            }, enabled = "clearLater" in vm.capabilities) { Text("清理已看") }
+        }
+        if (showRefreshControl) TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
+    }
+}
+
+@Composable
+private fun FilterRow(selected: String, options: List<Pair<String, String>>, onSelect: (String) -> Unit) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(options) { (value, label) ->
+            FilterChip(selected = value == selected, onClick = { onSelect(value) }, label = { Text(label) })
+        }
+    }
+}
+
+@Composable
+private fun BrowseCard(
+    item: BrowseItem,
+    route: String,
+    currentMid: Long?,
+    vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit,
+    onOpen: (() -> Unit)? = null,
+    highlight: Color? = null,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    val clickable = if (item.destination != null) Modifier.clickable {
+        if (onOpen != null) onOpen() else navigate(item.destination, item.arguments)
+    } else Modifier
+    OutlinedCard(
+        Modifier.fillMaxWidth().then(clickable),
+        colors = if (highlight == null) CardDefaults.outlinedCardColors()
+            else CardDefaults.outlinedCardColors(containerColor = highlight),
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.cover.isNotBlank()) {
+                    val avatar = item.kind in setOf(BrowseKind.Member, BrowseKind.Dynamic, BrowseKind.Reply, BrowseKind.Message)
+                    AsyncImage(
+                        model = item.cover, contentDescription = item.title,
+                        modifier = if (avatar) Modifier.size(48.dp).clip(CircleShape) else Modifier.width(116.dp).height(74.dp),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(Modifier.width(12.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (item.subtitle.isNotBlank()) Text(item.subtitle, style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (item.content.isNotBlank()) {
+                SelectionContainer {
+                    Text(item.content, maxLines = if (route in setOf("article", "dynamicDetail", "replyDetail")) Int.MAX_VALUE else 8,
+                        overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (item.pictures.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(item.pictures) { url ->
+                        AsyncImage(model = url, contentDescription = "内容图片", modifier = Modifier.width(180.dp).height(150.dp),
+                            contentScale = ContentScale.Fit)
+                    }
+                }
+            }
+            CardActions(item, route, currentMid, vm, navigate, prompt)
+        }
+    }
+}
+
+@Composable
+private fun CardActions(
+    entry: BrowseItem,
+    route: String,
+    currentMid: Long?,
+    vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit,
+    prompt: (ActionPrompt) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (entry.kind) {
+            BrowseKind.Video -> {
+                item {
+                    AssistChip(onClick = { vm.perform("addLater", entry) }, enabled = "addLater" in vm.capabilities, label = { Text("稍后看") })
+                }
+                when (route) {
+                    "later" -> item {
+                        AssistChip(onClick = { prompt(ActionPrompt("removeLater", "从稍后再看移除？", entry)) },
+                            enabled = "removeLater" in vm.capabilities, label = { Text("移除") })
+                    }
+                    "history" -> item {
+                        AssistChip(onClick = { prompt(ActionPrompt("removeHistory", "删除这条观看历史？", entry)) },
+                            enabled = "removeHistory" in vm.capabilities, label = { Text("删除记录") })
+                    }
+                    "favoriteFolder" -> item {
+                        AssistChip(onClick = { prompt(ActionPrompt("removeFavorite", "从此收藏夹移除？", entry)) },
+                            enabled = "removeFavorite" in vm.capabilities, label = { Text("移除收藏") })
+                    }
+                }
+            }
+            BrowseKind.Dynamic -> {
+                val ownerMid = entry.raw.textAt("modules", "module_author", "mid")
+                val commentId = entry.raw.textAt("basic", "comment_id_str")
+                val commentType = entry.raw.textAt("basic", "comment_type")
+                val liked = entry.raw.obj("modules").obj("module_stat").obj("like").flag("status") == true
+                item {
+                    AssistChip(onClick = { vm.perform("likeDynamic", entry, mapOf("up" to if (liked) "0" else "1")) },
+                        enabled = "likeDynamic" in vm.capabilities, label = { Text(if (liked) "取消赞" else "点赞") })
+                }
+                if (commentId.isNotBlank() && commentType.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("reply", mapOf("oid" to commentId, "type" to commentType)) }, label = { Text("评论") })
+                }
+                if (ownerMid.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("member", mapOf("mid" to ownerMid)) }, label = { Text("UP 主") })
+                }
+                val bvid = entry.raw.textAt("modules", "module_dynamic", "major", "archive", "bvid")
+                if (bvid.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("video", mapOf("bvid" to bvid)) }, label = { Text("播放视频") })
+                }
+                val voteId = entry.raw.textAt("modules", "module_dynamic", "additional", "vote", "vote_id")
+                if (voteId.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("vote", mapOf("id" to voteId, "dynamicId" to entry.id)) }, label = { Text("投票") })
+                }
+                item {
+                    AssistChip(onClick = { navigate("dynamicEditor", mapOf("repostId" to entry.id)) }, label = { Text("转发") })
+                }
+                if (currentMid?.toString() == ownerMid) {
+                    item {
+                        AssistChip(onClick = { navigate("dynamicEditor", mapOf("id" to entry.id, "text" to entry.content)) }, label = { Text("编辑") })
+                    }
+                    item {
+                        AssistChip(onClick = { prompt(ActionPrompt("deleteDynamic", "删除这条动态？", entry)) },
+                            enabled = "deleteDynamic" in vm.capabilities, label = { Text("删除") })
+                    }
+                }
+            }
+            BrowseKind.Member -> {
+                if (route == "member" && entry.id == currentMid?.toString()) {
+                    item {
+                        FilledTonalButton(onClick = { navigate("editProfile", emptyMap()) }) { Text("编辑资料") }
+                    }
+                } else if (entry.id != currentMid?.toString()) {
+                    item {
+                        AssistChip(onClick = { vm.perform("follow", entry) }, enabled = "follow" in vm.capabilities, label = { Text("关注") })
+                    }
+                    item {
+                        AssistChip(onClick = { prompt(ActionPrompt("unfollow", "取消关注此用户？", entry)) },
+                            enabled = "unfollow" in vm.capabilities, label = { Text("取消关注") })
+                    }
+                    item {
+                        AssistChip(onClick = { prompt(ActionPrompt(if (route == "blacklist") "unblock" else "block",
+                            if (route == "blacklist") "解除屏蔽？" else "屏蔽此用户？", entry)) },
+                            enabled = (if (route == "blacklist") "unblock" else "block") in vm.capabilities,
+                            label = { Text(if (route == "blacklist") "解除屏蔽" else "屏蔽") })
+                    }
+                    item {
+                        AssistChip(onClick = { navigate("whisperDetail", mapOf("talkerId" to entry.id, "name" to entry.title)) }, label = { Text("私信") })
+                    }
+                }
+            }
+            BrowseKind.Reply -> {
+                item {
+                    AssistChip(onClick = { vm.perform("likeReply", entry) }, enabled = "likeReply" in vm.capabilities, label = { Text("点赞") })
+                }
+                item {
+                    AssistChip(onClick = { prompt(ActionPrompt("sendReply", "回复 " + entry.title, entry,
+                        fields = listOf("message" to "内容"), values = mapOf("parent" to entry.id,
+                            "root" to entry.arguments.getOrDefault("root", entry.id)))) },
+                        enabled = "sendReply" in vm.capabilities, label = { Text("回复") })
+                }
+                val memberMid = entry.raw.textAt("member", "mid")
+                if (memberMid.isNotBlank()) item {
+                    AssistChip(onClick = { navigate("member", mapOf("mid" to memberMid)) }, label = { Text("用户主页") })
+                }
+                if (memberMid == currentMid?.toString()) item {
+                    AssistChip(onClick = { prompt(ActionPrompt("deleteReply", "删除这条评论？", entry)) },
+                        enabled = "deleteReply" in vm.capabilities, label = { Text("删除") })
+                }
+            }
+            BrowseKind.Folder -> {
+                if (route == "favorite") item {
+                    AssistChip(onClick = { prompt(ActionPrompt("deleteFolder", "删除此收藏夹？", entry)) },
+                        enabled = "deleteFolder" in vm.capabilities, label = { Text("删除") })
+                }
+            }
+            BrowseKind.Message -> {
+                if (route == "whisper") item {
+                    AssistChip(onClick = { prompt(ActionPrompt("deleteSession", "删除此会话？", entry)) },
+                        enabled = "deleteSession" in vm.capabilities, label = { Text("删除会话") })
+                }
+            }
+            else -> Unit
+        }
+    }
+}
+
+@Composable
+private fun TextComposer(label: String, busy: Boolean, available: Boolean, onSend: (String) -> Unit) {
+    var text by rememberSaveable(label) { mutableStateOf("") }
+    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(text, { text = it }, Modifier.weight(1f), label = { Text(label) }, maxLines = 4)
+        TextButton(onClick = { onSend(text.trim()) }, enabled = text.isNotBlank() && available && !busy) { Text("发送") }
+    }
+}
+
+@Composable
+private fun ActionDialog(
+    prompt: ActionPrompt,
+    capabilities: Set<String>,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    onSubmit: (Map<String, String>) -> Unit,
+) {
+    var values by remember(prompt) { mutableStateOf(prompt.values) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(prompt.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (prompt.fields.isEmpty()) Text("确认后将更新此内容。")
+                prompt.fields.forEach { (key, label) ->
+                    OutlinedTextField(values[key].orEmpty(), { values = values + (key to it) },
+                        label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSubmit(values) },
+                enabled = prompt.action in capabilities && !busy &&
+                    prompt.fields.all { values[it.first]?.isNotBlank() == true || it.first == "intro" },
+            ) { Text("确认") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun DynamicEditor(
+    args: Map<String, String>, state: BrowseState, vm: BrowseViewModel,
+    navigate: (String, Map<String, String>) -> Unit, prompt: (ActionPrompt) -> Unit, showTopBar: Boolean, modifier: Modifier,
+) {
+    var text by rememberSaveable(args["id"]) { mutableStateOf(args["text"].orEmpty()) }
+    var title by rememberSaveable(args["id"]) { mutableStateOf(args["title"].orEmpty()) }
+    var topicId by rememberSaveable(args["topicId"]) { mutableStateOf(args["topicId"].orEmpty()) }
+    var topicName by rememberSaveable(args["topicName"]) { mutableStateOf(args["topicName"].orEmpty()) }
+    var voteId by rememberSaveable(args["voteId"]) { mutableStateOf(args["voteId"].orEmpty()) }
+    var privatePost by rememberSaveable { mutableStateOf(false) }
+    var closeComments by rememberSaveable { mutableStateOf(false) }
+    fun draft() = args + mapOf(
+        "text" to text, "title" to title, "topicId" to topicId, "topicName" to topicName, "voteId" to voteId,
+    )
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (showTopBar) item { Text(if (args["id"].isNullOrBlank()) "发布动态" else "编辑动态", style = MaterialTheme.typography.headlineSmall) }
+        if (!args["repostId"].isNullOrBlank()) item {
+            Text("正在转发一条动态", style = MaterialTheme.typography.bodySmall)
+        }
+        item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题（可选）") }, singleLine = true) }
+        item { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("分享你的想法") }, minLines = 6, maxLines = 15) }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                AssistChip(
+                    onClick = { navigate("topicSearch", draft() + mapOf("returnTo" to "dynamicEditor")) },
+                    label = { Text(if (topicName.isBlank()) "添加话题" else "#" + topicName) },
+                )
+                if (topicId.isNotBlank()) TextButton(onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (voteId.isBlank()) {
+                    AssistChip(
+                        onClick = {
+                            prompt(ActionPrompt("createVote", "创建投票",
+                                fields = listOf("title" to "投票标题", "options" to "选项（每行一个）"),
+                                values = draft()))
+                        },
+                        enabled = "createVote" in vm.capabilities,
+                        label = { Text("添加投票") },
+                    )
+                } else {
+                    AssistChip(onClick = { navigate("vote", mapOf("id" to voteId)) }, label = { Text("已附加投票") })
+                    TextButton(onClick = { voteId = "" }) { Text("移除投票") }
+                }
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(privatePost, { privatePost = it }); Text("仅自己可见")
+                Spacer(Modifier.width(12.dp))
+                Checkbox(closeComments, { closeComments = it }); Text("关闭评论")
+            }
+        }
+        item {
+            Button(
+                onClick = {
+                    vm.perform("publishDynamic", values = mapOf(
+                        "text" to text.trim(), "title" to title.trim(), "topicId" to topicId,
+                        "topicName" to topicName, "voteId" to voteId,
+                        "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
+                    ))
+                },
+                enabled = text.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (state.busy) "正在发布" else "发布") }
+        }
+        if ("publishDynamic" !in vm.capabilities) item {
+            Text("发布功能暂不可用", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

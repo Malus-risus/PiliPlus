@@ -1,0 +1,152 @@
+package com.example.piliplus
+
+import android.graphics.Bitmap
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.feature.browse.BrowseDataSource
+import com.example.piliplus.feature.browse.BrowseItem
+import com.example.piliplus.feature.browse.BrowseKind
+import com.example.piliplus.feature.browse.BrowsePage
+import com.example.piliplus.feature.browse.BrowseRequest
+import com.example.piliplus.feature.browse.BrowseScreen
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Rule
+import org.junit.Test
+
+class MainReplyScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    private var destination: Pair<String, Map<String, String>>? = null
+
+    private fun show(
+        args: Map<String, String> = emptyMap(),
+        videoReplies: Boolean = false,
+        frame: (suspend () -> Bitmap?)? = null,
+        pageFor: suspend (BrowseRequest) -> BrowsePage,
+    ) {
+        val source = object : BrowseDataSource {
+            override val capabilities = if (frame != null) setOf("sendReply") else emptySet()
+            override suspend fun load(request: BrowseRequest) = pageFor(request)
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            PiliPlusTheme {
+                BrowseScreen(
+                    "reply", args, { route, values -> destination = route to values }, api,
+                    currentMid = 9_007_199_254_740_993L, dataSource = source,
+                    showTopBar = false, showRouteLinks = false, videoReplies = videoReplies, videoFrame = frame,
+                )
+            }
+        }
+    }
+
+    @Test fun framePreviewReturnsToDraftAndRemovingTheOnlyPictureDisablesSend() {
+        val cache = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "browse-covers")
+        val existing = cache.listFiles().orEmpty().toSet()
+        show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
+            frame = { Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888) }) { BrowsePage(emptyList()) }
+        compose.onNodeWithContentDescription("发表评论").performClick()
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("视频截图").performClick()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithContentDescription("已选图片 1").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("发送").assertIsEnabled()
+        val screenshot = cache.listFiles().orEmpty().single { it !in existing && it.name.startsWith("reply-") }
+        compose.onNodeWithContentDescription("已选图片 1").performClick()
+        compose.onNodeWithText("1/1").assertIsDisplayed()
+        compose.onNodeWithContentDescription("图片 1/1").assertIsDisplayed().performClick()
+        compose.onNodeWithText("1/1").assertDoesNotExist()
+        compose.onNodeWithContentDescription("删除图片 1").performClick()
+        compose.onNodeWithContentDescription("已选图片 1").assertDoesNotExist()
+        assertFalse(screenshot.exists())
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+    }
+
+    @Test fun curatedRepliesShowCountWithoutInteractiveSort() {
+        val requests = mutableListOf<BrowseRequest>()
+        show { request ->
+            requests += request
+            BrowsePage(
+                listOf(BrowseItem("9007199254740993", "精选根评论", kind = BrowseKind.Reply)),
+                totalResults = 2, replyTitle = "精选评论", replySort = 1,
+            )
+        }
+
+        compose.onNodeWithText("2条回复").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("精选根评论").assertIsDisplayed()
+        compose.onNodeWithText("精选").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals(1, requests.size)
+            assertEquals("1", requests.single().filters["sort"])
+        }
+    }
+
+    @Test fun foldedRepliesWaitForTapAndConsumeFoldCursor() {
+        val requests = mutableListOf<BrowseRequest>()
+        show { request ->
+            requests += request
+            if (request.cursor.isEmpty()) BrowsePage(
+                listOf(BrowseItem("41", "折叠根评论", kind = BrowseKind.Reply)),
+                cursor = mapOf("nextOffset" to "9007199254740993"),
+                foldToken = "fold-token", foldText = "查看折叠评论",
+            ) else BrowsePage(emptyList())
+        }
+
+        compose.onNodeWithText("折叠根评论").assertIsDisplayed()
+        compose.onNodeWithText("查看折叠评论").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, requests.size) }
+        compose.onNodeWithText("查看折叠评论").performClick()
+        compose.runOnIdle {
+            assertEquals(2, requests.size)
+            assertEquals(mapOf("fold" to "fold-token"), requests.last().cursor)
+        }
+        compose.onNodeWithText("查看折叠评论").assertDoesNotExist()
+    }
+
+    @Test fun childReplyPreviewOpensDetailWithExactLargeIds() {
+        val root = "9007199254740993"
+        val child = "9007199254740997"
+        val args = mapOf("oid" to "123456789012345", "type" to "1", "root" to root, "secondRpId" to child)
+        show(mapOf("oid" to "123456789012345", "type" to "1"), videoReplies = true) { request ->
+            if (request.route == "reply") BrowsePage(listOf(BrowseItem(
+                id = root, title = "主评论作者", kind = BrowseKind.Reply,
+                arguments = mapOf("oid" to "123456789012345", "type" to "1", "root" to root),
+                raw = Json.parseToJsonElement("""
+                    {
+                      "rpid_str": "$root", "root_str": "$root", "parent_str": "$root",
+                      "rcount": 1,
+                      "member": {"mid": "101", "uname": "主评论作者", "avatar": ""},
+                      "content": {"message": "主评论正文"},
+                      "replies": [{
+                        "rpid_str": "$child", "root_str": "$root", "parent_str": "$root",
+                        "member": {"mid": "102", "uname": "子回复作者", "avatar": ""},
+                        "content": {"message": "子回复预览正文"}
+                      }]
+                    }
+                """.trimIndent()).jsonObject,
+            ))) else BrowsePage(emptyList())
+        }
+
+        compose.onNodeWithText("子回复预览正文", substring = true).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals("replyDetail" to args, destination) }
+    }
+}

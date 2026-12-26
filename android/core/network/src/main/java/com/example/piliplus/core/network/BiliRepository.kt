@@ -1,0 +1,363 @@
+package com.example.piliplus.core.network
+
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.logging.Logger
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+
+/** Source-backed REST operations. JSON is retained for the feature modules' complete models. */
+class BiliRepository(
+    val api: BiliApiClient,
+    private val onReplyDeleted: suspend (Long) -> Unit = {},
+    private val onReplyAdded: suspend (JsonObject) -> Unit = {},
+) {
+    suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
+        val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
+            "version" to 1, "feed_version" to "V8", "homepage_ver" to 1,
+            "ps" to pageSize, "fresh_idx" to freshIndex, "brush" to freshIndex, "fresh_type" to 4,
+        ))
+        val rawItems = data.array("item").mapNotNull { it as? JsonObject }
+        val items = rawItems.filter { it.string("goto") == "av" && it["ad_info"] == null }.map(VideoSummary::fromJson)
+        return PagedVideos(items, rawItems.isNotEmpty(), data)
+    }
+
+    suspend fun popular(page: Int = 1, pageSize: Int = 20): PagedVideos {
+        val data = api.get(BiliEndpoints.hotList, mapOf("pn" to page, "ps" to pageSize))
+        return videos(data, "list", !data.boolean("no_more") && data.array("list").isNotEmpty())
+    }
+
+    suspend fun ranking(typeId: Int = 0): PagedVideos =
+        videos(api.get(BiliEndpoints.getRankApi, mapOf("rid" to typeId, "type" to "all")), "list", false)
+
+    suspend fun popularSeries(): JsonObject = api.get(BiliEndpoints.popularSeriesList)
+    suspend fun popularSeries(number: Int): JsonObject = api.get(BiliEndpoints.popularSeriesOne, mapOf("number" to number))
+    suspend fun popularPrecious(page: Int = 1): JsonObject = api.get(BiliEndpoints.popularPrecious, mapOf("page" to page, "page_size" to 20))
+
+    suspend fun search(
+        keyword: String,
+        page: Int = 1,
+        type: String = "video",
+        order: String = "totalrank",
+        filters: Map<String, Any?> = emptyMap(),
+    ): JsonObject {
+        require(page > 0)
+        val parameters = filters + mapOf(
+            "keyword" to keyword, "page" to page, "page_size" to 20, "order" to order,
+            "platform" to "pc", "web_location" to 1430654,
+        ) + if (type == "all") emptyMap() else mapOf("search_type" to type)
+        return api.get(if (type == "all") BiliEndpoints.searchAll else BiliEndpoints.searchByType, parameters,
+            headers = mapOf("Origin" to "https://search.bilibili.com", "Referer" to "https://search.bilibili.com/"))
+    }
+
+    suspend fun searchSuggest(term: String): JsonObject = api.get(BiliEndpoints.searchSuggest, mapOf(
+        "term" to term, "highlight" to 0, "spmid" to "333.1365", "web_location" to "333.1365",
+    ), wbi = true)
+
+    suspend fun searchTrending(limit: Int = 30): JsonObject = api.get(BiliEndpoints.searchTrending, mapOf("limit" to limit))
+    suspend fun searchDefault(): JsonObject = api.get(BiliEndpoints.searchDefault)
+
+    suspend fun video(bvid: String, aid: Long? = null): JsonObject {
+        require(bvid.isNotBlank() || aid?.let { it > 0 } == true) { "视频链接缺少有效编号" }
+        val parameters = if (bvid.isNotBlank()) mapOf("bvid" to bvid) else mapOf("aid" to aid)
+        return api.get(BiliEndpoints.videoIntro, parameters)
+    }
+    suspend fun pages(bvid: String): JsonObject = api.get(BiliEndpoints.ab2c, mapOf("bvid" to bvid))
+    suspend fun related(bvid: String): PagedVideos = videos(api.get(BiliEndpoints.relatedList, mapOf("bvid" to bvid)), "items", false)
+    suspend fun videoRelation(bvid: String): JsonObject = api.get(BiliEndpoints.videoRelation, mapOf("bvid" to bvid))
+    suspend fun videoTags(bvid: String): JsonObject = api.get(BiliEndpoints.videoTags, mapOf("bvid" to bvid))
+
+    suspend fun playUrl(bvid: String, cid: Long, quality: Int = 80, tryLook: Boolean = false, voiceBalance: Boolean = false): JsonObject =
+        api.get(BiliEndpoints.ugcUrl, gaiaParameters() + mapOf(
+            "bvid" to bvid, "cid" to cid, "qn" to quality, "fnval" to 4048,
+            "fourk" to 1, "fnver" to 0, "voice_balance" to if (voiceBalance) 1 else 0,
+            "gaia_source" to "pre-load", "isGaiaAvoided" to true, "web_location" to 1315873,
+        ) + if (tryLook) mapOf("try_look" to 1) else emptyMap())
+
+    suspend fun playerInfo(bvid: String, cid: Long): JsonObject =
+        api.get(BiliEndpoints.playInfo, mapOf("bvid" to bvid, "cid" to cid))
+
+    suspend fun pgcPlayUrl(
+        epId: Long, cid: Long? = null, quality: Int = 80, bvid: String? = null,
+        seasonId: Long? = null, pugv: Boolean = false, voiceBalance: Boolean = false,
+    ): JsonObject {
+        val parameters = gaiaParameters() + mapOf(
+            "bvid" to bvid?.takeIf(String::isNotEmpty), "season_id" to seasonId,
+            "ep_id" to epId, "cid" to cid, "qn" to quality, "fnval" to 4048,
+            "fourk" to 1, "fnver" to 0, "voice_balance" to if (voiceBalance) 1 else 0,
+            "gaia_source" to "pre-load", "isGaiaAvoided" to true, "web_location" to 1315873,
+        )
+        val business = api.get(BiliEndpoints.ogvUrl, parameters + mapOf(
+            "biz_type" to if (pugv) "pugv" else "ogv", "scene" to "normal",
+            "from_client" to "BROWSER", "drm_tech_type" to 0, "app_id" to 100,
+        ), wbi = true)
+        val info = business["video_info"] as? JsonObject
+        if (info != null) {
+            val progress = business.obj("watch_progress")
+            return JsonObject(info + mapOf(
+                "business" to business,
+                "last_play_time" to JsonPrimitive(progress.long("current_watch_progress", progress.long("current_progress"))),
+            ))
+        }
+        if (business.obj("arc").boolean("is_drm")) {
+            val fallback = api.get(if (pugv) BiliEndpoints.pugvUrl else BiliEndpoints.pgcUrl, parameters, wbi = true)
+            val video = if (pugv) fallback else fallback["video_info"] as? JsonObject
+                ?: throw ApiException(-32700, "服务器返回格式错误", fallback)
+            val progress = fallback.obj("play_view_business_info").obj("user_status").obj("watch_progress")
+            return JsonObject(video + ("last_play_time" to JsonPrimitive(progress.long("current_watch_progress"))))
+        }
+        val reason = business.obj("not_playable_reason")
+        throw ApiException(reason.int("code", -1), reason.string("message", "该剧集当前无法播放"), business)
+    }
+
+    suspend fun heartbeat(
+        bvid: String, cid: Long, playedSeconds: Long,
+        epId: Long? = null, seasonId: Long? = null, pugvAid: Long? = null,
+    ): JsonObject = api.post(BiliEndpoints.heartBeat, mapOf(
+        (if (pugvAid != null) "aid" to pugvAid else "bvid" to bvid),
+        "cid" to cid, "played_time" to playedSeconds,
+        "type" to when { pugvAid != null -> 10; epId != null -> 4; else -> 3 },
+        "epid" to epId, "sid" to seasonId,
+    ))
+
+    suspend fun sendDanmaku(
+        oid: Long, message: String, progressMs: Long, bvid: String,
+        color: Int = 16777215, mode: Int = 1, fontSize: Int = 25,
+    ): JsonObject = api.post(BiliEndpoints.shootDanmaku, mapOf(
+        "type" to 1, "oid" to oid, "msg" to message, "bvid" to bvid,
+        "progress" to progressMs, "color" to color, "mode" to mode, "fontsize" to fontSize,
+        "pool" to 0, "rnd" to System.currentTimeMillis() * 1000,
+    ))
+
+    suspend fun triple(bvid: String): JsonObject = api.post(BiliEndpoints.ugcTriple, mapOf("bvid" to bvid))
+    suspend fun likeVideo(bvid: String, liked: Boolean): JsonObject = api.post(BiliEndpoints.likeVideo,
+        mapOf("bvid" to bvid, "like" to if (liked) 1 else 2), appSigned = true)
+    suspend fun coinVideo(bvid: String, count: Int = 1, alsoLike: Boolean = false): JsonObject = api.post(BiliEndpoints.coinVideo,
+        mapOf("bvid" to bvid, "multiply" to count, "select_like" to if (alsoLike) 1 else 0), appSigned = true)
+
+    suspend fun dynamicFeed(offset: String = "", type: String = "all", hostMid: Long? = null): JsonObject =
+        api.get(BiliEndpoints.followDynamic, mapOf("offset" to offset, "features" to DYNAMIC_FEATURES) +
+            if (hostMid != null) mapOf("host_mid" to hostMid) else mapOf("type" to type))
+
+    suspend fun dynamicDetail(id: String, byRid: Boolean = false): JsonObject {
+        require(id.isNotBlank()) { "动态标识缺失" }
+        val client = api.boundTo(BiliEndpoints.dynamicDetail)
+        return client.get(BiliEndpoints.dynamicDetail, buildMap {
+            put("timezone_offset", -480)
+            if (byRid) {
+                put("rid", id)
+                put("type", 2)
+            } else put("id", id)
+            put("features", DYNAMIC_DETAIL_FEATURES)
+            put("gaia_source", "Athena")
+            put("web_location", "333.1330")
+            put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1330"}""")
+            client.session.csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
+        })
+    }
+    suspend fun dynamicPortal(): JsonObject = api.get(BiliEndpoints.followUp, mapOf("up_list_more" to 1, "web_location" to "333.1365"))
+    suspend fun likeDynamic(id: String, liked: Boolean): JsonObject = api.post(BiliEndpoints.thumbDynamic,
+        mapOf("dyn_id_str" to id, "up" to if (liked) 1 else 2))
+    suspend fun removeDynamic(id: String): JsonObject = api.post(BiliEndpoints.removeDynamic,
+        mapOf("dyn_id_str" to id), query = mapOf("platform" to "web", "csrf" to api.session.csrf))
+
+    suspend fun member(mid: Long): JsonObject = api.get(BiliEndpoints.memberInfo,
+        gaiaParameters() + mapOf("mid" to mid, "token" to "", "platform" to "web", "web_location" to 1550101))
+    suspend fun memberCard(mid: Long): JsonObject = api.get(BiliEndpoints.memberCardInfo, mapOf("mid" to mid))
+    suspend fun memberVideos(mid: Long, page: Int = 1, keyword: String = "", order: String = "pubdate"): JsonObject =
+        api.get(BiliEndpoints.searchArchive, mapOf("mid" to mid, "pn" to page, "ps" to 30, "tid" to 0,
+            "keyword" to keyword, "order" to order, "platform" to "web", "web_location" to 1550101))
+    suspend fun memberDynamics(mid: Long, offset: String = ""): JsonObject = api.get(BiliEndpoints.memberDynamic,
+        mapOf("host_mid" to mid, "offset" to offset, "features" to DYNAMIC_FEATURES))
+    suspend fun memberStats(mid: Long): JsonObject = api.get(BiliEndpoints.userStat, mapOf("vmid" to mid))
+    suspend fun followings(mid: Long, page: Int = 1, pageSize: Int = 20): JsonObject = api.get(BiliEndpoints.followings,
+        mapOf("vmid" to mid, "pn" to page, "ps" to pageSize, "order" to "desc", "order_type" to ""))
+    suspend fun fans(mid: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.fans,
+        mapOf("vmid" to mid, "pn" to page, "ps" to 20, "order" to "desc"))
+    suspend fun relation(mid: Long): JsonObject = api.get(BiliEndpoints.relation, mapOf("fid" to mid))
+    suspend fun modifyRelation(mid: Long, action: Int): JsonObject = api.post(BiliEndpoints.relationMod,
+        mapOf("fid" to mid, "act" to action, "re_src" to 11))
+    suspend fun followTags(): JsonObject = api.get(BiliEndpoints.followUpTag)
+    suspend fun followTag(tagId: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.followUpGroup,
+        mapOf("tagid" to tagId, "pn" to page, "ps" to 20))
+    suspend fun blacklist(page: Int = 1): JsonObject = api.get(BiliEndpoints.blackList, mapOf("pn" to page, "ps" to 20))
+
+    suspend fun favoriteFolders(mid: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.userFavFolder,
+        mapOf("up_mid" to mid, "pn" to page, "ps" to 20))
+    suspend fun favoriteFolderChoices(mid: Long, aid: Long? = null, type: Int = 2): JsonObject = api.get(BiliEndpoints.favFolder,
+        mapOf("up_mid" to mid, "rid" to aid, "type" to type))
+    suspend fun favoriteVideos(mediaId: Long, page: Int = 1, keyword: String = "", order: String = "mtime", type: Int = 0): JsonObject =
+        api.get(BiliEndpoints.favResourceList, mapOf("media_id" to mediaId, "pn" to page, "ps" to 20,
+            "keyword" to keyword, "order" to order, "tid" to 0, "platform" to "web", "type" to type))
+    suspend fun addFavoriteFolder(title: String, description: String = "", isPrivate: Boolean = false): JsonObject =
+        api.post(BiliEndpoints.addFolder, mapOf("title" to title, "intro" to description, "privacy" to if (isPrivate) 1 else 0))
+    suspend fun editFavoriteFolder(mediaId: Long, title: String, description: String = "", isPrivate: Boolean = false): JsonObject =
+        api.post(BiliEndpoints.editFolder, mapOf("media_id" to mediaId, "title" to title, "intro" to description,
+            "privacy" to if (isPrivate) 1 else 0))
+    suspend fun favorite(aid: Long, addMediaIds: List<Long>, removeMediaIds: List<Long> = emptyList(), type: Int = 2): JsonObject =
+        api.post(BiliEndpoints.favVideo, mapOf("resources" to "$aid:$type", "add_media_ids" to addMediaIds.joinToString(","),
+            "del_media_ids" to removeMediaIds.joinToString(",")))
+    suspend fun unfavoriteAll(rid: Long, type: Int): JsonObject =
+        api.post(BiliEndpoints.unfavAll, mapOf("rid" to rid, "type" to type))
+    suspend fun subscribedFolders(mid: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.userSubFolder,
+        mapOf("up_mid" to mid, "pn" to page, "ps" to 20, "platform" to "web"))
+
+    suspend fun history(max: Long = 0, viewAt: Long = 0, type: String = "all", pageSize: Int = 20): JsonObject =
+        api.get(BiliEndpoints.historyList, mapOf("max" to max, "view_at" to viewAt, "type" to type, "ps" to pageSize))
+    suspend fun historySearch(keyword: String, page: Int = 1): JsonObject = api.get(BiliEndpoints.searchHistory,
+        mapOf("keyword" to keyword, "pn" to page, "ps" to 20))
+    suspend fun deleteHistory(keys: List<String>): JsonObject = api.post(BiliEndpoints.delHistory, mapOf("kid" to keys.joinToString(",")))
+    suspend fun clearHistory(): JsonObject = api.post(BiliEndpoints.clearHistory, mapOf("jsonp" to "jsonp"))
+    suspend fun pauseHistory(paused: Boolean): JsonObject = api.post(BiliEndpoints.pauseHistory,
+        mapOf("switch" to paused, "jsonp" to "jsonp"))
+    suspend fun watchLater(): JsonObject = api.get(BiliEndpoints.seeYouLater)
+    suspend fun addWatchLater(bvid: String): JsonObject = api.post(BiliEndpoints.toViewLater, mapOf("bvid" to bvid))
+    suspend fun deleteWatchLater(aids: List<Long>): JsonObject = api.post(BiliEndpoints.toViewDel,
+        mapOf("resources" to aids.joinToString(",")))
+    suspend fun clearWatchLater(cleanType: Int? = null): JsonObject = api.post(BiliEndpoints.toViewClear, mapOf("clean_type" to cleanType))
+
+    suspend fun replies(oid: Long, page: Int = 1, type: Int = 1, sort: Int = 1, offset: String? = null): JsonObject =
+        if (offset != null) api.get("${BiliEndpoints.replyList}/main", mapOf("oid" to oid, "type" to type,
+            "mode" to sort + 2, "pagination_str" to buildJsonObject { put("offset", offset) }.toString()))
+        else api.get(BiliEndpoints.replyList, mapOf("oid" to oid, "type" to type, "sort" to sort, "pn" to page, "ps" to 20))
+    suspend fun replyReplies(oid: Long, root: Long, page: Int = 1, type: Int = 1, sort: Int = 1): JsonObject =
+        api.get(BiliEndpoints.replyReplyList, mapOf("oid" to oid, "root" to root, "pn" to page, "type" to type, "sort" to sort))
+    suspend fun addReply(
+        oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0,
+        mentions: Map<String, Long> = emptyMap(), syncToDynamic: Boolean = false,
+        upload: (suspend (BiliApiClient) -> JsonArray)? = null,
+    ): JsonObject {
+        val client = if (upload == null) api else api.boundTo(BiliEndpoints.replyAdd)
+        val pictures = upload?.invoke(client)
+        return client.post(BiliEndpoints.replyAdd, buildMap {
+            put("type", type)
+            put("oid", oid)
+            if (root != 0L) put("root", root)
+            if (parent != 0L) put("parent", parent)
+            put("message", message)
+            if (mentions.isNotEmpty()) put("at_name_to_mid", JsonObject(mentions.mapValues { JsonPrimitive(it.value) }).toString())
+            if (pictures != null) put("pictures", pictures.toString())
+            if (syncToDynamic) put("sync_to_dynamic", 1)
+        }).also { response ->
+            (response["reply"] as? JsonObject)?.let { reply -> updateSavedReplies { onReplyAdded(reply) } }
+        }
+    }
+    suspend fun reportReply(oid: Long, replyId: Long, reason: Int, description: String?, blacklist: Boolean) {
+        require(oid > 0 && replyId > 0)
+        require(reason in setOf(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 15, 17, 18, 19, 20, 22, 23))
+        require(reason != 0 && reason != 22 || !description.isNullOrEmpty()) { "理由不能为空" }
+        api.post(BiliEndpoints.replyReport, buildMap<String, Any> {
+            put("add_blacklist", blacklist)
+            put("gaia_source", "main_h5")
+            put("oid", oid)
+            put("platform", "android")
+            put("reason", reason)
+            put("rpid", replyId)
+            put("scene", "main")
+            // ReplyHttp.report always uses 1, including comments on dynamics and articles.
+            put("type", 1)
+            if (description != null) put("content", description)
+        })
+    }
+
+    suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject {
+        val response = api.post(BiliEndpoints.replyDel, mapOf("oid" to oid, "rpid" to replyId, "type" to type))
+        updateSavedReplies { onReplyDeleted(replyId) }
+        return response
+    }
+
+    private suspend fun updateSavedReplies(update: suspend () -> Unit) {
+        try {
+            update()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // The server committed the mutation. A local failure must not trigger another submission.
+            Logger.getLogger("BiliRepository").warning("Unable to update saved replies in local storage")
+        }
+    }
+    suspend fun likeReply(oid: Long, replyId: Long, liked: Boolean, type: Int = 1): JsonObject = api.post(BiliEndpoints.likeReply,
+        mapOf("oid" to oid, "rpid" to replyId, "type" to type, "action" to if (liked) 1 else 0))
+
+    suspend fun messageUnread(): JsonObject = api.get(BiliEndpoints.msgUnread)
+    suspend fun feedUnread(): JsonObject = api.get(BiliEndpoints.msgFeedUnread)
+    suspend fun messageFeed(type: String, id: Long? = null, timestamp: Long? = null): JsonObject {
+        val (path, timeKey) = when (type) {
+            "reply" -> BiliEndpoints.msgFeedReply to "reply_time"
+            "at" -> BiliEndpoints.msgFeedAt to "at_time"
+            "like" -> BiliEndpoints.msgFeedLike to "like_time"
+            else -> throw IllegalArgumentException("Unknown message feed: $type")
+        }
+        return api.get(path, mapOf("id" to id, timeKey to timestamp, "platform" to "web", "build" to 0,
+            "mobi_app" to "web", "web_location" to "333.40164"))
+    }
+    suspend fun systemMessages(cursor: Long? = null): JsonObject = api.get(BiliEndpoints.msgSysNotify,
+        mapOf("cursor" to cursor, "page_size" to 20, "mobi_app" to "web", "build" to 0, "web_location" to "333.40164"))
+    suspend fun messageSessions(timestamp: Long? = null): JsonObject = api.get(BiliEndpoints.sessionList,
+        mapOf("session_type" to 1, "group_fold" to 1, "unfollow_fold" to 0, "sort_rule" to 2,
+            "begin_ts" to timestamp, "build" to 0, "mobi_app" to "web"))
+    suspend fun sessionMessages(talkerId: Long, maxSequence: Long? = null, sessionType: Int = 1): JsonObject =
+        api.get(BiliEndpoints.sessionMsg, mapOf("talker_id" to talkerId, "session_type" to sessionType,
+            "size" to 20, "max_seqno" to maxSequence, "build" to 0, "mobi_app" to "web"))
+
+    suspend fun pgcSeason(seasonId: Long? = null, epId: Long? = null, pugv: Boolean = false): JsonObject = api.get(
+        if (pugv) BiliEndpoints.pugvInfo else BiliEndpoints.pgcInfo,
+        mapOf("season_id" to seasonId, "ep_id" to epId))
+    suspend fun pgcIndex(page: Int = 1, seasonType: Int = 1, filters: Map<String, Any?> = emptyMap()): JsonObject =
+        api.get(BiliEndpoints.pgcIndexResult, filters + mapOf("page" to page, "pagesize" to 21,
+            "season_type" to seasonType, "type" to 1))
+    suspend fun pgcIndexConditions(seasonType: Int = 1): JsonObject = api.get(BiliEndpoints.pgcIndexCondition,
+        mapOf("season_type" to seasonType, "type" to 1))
+    suspend fun pgcTimeline(type: Int = 1, before: Int = 6, after: Int = 6): JsonObject =
+        api.get(BiliEndpoints.pgcTimeline, mapOf("types" to type, "before" to before, "after" to after))
+    suspend fun followedPgc(mid: Long, type: Int = 1, page: Int = 1): JsonObject = api.get(BiliEndpoints.favPgc,
+        mapOf("vmid" to mid, "type" to type, "pn" to page, "ps" to 15))
+    suspend fun followPgc(seasonId: Long, following: Boolean): JsonObject = api.post(
+        if (following) BiliEndpoints.pgcAdd else BiliEndpoints.pgcDel, mapOf("season_id" to seasonId))
+
+    suspend fun liveList(page: Int = 1): JsonObject = api.get(BiliEndpoints.liveList,
+        mapOf("page" to page, "page_size" to 30, "platform" to "web"))
+    suspend fun liveFollow(page: Int = 1): JsonObject = api.get(BiliEndpoints.liveFollow,
+        mapOf("page" to page, "page_size" to 9, "ignoreRecord" to 1, "hit_ab" to true))
+    suspend fun livePlayInfo(roomId: Long, quality: Int = 10000, onlyAudio: Boolean = false): JsonObject =
+        api.get(BiliEndpoints.liveRoomInfo, mapOf("room_id" to roomId, "protocol" to "0,1", "format" to "0,1,2",
+            "codec" to "0,1,2", "qn" to quality, "platform" to "web", "ptype" to 8, "dolby" to 5,
+            "panorama" to 1, "only_audio" to if (onlyAudio) 1 else 0, "web_location" to "444.8"), wbi = true)
+    suspend fun liveInfo(roomId: Long): JsonObject = api.get(BiliEndpoints.liveRoomInfoH5, mapOf("room_id" to roomId))
+    suspend fun liveDanmakuToken(roomId: Long): JsonObject = api.get(BiliEndpoints.liveRoomDmToken,
+        mapOf("id" to roomId, "web_location" to "444.8"), wbi = true)
+    suspend fun liveDanmakuHistory(roomId: Long): JsonObject = api.get(BiliEndpoints.liveRoomDmPrefetch,
+        mapOf("roomid" to roomId), headers = mapOf("Referer" to "https://live.bilibili.com/$roomId"))
+    suspend fun sendLiveDanmaku(roomId: Long, message: String): JsonObject = api.post(BiliEndpoints.sendLiveMsg,
+        mapOf("roomid" to roomId, "msg" to message, "bubble" to 0, "color" to 16777215, "mode" to 1,
+            "fontsize" to 25, "rnd" to System.currentTimeMillis() / 1000, "room_type" to 0, "jumpfrom" to 0,
+            "statistics" to "{\"appId\":100,\"platform\":5}"))
+
+    suspend fun nav(): JsonObject = api.get(BiliEndpoints.userInfo)
+    suspend fun ownerStats(): JsonObject = api.get(BiliEndpoints.userStatOwner)
+    suspend fun logout(): JsonObject = api.post(BiliEndpoints.logout, mapOf("biliCSRF" to api.session.csrf))
+
+
+    private fun videos(data: JsonObject, key: String, hasMore: Boolean): PagedVideos = PagedVideos(
+        data.array(key).mapNotNull { it as? JsonObject }.map(VideoSummary::fromJson), hasMore, data)
+
+    private fun gaiaParameters(): Map<String, Any?> {
+        fun randomImage(length: Int): String = Base64.getEncoder().withoutPadding().encodeToString(
+            ByteArray(length).also { random.nextBytes(it) })
+        return mapOf("dm_img_list" to "[]", "dm_img_str" to randomImage(32),
+            "dm_cover_img_str" to randomImage(64), "dm_img_inter" to "{\"ds\":[],\"wh\":[0,0,0],\"of\":[0,0,0]}")
+    }
+
+    companion object {
+        private val random = SecureRandom()
+        private const val DYNAMIC_DETAIL_FEATURES = "itemOpusStyle,opusBigCover,onlyfansVote,endFooterHidden," +
+            "decorationCard,onlyfansAssetsV2,ugcDelete,onlyfansQaCard,editable,opusPrivateVisible," +
+            "avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment," +
+            "eva3CardVote,eva3CardUser"
+        const val DYNAMIC_FEATURES = "itemOpusStyle,listOnlyfans,opusBigCover,onlyfansVote,decorationCard,onlyfansAssetsV2,forwardListHidden,ugcDelete,onlyfansQaCard,commentsNewVersion,avatarAutoTheme,sunflowerStyle,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser"
+    }
+}

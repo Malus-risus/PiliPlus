@@ -1,0 +1,319 @@
+package com.example.piliplus.feature.browse
+
+import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.ApiException
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.util.ArrayDeque
+import java.util.Collections
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BrowseDynamicSourceTest {
+    private class Fixture(vararg bodies: String, csrf: String? = "main-csrf") {
+        private val responses = ArrayDeque(bodies.toList())
+        val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
+        val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession = this
+            override val csrf: String? = csrf
+            override fun csrfFor(url: String): String? = csrf
+            override fun cookieHeader(url: String): String? = if (csrf == null) null else "DEDEUSERID=42; SESSDATA=main-cookie"
+        }
+        private val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request
+            val body = synchronized(responses) { responses.removeFirst() }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val source = BrowseDynamicSource(BiliRepository(BiliApiClient(
+            session = session, client = client, clock = { 1702204169L },
+        )))
+    }
+
+    private fun request(
+        route: String, arguments: Map<String, String> = emptyMap(), filters: Map<String, String> = emptyMap(),
+        page: Int = 1, cursor: Map<String, String> = emptyMap(), mid: Long? = 42L,
+    ) = BrowseRequest(route, arguments, filters, page, cursor, mid)
+
+    private fun form(request: Request): Map<String, String> =
+        (request.body as? FormBody)?.let { body ->
+            (0 until body.size).associate { body.name(it) to body.value(it) }
+        }.orEmpty()
+
+    private fun json(request: Request): JsonObject =
+        Json.parseToJsonElement(okio.Buffer().also { request.body!!.writeTo(it) }.readUtf8()).jsonObject
+
+    @Test fun routesAndCapabilitiesAreExactlyTheImplementedDynamicSurface() {
+        val fixture = Fixture()
+        assertEquals(setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor"), fixture.source.routes)
+        assertEquals(setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote"), fixture.source.capabilities)
+    }
+
+    @Test fun dynamicFeedUsesCursorTypeAndSkipsFilteredLoadNextRounds() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"has_more":true,"offset":"empty-round","load_next":true,"items":[]}}""",
+            """{"code":0,"data":{"has_more":true,"offset":"next","total":3,"items":[$DYNAMIC]}}""",
+        )
+        val page = fixture.source.load("dynamic", request("dynamic", filters = mapOf("type" to "video")))
+        val sent = fixture.requests
+        assertEquals(2, sent.size)
+        assertEquals(BiliEndpoints.followDynamic, sent.first().url.encodedPath)
+        assertEquals("video", sent.first().url.queryParameter("type"))
+        assertEquals("", sent.first().url.queryParameter("offset"))
+        assertEquals("empty-round", sent.last().url.queryParameter("offset"))
+        assertEquals("next", page.cursor["offset"])
+        assertEquals(3, page.totalResults)
+        assertTrue(page.hasMore)
+        assertEquals("100", page.items.single().id)
+    }
+
+    @Test fun dynamicFeedReturnsBaselineNoDataMessageForCode4101132AndValidatesType() = runBlocking {
+        val noData = Fixture("""{"code":4101132,"message":"ignored"}""")
+        val failure = runCatching { noData.source.load("dynamic", request("dynamic")) }.exceptionOrNull() as ApiException
+        assertEquals(4101132, failure.code)
+        assertEquals("没有数据", failure.message)
+        val invalid = Fixture()
+        assertTrue(runCatching { invalid.source.load("dynamic", request("dynamic", filters = mapOf("type" to "bad"))) }
+            .exceptionOrNull() is IllegalArgumentException)
+        assertTrue(invalid.requests.isEmpty())
+    }
+
+    @Test fun dynamicFeedStopsOnRepeatedCursorAndPreservesOtherApiErrors() = runBlocking {
+        val repeated = Fixture("""{"code":0,"data":{"has_more":true,"offset":"same","items":[$DYNAMIC]}}""")
+        val page = repeated.source.load("dynamic", request("dynamic", cursor = mapOf("offset" to "same")))
+        assertFalse(page.hasMore)
+        assertEquals("same", page.cursor["offset"])
+        val rejected = Fixture("""{"code":-403,"message":"原始错误","data":{"reason":"denied"}}""")
+        val failure = runCatching { rejected.source.load("dynamic", request("dynamic")) }.exceptionOrNull() as ApiException
+        assertEquals(-403, failure.code)
+        assertEquals("原始错误", failure.message)
+        assertEquals("denied", failure.payload!!.obj("data").str("reason"))
+    }
+    @Test fun dynamicDetailLoadsItemByLongIdAndByRidWithoutLosingExactParameters() = runBlocking {
+        val byId = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""")
+        assertEquals("100", byId.source.load("dynamicDetail", request("dynamicDetail", mapOf("id" to "100")))
+            .items.single().arguments["id"])
+        assertEquals(BiliEndpoints.dynamicDetail, byId.requests.single().url.encodedPath)
+        assertEquals("100", byId.requests.single().url.queryParameter("id"))
+        val idUrl = byId.requests.single().url
+        assertFalse("type" in idUrl.queryParameterNames || "rid" in idUrl.queryParameterNames)
+        assertEquals("main-csrf", idUrl.queryParameter("csrf"))
+
+        val byRid = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""")
+        byRid.source.load("dynamicDetail", request("dynamicDetail", mapOf("rid" to "88", "type" to "2")))
+        val sent = byRid.requests.single()
+        assertEquals("-480", sent.url.queryParameter("timezone_offset"))
+        assertEquals("88", sent.url.queryParameter("rid"))
+        assertEquals("2", sent.url.queryParameter("type"))
+        assertEquals("Athena", sent.url.queryParameter("gaia_source"))
+        assertEquals("333.1330", sent.url.queryParameter("web_location"))
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        for (key in listOf("features", "timezone_offset", "gaia_source", "web_location", "x-bili-device-req-json")) {
+            assertTrue(!idUrl.queryParameter(key).isNullOrEmpty())
+            assertEquals(idUrl.queryParameter(key), sent.url.queryParameter(key))
+        }
+    }
+
+    @Test fun albumLinksAlwaysUseRidLookupTypeAndKeepCommentIdsOutOfTheQuery() = runBlocking {
+        val rid = "9007199254740993"
+        for (args in listOf(mapOf("rid" to rid), mapOf("ridStr" to rid, "type" to "17"))) {
+            val guest = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""", csrf = null)
+            guest.source.load("dynamicDetail", request("dynamicDetail", args + ("rootRpId" to "41"), mid = null))
+            val url = guest.requests.single().url
+            assertEquals(rid, url.queryParameter("rid"))
+            assertEquals("2", url.queryParameter("type"))
+            assertTrue(url.queryParameterNames.intersect(setOf("id", "csrf", "rootRpId")).isEmpty())
+        }
+    }
+
+    @Test fun topicLoadsTopHeaderAndCursorPageWithSortFilter() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"top_details":{"topic_item":{"id":7,"name":"测试话题","description":"说明"}}}}""",
+            """{"code":0,"data":{"topic_card_list":{"has_more":true,"offset":"topic-next","items":[{"dynamic_card_item":$DYNAMIC}]}}}""",
+        )
+        val page = fixture.source.load("topic", request("topic", mapOf("id" to "7"), mapOf("sort_by" to "1")))
+        assertEquals(2, fixture.requests.size)
+        assertEquals(BiliEndpoints.topicTop, fixture.requests.first().url.newBuilder().query(null).build().toString())
+        assertEquals("7", fixture.requests.first().url.queryParameter("topic_id"))
+        assertEquals("Web", fixture.requests.first().url.queryParameter("source"))
+        val feed = fixture.requests.last()
+        assertEquals(BiliEndpoints.topicFeed, feed.url.encodedPath)
+        assertEquals("1", feed.url.queryParameter("sort_by"))
+        assertEquals("20", feed.url.queryParameter("page_size"))
+        assertEquals("7", page.header!!.id)
+        assertEquals("topic-next", page.cursor["offset"])
+        assertTrue(page.hasMore)
+    }
+
+    @Test fun topicSearchUsesRecommendationsWithoutKeywordAndPagedPubSearchWithKeyword() = runBlocking {
+        val recommended = Fixture("""{"code":0,"data":{"topic_items":[{"id":7,"name":"话题"}]}}""")
+        val first = recommended.source.load("topicSearch", request("topicSearch"))
+        assertEquals(BiliEndpoints.dynTopicRcmd, recommended.requests.single().url.encodedPath)
+        assertEquals("25", recommended.requests.single().url.queryParameter("page_size"))
+        assertEquals("topic", first.items.single().destination)
+
+        val searched = Fixture(
+            """{"code":0,"data":{"topic_items":[{"id":8,"name":"结果"}],"page_info":{"has_more":true}}}""",
+            """{"code":0,"data":{"topic_items":[],"page_info":{"has_more":false}}}""",
+        )
+        val page = searched.source.load("topicSearch", request("topicSearch", filters = mapOf("keyword" to "猫")))
+        assertEquals(BiliEndpoints.topicPubSearch, searched.requests.single().url.newBuilder().query(null).build().toString())
+        assertEquals("猫", searched.requests.single().url.queryParameter("keywords"))
+        assertEquals("20", searched.requests.single().url.queryParameter("page_size"))
+        assertEquals("1", searched.requests.single().url.queryParameter("page_num"))
+        assertEquals("20", page.cursor["offset"])
+        val second = searched.source.load("topicSearch", request("topicSearch", filters = mapOf("keyword" to "猫"), page = 2))
+        assertEquals("20", searched.requests.last().url.queryParameter("offset"))
+        assertFalse(second.hasMore)
+    }
+
+    @Test fun voteLoadsSeparatedVoteInfoAndRejectsMissingId() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"title":"投票","desc":"说明","choice_cnt":2,"options":[{"opt_idx":0,"opt_desc":"甲","cnt":2},{"opt_idx":1,"opt_desc":"乙","cnt":3}]},"my_votes":[0]}}""")
+        val page = fixture.source.load("vote", request("vote", mapOf("id" to "55")))
+        assertEquals(BiliEndpoints.voteInfo, fixture.requests.single().url.encodedPath)
+        assertEquals("55", fixture.requests.single().url.queryParameter("vote_id"))
+        assertEquals("投票", page.header!!.title)
+        assertEquals(listOf("0", "1"), page.items.map { it.id })
+        assertEquals(listOf("甲", "乙"), page.items.map { it.title })
+        val invalid = Fixture("""{"code":0,"data":{"vote_info":{"title":"没有编号"}}}""")
+        val failure = runCatching { invalid.source.load("vote", request("vote", mapOf("id" to "55"))) }.exceptionOrNull() as ApiException
+        assertEquals("无效的投票id", failure.message)
+    }
+
+    @Test fun likeAndDeleteUseRepositoryPayloadsAndReportBaselineMessages() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
+        val item = BrowseItem("100", "动态", arguments = mapOf("id" to "100"))
+        assertEquals("点赞成功", fixture.source.perform(BrowseAction("likeDynamic", "dynamic", emptyMap(), item,
+            mapOf("up" to "1"), 42L)).message)
+        val like = fixture.requests.first()
+        assertEquals(BiliEndpoints.thumbDynamic, like.url.encodedPath)
+        assertEquals(mapOf("dyn_id_str" to "100", "up" to "1"), form(like).filterKeys { it in setOf("dyn_id_str", "up") })
+
+        assertEquals("取消赞", fixture.source.perform(BrowseAction("likeDynamic", "dynamic", emptyMap(), item,
+            mapOf("up" to "0"), 42L)).message)
+        assertEquals("2", form(fixture.requests[1])["up"])
+        assertEquals("删除成功", fixture.source.perform(BrowseAction("deleteDynamic", "dynamic", emptyMap(), item,
+            currentMid = 42L)).message)
+        val delete = fixture.requests.last()
+        assertEquals(BiliEndpoints.removeDynamic, delete.url.encodedPath)
+        assertEquals("web", delete.url.queryParameter("platform"))
+        assertEquals("main-csrf", delete.url.queryParameter("csrf"))
+        assertEquals("100", form(delete)["dyn_id_str"])
+    }
+
+    @Test fun votePostsJsonWithBoundIdentityAndValidatesSelections() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"options":[]}}}""")
+        val result = fixture.source.perform(BrowseAction("vote", "vote", mapOf("id" to "55", "dynamicId" to "100"),
+            values = mapOf("votes" to "0,2"), currentMid = 42L))
+        assertEquals("投票成功", result.message)
+        val sent = fixture.requests.single()
+        assertEquals(BiliEndpoints.doVote, sent.url.encodedPath)
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        val body = json(sent)
+        assertEquals(55, (body["vote_id"] as JsonPrimitive).intOrNull)
+        assertEquals(listOf(0, 2), (body["votes"] as JsonArray).map { (it as JsonPrimitive).intOrNull })
+        assertEquals(42, (body["voter_uid"] as JsonPrimitive).intOrNull)
+        assertEquals(100, (body["dynamic_id"] as JsonPrimitive).intOrNull)
+        assertEquals("main-csrf", (body["csrf"] as JsonPrimitive).content)
+
+        val anonymous = Fixture()
+        assertTrue(runCatching { anonymous.source.perform(BrowseAction("vote", "vote", mapOf("id" to "55"),
+            values = mapOf("votes" to "0"), currentMid = null)) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(anonymous.requests.isEmpty())
+    }
+
+    @Test fun createVotePostsBaselineVoteInfoAndNavigatesBackWithId() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_id":77}}""")
+        val action = BrowseAction("createVote", "dynamicEditor", mapOf("text" to "正文", "title" to "保留"),
+            values = mapOf("title" to "投票标题", "options" to "甲\n乙\n丙", "desc" to "说明"), currentMid = 42L)
+        val result = fixture.source.perform(action)
+        assertEquals("创建成功", result.message)
+        assertEquals("77", result.navigation!!.second["voteId"])
+        assertEquals("投票标题", result.navigation.second["voteTitle"])
+        val sent = fixture.requests.single()
+        assertEquals(BiliEndpoints.createVote, sent.url.encodedPath)
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        val info = json(sent)["vote_info"]!!.jsonObject
+        assertEquals("投票标题", (info["title"] as JsonPrimitive).content)
+        assertEquals(1, (info["choice_cnt"] as JsonPrimitive).intOrNull)
+        assertEquals(42, (info["vote_publisher"] as JsonPrimitive).intOrNull)
+        assertEquals(3, (info["options"] as JsonArray).size)
+        assertFalse(result.refresh)
+
+        val invalid = Fixture()
+        assertTrue(runCatching { invalid.source.perform(BrowseAction("createVote", "dynamicEditor", emptyMap(),
+            values = mapOf("title" to "标题", "options" to "只有一项"), currentMid = 42L)) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(invalid.requests.isEmpty())
+    }
+
+    @Test fun publishDynamicPostsDynReqWithTopicVoteFlagsAndEditWbiParameters() = runBlocking {
+        val create = Fixture("""{"code":0,"data":{"dyn_id":"123"}}""")
+        val result = create.source.perform(BrowseAction("publishDynamic", "dynamicEditor", emptyMap(),
+            values = mapOf("text" to "正文", "title" to "标题", "topicId" to "7", "topicName" to "话题",
+                "voteId" to "77", "voteTitle" to "投票", "private" to "1", "closeComments" to "1"), currentMid = 42L))
+        assertEquals("发布成功", result.message)
+        assertFalse(result.refresh)
+        val sent = create.requests.single()
+        assertEquals(BiliEndpoints.createDynamic, sent.url.encodedPath)
+        assertEquals("web", sent.url.queryParameter("platform"))
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        val dyn = json(sent)["dyn_req"]!!.jsonObject
+        assertEquals(1, (dyn["scene"] as JsonPrimitive).intOrNull)
+        val contents = (dyn["content"]!!.jsonObject["contents"] as JsonArray).map { it.jsonObject }
+        assertEquals("正文", (contents[0]["raw_text"] as JsonPrimitive).content)
+        assertEquals(4, (contents[1]["type"] as JsonPrimitive).intOrNull)
+        assertEquals("77", (contents[1]["biz_id"] as JsonPrimitive).content)
+        assertEquals("投票", (contents[1]["raw_text"] as JsonPrimitive).content)
+        assertEquals(1, (dyn["option"]!!.jsonObject["private_pub"] as JsonPrimitive).intOrNull)
+        assertEquals(1, (dyn["option"]!!.jsonObject["close_comment"] as JsonPrimitive).intOrNull)
+        assertEquals(7, (dyn["topic"]!!.jsonObject["id"] as JsonPrimitive).intOrNull)
+
+        val edit = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
+        edit.source.perform(BrowseAction("publishDynamic", "dynamicEditor", mapOf("id" to "123"),
+            values = mapOf("text" to "修改"), currentMid = 42L))
+        assertEquals(2, edit.requests.size)
+        assertEquals("/x/web-interface/nav", edit.requests.first().url.encodedPath)
+        val editSent = edit.requests.last()
+        assertEquals(BiliEndpoints.editDyn, editSent.url.encodedPath)
+        assertEquals("123", json(editSent)["dyn_id_str"]!!.let { (it as JsonPrimitive).content })
+        assertTrue(editSent.url.queryParameter("w_rid") != null)
+        assertEquals("123", (json(editSent)["dyn_id_str"] as JsonPrimitive).content)
+        assertEquals("web", editSent.url.queryParameter("platform"))
+        assertEquals("main-csrf", editSent.url.queryParameter("csrf"))
+        assertTrue(editSent.url.queryParameter("wts") != null)
+        assertEquals("create.dynamic.web", (json(editSent)["dyn_req"]!!.jsonObject["meta"]!!.jsonObject["app_meta"]!!.jsonObject["from"] as JsonPrimitive).content)
+    }
+
+    @Test fun publishDynamicValidatesTextAndLoginBeforeNetwork() = runBlocking {
+        val fixture = Fixture()
+        assertTrue(runCatching { fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor", emptyMap(),
+            values = mapOf("text" to "  "), currentMid = 42L)) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor", emptyMap(),
+            values = mapOf("text" to "正文"), currentMid = null)) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(fixture.requests.isEmpty())
+    }
+
+    private companion object {
+        const val WBI_KEYS = """{"code":0,"data":{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}}"""
+        const val DYNAMIC = """{"id_str":"100","modules":{"module_author":{"name":"UP","mid":42,"face":"//i0.hdslb.com/a.jpg"},"module_dynamic":{"desc":{"text":"正文"},"additional":{"vote":{"vote_id":55}}},"module_stat":{"like":{"status":false}}}}"""
+    }
+}

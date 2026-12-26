@@ -1,0 +1,221 @@
+package com.example.piliplus
+
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Tests Android intent delivery without launching screens or making network requests. */
+@RunWith(AndroidJUnit4::class)
+class RouteIntentTest {
+    @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {
+        assertEquals("myReply", routeFromTarget("/myReply").name)
+        assertEquals("reply", routeFromTarget("/mainReply?oid=42").name)
+    }
+
+    @Test
+    fun librarySearchRoutesKeepTheirScopeAndFolderArguments() {
+        for (name in listOf("favSearch", "historySearch", "laterSearch")) {
+            val route = routeFromTarget("/$name?type=1", mapOf("mediaId" to "42"))
+            assertEquals(name, route.name)
+            assertEquals(mapOf("type" to "1", "mediaId" to "42"), route.arguments)
+        }
+    }
+
+    @Test
+    fun sharedBvLinkPreservesPartAndStartTime() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(
+                Intent.EXTRA_TEXT,
+                "推荐视频\nhttps://www.bilibili.com/video/BV17x411w7KC?p=2&t=1.25",
+            )
+        }
+
+        val route = requireRoute(intent)
+
+        assertEquals("video", route.name)
+        assertEquals("BV17x411w7KC", route.arguments["bvid"])
+        assertEquals("2", route.arguments["p"])
+        assertEquals("1250", route.arguments["startMs"])
+    }
+
+    @Test
+    fun sharedAuLinkKeepsAudioIdentityWithoutAVideoId() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, "分享音频 https://www.bilibili.com/audio/AU123456。")
+            },
+        )
+
+        assertEquals("audio", route.name)
+        assertEquals(mapOf("oid" to "123456", "itemType" to "3"), route.arguments)
+    }
+
+    @Test
+    fun musicShareKeepsItsIndependentDetailsRoute() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://music.bilibili.com/h5/music-detail?music_id=MA001234")),
+        )
+
+        assertEquals("musicDetail", route.name)
+        assertEquals(mapOf("musicId" to "MA001234"), route.arguments)
+    }
+
+    @Test
+    fun piliPlusVideoAudioKeepsItsVideoAndPartIdentifiers() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_VIEW, Uri.parse("piliplus://audio?bvid=BV17x411w7KC&cid=42")),
+        )
+
+        assertEquals("audio", route.name)
+        assertEquals(mapOf("bvid" to "BV17x411w7KC", "cid" to "42"), route.arguments)
+    }
+
+    @Test
+    fun sharedVideoUsesClipDataWhenTextExtraIsMissing() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            clipData = ClipData.newPlainText(
+                "shared video",
+                "https://www.bilibili.com/video/BV17x411w7KC",
+            )
+        }
+
+        val route = requireRoute(intent)
+
+        assertEquals("video", route.name)
+        assertEquals(mapOf("bvid" to "BV17x411w7KC"), route.arguments)
+    }
+
+    @Test
+    fun liveViewLinkOpensItsRoom() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://live.bilibili.com/456?broadcast_type=0")),
+        )
+
+        assertEquals("live", route.name)
+        assertEquals(mapOf("roomId" to "456"), route.arguments)
+    }
+
+    @Test
+    fun searchShortcutOpensSearchWithoutArguments() {
+        val route = requireRoute(
+            Intent(SHORTCUT_ACTION, Uri.parse("bilibili://search")),
+        )
+
+        assertEquals("search", route.name)
+        assertTrue(route.arguments.isEmpty())
+    }
+
+    @Test
+    fun downloadShortcutOpensDownloadsWithoutArguments() {
+        val route = requireRoute(
+            Intent(SHORTCUT_ACTION, Uri.parse("bilibili://download")),
+        )
+
+        assertEquals("download", route.name)
+        assertTrue(route.arguments.isEmpty())
+    }
+
+    @Test
+    fun piliPlusVideoDeepLinkCanonicalizesLegacyNameAndKeepsCid() {
+        val route = requireRoute(
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("piliplus://videoV?bvid=BV17x411w7KC&cid=42"),
+            ),
+        )
+
+        assertEquals("video", route.name)
+        assertEquals(mapOf("bvid" to "BV17x411w7KC", "cid" to "42"), route.arguments)
+    }
+
+    @Test
+    fun piliPlusSearchDeepLinkDecodesUnicodeAndLiteralPlusOnce() {
+        val route = requireRoute(
+            Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("piliplus://searchResult?keyword=%E5%88%9D%E9%9F%B3%2Btest"),
+            ),
+        )
+
+        assertEquals("searchResult", route.name)
+        assertEquals(mapOf("keyword" to "初音+test"), route.arguments)
+    }
+
+    @Test
+    fun barSettingsLinksKeepBothKeysAndTheirOwnDestination() {
+        for (key in listOf("tabBarSort", "navBarSort")) {
+            val target = "barSetting?key=$key"
+            val toolRoute = routeFromTarget(target, emptyMap())
+            val intentRoute = requireRoute(
+                Intent(Intent.ACTION_VIEW, Uri.parse("piliplus://barSetting?key=$key")),
+            )
+
+            assertEquals("barSetting", canonicalRoute(target))
+            assertEquals("barSetting", toolRoute.name)
+            assertEquals(mapOf("key" to key), toolRoute.arguments)
+            assertEquals(toolRoute.name, intentRoute.name)
+            assertEquals(toolRoute.arguments, intentRoute.arguments)
+        }
+    }
+
+    @Test
+    fun toolTargetsDecodeQueryOnceAndExplicitArgumentsTakePrecedence() {
+        val route = routeFromTarget(
+            "searchResult?keyword=%E5%88%9D%E9%9F%B3%2Btest%252B&hintText=default&empty",
+            mapOf("hintText" to "override"),
+        )
+
+        assertEquals("searchResult", route.name)
+        assertEquals(
+            mapOf("keyword" to "初音+test%2B", "hintText" to "override", "empty" to ""),
+            route.arguments,
+        )
+    }
+
+    @Test
+    fun toolTargetsWithoutQueriesKeepExplicitArgumentsAndRootSelection() {
+        val arguments = mapOf("bvid" to "BV17x411w7KC", "cid" to "42")
+        val video = routeFromTarget("/videoV", arguments)
+        val home = routeFromTarget("/main")
+
+        assertEquals("video", video.name)
+        assertEquals(arguments, video.arguments)
+        assertEquals("home", home.name)
+        assertTrue(home.arguments.isEmpty())
+    }
+
+    @Test
+    fun unrecognizedLinkProducesAnUnavailableRouteWithAReason() {
+        val route = requireRoute(
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://example.invalid/unrecognized")),
+        )
+
+        assertEquals("unavailable", route.name)
+        assertTrue("An unrecognized link needs a visible explanation", !route.arguments["reason"].isNullOrBlank())
+    }
+
+    @Test
+    fun missingOrBlankExternalPayloadLeavesTheInitialRouteAlone() {
+        assertNull(routeFromIntent(null))
+        assertNull(routeFromIntent(Intent(Intent.ACTION_MAIN)))
+        assertNull(
+            routeFromIntent(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "   ")),
+        )
+    }
+
+    private fun requireRoute(intent: Intent): AppRoute =
+        requireNotNull(routeFromIntent(intent)) { "Expected an external intent route" }
+
+    private companion object {
+        const val SHORTCUT_ACTION = "com.example.piliplus.SHORTCUT"
+    }
+}

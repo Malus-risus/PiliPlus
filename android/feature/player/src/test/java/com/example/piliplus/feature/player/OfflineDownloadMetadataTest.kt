@@ -1,0 +1,54 @@
+package com.example.piliplus.feature.player
+
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class OfflineDownloadMetadataTest {
+    @Test fun separatePagesKeepTheirMediaTitlePageTitleAndCollectionIdentity() {
+        val source = PlaybackSource("BV1fixture", 42, title = "视频标题", durationMs = 20_000, video = emptyList(), audio = emptyList(),
+            progressive = listOf("https://media.invalid/1.mp4", "https://media.invalid/2.mp4"), progressiveDurationsMs = listOf(8000, 12000),
+            videoTitle = "原始视频标题", pageTitle = "第二P", sortKey = 2, ownerName = "UP主", collectionId = 99, collectionTitle = "合集", collectionCover = "https://media.invalid/cover.jpg")
+        val metadata = offlineDownloadMetadata(source, 80, 30251, listOf("AVC"), 1, 2, 64)
+        assertEquals("原始视频标题", metadata.text("videoTitle"))
+        assertEquals("第二P", metadata.text("pageTitle"))
+        assertEquals("BV1fixture-42", metadata.text("group"))
+        assertEquals(2L, metadata.number("sortKey"))
+        assertEquals(99L, metadata.number("collectionId"))
+        assertEquals(64L, metadata.number("videoQuality"))
+        assertEquals(80L, metadata.number("quality"))
+        assertEquals(listOf(8000L, 12000L), (metadata["progressiveDurationsMs"] as JsonArray).map { it.jsonPrimitive.long })
+        assertEquals("BV1fixture", offlinePageId(source.bvid, null, source.downloadId))
+        assertEquals("BV1fixture", offlinePageId(source.bvid, null, source.copy(cid = 84).downloadId))
+        assertEquals("ss9", offlinePageId("", 9, "ep1-42"))
+        assertEquals("ep1-42", offlinePageId("", null, "ep1-42"))
+    }
+
+    @Test fun courseRetriesCanDistinguishPugvFromRegularEpisodes() {
+        val course = PlaybackSource("", 22, episodeId = 12, seasonId = 34, pugvAid = 56, title = "课程",
+            durationMs = 20_000, video = emptyList(), audio = emptyList())
+        val metadata = offlineDownloadMetadata(course, 80, 30280, emptyList(), 0, 1)
+        assertEquals(56L, metadata.number("pugvAid"))
+        assertEquals(12L, metadata.number("episodeId"))
+        assertEquals(34L, metadata.number("seasonId"))
+        assertFalse("pugvAid" in offlineDownloadMetadata(course.copy(pugvAid = null), 80, 30280, emptyList(), 0, 1))
+    }
+
+    @Test fun progressiveMetadataRetainsTheActualServerQuality() {
+        val response = Json.parseToJsonElement("""{"quality":64,"timelength":20000,"durl":[{"url":"https://media.invalid/video.mp4","length":20000}]}""").jsonObject
+        val source = PlaybackSource.parse("BV1fixture", 42, "Video", "", response, buildJsonObject {})
+        assertEquals(64, source.videoQuality)
+        val metadata = offlineDownloadMetadata(source, 80, 30280, emptyList(), 0, 1, source.videoQuality)
+        assertEquals(80L, metadata.number("quality"))
+        assertEquals(64L, metadata.number("videoQuality"))
+    }
+
+    @Test fun completionRequiresExactlyOneOfEverySegment() {
+        assertTrue(completeOfflineParts(listOf(2, 0, 1), 3))
+        assertTrue(completeOfflineParts(listOf(0), 1))
+        assertFalse(completeOfflineParts(listOf(0, 0), 2))
+        assertFalse(completeOfflineParts(listOf(0, 2), 3))
+        assertFalse(completeOfflineParts(listOf(-1, 0), 2))
+        assertFalse(completeOfflineParts(emptyList(), 0))
+    }
+}

@@ -1,0 +1,180 @@
+package com.example.piliplus.feature.browse
+
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ReplyDraftTest {
+    @Test fun cropReplacesOnlyTheOriginalSelection() {
+        val draft = ReplyDraft(pictures = listOf("a", "b", "b"))
+        assertEquals(listOf("a", "cropped", "b"), draft.withCrop(1, "b", "cropped")?.pictures)
+        assertEquals(null, draft.withCrop(1, "a", "cropped"))
+        assertEquals(null, draft.withCrop(3, "b", "cropped"))
+        assertEquals(listOf("a", "b", "b"), draft.pictures)
+    }
+
+    private val dispatcher = StandardTestDispatcher()
+
+    @Before fun setMainDispatcher() { Dispatchers.setMain(dispatcher) }
+    @After fun resetMainDispatcher() { Dispatchers.resetMain() }
+
+    @Test fun mentionAndTitleKeepTheirSubmittedTextAndMentionMid() {
+        val mention = "名字"
+        val title = "标题 "
+        val draft = ReplyDraft(value = TextFieldValue("中文🙂 ", TextRange(5)))
+            .insert("@$mention ", mention, mid = 9_223_372_036_854_775_000L)
+            .insert(title, "https://example.com/video ")
+
+        assertEquals("中文🙂 @名字 标题 ", draft.value.text)
+        assertEquals("中文🙂 @名字 https://example.com/video ", draft.message)
+        assertEquals(mapOf(mention to 9_223_372_036_854_775_000L), draft.mentions)
+    }
+
+    @Test fun imageEmoteUsesFlutterPlaceholderAndSubmitsRawText() {
+        val draft = ReplyDraft().insert("\uFFFC", "[微笑]", image = "https://example.com/emote.png")
+        assertEquals("\uFFFC", draft.value.text)
+        assertEquals("[微笑]", draft.message)
+    }
+
+    @Test fun insertionWithInvalidSelectionAppendsAtEnd() {
+        val draft = ReplyDraft(value = TextFieldValue("原文", TextRange(99)))
+            .insert("追加")
+        assertEquals("原文追加", draft.value.text)
+        assertEquals(TextRange(4), draft.value.selection)
+    }
+
+    @Test fun editBeforeMentionMovesItsRangeAndDeletingItDropsItsMid() {
+        val mid = 9_223_372_036_854_775_000L
+        val mention = "名字"
+        val original = ReplyDraft(value = TextFieldValue("🙂 ", TextRange(3)))
+            .insert("@$mention ", mention, mid = mid)
+        val edited = original.edit(original.value.copy(selection = TextRange.Zero))
+            .edit(TextFieldValue("中文🙂 @$mention ", TextRange(2)))
+        assertEquals("中文🙂 @名字 ", edited.message)
+        assertEquals(mapOf(mention to mid), edited.mentions)
+
+        val deleted = edited.edit(edited.value.copy(selection = TextRange(5, 9)))
+            .edit(TextFieldValue("中文🙂 ", TextRange(5)))
+        assertEquals("中文🙂 ", deleted.message)
+        assertTrue(deleted.mentions.isEmpty())
+    }
+
+    @Test fun deletingSelectedMentionDoesNotTransferMidToIdenticalPlainText() {
+        val mention = "@名字 "
+        val original = ReplyDraft().insert(mention, "名字", mid = 42).insert(mention)
+        val selected = original.edit(original.value.copy(selection = TextRange(0, mention.length)))
+        val edited = selected.edit(TextFieldValue(mention, TextRange.Zero))
+
+        assertEquals(mention, edited.message)
+        assertTrue(edited.blocks.isEmpty())
+        assertTrue(edited.mentions.isEmpty())
+    }
+
+    @Test fun insertingIdenticalPlainTextBeforeMentionShiftsOnlyTheOriginalBlock() {
+        val mention = "@名字 "
+        val original = ReplyDraft().insert(mention, "名字", mid = 42)
+        val atStart = original.edit(original.value.copy(selection = TextRange.Zero))
+        val edited = atStart.edit(TextFieldValue(mention + mention, TextRange(mention.length)))
+
+        assertEquals(mention + mention, edited.message)
+        assertEquals(original.blocks.single().copy(start = mention.length, end = mention.length * 2),
+            edited.blocks.single())
+        assertEquals(mapOf("名字" to 42L), edited.mentions)
+    }
+
+    @Test fun partiallyDeletingOrReplacingMentionDropsItsTokenMetadata() {
+        val mention = ReplyDraft(value = TextFieldValue("先 后", TextRange(2)))
+            .insert("@名字 ", "名字", mid = 42)
+
+        val partial = mention.edit(TextFieldValue("先 @名 后", TextRange(4)))
+        assertEquals("先 @名 后", partial.message)
+        assertTrue(partial.mentions.isEmpty())
+
+        val replaced = mention.edit(TextFieldValue("先 回复 后", TextRange(5)))
+        assertEquals("先 回复 后", replaced.message)
+        assertTrue(replaced.mentions.isEmpty())
+    }
+
+    @Test fun ambiguousInteriorChangesDoNotReattachMentionFormulaOrImageMetadata() {
+        var draft = ReplyDraft(value = TextFieldValue("a x b y c z d", TextRange(13)))
+            .insert("@名字", "名字", mid = 42, range = TextRange(2, 3))
+        val formulaStart = draft.value.text.indexOf('y')
+        draft = draft.insert("α", "\$\\alpha\$", formula = true,
+            range = TextRange(formulaStart, formulaStart + 1))
+        val imageStart = draft.value.text.indexOf('z')
+        draft = draft.insert("￼", "[微笑]", image = "https://example.com/emote.png",
+            range = TextRange(imageStart, imageStart + 1))
+
+        val edited = draft.edit(TextFieldValue("A @名字 B α C ￼ D", TextRange(15)))
+
+        assertEquals(edited.value.text, edited.message)
+        assertTrue(edited.blocks.isEmpty())
+        assertTrue(edited.mentions.isEmpty())
+    }
+
+    @Test fun formulaSubmitsDisplayedTextAndRestoresSourceWhenToggledOff() {
+        val source = "中文🙂 $\\alpha_2$"
+        val original = ReplyDraft(value = TextFieldValue(source, TextRange(source.length)))
+        val converted = original.toggleFormulas {}
+
+        assertEquals(source, original.message)
+        assertEquals("中文🙂 α₂", converted.value.text)
+        assertEquals(converted.value.text, converted.message)
+        assertEquals(source.substring(5), converted.blocks.single().raw)
+        assertEquals(original, converted.toggleFormulas {})
+    }
+
+    @Test fun viewModelKeepsDraftsSeparateAndRetainsFailuresUntilSuccess() = runTest(dispatcher) {
+        val actions = mutableListOf<BrowseAction>()
+        var failNextSend = true
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("sendReply")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                actions += action
+                if (failNextSend) {
+                    failNextSend = false
+                    error("发送失败")
+                }
+                return BrowseActionResult("发送成功", refresh = false)
+            }
+        }
+        val model = BrowseViewModel(source, "replyDetail", emptyMap(), 42L, loadImmediately = false)
+        val child = BrowseItem("child", "子评论", kind = BrowseKind.Reply)
+
+        model.openReplyEditor(null)
+        model.changeReply(ReplyDraft().insert("主评论草稿"))
+        model.closeReplyEditor()
+        model.openReplyEditor(child)
+        assertEquals("", requireNotNull(model.editor.value).message)
+        model.changeReply(requireNotNull(model.editor.value).insert("子评论草稿"))
+        model.closeReplyEditor()
+        model.openReplyEditor(null)
+        assertEquals("主评论草稿", requireNotNull(model.editor.value).message)
+        model.perform("sendReply")
+        runCurrent()
+        assertEquals("发送失败", model.state.value.notice)
+        assertEquals("主评论草稿", requireNotNull(model.editor.value).message)
+
+        model.perform("sendReply")
+        advanceUntilIdle()
+        assertNull(model.editor.value)
+        assertEquals("主评论草稿", actions.last().values["message"])
+        model.openReplyEditor(child)
+        assertEquals("子评论草稿", requireNotNull(model.editor.value).message)
+    }
+}
