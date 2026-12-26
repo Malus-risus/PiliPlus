@@ -128,6 +128,23 @@ jobs:
           target: google_apis
           disable-animations: true
           script: gradle --no-daemon -p android --stacktrace :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
+      - name: Require executed instrumentation tests in both modules
+        shell: python
+        run: |
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          for module in ('app', 'feature/account'):
+              results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
+              executed = 0
+              for report in results.glob('TEST-*.xml'):
+                  suite = ET.parse(report)
+                  if suite.find('.//failure') is not None or suite.find('.//error') is not None:
+                      raise SystemExit(f'{report}: instrumentation failed')
+                  executed += sum(case.find('skipped') is None for case in suite.iter('testcase'))
+              print(f'{module}: {executed} tests executed')
+              if not executed:
+                  raise SystemExit(f'{module}: missing or empty device test results')
       - name: Upload emulator reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
