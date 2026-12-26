@@ -88,12 +88,9 @@ internal data class FavoriteFolderInfo(
     val intro: String = "",
     val isPublic: Boolean = true,
     val cover: String = "",
-    val attr: Int = 0,
 )
 
 internal fun isPublicFavoriteFolder(attr: Int): Boolean = (attr and 1) == 0
-
-internal fun isDefaultFavoriteFolder(attr: Int?): Boolean = attr?.let { (it and 2) == 0 } == true
 
 internal fun parseFavoriteFolderInfo(data: JsonObject): FavoriteFolderInfo {
     val attr = data.int("attr")
@@ -102,7 +99,6 @@ internal fun parseFavoriteFolderInfo(data: JsonObject): FavoriteFolderInfo {
         intro = data.string("intro"),
         isPublic = isPublicFavoriteFolder(attr),
         cover = data.string("cover"),
-        attr = attr,
     )
 }
 
@@ -133,18 +129,15 @@ internal suspend fun submitFavoriteFolder(
 internal data class CreateFavState(
     val title: String = "",
     val intro: String = "",
-    val isPublic: Boolean = true,
+    val isPublic: Boolean = false,
     val cover: String = "",
-    val attr: Int? = null,
     val loading: Boolean = false,
     val saving: Boolean = false,
     val uploadingCover: Boolean = false,
     val loadError: String? = null,
     val notice: String? = null,
     val saved: String? = null,
-) {
-    val defaultFolder: Boolean get() = isDefaultFavoriteFolder(attr)
-}
+)
 
 internal class CreateFavViewModel(
     private val repository: BiliRepository,
@@ -173,7 +166,6 @@ internal class CreateFavViewModel(
                         intro = info.intro,
                         isPublic = info.isPublic,
                         cover = info.cover,
-                        attr = info.attr,
                         loading = false,
                     )
                 }
@@ -343,7 +335,7 @@ fun CreateFavScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(if (mediaId == null) "新建收藏夹" else "编辑收藏夹") },
+                title = { Text(if (mediaId == null) "创建" else "编辑") },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
@@ -351,7 +343,7 @@ fun CreateFavScreen(
                 },
                 actions = {
                     TextButton(onClick = model::save, enabled = !state.saving) { Text("完成") }
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(16.dp))
                 },
             )
         },
@@ -414,34 +406,30 @@ private fun CreateFavForm(
 ) {
     val colors = MaterialTheme.colorScheme
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(state.loading, state.loadError, state.defaultFolder) {
-        if (!state.loading && state.loadError == null && !state.defaultFolder) focusRequester.requestFocus()
-    }
+    LaunchedEffect(focusRequester) { focusRequester.requestFocus() }
     Column(
         modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 25.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (!state.defaultFolder) {
-            Row(
-                Modifier.fillMaxWidth().background(colors.inverseOnSurface)
-                    .clickable(enabled = !state.uploadingCover && !state.saving, onClick = onEditCover)
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("封面", Modifier.weight(1f), fontSize = 14.sp)
-                if (state.cover.isNotEmpty()) {
-                    AsyncImage(
-                        model = secureImage(state.cover),
-                        contentDescription = "封面",
-                        modifier = Modifier.padding(end = 10.dp).size(88.dp, 55.dp).clip(RoundedCornerShape(6.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-                if (state.uploadingCover) {
-                    CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.outline)
-                }
+        Row(
+            Modifier.fillMaxWidth().background(colors.inverseOnSurface)
+                .clickable(enabled = !state.uploadingCover && !state.saving, onClick = onEditCover)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("封面", Modifier.weight(1f), fontSize = 14.sp)
+            if (state.cover.isNotEmpty()) {
+                AsyncImage(
+                    model = secureImage(state.cover),
+                    contentDescription = "封面",
+                    modifier = Modifier.padding(end = 10.dp).size(88.dp, 55.dp).clip(RoundedCornerShape(6.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            if (state.uploadingCover) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = colors.outline)
             }
         }
         Row(
@@ -456,9 +444,8 @@ private fun CreateFavForm(
                 value = state.title,
                 onValueChange = model::setTitle,
                 modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                readOnly = state.defaultFolder,
                 singleLine = true,
-                textStyle = TextStyle(fontSize = 14.sp, color = if (state.defaultFolder) colors.outline else colors.onSurface),
+                textStyle = TextStyle(fontSize = 14.sp, color = colors.onSurface),
                 cursorBrush = SolidColor(colors.primary),
                 decorationBox = { inner ->
                     Box(contentAlignment = Alignment.CenterStart) {
@@ -468,28 +455,26 @@ private fun CreateFavForm(
                 },
             )
         }
-        if (!state.defaultFolder) {
-            Row(
-                Modifier.fillMaxWidth().background(colors.inverseOnSurface).padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.Top,
-            ) {
-                Text("简介", Modifier.width(55.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
-                BasicTextField(
-                    value = state.intro,
-                    onValueChange = model::setIntro,
-                    modifier = Modifier.weight(1f),
-                    minLines = 6,
-                    maxLines = 6,
-                    textStyle = TextStyle(fontSize = 14.sp, color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary),
-                    decorationBox = { inner ->
-                        Box(contentAlignment = Alignment.TopStart) {
-                            if (state.intro.isEmpty()) Text("可填写简介", color = colors.outline, fontSize = 14.sp)
-                            inner()
-                        }
-                    },
-                )
-            }
+        Row(
+            Modifier.fillMaxWidth().background(colors.inverseOnSurface).padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Text("简介", Modifier.width(55.dp), color = colors.onSurfaceVariant, fontSize = 14.sp)
+            BasicTextField(
+                value = state.intro,
+                onValueChange = model::setIntro,
+                modifier = Modifier.weight(1f),
+                minLines = 6,
+                maxLines = 6,
+                textStyle = TextStyle(fontSize = 14.sp, color = colors.onSurface),
+                cursorBrush = SolidColor(colors.primary),
+                decorationBox = { inner ->
+                    Box(contentAlignment = Alignment.TopStart) {
+                        if (state.intro.isEmpty()) Text("可填写简介", color = colors.outline, fontSize = 14.sp)
+                        inner()
+                    }
+                },
+            )
         }
         Row(
             Modifier.fillMaxWidth().background(colors.inverseOnSurface)

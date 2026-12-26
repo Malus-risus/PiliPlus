@@ -84,7 +84,7 @@ class CreateFavTest {
         assertFalse(favoriteFolderRequest(null, "收藏", "", true, "").fields.containsKey("media_id"))
     }
 
-    @Test fun folderInfoParsesPrivacyAndDefaultFolderBits() {
+    @Test fun folderInfoParsesPrivacyBit() {
         val info = parseFavoriteFolderInfo(Json.parseToJsonElement(
             """{"id":7,"title":"旧名称","intro":"旧简介","attr":3,"cover":"https://i0.hdslb.com/old.jpg"}""",
         ).jsonObject)
@@ -92,8 +92,6 @@ class CreateFavTest {
         assertEquals("旧简介", info.intro)
         assertEquals("https://i0.hdslb.com/old.jpg", info.cover)
         assertFalse(info.isPublic)
-        assertFalse(isDefaultFavoriteFolder(info.attr))
-        assertTrue(isDefaultFavoriteFolder(0))
         assertTrue(isPublicFavoriteFolder(2))
     }
 
@@ -125,13 +123,12 @@ class CreateFavTest {
         assertNull(model.state.value.loadError)
     }
 
-    @Test fun createSendsBaselineFormAndPrivateBit() = runBlocking {
+    @Test fun createSendsBaselineFormAndDefaultsToPrivate() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"id":9,"title":"新建成功"}}""")
         val model = CreateFavViewModel(fixture.repository, null)
-        assertTrue(model.state.value.isPublic)
+        assertFalse(model.state.value.isPublic)
         model.setTitle("我的收藏夹")
         model.setIntro("收藏说明")
-        model.setPublic(false)
         model.save()
         waitUntil { !model.state.value.saving && model.state.value.saved != null }
         val request = fixture.requests.single()
@@ -149,7 +146,7 @@ class CreateFavTest {
         assertNull(model.state.value.saved)
     }
 
-    @Test fun editBackfillsFolderAndSendsPublicBit() = runBlocking {
+    @Test fun editBackfillsDefaultFolderAndSendsPublicBit() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"id":123,"title":"旧名称","intro":"旧简介","attr":1,"cover":"https://i0.hdslb.com/old.jpg"}}""",
             """{"code":0,"data":{"id":123,"title":"新名称"}}""",

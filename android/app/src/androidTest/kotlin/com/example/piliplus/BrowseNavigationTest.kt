@@ -13,16 +13,20 @@ import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.media3.common.util.UnstableApi
 import androidx.test.espresso.Espresso.pressBack
 import com.example.piliplus.core.network.BiliApiClient
@@ -35,6 +39,7 @@ import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
+import com.example.piliplus.feature.browse.CreateFavScreen
 import com.example.piliplus.feature.player.VideoScreen
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -48,6 +53,27 @@ import org.junit.Test
 
 class BrowseNavigationTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun defaultFavoriteFolderShowsEditableFieldsAndFocusesName() {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse.Builder().body(
+                """{"code":0,"data":{"title":"默认收藏夹","intro":"原简介","attr":1}}""",
+            ).build())
+            server.start()
+            val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
+            compose.setContent { MaterialTheme { CreateFavScreen(repository, mediaId = 123L, onBack = {}) } }
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasText("默认收藏夹") and hasSetTextAction())
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+            val name = compose.onNode(hasText("默认收藏夹") and hasSetTextAction())
+            name.assertIsFocused().performTextReplacement("新名称")
+            compose.onNodeWithText("新名称").assertExists()
+            compose.onNode(hasText("原简介") and hasSetTextAction()).performTextReplacement("新简介")
+            compose.onNodeWithText("新简介").assertExists()
+            compose.onNodeWithText("封面").assertIsEnabled()
+        }
+    }
 
     private val member = BrowseItem("42", "示例作者", kind = BrowseKind.Member,
         destination = "member", arguments = mapOf("mid" to "42"))
