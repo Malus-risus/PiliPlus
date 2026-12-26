@@ -140,7 +140,7 @@ import androidx.compose.material.icons.sharp.FormatListNumberedRtl
 
 // Original community glyphs, subset from the baseline's pinned dependency (see res/raw license).
 private val settingsMdiFont = FontFamily(Font(R.font.settings_mdi))
-private val settingsCustomFont = FontFamily(Font(R.font.custom_icon))
+private val settingsCustomFont = FontFamily(Font(com.example.piliplus.core.designsystem.R.font.custom_icon))
 private val settingsAwesomeFont = FontFamily(Font(R.font.settings_fa))
 
 @Composable

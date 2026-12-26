@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.sp
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.designsystem.R as DesignResources
 import com.example.piliplus.feature.browse.UserLevelBadge
-import com.example.piliplus.feature.settings.R as SettingsResources
 
 @Composable
 internal fun MineIdentity(
@@ -155,7 +154,7 @@ internal fun MineActions(loggedIn: Boolean, navigate: (String) -> Unit) {
 
 @Composable
 internal fun MineGlyph(code: Int, size: Int, color: Color) {
-    val resource = if (code > 0xffff) R.font.mine_mdi else SettingsResources.font.custom_icon
+    val resource = if (code > 0xffff) R.font.mine_mdi else DesignResources.font.custom_icon
     val family = remember(resource) { FontFamily(Font(resource)) }
     val textSize = with(LocalDensity.current) { size.dp.toSp() }
     Box(Modifier.size(size.dp).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {

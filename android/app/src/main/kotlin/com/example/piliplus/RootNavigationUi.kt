@@ -66,7 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.piliplus.feature.browse.BrowseAvatarImage
 import com.example.piliplus.feature.browse.BrowseScrollAction
-import com.example.piliplus.feature.settings.R as SettingsResources
+import com.example.piliplus.core.designsystem.R as DesignResources
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
@@ -165,7 +165,7 @@ internal fun RootMessageButton(state: RootHeaderState, badgeMode: Int, onMessage
 @Composable
 private fun RootTabIcon(tab: RootTab, selected: Boolean, sizeDp: Int = 24) {
     if (tab == RootTab.DYNAMICS) {
-        val font = remember { FontFamily(Font(SettingsResources.font.custom_icon)) }
+        val font = remember { FontFamily(Font(DesignResources.font.custom_icon)) }
         Text(
             text = if (selected) "\uE80A" else "\uE80B",
             fontFamily = font, fontSize = sizeDp.sp, lineHeight = sizeDp.sp,
