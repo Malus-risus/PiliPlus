@@ -25,7 +25,7 @@ class ReplyLatexTest {
 
     @Test fun mapsSymbolsStylesAccentsAndNestedScripts() {
         val (formulas, warnings) = replyFormulas("$" + "\\alpha + \\mathbf{Ab2} + \\hat{x} + x_{i_1}^{n+1}$")
-        assertEquals("α + 𝐀𝐛𝟐 + x̂ + x_(i₁)^(n+1)", formulas.single().converted)
+        assertEquals("α + 𝐀𝐛𝟐 + x̂ + x_(i₁)ⁿ⁺¹", formulas.single().converted)
         assertEquals(emptyList<String>(), warnings)
     }
 
@@ -76,10 +76,11 @@ class ReplyLatexTest {
     }
 
     @Test fun preservesEscapedFormulaDelimitersAndSpanOffsets() {
-        val text = "\\" + "$" + "literal $" + "\\{x\\}_i$ end"
+        val prefix = "\\\$literal "
+        val text = prefix + "\$\\{x\\}_i\$ end"
         val (formulas, warnings) = replyFormulas(text)
         assertEquals("{x}ᵢ", formulas.single().converted)
-        assertEquals(text.indexOf('$', 1), formulas.single().start)
+        assertEquals(prefix.length, formulas.single().start)
         assertEquals(text.indexOf("$ end") + 1, formulas.single().end)
         assertEquals(emptyList<String>(), warnings)
     }
