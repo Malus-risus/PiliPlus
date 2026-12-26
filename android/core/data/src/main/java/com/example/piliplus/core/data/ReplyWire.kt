@@ -93,6 +93,9 @@ internal object ReplyWire {
         val fold = card?.message(5)
         val token = fold?.blob(2)
         if (token != null) UnknownFieldSet.parseFrom(token).validatePagination()
+        val page = response.message(pageField)
+        page?.text(2)
+        page?.text(3)
         val folded = method == "FoldList"
         return ReplyEnvelope(
             rows = rows.map { it.toByteArray() },
@@ -104,18 +107,19 @@ internal object ReplyWire {
                 else -> null
             },
             upMid = subject?.number(1) ?: 0L,
-            end = folded || response.message(1)?.number(4)?.let { it != 0L } == true,
-            offset = response.message(pageField)?.text(1).orEmpty(),
+            end = folded || (response.message(1)?.number(4) ?: 0L) != 0L,
+            offset = page?.text(1).orEmpty(),
             foldText = fold?.text(1),
             fold = token?.toByteArray(),
-            title = if (folded) response.text(3) else null,
-            inputDisabled = subject?.number(13)?.let { it != 0L } == true,
+            title = if (folded) response.text(3) else subject?.text(17),
+            inputDisabled = (subject?.number(13) ?: 0L) != 0L,
             hint = subject?.text(14),
         )
     }
 
     private fun UnknownFieldSet.validatePagination() {
-        number(1)
+        val size = number(1)
+        require(size == null || size in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
         text(2)
         number(3)
     }
@@ -142,7 +146,7 @@ internal object ReplyWire {
         blob(index)?.let { UnknownFieldSet.parseFrom(it) }
 
     private fun UnknownFieldSet.text(index: Int): String? = blob(index)?.let {
-        require(it.isValidUtf8)
+        require(it.isValidUtf8())
         it.toStringUtf8()
     }
 }

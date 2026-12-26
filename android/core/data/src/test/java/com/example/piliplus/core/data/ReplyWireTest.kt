@@ -11,7 +11,7 @@ class ReplyWireTest {
     private val page = grpcProto(2 to "游标+/%=")
     private val token = grpcProto(3 to 1, 88 to 7, 2 to "折叠", 1 to 20)
     private val card = grpcProto(5 to grpcProto(1 to "展开", 2 to token), 1 to 2)
-    private val subject = grpcProto(1 to oid, 13 to 1, 14 to "暂时关闭", 15 to "子提示", 16 to target)
+    private val subject = grpcProto(1 to oid, 13 to 1, 14 to "暂时关闭", 15 to "子提示", 16 to target, 17 to "精选评论")
     private val row = grpcProto(2 to target, 6 to root, 12 to grpcProto(1 to "正文"))
 
     @Test fun requestFieldsMatchFlutter() {
@@ -48,6 +48,7 @@ class ReplyWireTest {
         assertTrue(result.inputDisabled)
         assertEquals("暂时关闭", result.hint)
         assertFalse(result.end)
+        assertEquals("精选评论", result.title)
         assertEquals("next", result.offset)
         assertEquals("展开", result.foldText)
         assertArrayEquals(token, result.fold)
@@ -111,7 +112,11 @@ class ReplyWireTest {
         assertThrows(IllegalArgumentException::class.java) {
             ReplyWire.request("FoldList", oid, 1, 0, 0, 0, null, null)
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReplyWire.request("FoldList", oid, 1, 0, 0, 1, null, grpcProto(1 to Long.MAX_VALUE))
+        }
         for (bad in listOf(
+            grpcProto(20 to grpcProto(2 to 1)), grpcProto(20 to grpcProto(3 to byteArrayOf(-1))),
             grpcProto(1 to grpcProto(4 to "wrong")), grpcProto(2 to 1),
             grpcProto(3 to grpcProto(1 to "wrong")), grpcProto(3 to grpcProto(13 to "wrong")),
             grpcProto(3 to grpcProto(14 to byteArrayOf(-1))), grpcProto(3 to grpcProto(16 to "wrong")),

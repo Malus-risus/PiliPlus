@@ -1,5 +1,6 @@
 package com.example.piliplus.core.data
 
+import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.NetworkSession
@@ -75,11 +76,16 @@ fun grpcPayload(frame: ByteArray): ByteArray {
     }
 }
 
-private fun grpcError(bytes: ByteArray): String = UnknownFieldSet.parseFrom(bytes)
-    .getField(3).lengthDelimitedList.joinToString("\n") { detail ->
+private fun grpcError(bytes: ByteArray): Pair<Int?, String> {
+    val details = UnknownFieldSet.parseFrom(bytes).getField(3).lengthDelimitedList.map { detail ->
         val value = UnknownFieldSet.parseFrom(detail).getField(2).lengthDelimitedList.last()
-        UnknownFieldSet.parseFrom(value).getField(2).lengthDelimitedList.last().toStringUtf8().substringAfterLast(" : ")
+        UnknownFieldSet.parseFrom(value)
     }
+    val code = details.firstOrNull()?.getField(1)?.varintList?.lastOrNull()?.toInt()
+    return code to details.joinToString("\n") { status ->
+        status.getField(2).lengthDelimitedList.lastOrNull()?.toStringUtf8().orEmpty()
+    }
+}
 
 class BiliGrpc(private val api: BiliApiClient, private val buvid: suspend () -> String) {
     private val client by lazy { api.httpClient.newBuilder().followRedirects(false).build() }
@@ -114,12 +120,15 @@ class BiliGrpc(private val api: BiliApiClient, private val buvid: suspend () -> 
             val frame = source.readByteArray()
             val trailers = if (response.header("grpc-status") == null) response.trailers() else response.headers
             val status = trailers["grpc-status"]
-            check(status == "0") {
+            if (status != "0") {
                 val detail = trailers["grpc-status-details-bin"] ?: response.header("grpc-status-details-bin")
-                detail?.let { runCatching {
+                val (code, text) = detail?.let { runCatching {
                     grpcError(Base64.getDecoder().decode(it))
-                }.getOrNull() }?.takeIf(String::isNotBlank)
+                }.getOrNull() } ?: (null to "")
+                val message = text.takeIf(String::isNotBlank)
                     ?: trailers["grpc-message"] ?: response.header("grpc-message") ?: "grpc: $status"
+                if (code != null) throw ApiException(code, message)
+                error(message)
             }
             grpcPayload(frame)
         }

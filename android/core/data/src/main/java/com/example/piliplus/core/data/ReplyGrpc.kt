@@ -24,8 +24,6 @@ class ReplyGrpc(api: BiliApiClient, buvid: suspend () -> String) {
         val seen = mutableSetOf<String>()
         var token = offset
         var number = page
-        var fold: ByteArray? = null
-        var foldText: String? = null
         var result: ReplyPage
         do {
             token?.let(seen::add)
@@ -34,7 +32,7 @@ class ReplyGrpc(api: BiliApiClient, buvid: suspend () -> String) {
             val data = ReplyWire.parse(method, grpc.request("bilibili.main.community.reply.v1.Reply", method, request))
             fun decode(bytes: ByteArray) = grpcReplyRow(SavedReplyCodec.decodeReply(bytes), data.upMid)
             val rows = buildList<JsonObject> {
-                if (number == 1) {
+                if (page == 1) {
                     data.root?.let { add(decode(it)) }
                     data.pinned?.let { filter.visible(decode(it))?.let(::add) }
                 }
@@ -45,15 +43,18 @@ class ReplyGrpc(api: BiliApiClient, buvid: suspend () -> String) {
                     else if (method == "DetailList") removed += JsonObject(row.filterKeys { it in threadAncestorFields })
                 }
             }
-            if (data.fold != null) {
-                fold = data.fold
-                foldText = data.foldText
+            val shown = rows.size - if (page == 1 && data.root != null) 1 else 0
+            token = data.offset.takeIf {
+                !data.end && it.isNotEmpty() && it !in seen &&
+                    (shown == 0 || data.count == null || data.count < 0 || shown < data.count)
             }
-            token = data.offset.takeIf { method != "FoldList" && !data.end && it.isNotEmpty() && it !in seen }
             number++
             result = ReplyPage(rows, data.count, data.upMid, number, token, token != null, removed,
-                foldText, fold?.let { Base64.getEncoder().encodeToString(it) }, data.title, data.inputDisabled, data.hint)
-        } while (result.rows.isEmpty() && result.hasMore)
+                foldText = data.foldText, foldToken = data.fold?.let { Base64.getEncoder().encodeToString(it) },
+                foldTitle = data.title.takeIf { method == "FoldList" },
+                inputDisabled = data.inputDisabled, rootText = data.hint,
+                replyTitle = data.title.takeIf { method == "MainList" })
+        } while (method == "MainList" && result.rows.isEmpty() && result.hasMore)
         result
     }
 }

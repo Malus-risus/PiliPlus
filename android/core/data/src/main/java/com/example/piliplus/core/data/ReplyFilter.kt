@@ -99,6 +99,7 @@ data class ReplyPage(
     val removedRows: List<JsonObject> = emptyList(),
     val foldText: String? = null, val foldToken: String? = null, val foldTitle: String? = null,
     val inputDisabled: Boolean = false, val rootText: String? = null,
+    val replyTitle: String? = null,
 )
 
 private fun JsonObject.replyRows(key: String): List<JsonObject> {
