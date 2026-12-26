@@ -72,6 +72,8 @@ internal class PlayerSettingsViewModel(context: Context) : ViewModel() {
         save { settings.set(key, value, box) }
     }
 
+    fun clearQuickFavorite() = save { settings.reset("quickFavId") }
+
     fun saveDanmaku(value: PlayerPreferences) = save {
         val values = mapOf(
             "danmakuOpacity" to JsonPrimitive(value.danmakuOpacity),

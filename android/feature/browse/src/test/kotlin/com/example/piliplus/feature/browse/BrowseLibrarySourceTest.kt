@@ -138,6 +138,12 @@ class BrowseLibrarySourceTest {
         assertEquals("歌", url.queryParameter("keyword"))
     }
 
+    @Test fun favoriteFolderUsesInfoMidForOwnershipRegardlessOfUploader() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"info":{"id":11,"mid":99,"upper":{"mid":42}},"medias":[]}}""")
+        val page = fixture.source.load("favoriteFolder", request("favoriteFolder", args = mapOf("id" to "11")))
+        assertEquals(99L, page.header?.metadata?.ownerMid)
+    }
+
     @Test fun favoriteFolderAppliesSearchOrderAndServerPagination() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"info":{"id":11,"title":"收藏夹","media_count":100,"intro":"说明","upper":{"mid":42,"name":"UP"}},"has_more":true,"medias":[{"id":101,"type":2,"title":"视频","cover":"//i0.hdslb.com/v.jpg","duration":30,"bvid":"BV1","upper":{"mid":7,"name":"作者"},"cnt_info":{"play":5,"danmaku":2},"fav_time":1700,"ugc":{"first_cid":88}},{"id":102,"type":24,"title":"番剧","ogv":{"season_id":99,"type_name":"番剧"}}]}}""",

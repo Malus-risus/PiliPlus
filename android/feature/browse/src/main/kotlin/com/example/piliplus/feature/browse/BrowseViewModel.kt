@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.ApiException
 import java.io.File
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -81,6 +82,32 @@ open class BrowseViewModel(
     }
 
     fun refresh(clear: Boolean = false) = beginRefresh(clear, liveSelection = false)
+
+    internal fun applyFavoriteFolderResult(raw: String): Boolean {
+        if (route != "favorite" && route != "favoriteFolder") return true
+        val oldState = state.value
+        if (oldState.loading || oldState.loadingMore || route == "favoriteFolder" && oldState.header == null) return false
+        val folder = (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject) ?: return true
+        val id = folder.str("id").ifBlank { folder.str("media_id") }
+        if (id.toLongOrNull()?.let { it > 0 } != true) return true
+        mutableState.update { old ->
+            if (route == "favorite") {
+                val items = old.items.filterNot { it.kind == BrowseKind.Folder && it.id == id }.toMutableList()
+                val item = BrowseParsers.folder(JsonObject(folder + ("id" to JsonPrimitive(id))))
+                items.add(minOf(items.size, 1), item)
+                old.copy(items = items, error = null, totalResults = old.totalResults?.plus(items.size - old.items.size))
+            } else {
+                val header = old.header?.takeIf { it.id == id && currentMid != null && it.metadata.ownerMid == currentMid }
+                    ?: return@update old
+                val info = JsonObject(header.raw + folder + ("id" to JsonPrimitive(id)))
+                old.copy(header = header.copy(
+                    title = info.str("title"), subtitle = favoriteFolderSubtitle(info),
+                    cover = secureImage(info.str("cover")), content = info.str("intro"), raw = info,
+                ), totalResults = info.str("media_count").toIntOrNull() ?: old.totalResults)
+            }
+        }
+        return true
+    }
 
     private fun beginRefresh(clear: Boolean, liveSelection: Boolean) {
         if (state.value.showThread) return

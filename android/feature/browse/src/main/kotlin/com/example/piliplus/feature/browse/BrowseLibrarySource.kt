@@ -8,7 +8,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * Library routes backed by the same Bilibili endpoints and pagination rules as Flutter 72422c23.
+ * Library routes backed by the same Bilibili endpoints and pagination rules as Flutter.
  * Hosts compose this source with the existing browse source; capabilities only list implemented actions.
  */
 internal class BrowseLibrarySource(private val repository: BiliRepository) {
@@ -367,9 +367,10 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
             destination = null,
             arguments = emptyMap(),
             content = info.str("intro"),
+            subtitle = if (subscription) folder.subtitle else favoriteFolderSubtitle(info),
             metadata = BrowseCardMetadata(
                 ownerName = info.textAt("upper", "name"),
-                ownerMid = info.textAt("upper", "mid").toLongOrNull(),
+                ownerMid = if (subscription) info.textAt("upper", "mid").toLongOrNull() else info.str("mid").toLongOrNull(),
             ),
         )
     }
@@ -577,6 +578,9 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         val LATER_VIEWED = setOf("0", "1", "2")
     }
 }
+
+internal fun favoriteFolderSubtitle(info: JsonObject): String =
+    "共${info.number("media_count")}条视频 · ${if (isPublicFavoriteFolder(info.number("attr").toInt())) "公开" else "私密"}"
 
 private fun positiveId(value: String, message: String): Long =
     value.trim().toLongOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException(message)

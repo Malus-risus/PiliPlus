@@ -67,8 +67,9 @@ class BrowseNavigationTest {
                     .fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
             }
             val name = compose.onNode(hasText("默认收藏夹") and hasSetTextAction())
-            name.assertIsFocused().performTextReplacement("新名称")
-            compose.onNodeWithText("新名称").assertExists()
+            val title = "名".repeat(19) + "👩🏽‍💻"
+            name.assertIsFocused().performTextReplacement(title + "尾")
+            compose.onNode(hasText(title) and hasSetTextAction()).assertExists()
             compose.onNode(hasText("原简介") and hasSetTextAction()).performTextReplacement("新简介")
             compose.onNodeWithText("新简介").assertExists()
             compose.onNodeWithText("封面").assertIsEnabled()

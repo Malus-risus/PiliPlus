@@ -78,6 +78,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
+import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -322,6 +323,8 @@ private fun PiliPlusApp(
     }
     BackHandler(atRoot, onBack = back)
 
+    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
+    var folderResults by rememberSaveable(account?.id) { mutableStateOf(emptyMap<String, String>()) }
     // Each configured root keeps its own decorated stack while another root is displayed.
     val entries = RootTab.entries.map { tab ->
         key(tab.id) {
@@ -334,11 +337,24 @@ private fun PiliPlusApp(
                 ),
                 entryProvider = entryProvider<NavKey> {
                     entry<AppRoute> { route ->
+                        val resultKey = "${account?.id}:${route.instanceId}"
                         AppDestination(
                             route, graph, preferences, navigate, back,
                             stack.firstOrNull() == route, tab.route, feedback,
                             bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
                             onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
+                            account = account,
+                            folderResult = folderResults[resultKey],
+                            onFolderResultConsumed = { folderResults = folderResults - resultKey },
+                            onFolderSaved = { result ->
+                                if (stack.lastOrNull() == route && stack.size > 1) {
+                                    val caller = stack[stack.lastIndex - 1] as? AppRoute
+                                    if (result != null && caller != null && caller.name in setOf("favorite", "favoriteFolder", "video", "audio")) {
+                                        folderResults = folderResults + ("${account?.id}:${caller.instanceId}" to result)
+                                    }
+                                    stack.removeAt(stack.lastIndex)
+                                }
+                            },
                         )
                     }
                 },
@@ -515,8 +531,11 @@ private fun AppDestination(
     onMessage: () -> Unit,
     onTabFeedback: () -> Unit,
     onHome: () -> Unit,
+    account: Account?,
+    folderResult: String?,
+    onFolderResultConsumed: () -> Unit,
+    onFolderSaved: (String?) -> Unit,
 ) {
-    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
     val playerPreferences = remember(preferences) {
         PlayerPreferences(
             videoQuality = preferences.defaultVideoQuality,
@@ -647,6 +666,10 @@ private fun AppDestination(
                 },
                 onBack = onBack,
                 onHome = onHome,
+                accountId = account?.id,
+                onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
+                folderResult = folderResult,
+                onFolderResultConsumed = onFolderResultConsumed,
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 replies = { target, list, onCount, position, frame, openThread ->
@@ -694,6 +717,10 @@ private fun AppDestination(
                     cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                     preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                     oid = oid, memberId = memberId, onNavigate = navigate,
+                    accountId = account?.id,
+                    onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
+                    folderResult = folderResult,
+                    onFolderResultConsumed = onFolderResultConsumed,
                 )
             } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
             else AudioScreen(
@@ -701,6 +728,10 @@ private fun AppDestination(
                 cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                 preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                 onNavigate = navigate,
+                accountId = account?.id,
+                onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
+                folderResult = folderResult,
+                onFolderResultConsumed = onFolderResultConsumed,
             )
         }
         "favSearch", "laterSearch", "historySearch" ->
@@ -723,12 +754,17 @@ private fun AppDestination(
             if (mid == null) PageNotice("空间搜索", "缺少有效的用户编号", onBack)
             else MemberSearchScreen(graph.repository, mid, args["uname"].orEmpty(), onBack, navigate)
         }
-        "createFav" -> CreateFavScreen(
-            repository = graph.repository,
-            mediaId = (args["mediaId"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 },
-            onBack = onBack,
-            onNotice = feedback::showNotice,
-        )
+        "createFav" -> {
+            val owner = rememberSaveable { account?.id.orEmpty() }
+            if (owner != account?.id.orEmpty()) LaunchedEffect(Unit) { onFolderSaved(null) }
+            else CreateFavScreen(
+                repository = graph.repository,
+                mediaId = (args["mediaId"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 },
+                onBack = onBack,
+                onSaved = onFolderSaved,
+                onNotice = feedback::showNotice,
+            )
+        }
         "editProfile" -> {
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             EditProfileScreen(
@@ -839,6 +875,8 @@ private fun AppDestination(
                         searchDatabase = graph.database,
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
+                        folderResult = folderResult,
+                        onFolderResultConsumed = onFolderResultConsumed,
                     )
                 }
                 if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending")) browse()

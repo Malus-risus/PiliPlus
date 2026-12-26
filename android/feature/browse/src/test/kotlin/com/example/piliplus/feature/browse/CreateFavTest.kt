@@ -5,6 +5,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import java.io.File
 import java.util.ArrayDeque
 import java.util.Collections
 import kotlinx.coroutines.Dispatchers
@@ -97,15 +98,22 @@ class CreateFavTest {
 
     @Test fun coverUploadUsesBaselineFieldsAndStoresLocation() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"location":"https://i0.hdslb.com/new.jpg"}}""")
-        val model = CreateFavViewModel(fixture.repository, null) {
-            CreateFavCover(byteArrayOf(1, 2, 3), "image/png", "cover.png")
+        val crop = File.createTempFile("fav-cover-", ".jpg")
+        try {
+            crop.writeBytes(byteArrayOf(1, 2, 3))
+            val cropUri = crop.toURI().toString()
+            val model = CreateFavViewModel(fixture.repository, null) { uri ->
+                check(uri == cropUri)
+                CreateFavCover(crop.readBytes(), "image/jpeg", crop.name)
+            }
+            model.selectCover(cropUri, crop)
+            waitUntil { !crop.exists() && !model.state.value.uploadingCover }
+            val request = fixture.requests.single()
+            assertEquals(BiliEndpoints.uploadImage, request.url.encodedPath)
+            assertEquals("https://i0.hdslb.com/new.jpg", model.state.value.cover)
+        } finally {
+            crop.delete()
         }
-        model.selectCover("content://media/1")
-        waitUntil { !model.state.value.uploadingCover && fixture.requests.isNotEmpty() }
-        val request = fixture.requests.single()
-        assertEquals(BiliEndpoints.uploadImage, request.url.encodedPath)
-        assertEquals("https://i0.hdslb.com/new.jpg", model.state.value.cover)
-        assertFalse(model.state.value.uploadingCover)
     }
 
     @Test fun failedFolderInfoLoadCanRetry() = runBlocking {
@@ -208,6 +216,13 @@ class CreateFavTest {
         model.setIntro("介".repeat(201))
         assertEquals(20, model.state.value.title.length)
         assertEquals(200, model.state.value.intro.length)
+        val emoji = "👩🏽‍💻"
+        val title = "名".repeat(19) + emoji
+        val intro = "介".repeat(199) + "é"
+        model.setTitle(title + "尾")
+        model.setIntro(intro + "尾")
+        assertEquals(title, model.state.value.title)
+        assertEquals(intro, model.state.value.intro)
         assertTrue(fixture.requests.isEmpty())
     }
 }

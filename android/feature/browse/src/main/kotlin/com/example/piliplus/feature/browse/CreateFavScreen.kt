@@ -1,7 +1,9 @@
 package com.example.piliplus.feature.browse
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,6 +53,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -66,7 +71,9 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.int
 import com.example.piliplus.core.network.string
+import com.yalantis.ucrop.UCrop
 import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -80,6 +87,10 @@ import kotlinx.serialization.json.JsonObject
 private const val FAV_TITLE_LIMIT = 20
 private const val FAV_INTRO_LIMIT = 200
 private const val FAV_COVER_LIMIT = 20 * 1024 * 1024
+private val favoriteFieldGrapheme = Regex("\\X")
+
+private fun String.limitFavoriteField(maxLength: Int): String =
+    favoriteFieldGrapheme.findAll(this).drop(maxLength).firstOrNull()?.let { substring(0, it.range.first) } ?: this
 
 internal data class CreateFavCover(val bytes: ByteArray, val mimeType: String, val fileName: String)
 
@@ -140,10 +151,11 @@ internal data class CreateFavState(
 )
 
 internal class CreateFavViewModel(
-    private val repository: BiliRepository,
+    repository: BiliRepository,
     private val mediaId: Long?,
     private val readCover: suspend (String) -> CreateFavCover = { throw IllegalStateException("无法读取封面") },
 ) : ViewModel() {
+    private val repository = BiliRepository(repository.api.boundTo(BiliEndpoints.favFolderInfo))
     private val mutableState = MutableStateFlow(CreateFavState(loading = mediaId != null))
     val state = mutableState.asStateFlow()
     private var loadJob: Job? = null
@@ -186,9 +198,9 @@ internal class CreateFavViewModel(
         if (mediaId != null) load()
     }
 
-    fun setTitle(value: String) = mutableState.update { it.copy(title = value.take(FAV_TITLE_LIMIT)) }
+    fun setTitle(value: String) = mutableState.update { it.copy(title = value.limitFavoriteField(FAV_TITLE_LIMIT)) }
 
-    fun setIntro(value: String) = mutableState.update { it.copy(intro = value.take(FAV_INTRO_LIMIT)) }
+    fun setIntro(value: String) = mutableState.update { it.copy(intro = value.limitFavoriteField(FAV_INTRO_LIMIT)) }
 
     fun setPublic(value: Boolean) = mutableState.update { it.copy(isPublic = value) }
 
@@ -197,9 +209,12 @@ internal class CreateFavViewModel(
         mutableState.update { it.copy(cover = "") }
     }
 
-    fun selectCover(uri: String) {
+    fun selectCover(uri: String, croppedFile: File? = null) {
         val current = mutableState.value
-        if (current.saving || current.uploadingCover) return
+        if (current.saving || current.uploadingCover) {
+            croppedFile?.delete()
+            return
+        }
         coverJob?.cancel()
         mutableState.update { it.copy(uploadingCover = true) }
         coverJob = viewModelScope.launch {
@@ -225,7 +240,7 @@ internal class CreateFavViewModel(
             } finally {
                 mutableState.update { it.copy(uploadingCover = false) }
             }
-        }
+        }.also { job -> job.invokeOnCompletion { croppedFile?.delete() } }
     }
 
     fun save() {
@@ -317,10 +332,9 @@ fun CreateFavScreen(
     val state by model.state.collectAsStateWithLifecycle()
     val showNotice by rememberUpdatedState(onNotice)
     val handleSaved by rememberUpdatedState(onSaved)
-    val pickCover = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) model.selectCover(uri.toString())
-    }
+    val pickCover = rememberFavoriteCoverPicker(model, showNotice)
     var coverMenu by remember { mutableStateOf(false) }
+    var lastCoverTap by remember { mutableStateOf<Long?>(null) }
     BackHandler(onBack = onBack)
     LaunchedEffect(state.notice, state.saved) {
         val message = state.notice
@@ -364,7 +378,12 @@ fun CreateFavScreen(
                 state = state,
                 model = model,
                 onEditCover = {
-                    if (state.cover.isNotEmpty()) coverMenu = true else pickCover.launch("image/*")
+                    val now = SystemClock.elapsedRealtime()
+                    val previousTap = lastCoverTap
+                    if (previousTap == null || now - previousTap >= 500L) {
+                        lastCoverTap = now
+                        if (state.cover.isNotEmpty()) coverMenu = true else pickCover()
+                    }
                 },
                 modifier = Modifier.padding(padding),
             )
@@ -376,13 +395,70 @@ fun CreateFavScreen(
                 Column(Modifier.widthIn(min = 280.dp).padding(vertical = 12.dp)) {
                     CoverMenuOption("替换封面") {
                         coverMenu = false
-                        pickCover.launch("image/*")
+                        pickCover()
                     }
                     CoverMenuOption("移除封面") {
                         coverMenu = false
                         model.removeCover()
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberFavoriteCoverPicker(model: CreateFavViewModel, notice: (String) -> Unit): () -> Unit {
+    val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
+    var source by rememberSaveable { mutableStateOf<String?>(null) }
+    var outputName by rememberSaveable { mutableStateOf<String?>(null) }
+    val crop = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val original = source
+        val output = outputName?.let { File(context.cacheDir, it) }
+        source = null
+        outputName = null
+        when {
+            result.resultCode == Activity.RESULT_OK && output != null ->
+                model.selectCover(Uri.fromFile(output).toString(), output)
+            else -> {
+                output?.delete()
+                if (result.resultCode == Activity.RESULT_CANCELED && original != null) {
+                    model.selectCover(original)
+                } else {
+                    notice(result.data?.let { UCrop.getError(it) }?.message ?: "裁剪失败")
+                }
+            }
+        }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val output = File.createTempFile("fav-cover-", ".jpg", context.cacheDir)
+            source = uri.toString()
+            outputName = output.name
+            val options = UCrop.Options().apply {
+                setToolbarTitle("裁剪")
+                setToolbarColor(colors.secondaryContainer.toArgb())
+                setToolbarWidgetColor(colors.onSecondaryContainer.toArgb())
+                setStatusBarLight(colors.surface.luminance() >= .5f)
+                setFreeStyleCropEnabled(false)
+                setHideBottomControls(true)
+            }
+            crop.launch(UCrop.of(uri, Uri.fromFile(output)).withAspectRatio(16f, 9f).withOptions(options).getIntent(context))
+        } catch (failure: Exception) {
+            outputName?.let { File(context.cacheDir, it).delete() }
+            source = null
+            outputName = null
+            notice(failure.message ?: "裁剪失败")
+        }
+    }
+    return {
+        if (outputName == null) {
+            try {
+                picker.launch("image/*")
+            } catch (failure: Exception) {
+                notice(failure.message ?: "无法读取图片")
             }
         }
     }

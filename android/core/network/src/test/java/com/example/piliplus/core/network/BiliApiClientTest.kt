@@ -47,6 +47,25 @@ class BiliApiClientTest {
     private fun response(body: String, code: Int = 200): MockResponse = MockResponse.Builder()
         .code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+    @Test fun favoriteRequestsKeepEpisodeIdentityAndUnfavoriteAllUsesRid() = runBlocking {
+        val repository = BiliRepository(api(SnapshotSession("owner")))
+        repeat(3) { server.enqueue(response("""{"code":0,"data":{}}""")) }
+        repository.favoriteFolderChoices(42, 77, 24)
+        repository.favorite(77, listOf(3), listOf(8), 24)
+        repository.unfavoriteAll(77, 24)
+        val choices = server.takeRequest(5, TimeUnit.SECONDS)!!.url
+        assertEquals(BiliEndpoints.favFolder, choices.encodedPath)
+        assertEquals("42", choices.queryParameter("up_mid"))
+        assertEquals("77", choices.queryParameter("rid"))
+        assertEquals("24", choices.queryParameter("type"))
+        val edit = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/x/v3/fav/resource/batch-deal", edit.url.encodedPath)
+        assertTrue(edit.body!!.utf8().split('&').containsAll(listOf("resources=77%3A24", "add_media_ids=3", "del_media_ids=8")))
+        val remove = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/x/v3/fav/resource/unfav-all", remove.url.encodedPath)
+        assertTrue(remove.body!!.utf8().split('&').containsAll(listOf("rid=77", "type=24", "csrf=csrf-owner")))
+    }
+
     @Test fun rootVisibilityUsesAnonymousLatestThenBoundAndAnonymousThreadReads() = runBlocking {
         val repository = BiliRepository(api(SnapshotSession("author")))
         server.enqueue(response("""{"code":0,"data":{"replies":[]}}"""))

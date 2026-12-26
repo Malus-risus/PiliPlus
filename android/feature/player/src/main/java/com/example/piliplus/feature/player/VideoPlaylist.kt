@@ -1,16 +1,30 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.network.ApiException
+import com.example.piliplus.core.network.episodeId
 import kotlinx.serialization.json.JsonObject
 
 internal data class VideoPlaylistItem(val bvid: String, val cid: Long, val title: String, val episodeId: Long? = null)
 
+internal fun JsonObject.pgcEpisodes(): List<JsonObject> =
+    objects("episodes") + objects("section").flatMap { it.objects("episodes") }
+
+internal fun JsonObject.playbackEpisodeId(pugv: Boolean): Long? = try {
+    episodeId(pugv)
+} catch (_: ApiException) {
+    null
+}
+
 internal fun videoPlaylist(detail: JsonObject?, source: PlaybackSource?): List<VideoPlaylistItem> {
     if (detail == null || source == null) return emptyList()
     if (source.episodeId != null) {
-        val episodes = detail.objects("episodes") + detail.objects("section").flatMap { it.objects("episodes") }
-        return episodes.filter { it.number("cid") > 0 && it.number("id") > 0 }.distinctBy { it.number("id") }.map {
-            VideoPlaylistItem(it.text("bvid", source.bvid), it.number("cid"), it.text("long_title").ifBlank { it.text("title") }, it.number("id"))
-        }
+        val pugv = source.pugvAid != null
+        return detail.pgcEpisodes().mapNotNull {
+            val cid = it.number("cid")
+            if (cid <= 0) return@mapNotNull null
+            val id = it.playbackEpisodeId(pugv) ?: return@mapNotNull null
+            VideoPlaylistItem(it.text("bvid", source.bvid), cid, it.text("long_title").ifBlank { it.text("title") }, id)
+        }.distinctBy(VideoPlaylistItem::episodeId)
     }
     val pages = detail.objects("pages")
     if (pages.size > 1) return pages.filter { it.number("cid") > 0 }.map {

@@ -59,6 +59,10 @@ fun AudioScreen(
     oid: Long? = null,
     memberId: Long? = null,
     onNavigate: ((String, Map<String, String>) -> Unit)? = null,
+    accountId: String? = null,
+    onCreateFavoriteFolder: (() -> Unit)? = null,
+    folderResult: String? = null,
+    onFolderResultConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
@@ -70,7 +74,7 @@ fun AudioScreen(
     val identity = oid?.let { "au$it-$memberId" } ?: bvid
     val model: AudioPlaybackViewModel = viewModel(key = "audio-$identity", factory = AudioPlaybackViewModel.factory(repository, settings))
     val ui by model.state.collectAsStateWithLifecycle()
-    val actionsModel: VideoActionsViewModel = viewModel(key = "audio-actions-$identity", factory = VideoActionsViewModel.factory(repository))
+    val actionsModel: VideoActionsViewModel = viewModel(key = "audio-actions-$accountId-$identity", factory = VideoActionsViewModel.factory(repository))
     val actions by actionsModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
@@ -255,7 +259,7 @@ fun AudioScreen(
             stopAt = 0
         }
     }
-    LaunchedEffect(detail, ui.au, ui.source) {
+    LaunchedEffect(actionsModel, detail, ui.au, ui.source) {
         val aid = ui.au?.oid ?: detail?.number("aid") ?: return@LaunchedEffect
         if (aid > 0 && ui.source?.bvid == activeBvid) actionsModel.bind(activeBvid, aid,
             detail?.number("copyright", 1)?.toInt() ?: 1, ui.au, model.listener)
@@ -329,9 +333,9 @@ fun AudioScreen(
                     actions.paidCoins > 0, click = actionsModel::showCoins)
                 val quick = saved.bool("enableQuickFav")
                 action(if (actions.favorited) Icons.Default.Star else Icons.Outlined.StarBorder, "收藏",
-                    count("favorite", changed("hasFav", actions.favorited)), actions.favorited,
+                    actions.favoriteCount(stat.number("favorite"), audio = true), actions.favorited,
                     if (quick) ({ actionsModel.showFavorites() }) else null) {
-                    actionsModel.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 })
+                    actionsModel.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 }, settings::clearQuickFavorite)
                 }
                 action(Icons.Default.ChatBubbleOutline, "评论", count("reply")) {
                     navigate("reply", mapOf("oid" to actions.aid.toString(), "type" to if (au == null) "1" else "14"))
@@ -393,7 +397,10 @@ fun AudioScreen(
             }
         }
     }
-    VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settings.set("coinWithLike", JsonPrimitive(it)) }
+    VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike, saved.feedBackEnable,
+        onCreateFavoriteFolder, folderResult, onFolderResultConsumed) {
+        settings.set("coinWithLike", JsonPrimitive(it))
+    }
     if (preview && current != null) PlayerArtwork(current.cover) { preview = false }
     if (playlistDialog) ModalBottomSheet(onDismissRequest = { playlistDialog = false }) {
         val listState = rememberLazyListState(playlist.indexOfFirst { it.cid == current?.cid }.coerceAtLeast(0))

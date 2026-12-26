@@ -13,6 +13,12 @@ class PlayerParityTest {
         listOf("+fffff", "-00001", "#fffff", "ffffff00", "fffff", "ffffff ", "GG0000").forEach { assertNull(parseDanmakuColor(it)) }
     }
 
+    @Test fun favoriteResourceUsesUgcPgcAndAudioTypes() {
+        assertEquals(42L to 2, favoriteResource(null, 42, null))
+        assertEquals(77L to 24, favoriteResource(77, 42, null))
+        assertEquals(88L to 12, favoriteResource(null, 42, 88))
+    }
+
     @Test fun missingMediaIdentityNeverOwnsAnotherSharedSession() {
         assertFalse(isPlaybackMedia("", ""))
         assertFalse(isPlaybackMedia("-0", ""))
@@ -62,6 +68,61 @@ class PlayerParityTest {
         assertEquals(listOf(0.75f, 1.5f), video.speeds)
         assertEquals(1.5f, video.speed)
         assertEquals(1.5, saved.double("playSpeedDefault", box = PreferenceBox.VIDEO), 0.0)
+    }
+
+    @Test fun favoriteCountFollowsMembershipChangesNotFolderCount() {
+        val initial = VideoActionsState(favorited = true, initiallyFavorited = true)
+        assertEquals("1", initial.favoriteCount(0))
+        assertEquals("0", initial.favoriteCount(0, audio = true))
+        assertEquals("9", initial.copy(favorited = false).favoriteCount(10))
+        assertEquals("11", VideoActionsState(favorited = true).favoriteCount(10))
+    }
+
+    @Test fun createdFavoriteDoesNotOverwritePendingSelectionOrOriginalIds() {
+        val initial = VideoActionsState(
+            folders = listOf(FavoriteChoice(1, "默认", true), FavoriteChoice(2, "其他", false)),
+            originalFolderIds = setOf(1), selectedFolderIds = setOf(2),
+        )
+        val result = """{"id":3,"title":"新收藏夹"}"""
+        val updated = initial.withCreatedFolder(result)
+        assertEquals(listOf(1L, 3L, 2L), updated.folders?.map(FavoriteChoice::id))
+        assertEquals(setOf(2L, 3L), updated.selectedFolderIds)
+        assertEquals(FavoriteChanges(listOf(2, 3), listOf(1)), favoriteChanges(updated.originalFolderIds, updated.selectedFolderIds))
+        assertEquals(updated, updated.withCreatedFolder(result))
+        val reloaded = initial.copy(folders = listOf(FavoriteChoice(3, "新收藏夹", false)))
+        val restored = reloaded.withCreatedFolder(result)
+        assertEquals(setOf(2L, 3L), restored.selectedFolderIds)
+        assertEquals(1L, restored.folders?.single()?.mediaCount)
+        assertEquals(initial, initial.withCreatedFolder("{}"))
+    }
+
+    @Test fun pickerDraftRestoresOnlyForTheSameAccountAndMedia() {
+        val current = VideoActionsState(accountMid = 42, aid = 10, episodeId = 77,
+            folders = listOf(FavoriteChoice(1, "默认", true, mediaCount = 2), FavoriteChoice(2, "其他", false)),
+            originalFolderIds = setOf(1), selectedFolderIds = setOf(1))
+        val draft = current.toggleFavoriteFolder(1).toggleFavoriteFolder(2).favoriteDraft()
+        val raw = """{"id":3,"title":"新收藏夹"}"""
+        val restored = draft.restore(current, raw)
+        assertEquals(setOf(2L, 3L), restored.selectedFolderIds)
+        assertEquals(listOf(1L, 1L, 1L), restored.folders?.map { it.mediaCount })
+        assertEquals(restored, draft.restore(restored, raw))
+        for (other in listOf(current.copy(accountMid = 43), current.copy(episodeId = 78),
+            current.copy(episodeId = null, aid = 77))) {
+            assertEquals(other, draft.restore(other, raw))
+        }
+    }
+
+    @Test fun favoriteFolderCapacityMatchesFlutterThresholdsAndAllowsDeselection() {
+        assertFalse(favoriteFolderIsFull(0, 49_999))
+        assertTrue(favoriteFolderIsFull(0, 50_000))
+        assertFalse(favoriteFolderIsFull(2, 999))
+        assertTrue(favoriteFolderIsFull(2, 1_000))
+        assertEquals("1.2万", mediaCount(12_000))
+        val full = VideoActionsState(folders = listOf(FavoriteChoice(3, "满", false, attr = 2, mediaCount = 1_000)))
+        assertEquals(full, full.toggleFavoriteFolder(3))
+        val selected = full.copy(selectedFolderIds = setOf(3))
+        assertEquals(emptySet<Long>(), selected.toggleFavoriteFolder(3).selectedFolderIds)
+        assertEquals(999L, selected.toggleFavoriteFolder(3).folders?.single()?.mediaCount)
     }
 
     @Test fun coinLimitsAndFavoriteChangesAvoidExtraPaymentsAndRequests() {

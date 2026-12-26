@@ -1,8 +1,20 @@
 package com.example.piliplus.feature.player
 
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,33 +29,58 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.IndeterminateCheckBox
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collapse
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.dismiss
+import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.example.piliplus.core.designsystem.AlertDialog
 import kotlinx.coroutines.cancelAndJoin
@@ -106,7 +143,39 @@ internal fun TripleLikeButton(
 }
 
 @Composable
-internal fun VideoActionsDialogs(model: VideoActionsViewModel, state: VideoActionsState, coinWithLike: Boolean, onCoinWithLike: (Boolean) -> Unit) {
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+internal fun VideoActionsDialogs(
+    model: VideoActionsViewModel,
+    state: VideoActionsState,
+    coinWithLike: Boolean,
+    feedbackEnabled: Boolean,
+    onCreateFavoriteFolder: (() -> Unit)?,
+    folderResult: String?,
+    onFolderResultConsumed: () -> Unit,
+    onCoinWithLike: (Boolean) -> Unit,
+) {
+    var draft by rememberSaveable { mutableStateOf<FavoriteDraft?>(null) }
+    var reopened by remember(model, folderResult) { mutableStateOf(false) }
+    LaunchedEffect(model, folderResult, state.loading, state.busy, state.accountMid, state.resource,
+        state.folders != null, state.folderError) {
+        if (folderResult == null || state.loading || state.busy) return@LaunchedEffect
+        val pending = draft
+        if (pending != null && pending.matches(state)) {
+            if (state.folderError != null) {
+                reopened = true
+                return@LaunchedEffect
+            }
+            if (state.folders == null && !reopened) {
+                // The route survived process recreation but its picker ViewModel did not.
+                reopened = true
+                model.showFavorites()
+                return@LaunchedEffect
+            }
+            if (state.folders != null) model.applyCreatedFolder(folderResult, pending)
+        }
+        draft = null
+        onFolderResultConsumed()
+    }
     if (state.coinDialog) AlertDialog(
         onDismissRequest = model::dismissCoins,
         title = { Text("投币") },
@@ -129,40 +198,159 @@ internal fun VideoActionsDialogs(model: VideoActionsViewModel, state: VideoActio
         dismissButton = { TextButton(onClick = model::dismissCoins) { Text("取消") } },
     )
     state.folders?.let { folders ->
-        AlertDialog(
-            onDismissRequest = model::dismissFavorites,
-            title = { Text("选择收藏夹") },
-            text = {
-                LazyColumn {
-                    if (folders.isEmpty()) item { Text("暂无收藏夹") }
-                    items(folders, key = FavoriteChoice::id) { folder ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(folder.id in state.selectedFolderIds, { model.toggleFolder(folder.id) }, enabled = !state.busy)
-                            Text(folder.title)
+        val view = LocalView.current
+        ModalBottomSheet(
+            onDismissRequest = model::dismissFavorites, dragHandle = null, sheetGesturesEnabled = false,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+        ) {
+            FavoriteSheetLayout(onDismiss = model::dismissFavorites) {
+                Row(Modifier.height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = model::dismissFavorites) { Icon(Icons.Outlined.Close, "关闭") }
+                    Text("添加到收藏夹", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (onCreateFavoriteFolder != null) {
+                        TextButton(onClick = {
+                            draft = state.favoriteDraft()
+                            onCreateFavoriteFolder()
+                        }, enabled = !state.busy && folderResult == null) {
+                            Icon(Icons.Filled.Add, null)
+                            Text("新建收藏夹")
                         }
                     }
-                    item { TextButton(onClick = model::showCreateFolder, enabled = !state.busy) { Text("新建收藏夹") } }
                 }
-            },
-            confirmButton = { TextButton(onClick = model::confirmFavorites, enabled = !state.busy) { Text("确定") } },
-            dismissButton = { TextButton(onClick = model::dismissFavorites, enabled = !state.busy) { Text("取消") } },
-        )
-    }
-    if (state.createFolder) AlertDialog(
-        onDismissRequest = model::dismissCreateFolder,
-        title = { Text("新建收藏夹") },
-        text = {
-            Column {
-                OutlinedTextField(state.folderTitle, model::setFolderTitle, label = { Text("标题") }, singleLine = true)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(state.privateFolder, model::setPrivateFolder)
-                    Text("私密")
+                if (state.loadingFolders || state.folderError != null) {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        if (state.loadingFolders) CircularProgressIndicator()
+                        else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(state.folderError.orEmpty())
+                            TextButton(onClick = { model.showFavorites() }) { Text("重试") }
+                        }
+                    }
+                } else LazyColumn(Modifier.weight(1f)) {
+                    items(folders, key = FavoriteChoice::id) { folder ->
+                        val selected = folder.id in state.selectedFolderIds
+                        val full = !selected && favoriteFolderIsFull(folder.attr, folder.mediaCount)
+                        Row(
+                            Modifier.fillMaxWidth().toggleable(value = selected, enabled = !state.busy && !full,
+                                role = Role.Checkbox, onValueChange = { model.toggleFolder(folder.id) })
+                                .padding(start = 16.dp, end = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                if (folder.attr and 1L == 0L) Icons.Outlined.Folder else Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = if (full) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text(folder.title)
+                                Text(
+                                    "${mediaCount(folder.mediaCount)}个内容${if (full) "(已满)" else ""} · ${if (folder.attr and 1L == 0L) "公开" else "私密"}",
+                                    color = if (full) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            if (full) Icon(
+                                Icons.Outlined.IndeterminateCheckBox, null,
+                                Modifier.size(21.6.dp), tint = MaterialTheme.colorScheme.outline,
+                            ) else Checkbox(selected, null, enabled = !state.busy)
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .1f))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(25.dp, Alignment.End),
+                ) {
+                    FilledTonalButton(onClick = model::dismissFavorites, colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.inverseOnSurface, contentColor = MaterialTheme.colorScheme.outline,
+                    )) { Text("取消") }
+                    FilledTonalButton(onClick = {
+                        if (feedbackEnabled) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                        model.confirmFavorites()
+                    }, enabled = !state.busy && state.folderError == null) { Text("完成") }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = model::createFolder, enabled = state.folderTitle.isNotBlank() && !state.busy) { Text("创建") } },
-        dismissButton = { TextButton(onClick = model::dismissCreateFolder, enabled = !state.busy) { Text("取消") } },
-    )
+        }
+    }
+}
+
+@Composable
+private fun FavoriteSheetLayout(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.screenWidthDp > configuration.screenHeightDp
+    val density = LocalDensity.current
+    BoxWithConstraints {
+        val full = (constraints.maxHeight - WindowInsets.safeDrawing.getTop(density)).coerceAtLeast(1).toFloat()
+        val sheet = remember(full, landscape, density) {
+            FavoriteSheetScroll(full, landscape, with(density) { 50.dp.toPx() })
+        }
+        val target = sheet.target
+        if (target != null && sheet.height != target) {
+            LaunchedEffect(sheet, target) {
+                animate(sheet.height, target, animationSpec = tween(150)) { value, _ ->
+                    if (sheet.target == target) sheet.height = value
+                }
+            }
+        } else if (target == 0f) {
+            LaunchedEffect(sheet) { onDismiss() }
+        }
+        Column(
+            // Keep Material's expanded anchor until the drag is released at zero.
+            Modifier.fillMaxWidth().height(with(density) { sheet.height.coerceAtLeast(1f).toDp() })
+                .nestedScroll(sheet)
+                .draggable(rememberDraggableState { sheet.drag(it) }, Orientation.Vertical,
+                    onDragStopped = { sheet.settle(it) })
+                .semantics {
+                    dismiss { onDismiss(); true }
+                    if (sheet.height < full) expand { sheet.target = full; true }
+                    if (sheet.height > sheet.initial) collapse { sheet.target = sheet.initial; true }
+                }
+                .safeDrawingPadding(),
+            content = content,
+        )
+    }
+}
+
+internal class FavoriteSheetScroll(
+    private val full: Float, landscape: Boolean, private val minFling: Float,
+) : NestedScrollConnection {
+    val initial = if (landscape) full else full * .7f
+    private val stops = if (landscape) floatArrayOf(0f, full) else floatArrayOf(0f, initial, full)
+    var height by mutableFloatStateOf(initial)
+    // A drag clears the target until either the pre-fling or post-fling pass settles it.
+    var target by mutableStateOf<Float?>(initial)
+
+    fun drag(delta: Float): Offset {
+        val before = height
+        height = (height - delta).coerceIn(0f, full)
+        if (height != before) target = null
+        return Offset(0f, before - height)
+    }
+
+    fun settle(velocity: Float) {
+        target = when {
+            velocity > minFling -> stops.last { it <= height }
+            velocity < -minFling -> stops.first { it >= height }
+            else -> stops.minBy { kotlin.math.abs(it - height) }
+        }
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset =
+        if (source == NestedScrollSource.UserInput && available.y < 0f) drag(available.y) else Offset.Zero
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        if (source == NestedScrollSource.UserInput && available.y > 0f) drag(available.y) else Offset.Zero
+
+    override suspend fun onPreFling(available: Velocity): Velocity =
+        if (available.y < 0f && height < full) finishDrag(available) else Velocity.Zero
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity = finishDrag(available)
+
+    private fun finishDrag(available: Velocity): Velocity {
+        if (target != null) return Velocity.Zero
+        settle(available.y)
+        return Velocity(0f, available.y)
+    }
 }
 
 @Composable

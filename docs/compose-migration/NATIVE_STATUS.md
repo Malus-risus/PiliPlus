@@ -131,7 +131,7 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 
 | Test source | Methods written | Execution |
 |---|---|---|
-| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 12 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 13 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/FloatingNavigationShapeTest.kt` | 2 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/HomeMotionTest.kt` | 12 | See GitHub Actions for the revision |

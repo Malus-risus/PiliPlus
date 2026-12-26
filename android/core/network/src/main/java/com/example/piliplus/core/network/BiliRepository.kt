@@ -188,8 +188,8 @@ class BiliRepository(
 
     suspend fun favoriteFolders(mid: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.userFavFolder,
         mapOf("up_mid" to mid, "pn" to page, "ps" to 20))
-    suspend fun favoriteFolderChoices(mid: Long, aid: Long? = null): JsonObject = api.get(BiliEndpoints.favFolder,
-        mapOf("up_mid" to mid, "rid" to aid, "type" to 2))
+    suspend fun favoriteFolderChoices(mid: Long, aid: Long? = null, type: Int = 2): JsonObject = api.get(BiliEndpoints.favFolder,
+        mapOf("up_mid" to mid, "rid" to aid, "type" to type))
     suspend fun favoriteVideos(mediaId: Long, page: Int = 1, keyword: String = "", order: String = "mtime", type: Int = 0): JsonObject =
         api.get(BiliEndpoints.favResourceList, mapOf("media_id" to mediaId, "pn" to page, "ps" to 20,
             "keyword" to keyword, "order" to order, "tid" to 0, "platform" to "web", "type" to type))
@@ -198,9 +198,11 @@ class BiliRepository(
     suspend fun editFavoriteFolder(mediaId: Long, title: String, description: String = "", isPrivate: Boolean = false): JsonObject =
         api.post(BiliEndpoints.editFolder, mapOf("media_id" to mediaId, "title" to title, "intro" to description,
             "privacy" to if (isPrivate) 1 else 0))
-    suspend fun favorite(aid: Long, addMediaIds: List<Long>, removeMediaIds: List<Long> = emptyList()): JsonObject =
-        api.post(BiliEndpoints.favVideo, mapOf("resources" to "$aid:2", "add_media_ids" to addMediaIds.joinToString(","),
-            "del_media_ids" to removeMediaIds.joinToString(","), "platform" to "web"))
+    suspend fun favorite(aid: Long, addMediaIds: List<Long>, removeMediaIds: List<Long> = emptyList(), type: Int = 2): JsonObject =
+        api.post(BiliEndpoints.favVideo, mapOf("resources" to "$aid:$type", "add_media_ids" to addMediaIds.joinToString(","),
+            "del_media_ids" to removeMediaIds.joinToString(",")))
+    suspend fun unfavoriteAll(rid: Long, type: Int): JsonObject =
+        api.post(BiliEndpoints.unfavAll, mapOf("rid" to rid, "type" to type))
     suspend fun subscribedFolders(mid: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.userSubFolder,
         mapOf("up_mid" to mid, "pn" to page, "ps" to 20, "platform" to "web"))
 

@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
@@ -42,12 +43,17 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -91,6 +97,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.text.input.ImeAction
@@ -153,6 +160,8 @@ fun BrowseScreen(
     replyOrigin: Map<String, String> = args,
     onOpenVideoThread: ((Map<String, String>) -> Unit)? = null,
     dismissVideoThread: (() -> Unit)? = null,
+    folderResult: String? = null,
+    onFolderResultConsumed: () -> Unit = {},
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -176,11 +185,14 @@ fun BrowseScreen(
     }
     val vm: BrowseViewModel = viewModel(
         key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
-            ":" + System.identityHashCode(source),
+            ":" + System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source),
         factory = factory,
     )
     // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.
     val state = vm.state.collectAsStateWithLifecycle().value
+    LaunchedEffect(vm, folderResult, state.loading, state.loadingMore, state.header != null) {
+        if (folderResult != null && vm.applyFavoriteFolderResult(folderResult)) onFolderResultConsumed()
+    }
     val detail = normalized == "replyDetail"
     val mainReplies = normalized == "reply"
     val replies = detail || mainReplies
@@ -789,9 +801,6 @@ private fun BrowseControls(
             FilterRow(state.header?.arguments?.get("number").orEmpty(),
                 editions.map { it.str("number") to it.str("name") }) { vm.filters(mapOf("number" to it)) }
         }
-        "favoriteFolder" -> FilterRow(state.filters["order"] ?: "mtime", listOf(
-            "mtime" to "最近收藏", "pubtime" to "最新投稿", "view" to "最多播放",
-        )) { vm.filters(mapOf("order" to it)) }
         "later" -> FilterRow(state.filters["viewed"] ?: "0", listOf("0" to "全部", "1" to "未看", "2" to "已看")) { vm.filters(mapOf("viewed" to it)) }
         "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
             "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
@@ -826,9 +835,49 @@ private fun BrowseControls(
             }) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
         }
         when (route) {
-            "favorite" -> TextButton(onClick = {
-                prompt(ActionPrompt("createFolder", "新建收藏夹", fields = listOf("title" to "名称", "intro" to "简介")))
-            }, enabled = "createFolder" in vm.capabilities) { Text("新建") }
+            "favorite" -> IconButton(
+                onClick = { navigate("createFav", emptyMap()) },
+                enabled = currentMid != null,
+            ) { Icon(Icons.Filled.Add, contentDescription = "新建收藏夹") }
+            "favoriteFolder" -> state.header?.let { folder ->
+                val context = LocalContext.current
+                if (isPublicFavoriteFolder(folder.raw.number("attr", -1).toInt())) {
+                    IconButton(onClick = {
+                        val link = "https://www.bilibili.com/medialist/detail/ml${folder.id}"
+                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+                            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), null))
+                    }) { Icon(Icons.Filled.Share, "分享", Modifier.size(22.dp)) }
+                }
+                var sortExpanded by rememberSaveable(folder.id) { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { sortExpanded = true }) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, "排序方式")
+                    }
+                    DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
+                        for ((order, label) in listOf("mtime" to "最近收藏", "view" to "最多播放", "pubtime" to "最近投稿")) {
+                            val selected = (state.filters["order"] ?: "mtime") == order
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                sortExpanded = false
+                                vm.filters(mapOf("order" to order))
+                            }, modifier = if (selected) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest) else Modifier)
+                        }
+                    }
+                }
+                if (currentMid != null && folder.metadata.ownerMid == currentMid) {
+                    var menuExpanded by rememberSaveable(folder.id) { mutableStateOf(false) }
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(Icons.Outlined.MoreVert, "更多", Modifier.size(22.dp))
+                        }
+                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
+                            DropdownMenuItem(text = { Text("编辑信息") }, onClick = {
+                                menuExpanded = false
+                                navigate("createFav", mapOf("mediaId" to folder.id))
+                            })
+                        }
+                    }
+                }
+            }
             "following" -> IconButton(onClick = { navigate("followSearch", args) }) {
                 Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
             }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -84,6 +86,10 @@ fun VideoScreen(
     mediaCover: @Composable (JsonObject, () -> Unit, () -> Unit) -> Unit,
     mediaArguments: Map<String, String> = emptyMap(),
     onNotice: (String) -> Unit = {},
+    accountId: String? = null,
+    onCreateFavoriteFolder: (() -> Unit)? = null,
+    folderResult: String? = null,
+    onFolderResultConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
@@ -93,7 +99,7 @@ fun VideoScreen(
     val resolvedPreferences = preferences.withSettings(savedSettings).copy(voiceBalance = savedVoiceBalance ?: preferences.voiceBalance)
     val settingsError by settingsModel.error.collectAsStateWithLifecycle()
     val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
-    val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoActionsViewModel.factory(repository))
+    val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$accountId-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoActionsViewModel.factory(repository))
     val actions by actionsModel.state.collectAsStateWithLifecycle()
     val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoDownloadViewModel.factory(context, repository))
     val downloadState by downloadModel.state.collectAsStateWithLifecycle()
@@ -147,12 +153,14 @@ fun VideoScreen(
     val horizontalLayout = videoUsesHorizontalLayout(horizontalScreen, configuration.screenWidthDp, configuration.screenHeightDp)
     val fullPlayer = pip || expanded
     val landscapePanels = horizontalLayout && !fullPlayer
-    val actionBvid = source?.bvid?.takeIf(String::isNotBlank) ?: activeBvid
     val ugc = activeEpisodeId == null && seasonId == null && pugvAid == null && pugv != true
     val showRelatedContent = ugc && savedSettings.bool("showRelatedVideo", true)
     val showRelatedTab = horizontalLayout && showRelatedContent
     val episode = if (ugc) null else detail?.findPgcEpisode(activeEpisodeId, ui.source?.pugvAid != null, pugvAid)
+    val actionBvid = (episode ?: detail)?.text("bvid")?.takeIf(String::isNotBlank) ?: activeBvid
     val actionAid = episode?.number("aid")?.takeIf { it > 0 } ?: detail?.number("aid") ?: 0
+    val actionEpisode = if (ugc || pugv == true || pugvAid != null || ui.source?.pugvAid != null) null
+        else ui.source?.episodeId?.takeIf { it > 0 && (activeEpisodeId == null || it == activeEpisodeId) }
     val replyTarget = videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
     var threadTarget by rememberSaveable(activeBvid, aid, activeEpisodeId, selectedCid, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
     val showReplies = savedSettings.bool(if (ugc) "showVideoReply" else "showBangumiReply", true)
@@ -410,8 +418,10 @@ fun VideoScreen(
     LaunchedEffect(source?.cid, resolvedPreferences.showSeekPreview) {
         source?.takeIf { resolvedPreferences.showSeekPreview && it.bvid.isNotBlank() }?.let { model.requestSeekPreview(it.bvid, it.cid) }
     }
-    LaunchedEffect(actionBvid, actionAid, ugc) {
-        if (ugc && actionAid > 0) actionsModel.bind(actionBvid, actionAid, detail?.number("copyright", 1)?.toInt() ?: 1)
+    LaunchedEffect(actionsModel, actionBvid, actionAid, ugc, actionEpisode) {
+        if (ugc && actionAid > 0 || actionEpisode != null) actionsModel.bind(
+            actionBvid, actionAid, detail?.number("copyright", 1)?.toInt() ?: 1, episodeId = actionEpisode,
+        )
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
     LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
@@ -519,10 +529,19 @@ fun VideoScreen(
                     TripleLikeButton(actions.liked, ugc && !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { tripling = it }
                     TextButton(onClick = actionsModel::showCoins, enabled = ugc && !actions.busy) { Text("投币") }
                     Box(Modifier.combinedClickable(
-                        enabled = ugc && actionAid > 0 && !actions.busy,
-                        onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"), savedSettings.long("quickFavId").takeIf { it > 0 }) },
+                        enabled = (ugc && actionAid > 0 || actionEpisode != null) && !ui.loading && !actions.busy && !actions.loading &&
+                            actions.episodeId == actionEpisode && actions.aid == actionAid,
+                        onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"),
+                            savedSettings.long("quickFavId").takeIf { it > 0 }, settingsModel::clearQuickFavorite) },
                         onLongClick = if (savedSettings.bool("enableQuickFav")) ({ actionsModel.showFavorites() }) else null,
-                    ).padding(horizontal = 12.dp, vertical = 12.dp)) { Text("收藏", color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface) }
+                    ).padding(horizontal = 12.dp)) {
+                        val color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(if (actions.favorited) Icons.Filled.Star else Icons.Outlined.StarBorder, "收藏", tint = color)
+                            Text(actions.favoriteCount(detail?.obj("stat")?.number("favorite") ?: 0), color = color,
+                                style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                     TextButton(onClick = {
                         val url = if (episodeId != null) "https://www.bilibili.com/bangumi/play/ep$episodeId" else "https://www.bilibili.com/video/$actionBvid"
                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${source?.title.orEmpty()} $url"), "分享视频"))
@@ -703,7 +722,10 @@ fun VideoScreen(
         }
         if (sendOptions) DanmakuSendOptions(actions, actionsModel::setDanmakuMode, actionsModel::setDanmakuFontSize, actionsModel::setDanmakuColor)
     }
-    VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike) { settingsModel.set("coinWithLike", JsonPrimitive(it)) }
+    VideoActionsDialogs(actionsModel, actions, resolvedPreferences.coinWithLike, savedSettings.feedBackEnable,
+        onCreateFavoriteFolder, folderResult, onFolderResultConsumed) {
+        settingsModel.set("coinWithLike", JsonPrimitive(it))
+    }
     if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settingsModel::saveDanmaku)
     if (showQueue) queue?.let { list ->
         MediaQueueSheet(list, actionBvid, queueModel, onNotice, mediaCover, onDismiss = { showQueue = false },

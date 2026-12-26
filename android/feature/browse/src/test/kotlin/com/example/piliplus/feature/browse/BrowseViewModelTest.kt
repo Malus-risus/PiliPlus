@@ -51,6 +51,47 @@ class BrowseViewModelTest {
             }
         }
 
+    @Test fun savedFavoriteFolderIsInsertedAfterDefaultWithoutReloading() = runTest(dispatcher) {
+        val default = BrowseItem("1", "默认收藏夹", kind = BrowseKind.Folder)
+        val existing = BrowseItem("2", "已有收藏夹", kind = BrowseKind.Folder)
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(listOf(default, existing))
+            }
+        }
+        val model = vm(source, route = "favorite")
+        val saved = """{"id":3,"title":"新收藏夹","media_count":0}"""
+        assertTrue(model.state.value.loading)
+        assertFalse(model.applyFavoriteFolderResult(saved))
+        runCurrent()
+        assertTrue(model.applyFavoriteFolderResult(saved))
+        assertTrue(model.applyFavoriteFolderResult(saved))
+        assertEquals(listOf("默认收藏夹", "新收藏夹", "已有收藏夹"), model.state.value.items.map { it.title })
+        assertEquals(0L, model.state.value.items[1].raw.number("media_count"))
+        assertEquals(1, loads)
+    }
+
+    @Test fun savedFavoriteDetailsUpdateOnlyTheMatchingOwnedHeader() = runTest(dispatcher) {
+        val header = BrowseItem("7", "旧名称", metadata = BrowseCardMetadata(ownerMid = 42L))
+        val video = BrowseItem("9", "视频")
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(video), header = header)
+        }
+        val model = vm(source, route = "favoriteFolder")
+        runCurrent()
+        model.applyFavoriteFolderResult("""{"id":8,"title":"无关收藏夹"}""")
+        assertEquals(header, model.state.value.header)
+        model.applyFavoriteFolderResult("""{"id":7,"title":"新名称","intro":"新简介","cover":"","attr":1,"media_count":17}""")
+        assertEquals("新名称", model.state.value.header?.title)
+        assertEquals("新简介", model.state.value.header?.content)
+        assertEquals("共17条视频 · 私密", model.state.value.header?.subtitle)
+        assertEquals(17, model.state.value.totalResults)
+        assertEquals(1L, model.state.value.header?.raw?.number("attr"))
+        assertEquals(listOf(video), model.state.value.items)
+    }
+
     @Test fun bulkThreadConfirmsFiveRemainingPagesAndUnknownTotals() = runTest(dispatcher) {
         for (count in listOf(101, null)) {
             val calls = mutableListOf<Int>()
