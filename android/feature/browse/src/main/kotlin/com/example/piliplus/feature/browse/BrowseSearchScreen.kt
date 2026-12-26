@@ -129,15 +129,18 @@ private fun SearchResults(
     val scope = rememberCoroutineScope()
     val counts = remember { mutableStateMapOf<Int, Int>() }
     val keyword = args["keyword"].orEmpty()
+    val fromSearch = args["fromSearch"] == "true"
     LaunchedEffect(pager.currentPage) {
-        if (args["fromSearch"] == "true") args["tag"]?.let { sessions.inputs[it]?.initIndex = pager.currentPage }
+        if (fromSearch) args["tag"]?.let { sessions.inputs[it]?.initIndex = pager.currentPage }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp)
             .padding(start = 4.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             Text(keyword, Modifier.weight(1f).clickable {
-                if (args["fromSearch"] == "true") back() else navigate("search", mapOf("text" to keyword))
+                if (fromSearch) args["tag"]?.let { sessions.inputs[it]?.editResultKeyword(keyword) }
+                back()
+                if (!fromSearch) navigate("search", mapOf("text" to keyword))
             }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .08f))

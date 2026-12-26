@@ -32,7 +32,8 @@ class BrowseNavigationTest {
 
     private val member = BrowseItem("42", "示例作者", kind = BrowseKind.Member,
         destination = "member", arguments = mapOf("mid" to "42"))
-    private var destination: Pair<String, Map<String, String>>? = null
+    private val destinations = mutableListOf<Pair<String, Map<String, String>>>()
+    private val destination get() = destinations.lastOrNull()
 
     private fun show(
         route: String, args: Map<String, String>, list: LazyListState = LazyListState(), page: (BrowseRequest) -> BrowsePage,
@@ -43,7 +44,7 @@ class BrowseNavigationTest {
         }
         compose.setContent {
             MaterialTheme {
-                BrowseScreen(route, args, { name, params -> destination = name to params }, api,
+                BrowseScreen(route, args, { name, params -> destinations += name to params }, api,
                     currentMid = 42L, dataSource = source, showRouteLinks = false, showTopBar = false, listState = list)
             }
         }
@@ -53,7 +54,7 @@ class BrowseNavigationTest {
         val source = mutableStateOf<String?>(null)
         compose.setContent {
             MaterialTheme {
-                CommentSourceButton(source.value) { route, args -> destination = route to args }
+                CommentSourceButton(source.value) { route, args -> destinations += route to args }
             }
         }
         val button = compose.onNodeWithContentDescription("前往")
@@ -224,6 +225,21 @@ class BrowseNavigationTest {
         show("member", member.arguments) { BrowsePage(listOf(member)) }
         compose.onNodeWithText("编辑资料").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals("editProfile" to emptyMap<String, String>(), destination) }
+    }
+
+    @Test fun externalResultTitleReplacesTheResultWithPrefilledSearch() {
+        val keyword = "初音+测试"
+        show("searchResult", mapOf("keyword" to keyword)) { BrowsePage(emptyList()) }
+        compose.onNodeWithText(keyword).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("back" to emptyMap<String, String>(), "search" to mapOf("text" to keyword)), destinations)
+        }
+    }
+
+    @Test fun resultTitleReturnsToTheExistingSearchInput() {
+        show("searchResult", mapOf("keyword" to "示例搜索", "fromSearch" to "true")) { BrowsePage(emptyList()) }
+        compose.onNodeWithText("示例搜索").performClick()
+        compose.runOnIdle { assertEquals(listOf("back" to emptyMap<String, String>()), destinations) }
     }
 
     @Test fun groupedAuthorOpensMemberAndVideoSortSurvivesTabSwitch() {

@@ -60,7 +60,7 @@ internal data class SearchState(
     val entering: Boolean = false,
 )
 
-// Search inputs live in separate NavEntry stores. Only their originating result may change the next tab.
+// Each result finds its originating input by tag, even with multiple search stacks.
 internal class SearchSessions : ViewModel() {
     val inputs = mutableMapOf<String, SearchViewModel>()
 }
@@ -152,7 +152,11 @@ internal class SearchViewModel(
         mutable.update { it.copy(suggestions = emptyList()) }
     }
 
-    fun suggest(immediate: Boolean) {
+    fun editResultKeyword(keyword: String) {
+        if (state.value.text == keyword) suggest(immediate = true)
+    }
+
+    private fun suggest(immediate: Boolean) {
         suggestion?.cancel()
         val text = state.value.text
         if (text.isEmpty() || state.value.options?.suggestions != true) return
