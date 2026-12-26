@@ -224,16 +224,26 @@ class BiliRepository(
         else api.get(BiliEndpoints.replyList, mapOf("oid" to oid, "type" to type, "sort" to sort, "pn" to page, "ps" to 20))
     suspend fun replyReplies(oid: Long, root: Long, page: Int = 1, type: Int = 1, sort: Int = 1): JsonObject =
         api.get(BiliEndpoints.replyReplyList, mapOf("oid" to oid, "root" to root, "pn" to page, "type" to type, "sort" to sort))
-    suspend fun addReply(oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0): JsonObject =
-        api.post(BiliEndpoints.replyAdd, buildMap {
+    suspend fun addReply(
+        oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0,
+        mentions: Map<String, Long> = emptyMap(), syncToDynamic: Boolean = false,
+        upload: (suspend (BiliApiClient) -> JsonArray)? = null,
+    ): JsonObject {
+        val client = if (upload == null) api else api.boundTo(BiliEndpoints.replyAdd)
+        val pictures = upload?.invoke(client)
+        return client.post(BiliEndpoints.replyAdd, buildMap {
             put("type", type)
             put("oid", oid)
             if (root != 0L) put("root", root)
             if (parent != 0L) put("parent", parent)
             put("message", message)
+            if (mentions.isNotEmpty()) put("at_name_to_mid", JsonObject(mentions.mapValues { JsonPrimitive(it.value) }).toString())
+            if (pictures != null) put("pictures", pictures.toString())
+            if (syncToDynamic) put("sync_to_dynamic", 1)
         }).also { response ->
             (response["reply"] as? JsonObject)?.let { reply -> updateSavedReplies { onReplyAdded(reply) } }
         }
+    }
     suspend fun reportReply(oid: Long, replyId: Long, reason: Int, description: String?, blacklist: Boolean) {
         require(oid > 0 && replyId > 0)
         require(reason in setOf(0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 12, 15, 17, 18, 19, 20, 22, 23))

@@ -128,13 +128,13 @@ internal object ReplyWire {
         require(it.fixed32List.isEmpty() && it.fixed64List.isEmpty() && it.groupList.isEmpty())
     }
 
-    private fun UnknownFieldSet.number(index: Int): Long? {
+    fun UnknownFieldSet.number(index: Int): Long? {
         val field = checkedField(index)
         require(field.lengthDelimitedList.isEmpty())
         return field.varintList.lastOrNull()
     }
 
-    private fun UnknownFieldSet.blobs(index: Int): List<ByteString> {
+    fun UnknownFieldSet.blobs(index: Int): List<ByteString> {
         val field = checkedField(index)
         require(field.varintList.isEmpty())
         return field.lengthDelimitedList
@@ -142,10 +142,10 @@ internal object ReplyWire {
 
     private fun UnknownFieldSet.blob(index: Int): ByteString? = blobs(index).lastOrNull()
 
-    private fun UnknownFieldSet.message(index: Int): UnknownFieldSet? =
+    fun UnknownFieldSet.message(index: Int): UnknownFieldSet? =
         blob(index)?.let { UnknownFieldSet.parseFrom(it) }
 
-    private fun UnknownFieldSet.text(index: Int): String? = blob(index)?.let {
+    fun UnknownFieldSet.text(index: Int): String? = blob(index)?.let {
         require(it.isValidUtf8())
         it.toStringUtf8()
     }

@@ -9,6 +9,14 @@ import kotlinx.serialization.json.JsonObject
 class ReplyGrpc(api: BiliApiClient, buvid: suspend () -> String) {
     private val grpc = BiliGrpc(api, buvid)
 
+    suspend fun search(
+        page: Int, itemType: ReplySearchType, oid: Long, type: Int, keyword: String,
+    ): ReplySearchPage = withContext(Dispatchers.Default) {
+        val request = ReplySearchWire.request(page, itemType, oid, type, keyword)
+        val response = grpc.request("bilibili.main.community.reply.v1.Reply", "SearchItem", request)
+        ReplySearchWire.parse(response, itemType)
+    }
+
     suspend fun load(
         preferences: AppPreferences, oid: Long, type: Int, page: Int, sort: Int,
         root: Long?, dialog: Long?, anchor: Long, offset: String?, foldToken: String?,

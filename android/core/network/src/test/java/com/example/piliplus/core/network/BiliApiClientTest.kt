@@ -116,6 +116,22 @@ class BiliApiClientTest {
         assertEquals(fields + mapOf("root" to "41", "parent" to "52"), submit(41, 52))
     }
 
+    @Test fun replyUploadAndPostUseTheSameAccountEvenAfterSwitching() = runBlocking {
+        var active = SnapshotSession("first")
+        val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String) = active
+        }
+        server.enqueue(response("""{"code":0,"data":{}}"""))
+        BiliRepository(api(session)).addReply(123, "正文", upload = { client ->
+            active = SnapshotSession("second")
+            assertEquals("csrf-first", client.session.csrf)
+            kotlinx.serialization.json.JsonArray(emptyList())
+        })
+        val request = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("SESSDATA=first", request.headers["Cookie"])
+        assertTrue("csrf=csrf-first" in request.body!!.utf8().split('&'))
+    }
+
     @Test fun onlySuccessfulPostsWithAReplyUpdateHistoryAndLocalFailureCannotResubmit() = runBlocking {
         val added = mutableListOf<String>()
         val repository = BiliRepository(api(), onReplyAdded = {
