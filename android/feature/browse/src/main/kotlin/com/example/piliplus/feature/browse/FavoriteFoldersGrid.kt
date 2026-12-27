@@ -10,17 +10,22 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onLongClick
@@ -133,12 +138,33 @@ internal fun FavoriteGrid(
                 }
             }
         }
-        PullToRefreshDefaults.Indicator(
-            state = refreshState,
-            isRefreshing = isRefreshing,
-            modifier = Modifier.align(Alignment.TopCenter),
-            threshold = (refreshDisplacement + 40f).dp,
-        )
+        val fraction = if (isRefreshing) 1f else refreshState.distanceFraction.coerceIn(0f, 1.5f)
+        if (fraction > 0f) {
+            Box(Modifier.matchParentSize().clipToBounds(), contentAlignment = Alignment.TopCenter) {
+                Box(
+                    Modifier.size(49.dp).graphicsLayer {
+                        translationY = ((refreshDisplacement + 49f) * fraction - 49f).dp.toPx()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val colors = MaterialTheme.colorScheme
+                    Surface(shape = CircleShape, modifier = Modifier.size(41.dp), shadowElevation = 2.dp) {
+                        Box(contentAlignment = Alignment.Center) {
+                            val ring = Modifier.size(28.dp)
+                            if (isRefreshing) {
+                                CircularProgressIndicator(ring, color = colors.primary, strokeWidth = 2.5.dp)
+                            } else {
+                                CircularProgressIndicator(
+                                    progress = { fraction * 0.5f }, modifier = ring,
+                                    color = colors.primary.copy(alpha = fraction.coerceAtMost(1f)),
+                                    trackColor = Color.Transparent, strokeWidth = 2.5.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

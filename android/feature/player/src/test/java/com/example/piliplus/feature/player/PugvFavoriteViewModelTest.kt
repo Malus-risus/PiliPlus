@@ -49,7 +49,8 @@ class PugvFavoriteViewModelTest {
     @Before fun setUp() {
         Dispatchers.setMain(main)
         server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = responses.take().invoke()
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                responses.poll(5, TimeUnit.SECONDS)?.invoke() ?: MockResponse.Builder().code(500).build()
         }
         server.start()
         val http = OkHttpClient.Builder().eventListener(object : EventListener() {
@@ -69,9 +70,12 @@ class PugvFavoriteViewModelTest {
 
     @After fun tearDown() {
         try {
-            runBlocking(main) { stopRequests() }
-            responseGates.forEach { it.countDown() }
-            server.close()
+            try {
+                runBlocking(main) { stopRequests() }
+            } finally {
+                responseGates.forEach { it.countDown() }
+                server.close()
+            }
         } finally {
             Dispatchers.resetMain()
             main.close()
@@ -200,7 +204,7 @@ class PugvFavoriteViewModelTest {
     }
 
     private suspend fun stopRequests() {
-        model.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        withTimeout(5_000) { model.viewModelScope.coroutineContext[Job]?.cancelAndJoin() }
     }
 
     private suspend fun settled() = withTimeout(5_000) { model.state.first { !it.busy } }
@@ -218,7 +222,7 @@ class PugvFavoriteViewModelTest {
         json: String = """{"code":0}""",
     ): CountDownLatch {
         val started = CountDownLatch(1)
-        val release = CountDownLatch(1).also(responseGates::add)
+        val release = CountDownLatch(1).also { responseGates += it }
         responses.add {
             started.countDown()
             check(release.await(10, TimeUnit.SECONDS))
@@ -242,7 +246,7 @@ class PugvFavoriteViewModelTest {
 
     private fun assertRequest(action: String, season: Long, account: String?) {
         val request = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
-        val csrf = account?.let { TestSession(it).csrf }.orEmpty()
+        val csrf = account?.takeUnless { it == "expired" }?.let { "fixture-$it" }.orEmpty()
         assertEquals("POST /pugv/app/web/favorite/$action HTTP/1.1", request.requestLine)
         assertEquals("application/x-www-form-urlencoded", request.headers["Content-Type"])
         assertEquals(account?.let { "SESSDATA=fixture-$it" }, request.headers["Cookie"])

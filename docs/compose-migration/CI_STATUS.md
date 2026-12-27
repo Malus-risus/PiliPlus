@@ -4,6 +4,8 @@ All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests
 
 ## Latest audited result (2026-12-27 CST)
 
+[PR #1 run 52103828473](https://github.com/Malus-risus/PiliPlus/actions/runs/52103828473) failed on `e6744c2ba05454610942be580d7dc80f4a3f3d20`. Browse Kotlin compilation stopped at the unsupported `threshold` named argument on the Material3 refresh indicator. Both emulator jobs were skipped. The repair preserves the gesture threshold and renders the indicator using the Flutter layout. Its results require a new run.
+
 [PR #1 run 52094201380](https://github.com/Malus-risus/PiliPlus/actions/runs/52094201380) passed on `3a0c4e6a282eba1070a9c5f9a030bdde44697c9f`. The build and both APK uploads succeeded. All 822 JVM cases passed in 99 suites, including both DLNA CDN URL rewrites. Ten lint reports contain no Error or Fatal issues. The XML from each of API 26 and 37.2 contains 85 app and 39 account cases, with zero failures, errors or skips. Hardware casting and route parity remain open.
 
 ## Earlier verification
