@@ -757,7 +757,7 @@ private class AboutViewModel(
     fun resetAllData() = runOperation("重置失败") {
         awaitReady(AboutBackup.SETTINGS, requireReadable = false)
         awaitReady(AboutBackup.ACCOUNTS)
-        archive.clearLocalData()
+        history.clearLocalData(context)
         sessions.removeAccounts(sessions.accounts.value.mapTo(mutableSetOf()) { it.id })
         settings.resetAll()
         showMessage("重置成功")

@@ -161,7 +161,7 @@ fun AudioScreen(
                 val media = source ?: model.configuredSource
                 if (media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(media))) {
                     progress(player, media)?.let { value ->
-                        PlaybackProgressSaves.save(context, progressStore, value)
+                        progressStore?.let { PlaybackProgressSaves.save(it, value) }
                     }
                     model.playbackIntent.onDetached(player.playWhenReady)
                     if (context.activity()?.isChangingConfigurations != true) { player.pause(); PlaybackTransport.stopAtMs = 0 }
@@ -212,7 +212,7 @@ fun AudioScreen(
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(previous))
             val previousPosition = player.currentPosition.takeIf { previousMatches && previous != null && previous.cid == media.cid && previous.bvid == media.bvid }
             if (previous != null && previousMatches) progress(player, previous)?.let { value ->
-                PlaybackProgressSaves.save(context, progressStore, value)?.await()
+                progressStore?.let { PlaybackProgressSaves.write(it, value) }
             }
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             PlaybackTransport.headers = model.audioHeaders(media, track.url)

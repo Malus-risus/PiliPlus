@@ -71,13 +71,13 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {
         override fun bind(): PlaybackProgressStore {
-            val accountId = history.playbackAccountId()
+            val bound = history.bindPlaybackProgress()
             return object : PlaybackProgressStore {
                 override suspend fun read(bvid: String, cid: Long): Long? =
-                    history.progress(bvid, cid, accountId)?.positionMs
+                    bound.read(bvid, cid)?.positionMs
                 override suspend fun write(progress: PlaybackPosition) {
-                    history.saveProgress(progress.bvid, progress.cid, progress.positionMs,
-                        progress.durationMs, progress.title, progress.cover, accountId)
+                    bound.save(progress.bvid, progress.cid, progress.positionMs,
+                        progress.durationMs, progress.title, progress.cover)
                 }
             }
         }

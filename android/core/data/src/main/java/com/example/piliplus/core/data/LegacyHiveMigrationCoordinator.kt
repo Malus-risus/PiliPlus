@@ -45,13 +45,7 @@ class LegacyHiveMigrationCoordinator(
                 }
                 "historyword" -> history.importLegacySearches(data.searchHistory)
                 "reply" -> history.importLegacyReplies(data.legacyReplies())
-                "watchprogress" -> {
-                    // OfflineDownloads reads plain CIDs, independently of online BV/account history.
-                    val store = app.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
-                    val editor = store.edit()
-                    data.importProgress(store::contains) { key, position -> editor.putLong(key, position) }
-                    check(editor.commit())
-                }
+                "watchprogress" -> OfflinePlaybackProgress.importLegacy(app, data)
                 else -> error("Unknown migration target")
             }
         }

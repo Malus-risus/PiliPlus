@@ -101,7 +101,7 @@ class PiliPlaybackService : MediaSessionService() {
                 val playingAtSnapshot = current.isPlaying
                 val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
                 try {
-                    PlaybackProgressSaves.save(this@PiliPlaybackService, PlaybackTransport.progressStore, position)?.await()
+                    PlaybackTransport.progressStore?.let { PlaybackProgressSaves.write(it, position) }
                     if (++ticks % 6 == 0 && playingAtSnapshot) PlaybackTransport.repository?.heartbeat(
                         bvid, cid, position.positionMs / 1000,
                         epId = extras.getLong("episodeId").takeIf { it > 0 },

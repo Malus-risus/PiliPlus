@@ -1,7 +1,10 @@
 package com.example.piliplus
 
 import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Looper
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -12,6 +15,9 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.scheduler.Requirements
+import com.example.piliplus.core.data.LocalHistoryRepository
+import com.example.piliplus.core.data.OfflinePlaybackProgress
+import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.feature.player.OfflineDownloads
 import com.example.piliplus.feature.player.OfflinePlayerScreen
 import com.example.piliplus.feature.player.PlaybackPosition
@@ -224,6 +230,35 @@ class ControllerStartPositionTest {
                     player.currentPosition <= POSITION_TOLERANCE_MS)
             }
             assertEquals(OFFLINE_DECLARED_DURATION_MS, preferences.getLong(cidKey, -1))
+
+            // Isolate the reset stores but leave the real download installed.
+            instrumentation.runOnMainSync { showPlayer.value = false }
+            compose.waitForIdle()
+            val fixture = "offline-reset-$downloadId"
+            val resetFiles = File(context.cacheDir, fixture).apply { check(mkdir()) }
+            val resetContext = object : ContextWrapper(context) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = resetFiles
+                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                    context.getSharedPreferences(fixture, mode)
+            }
+            try {
+                val database = PiliDatabase.create(context, "$fixture.db")
+                try {
+                    OfflinePlaybackProgress.save(resetContext, cid, 4_000, OfflinePlaybackProgress.generation)
+                    runBlocking { LocalHistoryRepository(database, currentGraph.sessions, currentGraph.settings).clearLocalData(resetContext) }
+                    assertNull(OfflinePlaybackProgress.read(resetContext, cid))
+                } finally {
+                    database.close()
+                }
+                assertEquals(Download.STATE_COMPLETED, checkNotNull(checkNotNull(manager).downloadIndex.getDownload(downloadId)).state)
+                instrumentation.runOnMainSync { showPlayer.value = true }
+                awaitOfflinePlaybackState(player, Player.STATE_READY)
+            } finally {
+                context.deleteDatabase("$fixture.db")
+                context.deleteSharedPreferences(fixture)
+                resetFiles.deleteRecursively()
+            }
         } finally {
             try {
                 instrumentation.runOnMainSync { showPlayer.value = false }

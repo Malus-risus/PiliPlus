@@ -156,7 +156,6 @@ fun VideoScreen(
     val view = LocalView.current
     var playerBounds by remember { mutableStateOf(Rect.Zero) }
     val related = ui.related
-    val progressPreferences = remember(context) { context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE) }
     val configuration = LocalConfiguration.current
     val pip = context.activity()?.isInPictureInPictureMode == true
     var expanded by remember { mutableStateOf(false) }
@@ -347,7 +346,6 @@ fun VideoScreen(
                     val wasPlaying = player.playWhenReady
                     current.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
                         val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
-                        progressPreferences.edit().putLong("${current.bvid}-${current.cid}", value.positionMs).apply()
                         progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
                     }
                     if (!background && context.activity()?.isInPictureInPictureMode != true) player.pause()
@@ -435,7 +433,6 @@ fun VideoScreen(
             if (previous != null && previousMatches) {
                 previous.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
                     val old = PlaybackPosition(previous.bvid, previous.cid, progress.positionMs, progress.durationMs, previous.title, previous.cover)
-                    progressPreferences.edit().putLong("${old.bvid}-${old.cid}", old.positionMs).apply()
                     progressStore?.let { PlaybackProgressSaves.write(it, old) }
                 }
             }

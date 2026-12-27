@@ -1,5 +1,6 @@
 package com.example.piliplus.core.data
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -19,7 +20,20 @@ class SavedReplyCodecTest {
 
     @get:org.junit.Rule val temporary = org.junit.rules.TemporaryFolder()
 
-    @Test fun preservedArchiveRetriesFailedWritesButNeverReplaysAfterSuccess() = kotlinx.coroutines.runBlocking {
+    @Test fun resetOnlyClearsRepliesWhenTheirBoxOpenedAtStartup() = runBlocking {
+        val directory = temporary.newFolder("legacy-data-archive")
+        val files = listOf("reply.json", "reply.json.migrated").map { directory.resolve(it) }
+        files.forEach { it.writeText("[]") }
+        var cleared = false
+        resetSavedReplies(temporary.root, false) { cleared = true }
+        assertEquals(false, cleared)
+        assertEquals(listOf("[]", "[]"), files.map { it.readText() })
+        resetSavedReplies(temporary.root, true) { cleared = true }
+        assertEquals(true, cleared)
+        assertFalse(files.any { it.exists() })
+    }
+
+    @Test fun preservedArchiveRetriesFailedWritesButNeverReplaysAfterSuccess() = runBlocking {
         val files = temporary.newFolder("files")
         val source = files.resolve("legacy-data-archive/reply.json")
         source.parentFile!!.mkdirs()

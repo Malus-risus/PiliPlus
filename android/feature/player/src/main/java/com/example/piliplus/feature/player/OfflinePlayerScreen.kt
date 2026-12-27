@@ -12,6 +12,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
+import com.example.piliplus.core.data.OfflinePlaybackProgress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -19,6 +20,7 @@ import kotlinx.coroutines.withContext
 
 @UnstableApi
 private fun saveOfflineProgress(context: Context, player: MediaController, ownershipToken: String): PlaybackPosition? {
+    val generation = OfflinePlaybackProgress.generation
     if (PlaybackTransport.ownerToken != ownershipToken) return null
     val item = player.currentMediaItem ?: return null
     val metadata = item.mediaMetadata
@@ -29,7 +31,7 @@ private fun saveOfflineProgress(context: Context, player: MediaController, owner
     val progress = item.progressForPersistence(player.currentPosition, player.duration) ?: return null
     val positionMs = if (player.playbackState == Player.STATE_ENDED && progress.durationMs > 0) progress.durationMs else progress.positionMs
     val value = PlaybackPosition(bvid, cid, positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
-    OfflineDownloads.saveWatchProgress(context, cid, value.positionMs)
+    OfflinePlaybackProgress.save(context, cid, value.positionMs, generation)
     return value
 }
 
@@ -61,9 +63,7 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
                 val items = OfflineDownloads.playlist(entry)
                 val savedPosition = previousProgress?.takeIf { it.cid == entry.cid }?.positionMs
                     ?: if (entry.cid <= 0) null
-                        else withContext(Dispatchers.IO) {
-                            OfflineDownloads.watchProgress(context, entry.cid)
-                        }
+                        else withContext(Dispatchers.IO) { OfflinePlaybackProgress.read(context, entry.cid) }
                 val initial = offlineStartPosition(offlinePlaybackTimeline(entry.partCount, entry.progressiveDurationsMs, entry.durationMs),
                     savedPosition, items.indexOfFirst { it.mediaId == downloadId }.coerceAtLeast(0))
                 val player = mediaController(context)

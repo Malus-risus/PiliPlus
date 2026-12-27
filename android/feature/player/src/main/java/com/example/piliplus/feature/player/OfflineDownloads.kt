@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import java.io.ByteArrayOutputStream
@@ -352,7 +353,7 @@ object OfflineDownloads {
         val cid = metadata.number("cid")
         val remaining = entries.value
         if (remaining.any { it.id == request.id || it.groupId == group }) return
-        if (offlineProgressKey(cid, completedCid == cid, remaining.map { it.cid }) != null) clearWatchProgress(context, cid)
+        if (offlineProgressKey(cid, completedCid == cid, remaining.map { it.cid }) != null) OfflinePlaybackProgress.delete(context, cid)
         if (request.id == group && request.mimeType == MimeTypes.APPLICATION_MPD && request.uri.scheme == "file" &&
             request.uri.authority.isNullOrEmpty() && remaining.none { it.uri?.path == request.uri.path }) {
             val root = File(context.filesDir, "playback-manifests")
@@ -365,23 +366,6 @@ object OfflineDownloads {
         if (readOfflineSidecar(dir)?.number("cid") == cid) deleteOfflineSidecar(dir)
     }
 
-
-    fun watchProgress(context: Context, cid: Long): Long? {
-        if (cid <= 0) return null
-        val preferences = context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
-        val key = cid.toString()
-        return if (preferences.contains(key)) preferences.getLong(key, 0) else null
-    }
-
-    fun saveWatchProgress(context: Context, cid: Long, positionMs: Long) {
-        if (cid > 0) context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
-            .edit().putLong(cid.toString(), positionMs).apply()
-    }
-
-    fun clearWatchProgress(context: Context, cid: Long) {
-        if (cid > 0) context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
-            .edit().remove(cid.toString()).apply()
-    }
 
     @Synchronized
     fun cache(context: Context): SimpleCache = mediaCache ?: SimpleCache(

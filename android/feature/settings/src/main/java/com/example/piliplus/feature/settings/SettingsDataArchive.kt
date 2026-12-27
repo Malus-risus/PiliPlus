@@ -114,16 +114,6 @@ internal class SettingsDataArchive(
         if (errors.isEmpty()) "导入成功" else "导入成功，但${errors.joinToString("\n")}"
     }
 
-    suspend fun clearLocalData() = withContext(Dispatchers.IO) {
-        database.withTransaction {
-            val sql = database.openHelper.writableDatabase
-            SettingsArchiveCodec.tableColumns.keys.forEach { sql.execSQL("DELETE FROM \"$it\"") }
-            resetSavedReplies(context.filesDir, history.replyHistoryEnabled) {
-                database.localDataDao().clearSavedReplies()
-            }
-        }
-    }
-
     private suspend fun snapshot(): JsonObject = database.withTransaction {
         val tables = SettingsArchiveCodec.tableColumns.mapValues { (table, columns) ->
             val rows = mutableListOf<JsonElement>()
@@ -176,16 +166,6 @@ internal class SettingsDataArchive(
         prettyJson.encodeToString(JsonElement.serializer(), element).toByteArray(Charsets.UTF_8)
 
     override fun close() { if (databaseDelegate.isInitialized()) database.close() }
-}
-
-internal suspend fun resetSavedReplies(filesDir: File, enabled: Boolean, clear: suspend () -> Unit) {
-    // Flutter's GStorage.clear only touches the reply box if it opened at startup.
-    if (!enabled) return
-    val directory = File(filesDir, "legacy-data-archive")
-    require(!Files.isSymbolicLink(directory.toPath()))
-    clear()
-    Files.deleteIfExists(File(directory, "reply.json").toPath())
-    Files.deleteIfExists(File(directory, "reply.json.migrated").toPath())
 }
 
 private class BoundedArchiveInput(input: InputStream) : FilterInputStream(input) {

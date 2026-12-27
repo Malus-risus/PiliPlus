@@ -52,6 +52,8 @@ interface HistoryDao {
     suspend fun delete(accountId: String, bvid: String, cid: Long)
     @Query("DELETE FROM watch_history WHERE accountId = :accountId")
     suspend fun clear(accountId: String)
+    @Query("DELETE FROM watch_history")
+    suspend fun clearAll()
     @Query("SELECT * FROM search_history ORDER BY searchedAt DESC")
     fun searchHistory(): Flow<List<SearchHistory>>
     @Query("SELECT MIN(searchedAt) FROM search_history")
@@ -92,6 +94,8 @@ interface LocalDataDao {
     suspend fun clearCache()
     @Query("DELETE FROM reply_drafts WHERE accountId = :accountId")
     suspend fun clearDrafts(accountId: String)
+    @Query("DELETE FROM reply_drafts")
+    suspend fun clearAllDrafts()
 }
 
 @Database(entities = [WatchHistory::class, SearchHistory::class, ReplyDraft::class, SavedReply::class, LocalCacheEntry::class], version = 2, exportSchema = true)

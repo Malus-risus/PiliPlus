@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.array
 import com.example.piliplus.core.network.int
@@ -407,7 +408,7 @@ internal class DownloadViewModel private constructor(
                 withContext(Dispatchers.IO) {
                     for (group in groups) {
                         OfflineDownloads.removeGroup(context, group.parts)
-                        if (group.first.cid > 0) OfflineDownloads.clearWatchProgress(context, group.first.cid)
+                        OfflinePlaybackProgress.delete(context, group.first.cid)
                         submitted += group.id
                     }
                 }
@@ -493,7 +494,7 @@ internal class DownloadViewModel private constructor(
             try {
                 val positions = withContext(Dispatchers.IO) {
                     val byVideo = groups.map { it.first.cid }.distinct().associateWith { cid ->
-                        OfflineDownloads.watchProgress(context, cid)?.takeIf { it >= 0 }
+                        OfflinePlaybackProgress.read(context, cid)?.takeIf { it >= 0 }
                     }
                     groups.mapNotNull { group -> byVideo[group.first.cid]?.let { group.id to it } }.toMap()
                 }
