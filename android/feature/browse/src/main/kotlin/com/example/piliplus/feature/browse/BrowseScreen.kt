@@ -40,6 +40,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
@@ -68,8 +69,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +116,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
+import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
 
 /** Commands from the original root-tab and Home-tab reselect gestures. */
@@ -163,6 +167,8 @@ fun BrowseScreen(
     folderImage: @Composable (String, Modifier, Shape) -> Unit = { url, imageModifier, shape ->
         AsyncImage(url, null, imageModifier.clip(shape), contentScale = ContentScale.Crop)
     },
+    shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -221,6 +227,10 @@ fun BrowseScreen(
     val thread = detail && args["dialog"].isNullOrBlank()
     var openDialog by rememberSaveable(vm) { mutableStateOf<String?>(null) }
     var menuItem by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    var dynamicMenu by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    var messageContent by remember(vm) { mutableStateOf<JsonObject?>(null) }
+    val dynamicDetail = normalized == "dynamicDetail"
+    val detailAuthor = if (dynamicDetail) state.items.firstOrNull { it.kind == BrowseKind.Dynamic } else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
     fun openThread(item: BrowseItem, child: String?) {
         val target = buildMap {
@@ -285,7 +295,7 @@ fun BrowseScreen(
     }
     LaunchedEffect(state.notice) {
         state.notice?.let {
-            if ((replies || normalized == "whisperDetail") && searchFeedback != null) searchFeedback.showNotice(it)
+            if ((replies || dynamicDetail || normalized == "dynamic" || normalized == "whisperDetail") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
         }
@@ -329,6 +339,26 @@ fun BrowseScreen(
     val body: @Composable (Modifier) -> Unit = { bodyModifier ->
         Scaffold(
             modifier = bodyModifier,
+            topBar = {
+                if (dynamicDetail && onBack != null) TopAppBar(
+                    expandedHeight = 56.dp,
+                    title = {
+                        val threshold = with(LocalDensity.current) { 55.dp.toPx() }
+                        val showAuthor by remember(listState, threshold) {
+                            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > threshold }
+                        }
+                        val alpha by animateFloatAsState(if (showAuthor) 1f else 0f, tween(300, easing = LinearEasing), label = "author")
+                        detailAuthor?.let { item ->
+                            val hidden = if (showAuthor) Modifier else Modifier.clearAndSetSemantics { hideFromAccessibility() }
+                            DynamicAuthor(item, navigate, { dynamicMenu = item }, Modifier.then(hidden)
+                                .padding(end = 12.dp).graphicsLayer { this.alpha = alpha }, interactive = showAuthor)
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                    },
+                )
+            },
             snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
                 if (mainReplies && "sendReply" in vm.capabilities) {
@@ -476,6 +506,10 @@ fun BrowseScreen(
                                     } else item
                                     BrowseCard(displayItem, normalized, currentMid, vm, navigate,
                                         highlight = replyHighlight?.takeIf { it.first == displayItem.id.toLongOrNull() }?.second,
+                                        onDynamicMore = if (displayItem.kind == BrowseKind.Dynamic &&
+                                            displayItem.raw.obj("modules").obj("module_author").isNotEmpty()) {
+                                            { dynamicMenu = displayItem }
+                                        } else null,
                                         onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
                                 }
                             }
@@ -568,6 +602,18 @@ fun BrowseScreen(
             pinned = { vm.pinReply(item, it) },
             notice = vm::replyNotice)
     }
+    dynamicMenu?.let { item ->
+        DynamicAuthorMenu(
+            item = item,
+            onAddLater = if ("addLater" in vm.capabilities) { bvid ->
+                vm.perform("addLater", item.copy(arguments = mapOf("bvid" to bvid)))
+            } else null,
+            onMessage = if (shareToMessage != null) { content -> messageContent = content } else null,
+            onNotice = { searchFeedback?.showNotice(it) ?: vm.replyNotice(it) },
+            dismiss = { dynamicMenu = null },
+        )
+    }
+    messageContent?.let { shareToMessage?.invoke(it) { messageContent = null } }
     if (state.threadConfirmation) AlertDialog(
         onDismissRequest = { vm.confirmThread(false) },
         title = { Text("是否加载全部评论以显示线程化评论？") },
@@ -887,9 +933,10 @@ private fun BrowseCard(
     navigate: (String, Map<String, String>) -> Unit,
     onOpen: (() -> Unit)? = null,
     highlight: Color? = null,
+    onDynamicMore: (() -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
-    val clickable = if (item.destination != null) Modifier.clickable {
+    val clickable = if (item.destination != null && !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
         if (onOpen != null) onOpen() else navigate(item.destination, item.arguments)
     } else Modifier
     OutlinedCard(
@@ -898,7 +945,9 @@ private fun BrowseCard(
             else CardDefaults.outlinedCardColors(containerColor = highlight),
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (item.kind == BrowseKind.Dynamic && item.raw.obj("modules").obj("module_author").isNotEmpty()) {
+                DynamicAuthor(item, navigate, onDynamicMore)
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
                 if (item.cover.isNotBlank()) {
                     val avatar = item.kind in setOf(BrowseKind.Member, BrowseKind.Dynamic, BrowseKind.Reply, BrowseKind.Message)
                     AsyncImage(
@@ -971,7 +1020,7 @@ private fun CardActions(
                 if (commentId.isNotBlank() && commentType.isNotBlank()) item {
                     AssistChip(onClick = { navigate("reply", mapOf("oid" to commentId, "type" to commentType)) }, label = { Text("评论") })
                 }
-                if (ownerMid.isNotBlank()) item {
+                if (ownerMid.isNotBlank() && entry.raw.obj("modules").obj("module_author").str("type") != "AUTHOR_TYPE_NORMAL") item {
                     AssistChip(onClick = { navigate("member", mapOf("mid" to ownerMid)) }, label = { Text("UP 主") })
                 }
                 val bvid = entry.raw.textAt("modules", "module_dynamic", "major", "archive", "bvid")

@@ -927,7 +927,7 @@ private fun AppDestination(
                         dataSource = if (name == "reply" || name == "replyDetail") {
                             rememberReplySource(graph)
                         } else BrowseDataSource.Unavailable,
-                        currentMid = if (name in setOf("dynamic", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
+                        currentMid = if (name in setOf("dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
                         showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),
@@ -944,9 +944,11 @@ private fun AppDestination(
                         publications = publications,
                         folderResult = folderResult,
                         onFolderResultConsumed = onFolderResultConsumed,
+                        shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
+                        onBack = onBack,
                     )
                 }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "dynamicDetail")) browse()
                 else PageFrame(BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)
