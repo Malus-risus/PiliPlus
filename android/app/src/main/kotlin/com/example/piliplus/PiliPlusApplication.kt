@@ -1,6 +1,7 @@
 package com.example.piliplus
 
 import android.app.Application
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
@@ -9,6 +10,7 @@ import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.browse.BrowseHomeTab
 import com.example.piliplus.feature.player.PlaybackPosition
 import com.example.piliplus.feature.player.PlaybackProgressStore
 import kotlinx.coroutines.CancellationException
@@ -56,6 +58,8 @@ class PiliPlusApplication : Application() {
 
 class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val settings = SettingsRepository(context, operationScope)
+    // First read after startup data is ready. Activity recreation is not an app restart.
+    internal val launchNavigation by lazy { LaunchNavigation(settings.preferences.value) }
     val sessions = SessionRepository(context, operationScope)
     val database = PiliDatabase.create(context)
     val history = LocalHistoryRepository(database, sessions, settings)
@@ -80,4 +84,12 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
         override suspend fun read(bvid: String, cid: Long): Long? = bind().read(bvid, cid)
         override suspend fun write(progress: PlaybackPosition) = bind().write(progress)
     }
+}
+
+internal class LaunchNavigation(preferences: AppPreferences) {
+    val rootIds = preferences.navigationTabs
+    val homeIds = preferences.homeTabs
+    val homeTabs = homeIds.map { BrowseHomeTab.entries[it] }
+    val initialRootId = initialRootTabId(rootIds, preferences.defaultHomePage)
+    val hasHome = RootTab.HOME.id in rootIds
 }

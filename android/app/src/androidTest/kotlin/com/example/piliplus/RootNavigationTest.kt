@@ -11,6 +11,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.piliplus.feature.browse.BrowseHomeTab
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,6 +65,57 @@ class RootNavigationTest {
         awaitRootNavigation()
         assertSelectedTab("nav-profile")
         compose.onNodeWithTag("profile-settings").assertIsDisplayed()
+    }
+
+    @Test
+    fun savedTabOrderDoesNotSwitchTheOpenSettingsStackOrApplyOnActivityRecreation() {
+        awaitRootNavigation()
+        compose.onNodeWithTag("nav-profile").performClick()
+        compose.onNodeWithTag("profile-settings").performClick()
+        compose.onNodeWithText(" 搜索").assertIsDisplayed()
+
+        lateinit var graph: AppGraph
+        compose.activityRule.scenario.onActivity { activity ->
+            graph = checkNotNull((activity.application as PiliPlusApplication).graph.value)
+        }
+        val original = graph.settings.preferences.value
+        val active = graph.launchNavigation
+        val changes = mapOf(
+            "navBarSort" to JsonArray(listOf(JsonPrimitive(2), JsonPrimitive(0))),
+            "tabBarSort" to JsonArray(listOf(JsonPrimitive(2), JsonPrimitive(0))),
+            "defaultHomePage" to JsonPrimitive(2),
+        )
+        try {
+            val saved = runBlocking {
+                changes.forEach { (key, value) -> graph.settings.set(key, value) }
+                withTimeout(TIMEOUT_MS) {
+                    graph.settings.preferences.first { snapshot -> changes.all { (key, value) -> snapshot.value(key) == value } }
+                }
+            }
+            compose.onNodeWithText(" 搜索").assertIsDisplayed()
+            compose.activityRule.scenario.recreate()
+            compose.onNodeWithText(" 搜索").assertIsDisplayed()
+            pressBack()
+            awaitRootNavigation()
+            assertSelectedTab("nav-profile")
+            assertEquals(listOf(0, 1, 2), active.rootIds)
+            assertEquals(BrowseHomeTab.entries, active.homeTabs)
+
+            val nextLaunch = LaunchNavigation(saved)
+            assertEquals(listOf(2, 0), nextLaunch.rootIds)
+            assertEquals(listOf(BrowseHomeTab.HOT, BrowseHomeTab.LIVE), nextLaunch.homeTabs)
+            assertEquals(2, nextLaunch.initialRootId)
+        } finally {
+            runBlocking {
+                changes.keys.forEach { key ->
+                    val value = original.value(key)
+                    if (value != null) graph.settings.set(key, value) else graph.settings.reset(key)
+                }
+                withTimeout(TIMEOUT_MS) {
+                    graph.settings.preferences.first { snapshot -> changes.keys.all { snapshot.value(it) == original.value(it) } }
+                }
+            }
+        }
     }
 
     @Test

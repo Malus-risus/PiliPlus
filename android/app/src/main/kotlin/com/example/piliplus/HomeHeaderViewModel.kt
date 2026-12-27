@@ -49,6 +49,7 @@ internal fun homeUnreadCount(
 internal class HomeHeaderViewModel(
     private val api: BiliApiClient,
     private val sessions: SessionRepository,
+    private val hasHome: Boolean,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(RootHeaderState())
     val state = mutableState.asStateFlow()
@@ -84,8 +85,7 @@ internal class HomeHeaderViewModel(
         val searchChanged = preferences.enableSearchWord != this.preferences.enableSearchWord
         val badgesChanged = preferences.msgBadgeMode != this.preferences.msgBadgeMode ||
             preferences.value("msgUnReadTypeV2") != this.preferences.value("msgUnReadTypeV2") ||
-            preferences.bool("disableLikeMsg") != this.preferences.bool("disableLikeMsg") ||
-            preferences.navigationTabs != this.preferences.navigationTabs
+            preferences.bool("disableLikeMsg") != this.preferences.bool("disableLikeMsg")
         this.preferences = preferences
         if (searchChanged) {
             searchJob?.cancel()
@@ -125,7 +125,7 @@ internal class HomeHeaderViewModel(
     }
 
     private fun checkSearch() {
-        if (!preferences.enableSearchWord || RootTab.HOME.id !in preferences.navigationTabs) return
+        if (!preferences.enableSearchWord || !hasHome) return
         val now = SystemClock.uptimeMillis()
         if (searchJob?.isActive == true || lastSearchAt?.let { now - it < PERIOD_MS } == true) return
         lastSearchAt = now
@@ -139,7 +139,7 @@ internal class HomeHeaderViewModel(
 
     private fun queryUnread() {
         val types = preferences.indexList("msgUnReadTypeV2", 5)?.toSet() ?: setOf(0, 1, 2, 3, 4)
-        if (!mutableState.value.loggedIn || RootTab.HOME.id !in preferences.navigationTabs ||
+        if (!mutableState.value.loggedIn || !hasHome ||
             preferences.msgBadgeMode == 0 || types.isEmpty()) {
             mutableState.update { it.copy(unreadMessages = null) }
             return
@@ -188,12 +188,12 @@ internal class HomeHeaderViewModel(
     companion object {
         private const val PERIOD_MS = 5 * 60 * 1000L
 
-        fun factory(api: BiliApiClient, sessions: SessionRepository): ViewModelProvider.Factory =
+        fun factory(api: BiliApiClient, sessions: SessionRepository, hasHome: Boolean): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T {
                     require(modelClass.isAssignableFrom(HomeHeaderViewModel::class.java))
-                    return HomeHeaderViewModel(api, sessions) as T
+                    return HomeHeaderViewModel(api, sessions, hasHome) as T
                 }
             }
     }

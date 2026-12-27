@@ -189,8 +189,12 @@ class MainActivity : ComponentActivity() {
                         LaunchedEffect(preferences.string("displayMode")) {
                             restoreDisplayMode(window, preferences.string("displayMode"))
                         }
-                        PiliPlusApp(appGraph, preferences, requestedRoute) { instanceId ->
-                            if (incomingRoute.value?.instanceId == instanceId) incomingRoute.value = null
+                        val navigation = appGraph.launchNavigation
+                        // Pager and back stack positions belong to this startup's tab order.
+                        key(navigation.rootIds, navigation.homeIds, navigation.initialRootId) {
+                            PiliPlusApp(appGraph, preferences, requestedRoute) { instanceId ->
+                                if (incomingRoute.value?.instanceId == instanceId) incomingRoute.value = null
+                            }
                         }
                     }
                 }
@@ -240,18 +244,19 @@ private fun PiliPlusApp(
     val window = LocalWindowInfo.current.containerSize
     val bottom = rootUsesBottomNavigation(window.width / density, window.height / density, preferences.useSideBar)
     val tablet = minOf(window.width, window.height) / density >= 600f
-    val tabs = remember(preferences.navigationTabs) {
-        preferences.navigationTabs.map { id -> RootTab.entries.first { it.id == id } }
+    val navigation = graph.launchNavigation
+    val tabs = remember(navigation) {
+        navigation.rootIds.map { id -> RootTab.entries.first { it.id == id } }
     }
     val rootPager = rememberHomePagerState(
-        tabs.indexOfFirst { it.id == initialRootTabId(preferences.navigationTabs, preferences.defaultHomePage) },
+        tabs.indexOfFirst { it.id == navigation.initialRootId },
     )
     val selectedTab = tabs[rootPager.selectedIndex.coerceIn(tabs.indices)]
     val scope = rememberCoroutineScope()
     val bars = rememberSaveable(saver = RootBarState.Saver) { RootBarState() }
     val spring = remember(preferences.value("springDescription")) { homeSpringDescription(preferences) }
     val headerModel: HomeHeaderViewModel = viewModel(
-        factory = remember(graph) { HomeHeaderViewModel.factory(graph.api, graph.sessions) },
+        factory = remember(graph) { HomeHeaderViewModel.factory(graph.api, graph.sessions, navigation.hasHome) },
     )
     val header by headerModel.state.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -299,7 +304,7 @@ private fun PiliPlusApp(
     val back: () -> Unit = {
         if (backStack.size > 1) {
             backStack.removeAt(backStack.lastIndex)
-        } else when (rootBackAction(preferences.navigationTabs, selectedTab.id, preferences.directExitOnBack)) {
+        } else when (rootBackAction(navigation.rootIds, selectedTab.id, preferences.directExitOnBack)) {
             RootBackAction.FIRST_TAB -> {
                 select(tabs.first())
                 bars.reset()
@@ -455,11 +460,11 @@ private fun HomeRootScreen(
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val density = LocalDensity.current.density
-    val tabs = remember(preferences.homeTabs) { preferences.homeTabs.map { BrowseHomeTab.entries[it] } }
+    val tabs = graph.launchNavigation.homeTabs
     val pager = rememberHomePagerState(tabs.indexOf(BrowseHomeTab.RECOMMEND).coerceAtLeast(0))
     val states = tabs.map { tab -> key(tab) { rememberLazyListState() } }
     val source = remember(graph) {
-        BiliBrowseDataSource(graph.repository, preferenceProvider = { homeBrowsePreferences(graph.settings.preferences.value) })
+        BiliBrowseDataSource(graph.repository, preferenceProvider = { homeBrowsePreferences(graph.settings.preferences.value, tabs) })
     }
     val reselect = remember { MutableSharedFlow<BrowseScrollAction>(extraBufferCapacity = 1) }
     val actions = remember(scrollActions, reselect) { merge(scrollActions, reselect) }
@@ -500,13 +505,13 @@ private fun HomeRootScreen(
     }
 }
 
-private fun homeBrowsePreferences(preferences: AppPreferences): BrowsePreferences {
+private fun homeBrowsePreferences(preferences: AppPreferences, tabs: List<BrowseHomeTab>): BrowsePreferences {
     val index = preferences.int("rcmdSource", -1)
     val source = BrowseRecommendSource.entries.getOrNull(index)
         ?: if (preferences.bool("appRcmd", true)) BrowseRecommendSource.APP else BrowseRecommendSource.WEB
     return BrowsePreferences(
         recommendSource = source,
-        homeTabs = preferences.homeTabs.map { BrowseHomeTab.entries[it] },
+        homeTabs = tabs,
         showPgcTimeline = preferences.bool("showPgcTimeline", true),
         showHotRcmd = preferences.bool("showHotRcmd"),
         saveLastRecommend = preferences.bool("enableSaveLastData", true),
