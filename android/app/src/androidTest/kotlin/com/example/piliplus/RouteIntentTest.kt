@@ -2,8 +2,10 @@ package com.example.piliplus
 
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -66,6 +68,22 @@ class RouteIntentTest {
 
         assertEquals("musicDetail", route.name)
         assertEquals(mapOf("musicId" to "MA001234"), route.arguments)
+    }
+
+    @Test
+    fun androidCanDeliverSupportedBilibiliWebLinks() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (url in listOf(
+            "https://music.bilibili.com/h5/music-detail?music_id=MA001234",
+            "https://search.bilibili.com/all?keyword=test",
+            "https://bilibili.com/video/BV17x411w7KC",
+        )) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(context.packageName)
+            val resolved = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            assertEquals(url, MainActivity::class.java.name, resolved?.activityInfo?.name)
+        }
     }
 
     @Test

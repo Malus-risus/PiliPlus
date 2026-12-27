@@ -56,11 +56,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" />
                 <data android:scheme="http" />
-                <data android:host="www.bilibili.com" />
-                <data android:host="m.bilibili.com" />
-                <data android:host="space.bilibili.com" />
-                <data android:host="live.bilibili.com" />
-                <data android:host="t.bilibili.com" />
+                <data android:host="*.bilibili.com" />
+                <data android:host="bilibili.com" />
                 <data android:host="b23.tv" />
                 <data android:host="www.b23.tv" />
                 <data android:host="bili2233.cn" />
