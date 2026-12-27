@@ -2,11 +2,15 @@
 
 All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests run in GitHub Actions. No local compilation or test execution is permitted for this migration. Local YAML/TOML/XML parsing, source review and Git diff checks are static evidence only.
 
-## Latest audited result (rechecked 2026-12-28 CST)
+## Live integration (2026-12-28 CST)
+
+[PR run 52150923577](https://github.com/Malus-risus/PiliPlus/actions/runs/52150923577) on `8642f41f0a12c9280164139b503fafdd77b17ead` failed in Browse. The uploaded XML contains 893 cases in 107 suites with 7 failures, no errors or skips. Four medal cases reported an illegal JVM method name in `FansMedalScreenKt`, two timed out and the following reply test reported uncaught exceptions from the medal tests. All 48 live player cases passed. Both emulator suites were skipped. The duplicate [push run 52150917956](https://github.com/Malus-risus/PiliPlus/actions/runs/52150917956) was cancelled.
+
+## Previous successful run (rechecked 2026-12-28 CST)
 
 The recovery audit counted individual XML cases and matched every suite total. Each API ran 14 app suites and 3 account suites. The concurrent [push run 52111568606](https://github.com/Malus-risus/PiliPlus/actions/runs/52111568606) was cancelled.
 
-[PR #1 run 52111572269](https://github.com/Malus-risus/PiliPlus/actions/runs/52111572269) passed on `cda3a8f7ef142e5ec2960d210a5c4062f05c4217`. The build, both APK uploads, all 855 JVM cases across 103 suites, and lint passed (10 reports without Error/Fatal). API 26 and 37.2 each passed 87 app and 39 account tests with no failures, errors or skips. This verifies the committed code, not the uncommitted live editor or route-level Flutter parity.
+[PR #1 run 52111572269](https://github.com/Malus-risus/PiliPlus/actions/runs/52111572269) passed on `cda3a8f7ef142e5ec2960d210a5c4062f05c4217`. The build, both APK uploads, all 855 JVM cases across 103 suites, and lint passed (10 reports without Error/Fatal). API 26 and 37.2 each passed 87 app and 39 account tests with no failures, errors or skips. This result predates the live editor and does not establish route-level Flutter parity.
 
 [PR #1 run 52103828473](https://github.com/Malus-risus/PiliPlus/actions/runs/52103828473) failed on `e6744c2ba05454610942be580d7dc80f4a3f3d20`. Browse Kotlin compilation stopped at the unsupported `threshold` named argument on the Material3 refresh indicator. Both emulator jobs were skipped. The follow-up above preserves the gesture threshold and renders the indicator using the Flutter layout.
 

@@ -53,7 +53,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -616,20 +615,20 @@ fun LiveMedalPicker(
     onManage: () -> Unit,
     onDismiss: () -> Unit,
     onNotice: (String) -> Unit,
-): Unit = key(repository) {
+) {
     // Closing this picker must cancel its work without leaving a ViewModel in the host store.
-    val store = remember { ViewModelStore() }
-    var model by remember { mutableStateOf<FansMedalViewModel?>(null) }
+    val store = remember(repository) { ViewModelStore() }
+    var model by remember(store) { mutableStateOf<FansMedalViewModel?>(null) }
     DisposableEffect(store) {
         model = ViewModelProvider.create(store, FansMedalViewModel.factory(repository))[FansMedalViewModel::class]
         onDispose { store.clear() }
     }
-    val picker = model ?: return@key
+    val picker = model ?: return
     val state by picker.state.collectAsStateWithLifecycle()
     val latestChanged by rememberUpdatedState(onChanged)
     val latestDismiss by rememberUpdatedState(onDismiss)
     val latestNotice by rememberUpdatedState(onNotice)
-    var dismissed by remember { mutableStateOf(false) }
+    var dismissed by remember(store) { mutableStateOf(false) }
     val dismiss: () -> Unit = {
         if (!dismissed) {
             dismissed = true
@@ -637,7 +636,7 @@ fun LiveMedalPicker(
             latestDismiss()
         }
     }
-    if (dismissed) return@key
+    if (dismissed) return
     val shouldDismiss = state.shouldDismissLivePicker()
     LaunchedEffect(state.notice, shouldDismiss) {
         state.notice?.let {
@@ -921,19 +920,6 @@ private fun FansMedalSettingsDialog(
     onDismiss: () -> Unit,
     live: Boolean = false,
 ) {
-    val rows: @Composable () -> Unit = {
-        FansMedalSettingRow(
-            title = "个人空间公开显示佩戴的粉丝勋章",
-            checked = !config.closeSpaceMedal,
-            onCheckedChange = onPublicSpaceChange,
-        )
-        FansMedalSettingRow(
-            title = "勋章墙公开显示所有的粉丝勋章",
-            subtitle = "关闭后，勋章墙仅显示佩戴中的勋章",
-            checked = !config.closeSpaceMedal && !config.onlyShowWearing,
-            onCheckedChange = onWallShowAllChange,
-        )
-    }
     if (live) {
         Dialog(onDismiss) {
             Surface(shape = AlertDialogDefaults.shape, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
@@ -944,7 +930,7 @@ private fun FansMedalSettingsDialog(
                         Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp).semantics { heading() },
                         style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
                     )
-                    Column(Modifier.padding(horizontal = 16.dp)) { rows() }
+                    Column(Modifier.padding(horizontal = 16.dp)) { FansMedalSettingsRows(config, onPublicSpaceChange, onWallShowAllChange) }
                 }
             }
         }
@@ -952,8 +938,27 @@ private fun FansMedalSettingsDialog(
         AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text("展示设置") },
-            text = { Column { rows() } },
+            text = { Column { FansMedalSettingsRows(config, onPublicSpaceChange, onWallShowAllChange) } },
             confirmButton = {},
         )
     }
+}
+
+@Composable
+private fun FansMedalSettingsRows(
+    config: FansMedalConfig,
+    onPublicSpaceChange: (Boolean) -> Unit,
+    onWallShowAllChange: (Boolean) -> Unit,
+) {
+    FansMedalSettingRow(
+        title = "个人空间公开显示佩戴的粉丝勋章",
+        checked = !config.closeSpaceMedal,
+        onCheckedChange = onPublicSpaceChange,
+    )
+    FansMedalSettingRow(
+        title = "勋章墙公开显示所有的粉丝勋章",
+        subtitle = "关闭后，勋章墙仅显示佩戴中的勋章",
+        checked = !config.closeSpaceMedal && !config.onlyShowWearing,
+        onCheckedChange = onWallShowAllChange,
+    )
 }

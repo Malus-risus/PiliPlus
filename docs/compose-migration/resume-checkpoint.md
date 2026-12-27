@@ -11,13 +11,17 @@ Updated 2026-12-28, China Standard Time. Resume in `PiliPlusCompose` on `compose
 
 - [Revision e6744c2ba](https://github.com/Malus-risus/PiliPlus/commit/e6744c2ba05454610942be580d7dc80f4a3f3d20) connects the seven favorite tabs, folder order, folder search, follow status changes, notes and collection removal. It also connects course season favorites to MAIN with account-aware playback metadata and adds ordinary live message copying and sender links from realtime and prefetched data.
 - [Run 52103828473](https://github.com/Malus-risus/PiliPlus/actions/runs/52103828473) failed to compile the favorite refresh indicator on `e6744c2ba`. Neither emulator job ran.
-- [Run 52111572269](https://github.com/Malus-risus/PiliPlus/actions/runs/52111572269) passed on `cda3a8f7ef142e5ec2960d210a5c4062f05c4217`. The build, both APK uploads, all 855 JVM cases across 103 suites, and lint passed (10 reports without Error/Fatal). API 26 and 37.2 each passed 87 app and 39 account tests with no failures, errors or skips. This verifies the committed code, not the uncommitted live editor or route-level Flutter parity.
+- [Run 52111572269](https://github.com/Malus-risus/PiliPlus/actions/runs/52111572269) passed on `cda3a8f7ef142e5ec2960d210a5c4062f05c4217`. The build, both APK uploads, all 855 JVM cases across 103 suites, and lint passed (10 reports without Error/Fatal). API 26 and 37.2 each passed 87 app and 39 account tests with no failures, errors or skips. This result predates the live editor and does not establish route-level Flutter parity.
 
 - The audit counted individual XML cases and checked declared totals across 103 JVM suites and 14 app plus 3 account suites on each device. [Push run 52111568606](https://github.com/Malus-risus/PiliPlus/actions/runs/52111568606) for the same SHA was cancelled. Only the completed PR run supplies the results above.
 
-## Work in progress at recovery
+## Live integration
 
-The local changes cover the MAIN-bound live message editor and replies, emotes, shielding, reports, dark colors, the live danmaku switch, 800 ms like batching and favorite-card text metrics. Likes use the MAIN UID and the HEARTBEAT session. Check inline emote scrolling, paging gestures, medal controls and SuperChat integration in the next run. Run 52111572269 predates these changes.
+[Revision 8642f41f0](https://github.com/Malus-risus/PiliPlus/commit/8642f41f0a12c9280164139b503fafdd77b17ead) connects live chat, replies, emotes, shielding, reporting, medal selection, like batching and SuperChat history, cards and export. The editor and medal actions use MAIN. Likes use the MAIN UID with the HEARTBEAT session. [Revision baa8d8208](https://github.com/Malus-risus/PiliPlus/commit/baa8d82085f6d7e114d726681336863e29fb4d18) adjusts favorite card text and border metrics.
+
+[PR run 52150923577](https://github.com/Malus-risus/PiliPlus/actions/runs/52150923577) on `8642f41f0a12c9280164139b503fafdd77b17ead` failed in Browse. The uploaded XML contains 893 cases in 107 suites with 7 failures, no errors or skips. Four medal cases reported an illegal JVM method name in `FansMedalScreenKt`, two timed out and the following reply test reported uncaught exceptions from the medal tests. All 48 live player cases passed. Both emulator suites were skipped. The duplicate [push run 52150917956](https://github.com/Malus-risus/PiliPlus/actions/runs/52150917956) was cancelled.
+
+Check live inline emote scrolling, pager gestures, medal controls, signed-in actions and SuperChat export against Flutter. The viewer rankings and private sharing flow are pending integration.
 
 ## Earlier integration
 
