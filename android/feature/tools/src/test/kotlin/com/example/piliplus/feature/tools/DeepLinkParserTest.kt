@@ -6,6 +6,36 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class DeepLinkParserTest {
+    @Test fun regionalViewLinksKeepTheOriginalUrlInAPlainWebView() {
+        for (url in listOf(
+            "http://bilibili.cn",
+            "https://bilibili.tv/",
+            "https://m.bilibili.cn/video/BV17x411w7KC?p=2#part",
+            "http://a.WWW.BILIBILI.TV/a%2Fb?key=a+b&key=%252B#part%2Ftwo",
+        )) {
+            assertEquals(url, DeepLinkTarget("/webview", mapOf("url" to url)), DeepLinkParser.parseRegionalViewLink(url))
+            assertNull(url, DeepLinkParser.parse(url))
+            assertNull(url, DeepLinkParser.parseSharedText("Share $url"))
+        }
+    }
+
+    @Test fun regionalViewLinksRejectLookalikeHostsAndInvalidUrls() {
+        for (url in listOf(
+            "https://notbilibili.cn/video/av42",
+            "https://bilibili.tv.example.invalid/",
+            "https://bilibili.cn@evil.test/",
+            "https://user:pass@www.bilibili.tv/",
+            "https://@bilibili.cn/",
+            "https://www.bilibili.com/",
+            "https://b23.tv/AbCd",
+            "https://bili2233.cn/AbCd",
+            "ftp://bilibili.cn/",
+            "//bilibili.tv/",
+            "https://bilibili.cn:65536/",
+            "https://bilibili.tv/%ZZ",
+        )) assertNull(url, DeepLinkParser.parseRegionalViewLink(url))
+    }
+
     @Test fun videoSharePreservesPartAndMilliseconds() {
         val link = DeepLinkParser.parse("https://www.bilibili.com/video/BV17x411w7KC?p=2&t=1.25")!!
         assertEquals("/videoV", link.route)

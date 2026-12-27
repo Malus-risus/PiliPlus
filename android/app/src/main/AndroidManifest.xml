@@ -58,6 +58,10 @@
                 <data android:scheme="http" />
                 <data android:host="*.bilibili.com" />
                 <data android:host="bilibili.com" />
+                <data android:host="*.bilibili.cn" />
+                <data android:host="bilibili.cn" />
+                <data android:host="*.bilibili.tv" />
+                <data android:host="bilibili.tv" />
                 <data android:host="b23.tv" />
                 <data android:host="www.b23.tv" />
                 <data android:host="bili2233.cn" />

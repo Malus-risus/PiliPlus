@@ -52,6 +52,15 @@ object DeepLinkParser {
 
     fun parse(input: String): DeepLinkTarget? = try { parseInternal(input) } catch (_: Exception) { null }
 
+    fun parseRegionalViewLink(input: String): DeepLinkTarget? {
+        val uri = try { URI(input) } catch (_: java.net.URISyntaxException) { return null }
+        if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || uri.userInfo != null || uri.port > 65535) return null
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (host != "bilibili.cn" && !host.endsWith(".bilibili.cn") &&
+            host != "bilibili.tv" && !host.endsWith(".bilibili.tv")) return null
+        return DeepLinkTarget("/webview", mapOf("url" to input))
+    }
+
     fun commentSource(value: String?): DeepLinkTarget? {
         if (value == null || !isCommentSource(value)) return null
         return parse(value)?.takeUnless { it.route == "/replyDetail" }

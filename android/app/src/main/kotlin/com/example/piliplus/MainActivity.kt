@@ -224,7 +224,8 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
         intent.getStringExtra(Intent.EXTRA_TEXT) ?: intent.clipData?.getItemAt(0)?.text?.toString()
     } else uri?.toString()
     if (shared.isNullOrBlank()) return null
-    val target = DeepLinkParser.parseSharedText(shared)
+    val target = (if (intent.action == Intent.ACTION_VIEW) DeepLinkParser.parseRegionalViewLink(shared) else null)
+        ?: DeepLinkParser.parseSharedText(shared)
     return target?.let { AppRoute(canonicalRoute(it.route), it.arguments) }
         ?: AppRoute("unavailable", mapOf("reason" to "无法识别此链接"))
 }

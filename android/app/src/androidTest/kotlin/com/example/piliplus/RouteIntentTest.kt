@@ -77,6 +77,10 @@ class RouteIntentTest {
             "https://music.bilibili.com/h5/music-detail?music_id=MA001234",
             "https://search.bilibili.com/all?keyword=test",
             "https://bilibili.com/video/BV17x411w7KC",
+            "http://bilibili.cn/",
+            "https://m.bilibili.cn/video/BV17x411w7KC",
+            "https://bilibili.tv/",
+            "http://a.www.bilibili.tv/en/play/42",
         )) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 .addCategory(Intent.CATEGORY_BROWSABLE)
@@ -84,6 +88,30 @@ class RouteIntentTest {
             val resolved = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
             assertEquals(url, MainActivity::class.java.name, resolved?.activityInfo?.name)
         }
+    }
+
+    @Test
+    fun androidDoesNotDeliverRegionalLookalikesOrNonWebLinks() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        for (url in listOf(
+            "https://notbilibili.cn/",
+            "http://bilibili.tv.example.invalid/",
+            "ftp://bilibili.cn/",
+        )) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(context.packageName)
+            assertNull(url, context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY))
+        }
+    }
+
+    @Test fun regionalViewOpensWebViewWithoutChangingSharedTextDispatch() {
+        val url = "http://m.bilibili.cn/video/BV17x411w7KC?p=2#part"
+        val view = requireRoute(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        assertEquals("webview", view.name)
+        assertEquals(mapOf("url" to url), view.arguments)
+        val share = requireRoute(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, url))
+        assertEquals("unavailable", share.name)
     }
 
     @Test
