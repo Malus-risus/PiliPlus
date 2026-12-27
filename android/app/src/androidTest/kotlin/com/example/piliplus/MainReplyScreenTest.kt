@@ -64,7 +64,7 @@ class MainReplyScreenTest {
         val existing = cache.listFiles().orEmpty().toSet()
         show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
             frame = { Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888) }) { BrowsePage(emptyList()) }
-        compose.onNodeWithContentDescription("发表评论").performClick()
+        compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
         compose.onNode(hasSetTextAction()).assertIsNotFocused()
         compose.onNodeWithText("发送").assertIsNotEnabled()
         compose.onNodeWithContentDescription("更多").performClick()
