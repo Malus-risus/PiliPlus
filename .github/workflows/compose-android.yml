@@ -46,6 +46,11 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Record checked-out commit
+        run: |
+          sha=$(git rev-parse HEAD)
+          printf '%s\n' "$sha" > android/checkout-sha.txt
+          printf 'Checked-out commit: `%s`\n' "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -77,12 +82,50 @@ jobs:
           name: PiliPlus-Compose-release-unsigned
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+      - name: Require JVM test and lint XML reports
+        shell: python
+        run: |
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          modules = (
+              'app', 'core/network', 'core/data', 'core/designsystem',
+              'feature/account', 'feature/settings', 'feature/browse',
+              'feature/player', 'feature/download', 'feature/tools',
+          )
+          for module in modules:
+              build = Path('android', module, 'build')
+              lint_report = build / 'reports/lint-results-debug.xml'
+              lint = ET.parse(lint_report).getroot()
+              if lint.tag != 'issues' or any(
+                  issue.get('severity', '').lower() in ('error', 'fatal') for issue in lint.iter('issue')
+              ):
+                  raise SystemExit(f'{lint_report}: expected a lint report without Error/Fatal issues')
+              print(f'{module}: lint XML verified')
+
+              reports = sorted((build / 'test-results/testDebugUnitTest').glob('TEST-*.xml'))
+              # Account currently has instrumentation tests only.
+              if not reports and module != 'feature/account':
+                  raise SystemExit(f'{module}: missing JVM test XML')
+              executed = 0
+              for report in reports:
+                  suite = ET.parse(report).getroot()
+                  cases = suite.findall('testcase')
+                  if suite.tag != 'testsuite' or not cases or suite.get('tests') != str(len(cases)):
+                      raise SystemExit(f'{report}: expected a nonempty JVM suite with matching test count')
+                  for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
+                      if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
+                          raise SystemExit(f'{report}: expected zero {field} in declaration and cases')
+                  executed += len(cases)
+              if reports:
+                  print(f'{module}: {executed} JVM tests passed')
       - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: compose-verification-reports
           path: |
+            android/checkout-sha.txt
             android/**/build/reports/
             android/**/build/test-results/
           if-no-files-found: warn
@@ -100,6 +143,11 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Record checked-out commit
+        run: |
+          sha=$(git rev-parse HEAD)
+          printf '%s\n' "$sha" > android/checkout-sha.txt
+          printf 'Checked-out commit: `%s`\n' "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -137,11 +185,20 @@ jobs:
           for module in ('app', 'feature/account'):
               results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
               executed = 0
-              for report in results.glob('TEST-*.xml'):
-                  suite = ET.parse(report)
-                  if suite.find('.//failure') is not None or suite.find('.//error') is not None:
-                      raise SystemExit(f'{report}: instrumentation failed')
-                  executed += sum(case.find('skipped') is None for case in suite.iter('testcase'))
+              for report in sorted(results.glob('TEST-*.xml')):
+                  root = ET.parse(report).getroot()
+                  suites = root.findall('testsuite')
+                  if root.tag != 'testsuites' or not suites:
+                      raise SystemExit(f'{report}: missing device test suites')
+                  for suite in (root, *suites):
+                      name = suite.get('name', suite.tag)
+                      cases = suite.findall('testsuite/testcase' if suite is root else 'testcase')
+                      if suite.get('tests') != str(len(cases)):
+                          raise SystemExit(f'{report}: {name} declares {suite.get("tests")} tests, found {len(cases)}')
+                      for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
+                          if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
+                              raise SystemExit(f'{report}: {name} must have zero {field} in declaration and cases')
+                  executed += len(root.findall('testsuite/testcase'))
               print(f'{module}: {executed} tests executed')
               if not executed:
                   raise SystemExit(f'{module}: missing or empty device test results')
@@ -151,6 +208,7 @@ jobs:
         with:
           name: compose-emulator-api-${{ matrix.api }}
           path: |
+            android/checkout-sha.txt
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
             android/feature/account/build/reports/androidTests/
