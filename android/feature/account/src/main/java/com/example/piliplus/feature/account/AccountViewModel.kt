@@ -179,25 +179,25 @@ class AccountViewModel(
                 sessions.awaitReady()
                 val existing = sessions.accounts.value.mapTo(mutableSetOf()) { it.id }
                 require(selected.all { it in existing }) { "所选账号已被移除，请重新选择" }
-                val succeeded = if (!remote) selected else coroutineScope {
+                val succeededBindings = if (!remote) emptyMap() else coroutineScope {
                     _actions.value = _actions.value.copy(remoteLoading = true)
                     try {
                         onRemoteLoading(true)
-                        val bound = selected.associateWith { id ->
-                            BiliRepository(BiliApiClient(session = sessions.sessionForAccount(id), client = repository.api.httpClient))
-                        }
-                        bound.map { (id, api) ->
+                        selected.map { id ->
+                            val binding = sessions.sessionForAccount(id)
+                            val api = BiliRepository(BiliApiClient(session = binding, client = repository.api.httpClient))
                             async {
-                                try { api.logout(); id }
+                                try { api.logout(); id to binding }
                                 catch (cancelled: CancellationException) { throw cancelled }
                                 catch (_: Exception) { null }
                             }
-                        }.mapNotNull { it.await() }.toSet()
+                        }.mapNotNull { it.await() }.toMap()
                     } finally {
                         _actions.value = _actions.value.copy(remoteLoading = false)
                         onRemoteLoading(false)
                     }
                 }
+                val succeeded = if (remote) succeededBindings.keys else selected
                 if (succeeded.isEmpty()) {
                     onNotice("所选账号均退出登录失败")
                     return@launch
@@ -211,7 +211,10 @@ class AccountViewModel(
                     error = notice,
                 )
                 supervisorScope {
-                    val removal = async(start = CoroutineStart.UNDISPATCHED) { sessions.removeAccounts(succeeded) }
+                    val removal = async(start = CoroutineStart.UNDISPATCHED) {
+                        if (remote) sessions.removeBoundAccounts(succeededBindings.values)
+                        else sessions.removeAccounts(succeeded)
+                    }
                     notice?.let(onNotice)
                     removal.await()
                 }

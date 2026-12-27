@@ -4,6 +4,7 @@ import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.network.ApiException
+import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.array
 import com.example.piliplus.core.network.boolean
@@ -66,17 +67,20 @@ internal class MineRepository(private val graph: AppGraph) {
     }
 
     suspend fun profile(account: Account): MineProfile? {
+        val binding = sessions.sessionForAccount(account.id)
+        if (!sessions.isCurrent(binding, AccountRole.MAIN)) return null
         val data = try {
-            bili.nav()
+            BiliApiClient(session = binding, client = api.httpClient).get(BiliEndpoints.userInfo)
         } catch (failure: ApiException) {
-            if (failure.message == "账号未登录" && sessions.accountFor(AccountRole.MAIN)?.id == account.id) {
-                sessions.logout(account.id)
+            if (!sessions.isCurrent(binding, AccountRole.MAIN)) return null
+            if (failure.message == "账号未登录") {
+                sessions.removeBoundAccounts(listOf(binding), AccountRole.MAIN)
             }
             throw failure
         }
-        if (current().main?.id != account.id) return null
+        if (!sessions.isCurrent(binding, AccountRole.MAIN)) return null
         if (data["isLogin"] == JsonPrimitive(false)) {
-            sessions.logout(account.id)
+            sessions.removeBoundAccounts(listOf(binding), AccountRole.MAIN)
             return null
         }
         check(data.boolean("isLogin") && data.long("mid") == account.mid) { "用户信息异常" }

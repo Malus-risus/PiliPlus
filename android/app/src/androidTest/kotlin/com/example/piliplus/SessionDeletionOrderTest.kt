@@ -135,18 +135,22 @@ class SessionDeletionOrderTest {
         val relogin = async(start = CoroutineStart.UNDISPATCHED) {
             repository.completeLogin(login, buildJsonObject { put("mid", JsonPrimitive(100)) }, "renewed-access")
         }
-        try {
+        val staleRemoval = try {
             withTimeout(TIMEOUT_MS) { gate.entered.await() }
             assertFixtureSession(oldSession)
             // These callbacks enter while the old login is still valid, but must not write after the commit.
             oldSession.onCookies(TRUSTED_URL, staleCookies())
             oldSession.onAuthenticationExpired()
+            async(start = CoroutineStart.UNDISPATCHED) {
+                repository.removeBoundAccounts(listOf(oldSession), AccountRole.MAIN)
+            }.also { assertFalse(it.isCompleted) }
         } finally {
             gate.release.complete(Unit)
         }
 
         withTimeout(TIMEOUT_MS) {
             assertEquals(ACCOUNT_ID, relogin.await().id)
+            staleRemoval.await()
             repository.select(ACCOUNT_ID) // Wait behind the queued callbacks on the repository mutex.
         }
         assertInvalidSession(oldSession)
@@ -155,6 +159,13 @@ class SessionDeletionOrderTest {
         assertTrue(current.cookieHeader(TRUSTED_URL)?.contains("SESSDATA=renewed-session") == true)
         assertEquals("renewed-csrf", current.csrf)
         assertEquals("renewed-access", current.accessKey)
+        assertTrue(repository.isCurrent(current, AccountRole.MAIN))
+
+        repository.select(null, AccountRole.MAIN)
+        repository.removeBoundAccounts(listOf(current), AccountRole.MAIN)
+        assertEquals(listOf(ACCOUNT_ID), repository.accounts.value.map { it.id })
+        repository.removeBoundAccounts(listOf(oldSession, current))
+        assertTrue(repository.accounts.value.isEmpty())
     }
 
     @Test

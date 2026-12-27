@@ -167,6 +167,10 @@ class SessionRepository(
         var deleted = false
         var deletionRevision = 0L
     }
+    private interface AccountBinding : NetworkSession {
+        val accountId: String
+        val token: AccountToken
+    }
     private data class TokenSnapshot(
         val token: AccountToken,
         val deletionRevision: Long,
@@ -266,8 +270,10 @@ class SessionRepository(
     private fun bindAccount(bound: StoredAccount?): NetworkSession {
         if (bound == null || bound.needsLogin) return GuestSession
         val id = bound.id
-        val token = accountTokens[id]?.takeUnless { it.deleted } ?: return GuestSession
-        return object : NetworkSession {
+        val generation = accountTokens[id]?.takeUnless { it.deleted } ?: return GuestSession
+        return object : AccountBinding {
+            override val accountId = id
+            override val token = generation
             private val cookies = bound.cookies.mapNotNull(::restoreCookie)
             override val csrf: String?
                 get() = if (isActive(id, token)) cookies.firstOrNull { it.name == "bili_jct" }?.value else null
@@ -384,54 +390,68 @@ class SessionRepository(
     suspend fun removeAccounts(accountIds: Set<String>) {
         val targets = accountIds.toSet()
         initialized.await()
-        if (targets.isEmpty()) return
-        val shouldRemove = synchronized(lock) {
-            check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
-            if (state.accounts.none { it.id in targets } && state.roles.values.none { it in targets }) {
-                false
-            } else {
-                state.accounts.filter { it.id in targets }.forEach { account ->
-                    accountTokens.getOrPut(account.id) { AccountToken() }.apply {
-                        deleted = true
-                        deletionRevision++
-                    }
-                }
-                state = state.copy(roles = state.roles.mapValues { if (it.value in targets) null else it.value })
-                temporaryRoles.entries.removeAll { it.value in targets }
-                publishRoles()
-                true
-            }
-        }
-        if (!shouldRemove) return
+        if (targets.isEmpty() || !synchronized(lock) { beginRemovalLocked(targets) }) return
         // Flutter's started deletion Future survives the settings page being popped.
         withContext(NonCancellable) {
-            mutex.withLock {
-                val next = synchronized(lock) {
-                    state.copy(
-                        accounts = state.accounts.filterNot { it.id in targets },
-                        roles = state.roles.mapValues { if (it.value in targets) null else it.value },
-                    )
-                }
-                withContext(ioDispatcher) {
-                    val encrypted = encryption.encrypt(json.encodeToString(next))
-                    store.edit { it[encryptedKey] = encrypted }
-                    synchronized(lock) {
-                        state = withoutDeletedRoles(next, accountTokens)
-                        accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
-                        if (visibleMainId in targets) visibleMainId = null
-                        publish()
-                    }
-                    _storageError.value = null
-                }
-            }
+            mutex.withLock { persistRemoval(targets) }
         }
     }
 
-    suspend fun logout(accountId: String? = null) {
+    fun isCurrent(binding: NetworkSession, role: AccountRole): Boolean = synchronized(lock) {
+        binding is AccountBinding && bindingMatchesLocked(binding, role)
+    }
+
+    /** A response can only delete the credential generation used for its request. */
+    suspend fun removeBoundAccounts(bindings: Collection<NetworkSession>, role: AccountRole? = null) {
         initialized.await()
-        val targetId = accountId ?: synchronized(lock) { state.roles[AccountRole.MAIN] }
-        if (targetId.isNullOrBlank()) return
-        removeAccounts(setOf(targetId))
+        // Let an in-progress credential replacement commit before checking its old response.
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            val targets = synchronized(lock) {
+                bindings.filterIsInstance<AccountBinding>()
+                    .filter { bindingMatchesLocked(it, role) }
+                    .mapTo(mutableSetOf()) { it.accountId }
+                    .takeIf { it.isNotEmpty() && beginRemovalLocked(it) }
+            } ?: return@withLock
+            withContext(NonCancellable) { persistRemoval(targets) }
+        }
+    }
+
+    private fun bindingMatchesLocked(binding: AccountBinding, role: AccountRole?) =
+        isActiveLocked(binding.accountId, binding.token) &&
+            (role == null || effectiveRoleIdLocked(role) == binding.accountId)
+
+    private fun beginRemovalLocked(targets: Set<String>): Boolean {
+        check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+        if (state.accounts.none { it.id in targets } && state.roles.values.none { it in targets }) return false
+        state.accounts.filter { it.id in targets }.forEach { account ->
+            accountTokens.getOrPut(account.id) { AccountToken() }.apply {
+                deleted = true
+                deletionRevision++
+            }
+        }
+        state = state.copy(roles = state.roles.mapValues { if (it.value in targets) null else it.value })
+        temporaryRoles.entries.removeAll { it.value in targets }
+        publishRoles()
+        return true
+    }
+
+    private suspend fun persistRemoval(targets: Set<String>) = withContext(ioDispatcher) {
+        val next = synchronized(lock) {
+            state.copy(
+                accounts = state.accounts.filterNot { it.id in targets },
+                roles = state.roles.mapValues { if (it.value in targets) null else it.value },
+            )
+        }
+        val encrypted = encryption.encrypt(json.encodeToString(next))
+        store.edit { it[encryptedKey] = encrypted }
+        synchronized(lock) {
+            state = withoutDeletedRoles(next, accountTokens)
+            accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
+            if (visibleMainId in targets) visibleMainId = null
+            publish()
+        }
+        _storageError.value = null
     }
 
     fun webViewCookies(role: AccountRole = AccountRole.MAIN): List<String> = synchronized(lock) {
