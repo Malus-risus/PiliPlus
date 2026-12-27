@@ -4,6 +4,10 @@ All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests
 
 ## Latest audited result (2026-12-27 CST)
 
+[PR #1 run 52094201380](https://github.com/Malus-risus/PiliPlus/actions/runs/52094201380) passed on `3a0c4e6a282eba1070a9c5f9a030bdde44697c9f`. The build and both APK uploads succeeded. All 822 JVM cases passed in 99 suites, including both DLNA CDN URL rewrites. Ten lint reports contain no Error or Fatal issues. The XML from each of API 26 and 37.2 contains 85 app and 39 account cases, with zero failures, errors or skips. Hardware casting and route parity remain open.
+
+## Earlier verification
+
 [PR #1 run 52086420157](https://github.com/Malus-risus/PiliPlus/actions/runs/52086420157) completed successfully for `352ed825b7ab6adaaf04df3a85e0d7ae625153e9`. The verification job passed compilation, APK assembly, JVM tests and lint. The reports contain 820 passed JVM tests across 98 suites and no Error/Fatal in 10 lint reports. Both API 26 and API 37.2 ran 85 app and 39 account tests each, all passing without skips. The single-picture draft preview test passed on both APIs. The predecessor [run 52071277422](https://github.com/Malus-risus/PiliPlus/actions/runs/52071277422) on `095053a74` had the same test counts but one app failure on API 37.2 in that case. These results belong to the named commits, not local or subsequent changes. See [the resume checkpoint](resume-checkpoint.md) for still-open acceptance work.
 
 ## Historical runs observed by 2026-12-22

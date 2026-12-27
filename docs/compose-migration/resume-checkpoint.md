@@ -4,6 +4,10 @@ Updated 2026-12-27, China Standard Time. Resume in `PiliPlusCompose` on `compose
 
 ## Current integration
 
+- At the next recovery check, the local branch, remote migration branch and PR all pointed to `3a0c4e6a282eba1070a9c5f9a030bdde44697c9f`. The index was empty. DLNA CDN host replacements now use port 443 while retaining the encoded path and signed query. [Run 52094201380](https://github.com/Malus-risus/PiliPlus/actions/runs/52094201380) passed the build and APK jobs, 822 JVM tests (99 suites including both DLNA cases) and lint (10 reports without Error or Fatal). Both API 26 and 37.2 each passed 85 app and 39 account tests. All XML case counts match the declared totals, with no errors, failures or skips. Hardware casting remains unverified.
+
+## Earlier integration
+
 - Recovery audit: local branch, remote migration branch and draft PR #1 were all at `352ed825b7ab6adaaf04df3a85e0d7ae625153e9`. The index was empty. The remote `main` SHA, Flutter inventories and native mapping all agree. The mapping finds written entrypoint candidates for 71/71 routes; it records no route-level UX acceptance evidence.
 - [Run 52086420157](https://github.com/Malus-risus/PiliPlus/actions/runs/52086420157) verified that exact commit: build and APK assembly passed, 820 JVM tests passed (98 report suites), and all 10 lint reports have no Error/Fatal. The downloaded device reports show 85 app and 39 account tests passed on **each** of API 26 and 37.2, with no failures, errors or skips. The single-image draft preview regression passed on both APIs using the exposed thumbnail; this verifies the test interaction, not full Flutter preview parity.
 - The remote main commit matches `BASELINE.md` and `baseline.json` with 71 routes, 255 persisted settings, 156 README entries and 300 static HTTP methods. Use the recorded tree for Flutter sources. The PR base metadata can lag behind the remote branch.
@@ -14,7 +18,6 @@ Updated 2026-12-27, China Standard Time. Resume in `PiliPlusCompose` on `compose
 
 ## Preserved work outside the green commit
 
-- DLNA: CDN host replacements now use port 443 while retaining the encoded path and signed query; dedicated URL fixtures are separate from the green commit. This does not verify playback, casting on hardware, or unrelated CDN selection behavior.
 - Live chat: ordinary danmaku menu and payload WIP spans UI, realtime and history codecs. Review baseline trigger and malformed-field behavior before committing; SuperChat copying is not included.
 - `/fav`: the folder grid and unit fixtures exist but are not wired into the library route; the Flutter header, tab state, scroll and sorting entry still need comparison and integration.
 - PUGV: favorite state holder and fixtures exist but are not wired. Flutter reads via HEARTBEAT and writes via MAIN; verify binding, payload and UI on landscape and portrait layouts.
