@@ -58,44 +58,48 @@ internal fun segmentChanges(segments: List<SponsorSegment>): JsonObject = buildJ
 @UnstableApi
 internal suspend fun updateDownloads(
     groups: List<DownloadGroup>, action: DownloadUpdate, context: Context, repository: BiliRepository, sponsorServer: String,
+    isDismissed: () -> Boolean,
+): Boolean = updateDownloadBatches(groups, isDismissed) { group ->
+    val entry = group.first
+    val episode = entry.episodeId
+    val quality = entry.videoQuality ?: 80
+    try {
+        when (action) {
+            DownloadUpdate.DANMAKU -> OfflineDownloads.updateSidecar(context, repository, entry, updateDanmaku = true)
+            DownloadUpdate.PLAY_INFO -> if (episode == null) {
+                val info = repository.playerInfo(entry.bvid, entry.cid)
+                OfflineDownloads.updateSidecar(context, repository, entry, playInfo = info)
+            }
+            DownloadUpdate.SEASON -> if (episode == null) {
+                val changes = seasonChanges(repository.video(entry.bvid), entry.bvid)
+                OfflineDownloads.updateSidecar(context, repository, entry, changes)
+            }
+            DownloadUpdate.SEGMENTS, DownloadUpdate.VOLUME -> {
+                val changes = when {
+                    episode != null -> offlineClipMetadata(repository.pgcPlayUrl(
+                        episode, entry.cid, quality, bvid = entry.bvid, seasonId = entry.seasonId,
+                        pugv = entry.pugvAid != null, voiceBalance = true,
+                    ))
+                    action == DownloadUpdate.SEGMENTS -> segmentChanges(
+                        SponsorBlockClient(sponsorServer).getSkipSegments(entry.bvid, entry.cid),
+                    )
+                    else -> offlineClipMetadata(repository.playUrl(entry.bvid, entry.cid, quality, voiceBalance = true))
+                }
+                OfflineDownloads.updateSidecar(context, repository, entry, changes)
+            }
+        }
+        true
+    } catch (cancelled: CancellationException) { throw cancelled }
+    catch (_: Exception) { false }
+}
+
+internal suspend fun <T> updateDownloadBatches(
+    items: List<T>, isDismissed: () -> Boolean, update: suspend (T) -> Boolean,
 ): Boolean = coroutineScope {
     var success = true
-    for (chunk in groups.chunked(10)) {
-        val results = chunk.map { group ->
-            async {
-                val entry = group.first
-                val episode = entry.episodeId
-                val quality = entry.videoQuality ?: 80
-                try {
-                    when (action) {
-                        DownloadUpdate.DANMAKU -> OfflineDownloads.updateSidecar(context, repository, entry, updateDanmaku = true)
-                        DownloadUpdate.PLAY_INFO -> if (episode == null) {
-                            val info = repository.playerInfo(entry.bvid, entry.cid)
-                            OfflineDownloads.updateSidecar(context, repository, entry, playInfo = info)
-                        }
-                        DownloadUpdate.SEASON -> if (episode == null) {
-                            val changes = seasonChanges(repository.video(entry.bvid), entry.bvid)
-                            OfflineDownloads.updateSidecar(context, repository, entry, changes)
-                        }
-                        DownloadUpdate.SEGMENTS, DownloadUpdate.VOLUME -> {
-                            val changes = when {
-                                episode != null -> offlineClipMetadata(repository.pgcPlayUrl(
-                                    episode, entry.cid, quality, bvid = entry.bvid, seasonId = entry.seasonId,
-                                    pugv = entry.pugvAid != null, voiceBalance = true,
-                                ))
-                                action == DownloadUpdate.SEGMENTS -> segmentChanges(
-                                    SponsorBlockClient(sponsorServer).getSkipSegments(entry.bvid, entry.cid),
-                                )
-                                else -> offlineClipMetadata(repository.playUrl(entry.bvid, entry.cid, quality, voiceBalance = true))
-                            }
-                            OfflineDownloads.updateSidecar(context, repository, entry, changes)
-                        }
-                    }
-                    true
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (_: Exception) { false }
-            }
-        }.awaitAll()
+    for (chunk in items.asSequence().chunked(10)) {
+        if (isDismissed()) break
+        val results = chunk.map { item -> async { update(item) } }.awaitAll()
         if (false in results) success = false
     }
     success

@@ -342,6 +342,23 @@ class RootFeedbackHostTest {
     }
 
     @Test
+    fun onlyUserDismissalCallsTheLoadingOwner() {
+        var dismissals = 0
+        compose.runOnIdle { feedback.showLoading(onUserDismiss = { dismissals++ }) }
+        compose.mainClock.advanceTimeBy(250)
+        compose.runOnIdle { feedback.setRemoteLoading(false) }
+        compose.mainClock.advanceTimeBy(250)
+        compose.runOnIdle { assertEquals(0, dismissals) }
+
+        compose.runOnIdle { feedback.showLoading(onUserDismiss = { dismissals++ }) }
+        compose.mainClock.advanceTimeBy(250)
+        pressBackThroughWindowManager()
+        compose.runOnIdle { assertEquals(1, dismissals) }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("loading...").assertDoesNotExist()
+    }
+
+    @Test
     fun publishingBlocksSheetTouchesUntilLoadingIsDismissed() {
         compose.runOnIdle {
             useSheet = true

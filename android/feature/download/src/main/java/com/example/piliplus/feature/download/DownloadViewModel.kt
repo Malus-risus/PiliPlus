@@ -19,6 +19,7 @@ import com.example.piliplus.core.network.string
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -265,7 +266,7 @@ internal class DownloadViewModel private constructor(
     val state: StateFlow<DownloadUiState> = mutableState.asStateFlow()
     private var progressJob: Job? = null
 
-    private var updateJob: Job? = null
+    private var updateDismissed: AtomicBoolean? = null
     private val settings = SettingsRepository(context, viewModelScope)
     init {
         viewModelScope.launch {
@@ -432,12 +433,16 @@ internal class DownloadViewModel private constructor(
             mutableState.update { it.copy(error = "数量超过1000") }
             return
         }
+        val dismissed = AtomicBoolean()
+        updateDismissed = dismissed
         mutableState.update { it.copy(updating = true, showLoading = true, error = null) }
-        updateJob = viewModelScope.launch {
+        viewModelScope.launch {
             var result = "更新失败"
             try {
                 val success = withContext(Dispatchers.IO) {
-                    val updated = updateDownloads(groups, action, context, repository, settings.preferences.value.sponsorBlockServer)
+                    val updated = updateDownloads(
+                        groups, action, context, repository, settings.preferences.value.sponsorBlockServer, dismissed::get,
+                    )
                     OfflineDownloads.refresh(context)
                     updated
                 }
@@ -447,11 +452,18 @@ internal class DownloadViewModel private constructor(
                 throw cancelled
             } catch (_: Exception) { result = "更新失败" }
             finally {
-                mutableState.update { it.copy(updating = false, showLoading = false, selectionMode = false, selectedIds = emptySet(), error = result) }
+                updateDismissed = null
+                mutableState.update { it.copy(updating = false, showLoading = false, selectionMode = false,
+                    selectedIds = emptySet(), error = if (dismissed.get()) "已取消" else result) }
             }
         }
     }
-    fun cancelUpdate() { updateJob?.cancel() }
+    fun cancelUpdate() {
+        val dismissed = updateDismissed ?: return
+        if (dismissed.compareAndSet(false, true)) {
+            mutableState.update { it.copy(showLoading = false, selectionMode = false, selectedIds = emptySet()) }
+        }
+    }
 
     fun pause(id: String) = groupOperation(id, "无法暂停下载") { group ->
         withContext(Dispatchers.IO) { group.parts.filterNot(OfflineDownload::complete).forEach { OfflineDownloads.pause(context, it.id) } }

@@ -95,7 +95,10 @@ fun DownloadScreen(
     }
 
     LaunchedEffect(state.query) { if (state.query != null) searchVisible = true }
-    LaunchedEffect(state.showLoading) { feedback?.setRemoteLoading(state.showLoading) }
+    LaunchedEffect(state.showLoading, state.updating) {
+        if (state.showLoading && state.updating) feedback?.showLoading(onUserDismiss = model::cancelUpdate)
+        else feedback?.setRemoteLoading(state.showLoading)
+    }
     DisposableEffect(feedback) { onDispose { feedback?.setRemoteLoading(false) } }
     LaunchedEffect(state.error) { state.error?.let { notice(it); model.clearError() } }
     LaunchedEffect(Unit) { model.refreshProgress() }

@@ -2,6 +2,10 @@ package com.example.piliplus.feature.download
 
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 
 import kotlinx.serialization.json.int
@@ -14,6 +18,41 @@ import org.junit.Test
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class DownloadLogicTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun dismissalLetsTheActiveBatchFinishButDoesNotStartTheNext() = runTest {
+        val firstBatch = (1..10).toSet()
+        val started = mutableSetOf<Int>()
+        val finished = mutableSetOf<Int>()
+        val release = CompletableDeferred<Unit>()
+        var dismissed = false
+        val update = async {
+            updateDownloadBatches((1..11).toList(), { dismissed }) { item ->
+                started += item
+                release.await()
+                finished += item
+                true
+            }
+        }
+
+        runCurrent()
+        assertEquals(firstBatch, started)
+        dismissed = true
+        release.complete(Unit)
+        update.await()
+        assertEquals(firstBatch, started)
+        assertEquals(firstBatch, finished)
+    }
+
+    @Test fun failureInOneBatchDoesNotStopAnUndismissedUpdate() = runTest {
+        val finished = mutableSetOf<Int>()
+        val success = updateDownloadBatches((1..11).toList(), { false }) { item ->
+            finished += item
+            item != 1
+        }
+        assertEquals((1..11).toSet(), finished)
+        assertFalse(success)
+    }
+
     @Test fun completedSegmentsDoNotPreventResumingThePausedRestOfAPage() {
         assertTrue(downloadPartsPaused(listOf(Download.STATE_COMPLETED, Download.STATE_STOPPED), false))
         assertFalse(downloadPartsPaused(listOf(Download.STATE_COMPLETED), false))

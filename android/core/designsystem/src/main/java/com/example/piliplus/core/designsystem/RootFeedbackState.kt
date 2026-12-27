@@ -61,11 +61,21 @@ class RootFeedbackState internal constructor(private val scope: CoroutineScope) 
 
     @MainThread
     fun setRemoteLoading(visible: Boolean) {
-        if (visible) showLoading() else requestLoadingDismiss()
+        if (visible) showLoading() else {
+            loading?.onUserDismiss = null
+            requestLoadingDismiss()
+        }
     }
 
     @MainThread
-    internal fun dismissLoading() = setRemoteLoading(false)
+    internal fun dismissLoading() {
+        if (!loadingIsExist) return
+        val current = loading
+        val onUserDismiss = current?.onUserDismiss
+        current?.onUserDismiss = null
+        requestLoadingDismiss()
+        onUserDismiss?.invoke()
+    }
 
     internal fun registerLoadingBackCallback(callback: OnBackPressedCallback) {
         loadingBackCallbacks += callback
@@ -103,7 +113,7 @@ class RootFeedbackState internal constructor(private val scope: CoroutineScope) 
     }
 
     @MainThread
-    fun showLoading(message: String = "loading...") {
+    fun showLoading(message: String = "loading...", onUserDismiss: (() -> Unit)? = null) {
         val skipOpenAnimation = loadingIsExist
         updateLoadingIsExist(true)
         canDismissLoading = false
@@ -116,6 +126,7 @@ class RootFeedbackState internal constructor(private val scope: CoroutineScope) 
             ++nextLoadingId,
             if (skipOpenAnimation) 1f else 0f,
             message,
+            onUserDismiss,
         )
         loading = fresh
         if (!skipOpenAnimation) {
@@ -176,7 +187,12 @@ internal class RootToastFeedback(message: String) {
     var closed = false
 }
 
-internal class RootLoadingFeedback(val id: Long, initialAlpha: Float, val message: String) {
+internal class RootLoadingFeedback(
+    val id: Long,
+    initialAlpha: Float,
+    val message: String,
+    var onUserDismiss: (() -> Unit)?,
+) {
     val alpha = Animatable(initialAlpha)
     var animation: Job? = null
 }
