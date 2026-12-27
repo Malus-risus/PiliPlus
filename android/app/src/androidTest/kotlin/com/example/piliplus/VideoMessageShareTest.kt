@@ -113,7 +113,7 @@ class VideoMessageShareTest {
                                 }
                             }
                             CompositionLocalProvider(LocalContext provides shareContext) {
-                                VideoScreen(repository, "", episodeId = 10, seasonId = 88, pugv = false,
+                                VideoScreen(repository, "", onHome = {}, episodeId = 10, seasonId = 88, pugv = false,
                                     replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
                                     accountId = account?.id,
                                     seasonAccounts = SeasonAccounts(
