@@ -223,6 +223,11 @@ class CreateFavTest {
         model.setIntro(intro + "尾")
         assertEquals(title, model.state.value.title)
         assertEquals(intro, model.state.value.intro)
+        val mixed = "🇨🇳" + emoji + "名".repeat(18)
+        model.setTitle(mixed + "尾")
+        assertEquals(mixed, model.state.value.title)
+        model.setTitle(emoji.repeat(4))
+        assertEquals(emoji.repeat(4), model.state.value.title)
         assertTrue(fixture.requests.isEmpty())
     }
 }

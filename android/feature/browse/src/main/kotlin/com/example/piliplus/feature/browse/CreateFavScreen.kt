@@ -74,6 +74,8 @@ import com.example.piliplus.core.network.string
 import com.yalantis.ucrop.UCrop
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.text.BreakIterator
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -87,10 +89,15 @@ import kotlinx.serialization.json.JsonObject
 private const val FAV_TITLE_LIMIT = 20
 private const val FAV_INTRO_LIMIT = 200
 private const val FAV_COVER_LIMIT = 20 * 1024 * 1024
-private val favoriteFieldGrapheme = Regex("\\X")
 
-private fun String.limitFavoriteField(maxLength: Int): String =
-    favoriteFieldGrapheme.findAll(this).drop(maxLength).firstOrNull()?.let { substring(0, it.range.first) } ?: this
+private fun String.limitFavoriteField(maxLength: Int): String {
+    if (length <= maxLength) return this
+    // Android 8's regex engine can split a joined emoji at the field limit.
+    val characters = BreakIterator.getCharacterInstance(Locale.ROOT)
+    characters.setText(this)
+    val end = characters.next(maxLength)
+    return if (end == BreakIterator.DONE) this else substring(0, end)
+}
 
 internal data class CreateFavCover(val bytes: ByteArray, val mimeType: String, val fileName: String)
 
