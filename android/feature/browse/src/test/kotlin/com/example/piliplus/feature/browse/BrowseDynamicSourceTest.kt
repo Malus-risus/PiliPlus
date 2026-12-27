@@ -8,6 +8,8 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.util.ArrayDeque
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -28,7 +30,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BrowseDynamicSourceTest {
-    private class Fixture(vararg bodies: String, csrf: String? = "main-csrf") {
+    private class Fixture(
+        vararg bodies: String, csrf: String? = "main-csrf", routeCommentAsGuest: Boolean = false,
+        responseFor: ((Request) -> String)? = null,
+    ) {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         val session = object : NetworkSession by AnonymousSession {
@@ -37,15 +42,19 @@ class BrowseDynamicSourceTest {
             override fun csrfFor(url: String): String? = csrf
             override fun cookieHeader(url: String): String? = if (csrf == null) null else "DedeUserID=42; SESSDATA=main-cookie"
         }
+        private val router = if (routeCommentAsGuest) object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession =
+                if (url.endsWith(BiliEndpoints.replyAdd)) AnonymousSession else session
+        } else session
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
-            val body = synchronized(responses) { responses.removeFirst() }
+            val body = responseFor?.invoke(request) ?: synchronized(responses) { responses.removeFirst() }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
         }.build()
         val source = BrowseDynamicSource(BiliRepository(BiliApiClient(
-            session = session, client = client, clock = { 1702204169L },
+            session = router, client = client, clock = { 1702204169L },
         )))
     }
 
@@ -355,6 +364,89 @@ class BrowseDynamicSourceTest {
         assertEquals(listOf(1L, 2L, 1L, 9L, 1L), contents.map { it.number("type") })
         assertEquals(listOf(" 前 ", "@用户", " ", "[笑]", " 后 "), contents.map { it.str("raw_text") })
         assertEquals(listOf("", "85", "", "", ""), contents.map { it.str("biz_id") })
+    }
+
+    @Test fun quickVideoShareUsesNumericRepostSourceAndSkipsCommentForEmptyOrUncheckedDraft() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"dyn_id":789}}""", """{"code":0,"data":null}""")
+        val rid = 9_007_199_254_740_993L
+        val published = mutableListOf<String?>()
+        fixture.source.shareVideo(42L, rid, 8, ReplyDraft(), commentAid = 100L,
+            onPublished = { published += it.getOrThrow() }, onCommentFailure = { throw it })
+        fixture.source.shareVideo(42L, 321L, -1, ReplyDraft().insert("正文"), commentAid = null,
+            onPublished = { published += it.getOrThrow() }, onCommentFailure = { throw it })
+
+        assertEquals(listOf("789", null), published)
+        assertEquals(listOf(BiliEndpoints.createDynamic, BiliEndpoints.createDynamic), fixture.requests.map { it.url.encodedPath })
+        val sent = fixture.requests.first()
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        assertEquals("42", sent.header("x-bili-mid"))
+        val body = json(sent)
+        assertFalse("dyn_id_str" in body)
+        val dyn = body.obj("dyn_req")
+        assertEquals(5L, dyn.number("scene"))
+        assertTrue(dyn.str("upload_id").startsWith("0_"))
+        assertEquals(kotlinx.serialization.json.JsonNull, dyn["attach_card"])
+        assertEquals(Json.parseToJsonElement("""{"revs_id":{"dyn_type":8,"rid":$rid}}"""), body["web_repost_src"])
+        assertEquals(Json.parseToJsonElement("""{"contents":[{"raw_text":"","type":1,"biz_id":""}]}"""), dyn["content"])
+        assertEquals(Json.parseToJsonElement("""{"revs_id":{"dyn_type":-1,"rid":321}}"""),
+            json(fixture.requests.last())["web_repost_src"])
+    }
+
+    @Test fun videoShareUsesRichContentAndCommentsOnTheAidWithTypeOneForUgcAndPgc() = runBlocking {
+        for ((rid, type) in listOf(100L to 8, 321L to 4097)) {
+            val fixture = Fixture(routeCommentAsGuest = true, responseFor = { request ->
+                if (request.url.encodedPath == BiliEndpoints.createDynamic) """{"code":0,"data":{"dyn_id":"789"}}"""
+                else """{"code":0,"data":{}}"""
+            })
+            val draft = ReplyDraft().insert(" 前 ").insertMentions(listOf(ReplyMention("用户", 85L)), typedAt = false)
+                .insert(REPLY_IMAGE_PLACEHOLDER, "[笑]", image = "https://example.org/1")
+            fixture.source.shareVideo(42L, rid, type, draft, commentAid = 100L,
+                onPublished = { assertEquals("789", it.getOrThrow()) }, onCommentFailure = { throw it })
+
+            val share = fixture.requests.single { it.url.encodedPath == BiliEndpoints.createDynamic }
+            val body = json(share)
+            assertEquals(Json.parseToJsonElement("""{"revs_id":{"dyn_type":$type,"rid":$rid}}"""), body["web_repost_src"])
+            val contents = body.obj("dyn_req").obj("content").list("contents")
+            assertEquals(listOf(" 前 ", "@用户", " ", "[笑]"), contents.map { it.str("raw_text") })
+            assertEquals(listOf(1L, 2L, 1L, 9L), contents.map { it.number("type") })
+            assertEquals(listOf("", "85", "", ""), contents.map { it.str("biz_id") })
+            val comment = fixture.requests.single { it.url.encodedPath == BiliEndpoints.replyAdd }
+            assertEquals("42", comment.header("x-bili-mid"))
+            assertEquals(share.header("Cookie"), comment.header("Cookie"))
+            assertEquals(mapOf("type" to "1", "oid" to "100", "message" to " 前 @用户 [笑]",
+                "at_name_to_mid" to """{"用户":85}""", "csrf" to "main-csrf"), form(comment))
+        }
+    }
+
+    @Test fun videoShareReportsPublishResultBeforeSlowCommentFailureEvenIfPublishFails() = runBlocking {
+        for (publishSucceeds in listOf(true, false)) {
+            val commentStarted = CountDownLatch(1)
+            val published = CountDownLatch(1)
+            val fixture = Fixture(responseFor = { request ->
+                if (request.url.encodedPath == BiliEndpoints.replyAdd) {
+                    commentStarted.countDown()
+                    if (published.await(5, TimeUnit.SECONDS)) """{"code":-403,"message":"评论被拒绝"}"""
+                    else """{"code":-1,"message":"未及时收到发布结果"}"""
+                } else if (!commentStarted.await(5, TimeUnit.SECONDS)) {
+                    """{"code":-1,"message":"评论未独立开始"}"""
+                } else if (publishSucceeds) """{"code":0,"data":{"dyn_id":"789"}}"""
+                else """{"code":-400,"message":"发布被拒绝"}"""
+            })
+            val notices = mutableListOf<String?>()
+            fixture.source.shareVideo(42L, 321L, 4097, ReplyDraft().insert("正文"), commentAid = 100L,
+                onPublished = { notices += it.getOrNull() ?: it.exceptionOrNull()?.message; published.countDown() },
+                onCommentFailure = { notices += it.message })
+            assertEquals(listOf(if (publishSucceeds) "789" else "发布被拒绝", "评论被拒绝"), notices)
+        }
+    }
+
+    @Test fun videoShareRejectsAMismatchedOrMissingMainSessionBeforeEitherRequest() = runBlocking {
+        for ((fixture, mid) in listOf(Fixture() to 99L, Fixture(csrf = null) to 42L)) {
+            fixture.source.shareVideo(mid, 321L, 4097, ReplyDraft().insert("正文"), commentAid = 100L,
+                onPublished = { assertEquals("账号未登录", it.exceptionOrNull()?.message) },
+                onCommentFailure = { throw it })
+            assertTrue(fixture.requests.isEmpty())
+        }
     }
 
     @Test fun publishDynamicValidatesTextAndLoginBeforeNetwork() = runBlocking {

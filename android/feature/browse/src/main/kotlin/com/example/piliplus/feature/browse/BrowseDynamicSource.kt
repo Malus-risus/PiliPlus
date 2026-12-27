@@ -2,8 +2,14 @@ package com.example.piliplus.feature.browse
 
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
 import java.util.concurrent.ThreadLocalRandom
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -325,9 +331,67 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             "收藏夹不可分享"
         }
         // A folder's route id must never reach the dynamic edit endpoint as a post id.
-        val action = BrowseAction("publishDynamic", "favoriteFolder", emptyMap(),
-            values = mapOf("rid" to id.toString(), "dynType" to "4300"), currentMid = mid)
+        return shareByRid(mid, id, 4300, draft)
+    }
+
+    suspend fun shareVideo(
+        mid: Long, rid: Long, dynType: Int, draft: ReplyDraft, commentAid: Long?,
+        onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
+    ): Unit = coroutineScope {
+        var comment: Deferred<Result<Unit>>? = null
+        val publication = shareResult {
+            require(rid > 0) { "视频标识缺失" }
+            val api = repository.api.boundTo(BiliEndpoints.createDynamic)
+            shareCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic, mid)
+            val bound = BrowseDynamicSource(BiliRepository(api))
+            if (commentAid != null && draft.value.text.isNotEmpty()) {
+                comment = async { shareResult { bound.commentOnVideo(mid, commentAid, draft) } }
+            }
+            bound.shareByRid(mid, rid, dynType, draft)
+        }
+        onPublished(publication)
+        // Report the publication before waiting for the optional comment.
+        comment?.await()?.exceptionOrNull()?.let { onCommentFailure(it) }
+    }
+
+    private suspend fun commentOnVideo(mid: Long, aid: Long, draft: ReplyDraft) {
+        require(aid > 0) { "视频标识缺失" }
+        val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
+        val response = reader.post(BiliEndpoints.replyAdd, parameters = { bound, url ->
+            val csrf = shareCsrf(bound, url, mid)
+            buildMap {
+                put("type", 1)
+                put("oid", aid)
+                put("message", draft.message)
+                val mentions = draft.mentions
+                if (mentions.isNotEmpty()) {
+                    put("at_name_to_mid", JsonObject(mentions.mapValues { JsonPrimitive(it.value) }).toString())
+                }
+                put("csrf", csrf)
+            }
+        }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })
+        BiliBrowseDataSource.checkCode(response)
+    }
+
+    private suspend fun shareByRid(mid: Long, rid: Long, dynType: Int, draft: ReplyDraft): String? {
+        val action = BrowseAction("publishDynamic", "", emptyMap(),
+            values = mapOf("rid" to rid.toString(), "dynType" to dynType.toString()), currentMid = mid)
         return publishDynamic(action, draft).str("dyn_id").takeIf { it.isNotBlank() }
+    }
+
+    private fun shareCsrf(bound: NetworkSession, url: String, mid: Long): String {
+        val account = browseAccountMetadata(bound, url)
+        val csrf = bound.csrfFor(url)
+        require(mid > 0 && account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
+        return csrf
+    }
+
+    private suspend fun <T> shareResult(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
     }
 
     private suspend fun publishDynamic(action: BrowseAction, share: ReplyDraft? = null): JsonObject {
@@ -365,10 +429,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         if (share != null) {
             val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
             val response = reader.post(BiliEndpoints.createDynamic, json = body, parameters = { bound, url ->
-                val account = browseAccountMetadata(bound, url)
-                val csrf = bound.csrfFor(url)
-                require(account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
-                createParameters(csrf)
+                createParameters(shareCsrf(bound, url, mid))
             }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })
             BiliBrowseDataSource.checkCode(response)
             return response.obj("data")

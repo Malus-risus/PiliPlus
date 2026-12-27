@@ -50,7 +50,49 @@ class BiliBrowseDataSource(
 
     /** PageUtils.viewPgc / VideoCardV.pushDetail resolve the actual episode/CID before navigation. */
     override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? {
+        item.chatShare?.let { return resolveChatShare(it) }
         if (item.destination != "video") return super.resolveDestination(item, currentMid)
+        return resolveVideoDestination(item)
+    }
+
+    private suspend fun resolveChatShare(card: ChatShareContent): Pair<String, Map<String, String>>? = when (card.source) {
+        2, 11 -> {
+            val byRid = card.source == 2
+            val id = requireNotNull(card.id) { "动态标识缺失" }
+            val data = repository.dynamicDetail(id, byRid = byRid)
+            val detail = data["item"] as? JsonObject
+                ?: throw ApiException(-32700, "浏览响应 item 格式错误", data)
+            if (detail.obj("basic").number("comment_type") == 12L) {
+                // Flutter's opus branch needs the original dynamic id. The album call supplies only a rid.
+                require(!byRid) { "动态标识缺失" }
+                "article" to mapOf("id" to id, "type" to "opus")
+            } else {
+                // shortcut: the detail screen fetches again, reuse the response when route payloads can carry it.
+                "dynamicDetail" to mapOf((if (byRid) "rid" else "id") to id)
+            }
+        }
+        5 -> {
+            val aid = card.id?.toLongOrNull()?.takeIf { it > 0 }
+            require(aid != null || card.bvid != null) { "null" }
+            val args = buildMap {
+                aid?.let { put("aid", it.toString()) }
+                card.bvid?.let { put("bvid", it) }
+            }
+            resolveVideoDestination(BrowseItem(card.id.orEmpty(), card.title, cover = card.thumb, arguments = args),
+                chatVideo = true)
+        }
+        6 -> "article" to mapOf("id" to requireNotNull(card.id) { "专栏标识缺失" }, "type" to "read")
+        16 -> {
+            // The Flutter sender writes epId.toString(), while viewPgc takes int?. Accept either wire form.
+            val epId = requireNotNull(card.id?.toLongOrNull()?.takeIf { it > 0 }) { "剧集编号缺失" }
+            resolveVideoDestination(BrowseItem(epId.toString(), card.title, arguments = mapOf("epId" to epId.toString())))
+        }
+        else -> throw UnsupportedOperationException("unsupported source type: ${card.sourceText}")
+    }
+
+    private suspend fun resolveVideoDestination(
+        item: BrowseItem, chatVideo: Boolean = false,
+    ): Pair<String, Map<String, String>>? {
         val args = item.arguments
         val seasonId = args["seasonId"]?.toLongOrNull()?.takeIf { it > 0 }
         val epId = (args["epId"] ?: args["epid"])?.toLongOrNull()?.takeIf { it > 0 }
@@ -66,19 +108,35 @@ class BiliBrowseDataSource(
         val resolved = args.toMutableMap().apply {
             bvid?.let { put("bvid", it) }
             put("cover", item.cover)
-            put("title", item.title)
+            if (!chatVideo) put("title", item.title)
             put("isVertical", item.metadata.isVertical.toString())
         }
         if (args["cid"]?.toLongOrNull()?.takeIf { it > 0 } == null) {
             val envelope = reader.get(BiliEndpoints.ab2c,
-                parameters = { _, _ -> mapOf("aid" to aid, "bvid" to bvid) },
+                parameters = { _, _ -> mapOf("aid" to aid.takeUnless { chatVideo }, "bvid" to bvid) },
                 headers = { bound, url -> headers(accountMetadata(bound, url)) })
+            if (chatVideo && envelope.int("code") != 0) {
+                throw ApiException(envelope.int("code"), "ab2c error: ${envelope.str("message")}", envelope)
+            }
             checkCode(envelope)
             val list = envelope["data"]
             if (list == null || list == JsonNull) return null
             val page = (list as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
             val cid = optionalNumber(page, "cid") ?: return null
             resolved["cid"] = cid.toString()
+            if (chatVideo) {
+                val dimension = page.obj("dimension")
+                val width = dimension.number("width")
+                val height = dimension.number("height")
+                if (width > 0 && height > 0) {
+                    val rotated = dimension.number("rotate") == 1L
+                    val displayWidth = if (rotated) height else width
+                    val displayHeight = if (rotated) width else height
+                    resolved["dimensionWidth"] = displayWidth.toString()
+                    resolved["dimensionHeight"] = displayHeight.toString()
+                    resolved["isVertical"] = (displayHeight > displayWidth).toString()
+                }
+            }
         }
         return "video" to resolved.toMap()
     }

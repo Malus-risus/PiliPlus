@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -75,6 +76,7 @@ internal fun PlayerSurface(
     interactionActive: Boolean = false,
     onBack: (() -> Unit)? = null,
     onHome: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
     extraControls: @Composable RowScope.() -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -332,6 +334,11 @@ internal fun PlayerSurface(
                         Icon(Icons.Filled.Home, "返回主页", Modifier.size(15.dp), tint = Color.White)
                     }
                 }
+            }
+        }
+        if (controls && fullscreen && !pip && !locked && onShare != null) {
+            IconButton(onClick = onShare, modifier = Modifier.align(Alignment.TopEnd).offset(y = 46.dp).size(42.dp, 34.dp)) {
+                Icon(Icons.Outlined.IosShare, "分享", Modifier.size(19.dp), tint = Color.White)
             }
         }
         if (controls && !pip && !locked) Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.65f)).padding(horizontal = 8.dp)) {

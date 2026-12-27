@@ -15,16 +15,18 @@ internal fun JsonObject.playbackEpisodeId(pugv: Boolean): Long? = try {
     null
 }
 
+internal fun JsonObject.pgcVideoPlaylist(fallbackBvid: String, pugv: Boolean = false): List<VideoPlaylistItem> =
+    pgcEpisodes().mapNotNull {
+        val cid = it.number("cid")
+        if (cid <= 0) return@mapNotNull null
+        val id = it.playbackEpisodeId(pugv) ?: return@mapNotNull null
+        VideoPlaylistItem(it.text("bvid", fallbackBvid), cid, it.text("long_title").ifBlank { it.text("title") }, id)
+    }.distinctBy(VideoPlaylistItem::episodeId)
+
 internal fun videoPlaylist(detail: JsonObject?, source: PlaybackSource?): List<VideoPlaylistItem> {
     if (detail == null || source == null) return emptyList()
     if (source.episodeId != null) {
-        val pugv = source.pugvAid != null
-        return detail.pgcEpisodes().mapNotNull {
-            val cid = it.number("cid")
-            if (cid <= 0) return@mapNotNull null
-            val id = it.playbackEpisodeId(pugv) ?: return@mapNotNull null
-            VideoPlaylistItem(it.text("bvid", source.bvid), cid, it.text("long_title").ifBlank { it.text("title") }, id)
-        }.distinctBy(VideoPlaylistItem::episodeId)
+        return detail.pgcVideoPlaylist(source.bvid, source.pugvAid != null)
     }
     val pages = detail.objects("pages")
     if (pages.size > 1) return pages.filter { it.number("cid") > 0 }.map {

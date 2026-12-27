@@ -10,6 +10,18 @@ class VideoPlaylistTest {
     private val source = PlaybackSource("BV1", 101, episodeId = 10, title = "", durationMs = 0,
         video = emptyList(), audio = emptyList())
 
+    @Test fun seasonMetadataProvidesEpisodeChoicesWithoutAStream() {
+        val detail = Json.parseToJsonElement("""{
+            "episodes":[{"id":1,"ep_id":10,"cid":101,"title":"1"}],
+            "section":[{"episodes":[{"id":2,"ep_id":20,"cid":102,"bvid":"BV2","long_title":"Second"}]}]
+        }""").jsonObject
+
+        assertEquals(listOf(
+            VideoPlaylistItem("BV1", 101, "1", 10),
+            VideoPlaylistItem("BV2", 102, "Second", 20),
+        ), detail.pgcVideoPlaylist("BV1"))
+    }
+
     @Test fun pgcUsesEpIdAcrossSectionsAndKeepsTheFirstCopy() {
         val detail = Json.parseToJsonElement("""{
             "episodes":[{"id":20,"ep_id":10,"cid":101}],

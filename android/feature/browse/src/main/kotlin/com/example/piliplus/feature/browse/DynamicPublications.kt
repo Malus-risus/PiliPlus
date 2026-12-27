@@ -50,14 +50,13 @@ class DynamicPublications(
 
     internal fun created(author: Long, id: String, text: String) {
         if (mid != author) return
-        val client = repository.api.boundTo(BiliEndpoints.dynamicDetail)
-        val account = browseAccountMetadata(client.session, BiliHttp.apiBaseUrl + BiliEndpoints.dynamicDetail)
+        val client = repository.api.boundTo(BiliEndpoints.createDynamic)
+        val account = browseAccountMetadata(client.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic)
         if (!account.loggedIn || account.mid != author) return
-        val bound = BiliRepository(client)
         viewModelScope.launch {
             delay(450)
             try {
-                val item = bound.dynamicDetail(id)["item"] as? JsonObject ?: return@launch
+                val item = repository.dynamicDetail(id)["item"] as? JsonObject ?: return@launch
                 val row = BrowseParsers.dynamic(item)
                 newItems.update { listOf(row) + it }
             } catch (error: CancellationException) {
@@ -70,7 +69,7 @@ class DynamicPublications(
         viewModelScope.launch {
             delay(5_000)
             val visible = try {
-                bound.isDynamicPublic(id)
+                repository.isDynamicPublic(id)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

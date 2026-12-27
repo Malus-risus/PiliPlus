@@ -20,7 +20,34 @@ data class BrowseItem(
     val arguments: Map<String, String> = emptyMap(),
     val raw: JsonObject = JsonObject(emptyMap()),
     val metadata: BrowseCardMetadata = BrowseCardMetadata(),
+    val chatShare: ChatShareContent? = null,
 )
+
+data class ChatShareContent(
+    val source: Int?,
+    val sourceText: String,
+    val id: String?,
+    val bvid: String?,
+    val thumb: String,
+    val title: String,
+    val headline: String?,
+    val author: String?,
+    val isOwner: Boolean,
+    val timestampSeconds: Long,
+    val revoked: Boolean,
+    val autoReply: Boolean,
+) {
+    internal val authorLine: String?
+        get() = author?.let {
+            when (source) {
+                2 -> "$it · 相簿"
+                5 -> "$it · 视频"
+                6 -> "$it · 专栏"
+                11 -> "$it · 动态"
+                else -> it
+            }
+        }
+}
 
 enum class BrowseKind { Video, Season, Dynamic, Member, Folder, Reply, Message, Article, Topic, Vote, Text, Live }
 

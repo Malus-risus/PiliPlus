@@ -144,8 +144,10 @@ class BiliRepository(
             if (hostMid != null) mapOf("host_mid" to hostMid) else mapOf("type" to type))
 
     suspend fun dynamicDetail(id: String, byRid: Boolean = false): JsonObject {
+        // Detail uses the heartbeat cookie, but the query carries the main account's CSRF.
+        val csrf = api.session.csrf
         val client = api.boundTo(BiliEndpoints.dynamicDetail)
-        return client.get(BiliEndpoints.dynamicDetail, dynamicDetailParameters(id, byRid, client.session.csrf))
+        return client.get(BiliEndpoints.dynamicDetail, dynamicDetailParameters(id, byRid, csrf))
     }
 
     suspend fun isDynamicPublic(id: String): Boolean {

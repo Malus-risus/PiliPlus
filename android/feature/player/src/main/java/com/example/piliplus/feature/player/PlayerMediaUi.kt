@@ -2,8 +2,13 @@ package com.example.piliplus.feature.player
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.verify.domain.DomainVerificationManager
+import android.content.pm.verify.domain.DomainVerificationUserState
+import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.rememberTransformableState
@@ -29,6 +34,38 @@ internal fun Context.copyPlayerText(value: String) {
 
 internal fun Context.sharePlayerText(value: String) {
     startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), null))
+}
+
+internal fun Context.openPlayerExternalUrl(url: String): String? = try {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val verified = if (Build.VERSION.SDK_INT >= 31) {
+        val state = runCatching {
+            getSystemService(DomainVerificationManager::class.java)
+                ?.getDomainVerificationUserState(packageName)?.hostToStateMap?.get("*.bilibili.com")
+        }.getOrNull()
+        state == DomainVerificationUserState.DOMAIN_STATE_VERIFIED || state == DomainVerificationUserState.DOMAIN_STATE_SELECTED
+    } else false
+    if (!verified) {
+        startActivity(intent)
+        null
+    } else {
+        val external = packageManager.queryIntentActivities(intent, 0).mapNotNull { result ->
+            val info = result.activityInfo
+            if (info.packageName == packageName) null else Intent(intent).setComponent(ComponentName(info.packageName, info.name))
+        }
+        when (external.size) {
+            0 -> "package not found"
+            1 -> { startActivity(external.single()); null }
+            else -> {
+                startActivity(Intent.createChooser(external.first(), null)
+                    .putExtra(Intent.EXTRA_INITIAL_INTENTS, external.drop(1).toTypedArray())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                null
+            }
+        }
+    }
+} catch (exception: Exception) {
+    exception.toString()
 }
 
 internal fun mediaCount(count: Long): String {

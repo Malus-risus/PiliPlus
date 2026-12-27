@@ -419,13 +419,15 @@ open class BrowseViewModel(
         }
 
     fun open(item: BrowseItem) {
-        if (mutableState.value.busy || item.destination == null) return
+        if (mutableState.value.busy || (item.destination == null && item.chatShare == null)) return
         val selected = snapshotBrowseItem(item)
         mutableState.update { it.copy(busy = true) }
         viewModelScope.launch {
             try {
                 val target = source.resolveDestination(selected, currentMid)
-                mutableState.update { it.copy(busy = false, notice = if (target == null) "视频资源获取失败" else it.notice) }
+                mutableState.update {
+                    it.copy(busy = false, notice = if (target == null && selected.chatShare?.source != 5) "视频资源获取失败" else it.notice)
+                }
                 target?.let { mutableNavigation.value = it.first to it.second.toMap() }
             } catch (cancelled: CancellationException) {
                 mutableState.update { it.copy(busy = false) }

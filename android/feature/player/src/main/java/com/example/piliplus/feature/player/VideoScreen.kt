@@ -7,6 +7,7 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -19,6 +20,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.IosShare
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -39,11 +42,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -54,6 +59,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import com.example.piliplus.core.data.PreferenceBox
+import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
@@ -94,6 +100,8 @@ fun VideoScreen(
     onFolderResultConsumed: () -> Unit = {},
     seasonAccounts: SeasonAccounts = SeasonAccounts(accountId, accountId),
     apiForAccount: (String?) -> BiliApiClient = { repository.api.boundTo(BiliEndpoints.addFavPugv) },
+    shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
+    shareToDynamic: (@Composable (VideoDynamicShare, () -> Unit) -> Unit)? = null,
     courseImage: @Composable (String, Modifier, Boolean) -> Unit = { url, imageModifier, _ ->
         coil3.compose.AsyncImage(https(url), null, imageModifier, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
     },
@@ -188,6 +196,28 @@ fun VideoScreen(
     val actionAid = episode?.number("aid")?.takeIf { it > 0 } ?: detail?.number("aid") ?: 0
     val actionEpisode = if (ugc || course) null
         else ui.source?.episodeId?.takeIf { it > 0 && (activeEpisodeId == null || it == activeEpisodeId) }
+    val share = remember(detail, course, ugc, activeBvid, bvid, aid, activeEpisodeId, selectedCid, page) {
+        when {
+            detail == null || course -> null
+            ugc -> ugcVideoShare(detail, activeBvid, aid.takeIf { activeBvid == bvid }, selectedCid, page)
+            else -> pgcVideoShare(detail, activeEpisodeId, selectedCid)
+        }
+    }
+    var shareDialog by remember(share?.url) { mutableStateOf(false) }
+    var sharePosition by remember(share?.url) { mutableStateOf<Long?>(null) }
+    var shareMessage by remember(share?.url, seasonAccounts.main) { mutableStateOf<JsonObject?>(null) }
+    var shareDynamic by remember(share?.url, seasonAccounts.main) { mutableStateOf<VideoDynamicShare?>(null) }
+    val openShare = {
+        runOnMain {
+            sharePosition = source?.takeIf { share?.matches(it) == true }?.let { media ->
+                controller?.takeIf {
+                    ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken &&
+                        isPlaybackMedia(it.currentMediaItem?.mediaId, media.downloadId)
+                }?.let { media.globalPositionMs(it.currentMediaItemIndex, it.currentPosition) }
+            }
+            shareDialog = share != null
+        }
+    }
     val replyTarget = videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
     var threadTarget by rememberSaveable(activeBvid, aid, activeEpisodeId, selectedCid, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
     val showReplies = savedSettings.bool(if (ugc) "showVideoReply" else "showBangumiReply", true)
@@ -227,7 +257,9 @@ fun VideoScreen(
     val playlistList = rememberLazyListState()
     var commentCount by remember(replyTarget) { mutableStateOf<Long?>(null) }
     val count = commentCount ?: if (ugc) detail?.obj("stat")?.number("reply", -1) else null
-    val playlist = videoPlaylist(detail, source)
+    val playlist = if (!ugc && !course) {
+        detail?.takeIf { episode != null }?.pgcVideoPlaylist(actionBvid).orEmpty()
+    } else videoPlaylist(detail, source)
     val horizontalSeasonPanel = savedSettings.bool(
         "horizontalSeasonPanel",
         horizontalScreen,
@@ -577,13 +609,17 @@ fun VideoScreen(
                                 style = MaterialTheme.typography.labelMedium)
                         }
                     }
-                    TextButton(onClick = {
-                        val url = if (episodeId != null) "https://www.bilibili.com/bangumi/play/ep$episodeId" else "https://www.bilibili.com/video/$actionBvid"
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "${source?.title.orEmpty()} $url"), "分享视频"))
-                    }) { Text("分享") }
+                    if (share != null) Column(
+                        Modifier.clickable(role = androidx.compose.ui.semantics.Role.Button, onClick = openShare)
+                            .padding(horizontal = 12.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Icon(Icons.Outlined.IosShare, if (ugc) "分享" else "转发", tint = color)
+                        Text(mediaCount(share.count), color = color, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
-            if (!showPlaylistTab && playlist.size > 1) item { Text(if (activeEpisodeId != null) "选集" else if (detail?.objects("pages").orEmpty().size > 1) "分P" else "合集", style = MaterialTheme.typography.titleMedium) }
+            if (!showPlaylistTab && playlist.size > 1) item { Text(if (!ugc) "选集" else if (detail?.objects("pages").orEmpty().size > 1) "分P" else "合集", style = MaterialTheme.typography.titleMedium) }
             if (!showPlaylistTab) items(playlist, key = { "playlist-" + it.cid }) { item ->
                 if (playlist.size > 1) OutlinedButton(onClick = { selectPlayback(item) }, modifier = Modifier.fillMaxWidth()) { Text(item.title + if (source?.cid == item.cid) " · 正在播放" else "") }
             }
@@ -600,9 +636,12 @@ fun VideoScreen(
         ?.firstOrNull { it.number("cid") == (metadata?.cid ?: selectedCid) }?.obj("dimension") else null
     val width = dimension?.number("width") ?: 0L
     val height = dimension?.number("height") ?: 0L
+    val initialWidth = mediaArguments["dimensionWidth"]?.toLongOrNull() ?: 0L
+    val initialHeight = mediaArguments["dimensionHeight"]?.toLongOrNull() ?: 0L
     val ratio = when {
         track != null -> track.width.toFloat() / track.height
         width > 0 && height > 0 -> if (dimension?.number("rotate") == 1L) height.toFloat() / width else width.toFloat() / height
+        initialWidth > 0 && initialHeight > 0 -> initialWidth.toFloat() / initialHeight
         mediaArguments["isVertical"] == "true" -> 9f / 16f
         else -> 16f / 9f
     }
@@ -654,6 +693,7 @@ fun VideoScreen(
                 onPrevious = if (playback.size > 1) ({ movePlayback(-1) }) else null,
                 onNext = if (playback.size > 1) ({ movePlayback(1) }) else null,
                 interactionActive = tripling, onBack = backFromPane, onHome = onHome,
+                onShare = openShare.takeIf { share != null && savedSettings.bool("showFSActionItem", true) },
                 extraControls = { if (fullPlayer) streamControls() })
             else Box(playerModifier, contentAlignment = Alignment.Center) {
                 if (!pip) IconButton(backFromPane, Modifier.align(Alignment.TopStart)) {
@@ -748,6 +788,36 @@ fun VideoScreen(
             }
         }
     }
+    if (shareDialog && share != null) {
+        val timedUrl = videoShareTime(share.url, sharePosition)
+        val url = if (ugc) share.url else timedUrl
+        val copy = { value: String -> shareDialog = false; context.copyPlayerText(value); onNotice("已复制") }
+        Dialog(onDismissRequest = { shareDialog = false }) {
+            Surface(shape = MaterialTheme.shapes.extraLarge, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
+                Column(Modifier.widthIn(min = 280.dp).width(IntrinsicSize.Max).padding(vertical = 12.dp)) {
+                    VideoShareOption("复制链接", dense = ugc, trailing = if (ugc && timedUrl != url) ({
+                        IconButton(onClick = { copy(timedUrl) }) { Icon(Icons.Outlined.Timer, "精确分享") }
+                    }) else null) { copy(url) }
+                    VideoShareOption("其它app打开", dense = ugc) {
+                        shareDialog = false
+                        context.openPlayerExternalUrl(url)?.let(onNotice)
+                    }
+                    VideoShareOption("分享视频", dense = ugc) {
+                        shareDialog = false
+                        context.sharePlayerText(if (ugc) share.text else "${share.text} - $url")
+                    }
+                    if (shareToDynamic != null && seasonAccounts.main != null && share.dynamic != null) {
+                        VideoShareOption("分享至动态", dense = ugc) { shareDialog = false; shareDynamic = share.dynamic }
+                    }
+                    if (shareToMessage != null && seasonAccounts.main != null && share.message != null) {
+                        VideoShareOption("分享至消息", dense = ugc) { shareDialog = false; shareMessage = share.message }
+                    }
+                }
+            }
+        }
+    }
+    shareMessage?.let { content -> shareToMessage?.invoke(content) { shareMessage = null } }
+    shareDynamic?.let { content -> shareToDynamic?.invoke(content) { shareDynamic = null } }
     if (shootDanmaku) ModalBottomSheet(onDismissRequest = { shootDanmaku = false }, dragHandle = null) {
         Row(Modifier.fillMaxWidth().imePadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = actions.message, onValueChange = actionsModel::setMessage, placeholder = { Text("发送弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -768,6 +838,21 @@ fun VideoScreen(
     }
     VideoDownloadDialog(downloadModel, downloadState, source, { settingsModel.set("cachePlayInfo", JsonPrimitive(it)) }) {
         action { context.startActivity(Intent("com.example.piliplus.SHORTCUT", android.net.Uri.parse("piliplus://download")).setPackage(context.packageName)) }
+    }
+}
+
+@Composable
+private fun VideoShareOption(
+    label: String, dense: Boolean, trailing: (@Composable () -> Unit)? = null, action: () -> Unit,
+) {
+    if (!dense) {
+        PlayerShareOption(label, action)
+        return
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = action)
+        .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), fontSize = 14.sp)
+        trailing?.invoke()
     }
 }
 

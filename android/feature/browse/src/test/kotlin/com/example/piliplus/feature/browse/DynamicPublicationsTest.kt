@@ -35,6 +35,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -71,7 +72,7 @@ class DynamicPublicationsTest {
     }
 
     @Test fun enabledCheckQueriesAnonymouslyAfterFiveSecondsAndDismissConsumesTheResult() = runTest(dispatcher) {
-        val fixture = Fixture()
+        val fixture = Fixture(heartbeatMid = OTHER_ACCOUNT)
         val model = publications(fixture, preferences = checksEnabled)
         val start = currentTime
 
@@ -87,6 +88,10 @@ class DynamicPublicationsTest {
         val (anonymous, signedIn) = fixture.requests.partition { it.isAnonymous() }
         assertDetailRequest(signedIn.single(), anonymous = false)
         assertDetailRequest(anonymous.single(), anonymous = true)
+        assertEquals("DedeUserID=$OTHER_ACCOUNT; SESSDATA=synthetic", signedIn.single().boundCookie())
+        assertEquals("main-csrf", signedIn.single().url.queryParameter("csrf"))
+        assertNull(anonymous.single().boundCookie())
+        assertNull(anonymous.single().url.queryParameter("csrf"))
         val result = model.results.value.single()
         assertEquals(DynamicCheck(ID, TEXT, visible = false), result)
         model.dismiss(result)
@@ -129,11 +134,17 @@ class DynamicPublicationsTest {
         assertEquals(anonymous, request.isAnonymous())
     }
 
-    private class Fixture(cookieMid: Long = AUTHOR) {
+    private class Fixture(cookieMid: Long = AUTHOR, heartbeatMid: Long = cookieMid) {
         val requests = ConcurrentLinkedQueue<Request>()
-        private val session = object : NetworkSession by AnonymousSession {
+        private class AccountSession(private val mid: Long, override val csrf: String) : NetworkSession by AnonymousSession {
             override fun bind(url: String): NetworkSession = this
-            override fun cookieHeader(url: String): String = "DedeUserID=$cookieMid; SESSDATA=synthetic"
+            override fun csrfFor(url: String): String = csrf
+            override fun cookieHeader(url: String): String = "DedeUserID=$mid; SESSDATA=synthetic"
+        }
+        private val main = AccountSession(cookieMid, "main-csrf")
+        private val heartbeat = AccountSession(heartbeatMid, "heartbeat-csrf")
+        private val session = object : NetworkSession by main {
+            override fun bind(url: String): NetworkSession = if (url.endsWith(BiliEndpoints.dynamicDetail)) heartbeat else main
         }
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -154,5 +165,7 @@ class DynamicPublicationsTest {
         val checksEnabled = AppPreferences(setting = JsonObject(mapOf("enableCreateDynAntifraud" to JsonPrimitive(true))))
 
         fun Request.isAnonymous() = tag(NetworkSession::class.java) === AnonymousSession
+
+        fun Request.boundCookie() = tag(NetworkSession::class.java)?.cookieHeader(url.toString())
     }
 }

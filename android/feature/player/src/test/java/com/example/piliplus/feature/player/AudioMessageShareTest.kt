@@ -24,7 +24,7 @@ class AudioMessageShareTest {
             }""",
         ).jsonObject
 
-        assertEquals(expected, audioMessageShareContent(detail))
+        assertEquals(expected, ugcMessageShareContent(detail))
     }
 
     @Test fun doesNotSubstituteBvidOrCidForMissingOrInvalidAid() {
@@ -33,7 +33,7 @@ class AudioMessageShareTest {
             """{"bvid":"BV1fixture","cid":42,"aid":0}""",
             """{"bvid":"BV1fixture","cid":42,"aid":"not-an-id"}""",
         )) {
-            assertNull(audioMessageShareContent(Json.parseToJsonElement(detail).jsonObject))
+            assertNull(ugcMessageShareContent(Json.parseToJsonElement(detail).jsonObject))
         }
     }
 }

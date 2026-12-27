@@ -55,7 +55,7 @@ internal data class LibrarySelection(
 )
 
 internal class LibrarySearchViewModel private constructor(
-    repository: BiliRepository, private val main: BiliRepository,
+    repository: BiliRepository, private val main: BiliRepository, private val sharing: BrowseDynamicSource,
     private val scope: String, args: Map<String, String>, private val mid: Long?,
     private val detail: Boolean, source: BrowseDataSource,
 ) : BrowseViewModel(source, scope, args, mid, loadImmediately = detail || scope == "favorite") {
@@ -114,7 +114,7 @@ internal class LibrarySearchViewModel private constructor(
         val header = state.value.header ?: return
         if (current.working || mid == null || header.id.toLongOrNull() != folder || folder == null) return
         execute {
-            val id = BrowseDynamicSource(main).shareFolder(header, mid, draft)
+            val id = sharing.shareFolder(header, mid, draft)
             mutable.value = LibrarySelection(notice = "转发成功")
             if (id != null) publications?.created(mid, id, draft.message)
         }
@@ -248,7 +248,8 @@ internal class LibrarySearchViewModel private constructor(
                 BiliRepository(api.boundTo(BiliEndpoints.toViewLater))
             } else source
             val reader = if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(source) else dataSource
-            return LibrarySearchViewModel(source, main, scope, filters, mid, route == "favoriteFolder", reader)
+            return LibrarySearchViewModel(source, main, BrowseDynamicSource(BiliRepository(api)), scope, filters, mid,
+                route == "favoriteFolder", reader)
         }
     }
 }

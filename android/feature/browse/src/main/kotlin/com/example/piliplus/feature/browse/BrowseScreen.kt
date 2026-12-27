@@ -285,7 +285,7 @@ fun BrowseScreen(
     }
     LaunchedEffect(state.notice) {
         state.notice?.let {
-            if (replies && searchFeedback != null) searchFeedback.showNotice(it)
+            if ((replies || normalized == "whisperDetail") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
         }
@@ -455,6 +455,8 @@ fun BrowseScreen(
                                             else -> null
                                         }, onMore = showMenu, prompt = ::requestAction)
                                     }
+                                } else if (normalized == "whisperDetail" && item.chatShare != null) {
+                                    ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)
                                 } else if (normalized == "vote" && item.kind == BrowseKind.Vote) {
                                     OutlinedCard(Modifier.fillMaxWidth().clickable {
                                         val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1

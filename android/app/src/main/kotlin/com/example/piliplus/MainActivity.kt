@@ -101,6 +101,7 @@ import com.example.piliplus.feature.browse.BubbleScreen
 import com.example.piliplus.feature.browse.CreateFavScreen
 import com.example.piliplus.feature.browse.DynamicPublications
 import com.example.piliplus.feature.browse.DynamicVisibilityDialog
+import com.example.piliplus.feature.browse.VideoDynamicShareSheet
 import com.example.piliplus.feature.browse.EditProfileScreen
 import com.example.piliplus.feature.browse.FansMedalScreen
 import com.example.piliplus.feature.browse.LiveMedalPicker
@@ -333,8 +334,10 @@ private fun PiliPlusApp(
     BackHandler(atRoot, onBack = back)
 
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
-    val publications: DynamicPublications = viewModel(key = "publications:${account?.id}") {
-        DynamicPublications(graph.repository, graph.settings.preferences, account?.mid)
+    val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
+    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+    val publications: DynamicPublications = viewModel(key = "publications:${main?.id}") {
+        DynamicPublications(graph.repository, graph.settings.preferences, main?.mid)
     }
     var folderResults by rememberSaveable(account?.id) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
     // Each configured root keeps its own decorated stack while another root is displayed.
@@ -368,6 +371,7 @@ private fun PiliPlusApp(
                             bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
                             onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
                             account = account,
+                            main = main,
                             publications = publications,
                             folderResult = folderResults[resultKey],
                             onFolderResultConsumed = { folderResults = folderResults - resultKey },
@@ -550,6 +554,7 @@ private fun AppDestination(
     onTabFeedback: () -> Unit,
     onHome: () -> Unit,
     account: Account?,
+    main: Account?,
     publications: DynamicPublications,
     folderResult: Map<String, String>?,
     onFolderResultConsumed: () -> Unit,
@@ -689,10 +694,18 @@ private fun AppDestination(
                 onHome = onHome,
                 accountId = account?.id,
                 seasonAccounts = SeasonAccounts(
-                    roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.id,
+                    main?.id,
                     roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id,
                 ),
                 apiForAccount = graph::apiForAccount,
+                shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
+                shareToDynamic = { content, dismiss ->
+                    if (main != null) {
+                        VideoDynamicShareSheet(graph.repository, main.mid, content.rid, content.dynType, content.picture,
+                            content.title, content.author, content.authorMid, content.commentAid, navigate,
+                            publications, feedback, dismiss)
+                    }
+                },
                 courseImage = { url, modifier, avatar -> MineImage(url, images, modifier, avatar) },
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
                 folderResult = folderResult?.get("folder"),
@@ -914,7 +927,8 @@ private fun AppDestination(
                         dataSource = if (name == "reply" || name == "replyDetail") {
                             rememberReplySource(graph)
                         } else BrowseDataSource.Unavailable,
-                        currentMid = account?.mid, showTopBar = false,
+                        currentMid = if (name in setOf("dynamic", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
+                        showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),
                         searchSettings = graph.settings,

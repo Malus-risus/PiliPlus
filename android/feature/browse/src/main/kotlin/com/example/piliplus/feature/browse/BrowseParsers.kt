@@ -6,6 +6,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.longOrNull
 
 internal object BrowseParsers {
@@ -512,21 +514,47 @@ internal object BrowseParsers {
     fun chat(item: JsonObject, currentMid: Long?): BrowseItem {
         val decoded = contentObject(item.str("content"))
         val sender = item.str("sender_uid")
+        val isOwner = currentMid?.toString() == sender
         val type = item.number("msg_type")
+        val share = if (type == 7L && decoded != null) chatShare(decoded, item, isOwner) else null
         val content = when (type) {
             1L -> firstText(decoded?.str("content").orEmpty(), item.str("content"))
             2L -> "图片"
             5L -> "消息已撤回"
+            7L -> if (share == null) "系统消息" else ""
             else -> plainText(firstText(decoded?.str("content").orEmpty(), decoded?.str("title").orEmpty(),
                 decoded?.str("text").orEmpty(), "系统消息"))
         }
         return BrowseItem(
             id = firstText(item.str("msg_key"), item.str("msg_seqno")),
-            title = if (currentMid?.toString() == sender) "我" else "对方",
+            title = if (isOwner) "我" else "对方",
             content = content,
             pictures = if (type == 2L) listOfNotNull(decoded?.str("url")?.takeIf(String::isNotBlank)) else emptyList(),
             kind = BrowseKind.Message,
             raw = item,
+            chatShare = share,
+        )
+    }
+
+    private fun chatShare(content: JsonObject, message: JsonObject, isOwner: Boolean): ChatShareContent {
+        fun text(key: String) = (content[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        val sourceValue = content["source"] as? JsonPrimitive
+        val source = sourceValue?.takeUnless { it.isString }?.doubleOrNull
+            ?.let { value -> value.toInt().takeIf { it.toDouble() == value } }
+        val id = content["id"] as? JsonPrimitive
+        return ChatShareContent(
+            source = source,
+            sourceText = sourceValue?.contentOrNull ?: content["source"]?.toString() ?: "null",
+            id = id?.takeIf { it.isString || it.longOrNull != null }?.content?.takeIf(String::isNotBlank),
+            bvid = text("bvid")?.takeIf(String::isNotBlank),
+            thumb = secureImage(text("thumb").orEmpty()),
+            title = text("title").orEmpty(),
+            headline = text("headline")?.takeIf { source == 6 && it.isNotEmpty() },
+            author = (content["author"] as? JsonPrimitive)?.contentOrNull,
+            isOwner = isOwner,
+            timestampSeconds = message.number("timestamp"),
+            revoked = message.number("msg_status") == 1L,
+            autoReply = message.number("msg_source") in 8L..11L,
         )
     }
 

@@ -510,20 +510,20 @@ fun AudioScreen(
     if (shareDialog && current != null) {
         val url = au?.url ?: "https://www.bilibili.com/video/$activeBvid"
         val messageContent = if (oid == null && shareToMessage != null && current.bvid == activeBvid) {
-            detail?.takeIf { it.text("bvid", activeBvid) == activeBvid }?.let(::audioMessageShareContent)
+            detail?.takeIf { it.text("bvid", activeBvid) == activeBvid }?.let(::ugcMessageShareContent)
         } else null
         Dialog(onDismissRequest = { shareDialog = false }) {
             Surface(shape = MaterialTheme.shapes.extraLarge, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
                 Column(Modifier.widthIn(min = 280.dp).width(IntrinsicSize.Max)
                     .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
-                    AudioShareOption("复制链接") { shareDialog = false; context.copyPlayerText(url) }
-                    AudioShareOption("其它app打开") {
+                    PlayerShareOption("复制链接") { shareDialog = false; context.copyPlayerText(url) }
+                    PlayerShareOption("其它app打开") {
                         shareDialog = false
                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(url)), null))
                     }
-                    AudioShareOption("分享视频") { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }
-                    AudioShareOption("分享至动态") { shareDialog = false; actionsModel.showRepost() }
-                    if (messageContent != null) AudioShareOption("分享至消息") {
+                    PlayerShareOption("分享视频") { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }
+                    PlayerShareOption("分享至动态") { shareDialog = false; actionsModel.showRepost() }
+                    if (messageContent != null) PlayerShareOption("分享至消息") {
                         shareDialog = false
                         messageShare = messageContent
                     }
@@ -561,12 +561,12 @@ fun AudioScreen(
 }
 
 @Composable
-private fun AudioShareOption(label: String, action: () -> Unit) {
+internal fun PlayerShareOption(label: String, action: () -> Unit) {
     Text(label, Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action)
         .padding(horizontal = 16.dp, vertical = 14.dp), style = MaterialTheme.typography.bodyMedium)
 }
 
-internal fun audioMessageShareContent(detail: JsonObject): JsonObject? {
+internal fun ugcMessageShareContent(detail: JsonObject): JsonObject? {
     val aid = detail.number("aid").takeIf { it > 0 } ?: return null
     val title = detail.text("title")
     val owner = detail.obj("owner")

@@ -33,12 +33,24 @@ import com.example.piliplus.core.designsystem.BindModalSheetFeedback
 import com.example.piliplus.core.network.BiliApiClient
 import kotlinx.coroutines.delay
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FavoriteShareSheet(
     folder: BrowseItem, draft: ReplyDraft, api: BiliApiClient,
     navigate: (String, Map<String, String>) -> Unit, busy: Boolean,
     update: (ReplyDraft?) -> Unit, publish: () -> Unit,
+) = DynamicShareEditor(
+    picture = folder.cover, title = folder.title, author = folder.metadata.ownerName,
+    draft = draft, api = api, navigate = navigate, busy = busy,
+    update = { update(it) }, publish = publish, onDismiss = { update(null) },
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DynamicShareEditor(
+    picture: String?, title: String, author: String?, draft: ReplyDraft, api: BiliApiClient,
+    navigate: (String, Map<String, String>) -> Unit, busy: Boolean,
+    update: (ReplyDraft) -> Unit, publish: () -> Unit, onDismiss: () -> Unit,
+    topMention: ReplyMention? = null, toolbarEnd: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -47,7 +59,7 @@ internal fun FavoriteShareSheet(
     var typedAt by rememberSaveable { mutableStateOf(false) }
     val mentionList = rememberLazyListState()
     val focus = remember { FocusRequester() }
-    val dismiss = { if (!busy) update(null) }
+    val dismiss = { if (!busy) onDismiss() }
     ModalBottomSheet(
         onDismissRequest = dismiss, dragHandle = null,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -81,7 +93,7 @@ internal fun FavoriteShareSheet(
                     Box(Modifier.width(2.dp).height(26.dp).background(colors.primary))
                     Text("说点什么吧", color = colors.outline, fontSize = 15.sp, lineHeight = 26.sp)
                 }
-                FavoriteSharePreview(folder)
+                DynamicSharePreview(picture, title, author)
                 Spacer(Modifier.height(10.dp))
                 HorizontalDivider(color = colors.outline.copy(alpha = .1f))
                 Box(Modifier.fillMaxWidth().height(48.dp).clickable(enabled = !busy, onClick = dismiss),
@@ -107,15 +119,21 @@ internal fun FavoriteShareSheet(
                             mention = true
                         }
                     }
-                    FavoriteSharePreview(folder)
+                    DynamicSharePreview(picture, title, author)
                 }
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     ToolbarButton(if (emoji) "输入" else "表情", if (emoji) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, emoji) {
                         emoji = !emoji
                     }
+                    Spacer(Modifier.width(16.dp))
                     ToolbarButton("@", Icons.Default.AlternateEmail) {
                         typedAt = false
                         mention = true
+                    }
+                    if (toolbarEnd != null) {
+                        Spacer(Modifier.weight(1f))
+                        toolbarEnd()
                     }
                 }
                 if (emoji) Box(Modifier.height(panelHeight)) {
@@ -126,7 +144,7 @@ internal fun FavoriteShareSheet(
                 }
             }
         }
-        if (mention) ReplyMentionPicker(api, null, mentionList, onDismiss = { mention = false }) { users ->
+        if (mention) ReplyMentionPicker(api, topMention, mentionList, onDismiss = { mention = false }) { users ->
             update(draft.insertMentions(users, typedAt))
             typedAt = false
             mention = false
@@ -135,16 +153,17 @@ internal fun FavoriteShareSheet(
 }
 
 @Composable
-private fun FavoriteSharePreview(folder: BrowseItem) {
+private fun DynamicSharePreview(picture: String?, title: String, author: String?) {
     Spacer(Modifier.height(10.dp))
     Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), shape = RoundedCornerShape(12.dp)) {
         Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            AsyncImage(folder.cover, null, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
-            Spacer(Modifier.width(10.dp))
+            if (picture != null) {
+                AsyncImage(picture, null, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
+                Spacer(Modifier.width(10.dp))
+            }
             Column(Modifier.weight(1f)) {
-                if (folder.metadata.ownerName.isNotEmpty()) Text("@${folder.metadata.ownerName}",
-                    color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
-                Text(folder.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (!author.isNullOrEmpty()) Text("@$author", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp)
+                Text(title, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
