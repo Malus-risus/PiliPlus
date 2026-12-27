@@ -4,51 +4,69 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -57,17 +75,22 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.BiliColors
+import com.example.piliplus.core.designsystem.Dialog
+import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -184,8 +207,12 @@ internal data class FansMedalState(
     val pendingDeleteSnackbar: FansMedalItem? = null,
     val config: FansMedalConfig? = null,
     val configLoading: Boolean = false,
+    val configLoadFailed: Boolean = false,
     val showSettings: Boolean = false,
 )
+
+internal fun FansMedalState.shouldDismissLivePicker(): Boolean =
+    !loading && (error != null || items.isEmpty() || configLoadFailed)
 
 internal class FansMedalViewModel(private val repository: BiliRepository) : ViewModel() {
     private val mutableState = MutableStateFlow(FansMedalState())
@@ -251,56 +278,44 @@ internal class FansMedalViewModel(private val repository: BiliRepository) : View
         }
     }
 
-    fun wear(item: FansMedalItem) {
-        if (item.id <= 0L) {
+    fun wear(item: FansMedalItem) = changeWearing(item, wear = true)
+
+    fun takeOff(item: FansMedalItem) = changeWearing(item, wear = false)
+
+    fun toggleWearing(item: FansMedalItem, onChanged: (Long?) -> Unit) =
+        changeWearing(item, wear = item.medal.wearingStatus != 1, onChanged = onChanged)
+
+    private fun changeWearing(item: FansMedalItem, wear: Boolean, onChanged: (Long?) -> Unit = {}) {
+        if (wear && item.id <= 0L) {
             notice("勋章信息无效")
             return
         }
         viewModelScope.launch {
             try {
-                repository.api.post(
-                    BiliEndpoints.wearFansMedal,
-                    mapOf("medal_id" to item.id, "target_id" to 0, "room_id" to 0),
-                )
-                mutableState.update { old ->
-                    var cleared = false
-                    val next = old.items.map { current ->
-                        if (!cleared && current.medal.wearingStatus == 1) {
-                            cleared = true
-                            current.copy(medal = current.medal.copy(wearingStatus = 0))
-                        } else {
-                            current
-                        }
-                    }.map { current ->
-                        if (current.id == item.id) current.copy(medal = current.medal.copy(wearingStatus = 1)) else current
+                if (wear) {
+                    repository.wearFansMedal(item.id)
+                } else {
+                    repository.api.post(BiliEndpoints.takeOffFansMedal, mapOf("target_id" to 0, "room_id" to 0))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                notice(failure.fansMedalMessage(if (wear) "佩戴失败" else "取消佩戴失败"))
+                return@launch
+            }
+            ensureActive()
+            mutableState.update { old ->
+                val previouslyWorn = if (wear) old.items.indexOfFirst { it.medal.wearingStatus == 1 } else -1
+                old.copy(items = old.items.mapIndexed { index, current ->
+                    val status = when {
+                        current.id == item.id -> if (wear) 1 else 0
+                        index == previouslyWorn -> 0
+                        else -> current.medal.wearingStatus
                     }
-                    old.copy(items = next)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                notice(failure.fansMedalMessage("佩戴失败"))
+                    if (status == current.medal.wearingStatus) current else current.copy(medal = current.medal.copy(wearingStatus = status))
+                })
             }
-        }
-    }
-
-    fun takeOff(item: FansMedalItem) {
-        viewModelScope.launch {
-            try {
-                repository.api.post(
-                    BiliEndpoints.takeOffFansMedal,
-                    mapOf("target_id" to 0, "room_id" to 0),
-                )
-                mutableState.update { old ->
-                    old.copy(items = old.items.map { current ->
-                        if (current.id == item.id) current.copy(medal = current.medal.copy(wearingStatus = 0)) else current
-                    })
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                notice(failure.fansMedalMessage("取消佩戴失败"))
-            }
+            onChanged(if (wear) item.id else null)
         }
     }
 
@@ -357,7 +372,7 @@ internal class FansMedalViewModel(private val repository: BiliRepository) : View
             return
         }
         if (current.configLoading) return
-        mutableState.update { it.copy(configLoading = true) }
+        mutableState.update { it.copy(configLoading = true, configLoadFailed = false) }
         viewModelScope.launch {
             try {
                 val config = parseFansMedalConfig(repository.api.get(BiliEndpoints.liveConfigPlugs))
@@ -366,7 +381,12 @@ internal class FansMedalViewModel(private val repository: BiliRepository) : View
                 throw cancelled
             } catch (failure: Exception) {
                 mutableState.update {
-                    it.copy(configLoading = false, showSettings = false, notice = failure.fansMedalMessage("加载展示设置失败"))
+                    it.copy(
+                        configLoading = false,
+                        configLoadFailed = true,
+                        showSettings = false,
+                        notice = failure.fansMedalMessage("加载展示设置失败"),
+                    )
                 }
             }
         }
@@ -588,6 +608,132 @@ fun FansMedalScreen(
     }
 }
 
+/** The live room hosts this picker in its dark theme and supplies its MAIN repository. */
+@Composable
+fun LiveMedalPicker(
+    repository: BiliRepository,
+    onChanged: (Long?) -> Unit,
+    onManage: () -> Unit,
+    onDismiss: () -> Unit,
+    onNotice: (String) -> Unit,
+): Unit = key(repository) {
+    // Closing this picker must cancel its work without leaving a ViewModel in the host store.
+    val store = remember { ViewModelStore() }
+    var model by remember { mutableStateOf<FansMedalViewModel?>(null) }
+    DisposableEffect(store) {
+        model = ViewModelProvider.create(store, FansMedalViewModel.factory(repository))[FansMedalViewModel::class]
+        onDispose { store.clear() }
+    }
+    val picker = model ?: return@key
+    val state by picker.state.collectAsStateWithLifecycle()
+    val latestChanged by rememberUpdatedState(onChanged)
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val latestNotice by rememberUpdatedState(onNotice)
+    var dismissed by remember { mutableStateOf(false) }
+    val dismiss: () -> Unit = {
+        if (!dismissed) {
+            dismissed = true
+            store.clear()
+            latestDismiss()
+        }
+    }
+    if (dismissed) return@key
+    val shouldDismiss = state.shouldDismissLivePicker()
+    LaunchedEffect(state.notice, shouldDismiss) {
+        state.notice?.let {
+            picker.clearNotice()
+            latestNotice(it)
+        }
+        if (shouldDismiss) dismiss()
+    }
+    when {
+        shouldDismiss || state.loading || state.configLoading -> Unit
+        state.showSettings -> state.config?.let { config ->
+            FansMedalSettingsDialog(
+                config = config,
+                onPublicSpaceChange = picker::setPublicSpace,
+                onWallShowAllChange = picker::setWallShowAll,
+                onDismiss = dismiss,
+                live = true,
+            )
+        }
+        else -> LiveMedalListDialog(
+            items = state.items,
+            onLoadMore = picker::loadMore,
+            onToggle = { item -> picker.toggleWearing(item) { latestChanged(it) } },
+            onSettings = picker::openSettings,
+            onManage = {
+                dismiss()
+                onManage()
+            },
+            onDismiss = dismiss,
+        )
+    }
+}
+
+@Composable
+private fun LiveMedalListDialog(
+    items: List<FansMedalItem>,
+    onLoadMore: () -> Unit,
+    onToggle: (FansMedalItem) -> Unit,
+    onSettings: () -> Unit,
+    onManage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val window = LocalConfiguration.current
+    val width = (window.screenWidthDp.dp - 80.dp).coerceIn(0.dp, 380.dp)
+    val height = (window.screenHeightDp.dp - 48.dp).coerceIn(0.dp, 420.dp)
+    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            modifier = Modifier.width(width).heightIn(max = height),
+            shape = AlertDialogDefaults.shape,
+            color = PiliPlusTheme.surfaces.dialogBackgroundColor,
+        ) {
+            Column(Modifier.padding(top = 24.dp, bottom = 10.dp)) {
+                Text(
+                    "我的粉丝勋章",
+                    Modifier.padding(horizontal = 24.dp).semantics { heading() },
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                )
+                Spacer(Modifier.size(10.dp))
+                LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth().selectableGroup()) {
+                    itemsIndexed(items, key = { index, item -> "${item.id}:${item.ruid}:$index" }) { index, item ->
+                        val selected = item.medal.wearingStatus == 1
+                        Row(
+                            Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton) { onToggle(item) }
+                                .heightIn(min = 48.dp).padding(start = 16.dp, end = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = selected, onClick = null, modifier = Modifier.size(32.dp))
+                            Spacer(Modifier.width(16.dp))
+                            Box(Modifier.widthIn(min = 60.dp), contentAlignment = Alignment.CenterStart) {
+                                FansMedalBadge(item, vertical = 3.dp)
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(item.anchorName, fontSize = 14.sp)
+                        }
+                        if (index == items.lastIndex) LaunchedEffect(items.size) { onLoadMore() }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    LiveMedalDialogAction("展示设置", onSettings)
+                    LiveMedalDialogAction("勋章管理", onManage)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveMedalDialogAction(label: String, onClick: () -> Unit) {
+    Text(
+        label,
+        Modifier.clickable(role = Role.Button, onClick = onClick).padding(vertical = 8.dp),
+        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.bodyMedium,
+    )
+}
+
 @Composable
 private fun FansMedalHeader() {
     val color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -773,25 +919,41 @@ private fun FansMedalSettingsDialog(
     onPublicSpaceChange: (Boolean) -> Unit,
     onWallShowAllChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
+    live: Boolean = false,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("展示设置") },
-        text = {
-            Column {
-                FansMedalSettingRow(
-                    title = "个人空间公开显示佩戴的粉丝勋章",
-                    checked = !config.closeSpaceMedal,
-                    onCheckedChange = onPublicSpaceChange,
-                )
-                FansMedalSettingRow(
-                    title = "勋章墙公开显示所有的粉丝勋章",
-                    subtitle = "关闭后，勋章墙仅显示佩戴中的勋章",
-                    checked = !config.closeSpaceMedal && !config.onlyShowWearing,
-                    onCheckedChange = onWallShowAllChange,
-                )
+    val rows: @Composable () -> Unit = {
+        FansMedalSettingRow(
+            title = "个人空间公开显示佩戴的粉丝勋章",
+            checked = !config.closeSpaceMedal,
+            onCheckedChange = onPublicSpaceChange,
+        )
+        FansMedalSettingRow(
+            title = "勋章墙公开显示所有的粉丝勋章",
+            subtitle = "关闭后，勋章墙仅显示佩戴中的勋章",
+            checked = !config.closeSpaceMedal && !config.onlyShowWearing,
+            onCheckedChange = onWallShowAllChange,
+        )
+    }
+    if (live) {
+        Dialog(onDismiss) {
+            Surface(shape = AlertDialogDefaults.shape, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
+                Column(Modifier.widthIn(min = 280.dp, max = 420.dp).width(IntrinsicSize.Max)
+                    .verticalScroll(rememberScrollState()).padding(top = 24.dp, bottom = 12.dp)) {
+                    Text(
+                        "展示设置",
+                        Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+                    )
+                    Column(Modifier.padding(horizontal = 16.dp)) { rows() }
+                }
             }
-        },
-        confirmButton = {},
-    )
+        }
+    } else {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text("展示设置") },
+            text = { Column { rows() } },
+            confirmButton = {},
+        )
+    }
 }

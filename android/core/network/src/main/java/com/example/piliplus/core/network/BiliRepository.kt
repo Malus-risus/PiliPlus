@@ -342,10 +342,54 @@ class BiliRepository(
             "Referer" to "https://live.bilibili.com/$roomId",
             "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Safari/605.1.15",
         ))
-    suspend fun sendLiveDanmaku(roomId: Long, message: String): JsonObject = api.post(BiliEndpoints.sendLiveMsg,
-        mapOf("roomid" to roomId, "msg" to message, "bubble" to 0, "color" to 16777215, "mode" to 1,
-            "fontsize" to 25, "rnd" to System.currentTimeMillis() / 1000, "room_type" to 0, "jumpfrom" to 0,
-            "statistics" to "{\"appId\":100,\"platform\":5}"))
+    suspend fun liveViewerInfo(roomId: Long): JsonObject = api.get(BiliEndpoints.getLiveInfoByUser,
+        mapOf("room_id" to roomId, "from" to 0, "not_mock_enter_effect" to 1, "web_location" to 444.8), wbi = true)
+
+    suspend fun likeLiveRoom(roomId: Long, mid: Long, anchorId: Long?, clicks: Int) = api.post(
+        BiliEndpoints.liveLikeReport, mapOf("click_time" to clicks, "room_id" to roomId, "uid" to mid,
+            "anchor_id" to anchorId, "web_location" to 444.8), wbi = true,
+    )
+
+    suspend fun liveEmoticons(roomId: Long): JsonObject = api.get(BiliEndpoints.liveEmoticons,
+        mapOf("platform" to "pc", "room_id" to roomId))
+
+    suspend fun sendLiveDanmaku(
+        roomId: Long, message: String, replyMid: Long = 0, replyId: String = "", uniqueEmote: Boolean = false,
+    ): JsonObject {
+        val payload = if (uniqueEmote) mapOf("dm_type" to 1, "emoticonOptions" to "[object Object]")
+        else mapOf("room_type" to 0, "jumpfrom" to 0, "reply_mid" to replyMid, "reply_attr" to 0,
+            "replay_dmid" to replyId, "statistics" to "{\"appId\":100,\"platform\":5}",
+            "reply_type" to 0, "reply_uname" to "")
+        return api.post(BiliEndpoints.sendLiveMsg,
+            mapOf("bubble" to 0, "msg" to message, "color" to 16777215, "mode" to 1,
+                "fontsize" to 25, "rnd" to System.currentTimeMillis() / 1000, "roomid" to roomId) + payload,
+            query = api.signWbi(mapOf("web_location" to 444.8)))
+    }
+
+    suspend fun shieldLiveSender(roomId: Long, mid: Long) = api.post(BiliEndpoints.liveShieldUser,
+        mapOf("uid" to mid, "roomid" to roomId, "type" to 1))
+
+    suspend fun reportLiveSuperChat(
+        roomId: Long, id: Long, uid: Long, message: String, reason: String, ts: Long, token: String,
+    ) = api.post(BiliEndpoints.superChatReport, mapOf(
+        "id" to id, "roomid" to roomId, "uid" to uid, "msg" to message, "reason" to reason,
+        "ts" to ts, "sign" to "", "reason_id" to reason, "token" to token, "id_str" to id.toString(), "visit_id" to "",
+    ))
+
+    suspend fun liveUserMedal(mid: Long, anchorId: Long) = api.get(BiliEndpoints.userMedalInfo,
+        mapOf("uid" to mid, "up_uid" to anchorId))
+
+    suspend fun wearFansMedal(id: Long) = api.post(BiliEndpoints.wearFansMedal,
+        mapOf("medal_id" to id, "target_id" to 0, "room_id" to 0))
+
+    suspend fun reportLiveDanmaku(
+        roomId: Long, message: String, extra: JsonObject, reasonId: Int, reason: String,
+    ) = api.post(BiliEndpoints.liveDmReport, mapOf(
+        "id" to 0, "roomid" to roomId, "tuid" to extra.string("mid"), "msg" to message,
+        "reason" to reason, "ts" to extra.string("ts"), "sign" to extra.string("ct"),
+        "reason_id" to reasonId, "token" to "", "dm_type" to extra.string("dm_type"),
+        "id_str" to extra.string("id"), "visit_id" to "",
+    ))
 
     suspend fun nav(): JsonObject = api.get(BiliEndpoints.userInfo)
     suspend fun ownerStats(): JsonObject = api.get(BiliEndpoints.userStatOwner)

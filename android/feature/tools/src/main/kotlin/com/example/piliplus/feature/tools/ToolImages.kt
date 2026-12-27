@@ -71,6 +71,7 @@ private class ToolImages(private val context: Context) : ViewModel() {
 
     @Suppress("DEPRECATION")
     private fun save(bitmap: Bitmap, name: String) {
+        require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name)
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, name)
             put(MediaStore.Images.Media.MIME_TYPE, "image/png")
@@ -102,6 +103,12 @@ private class ToolImages(private val context: Context) : ViewModel() {
 internal fun imageAction(
     key: String, name: String, onSuccess: () -> Unit = {}, image: suspend () -> ImageBitmap,
 ): (Boolean) -> Unit {
+    val write = rememberImageWriter(key, onSuccess)
+    return { share -> write(share, name, image) }
+}
+
+@Composable
+fun rememberImageWriter(key: String, onSuccess: () -> Unit = {}): (Boolean, String, suspend () -> ImageBitmap) -> Unit {
     val context = LocalContext.current
     val app = context.applicationContext
     val model = viewModel<ToolImages>(key = "image:$key") { ToolImages(app) }
@@ -117,15 +124,19 @@ internal fun imageAction(
             onSuccess()
         }.onFailure { context.notice("分享失败") }
     }
+    var pending by remember(model) { mutableStateOf<(() -> Unit)?>(null) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
-        if (allowed) model.write(false, name, image) else context.notice("未授予存储权限")
+        val save = pending
+        pending = null
+        if (allowed) save?.invoke() else context.notice("未授予存储权限")
     }
-    return { share ->
-        if (!saving) {
+    return { share, name, image ->
+        if (!saving && pending == null) {
             if (!share && Build.VERSION.SDK_INT < 29 &&
-                context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED)
+                context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                pending = { model.write(false, name, image) }
                 permission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            else model.write(share, name, image)
+            } else model.write(share, name, image)
         }
     }
 }

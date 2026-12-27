@@ -103,7 +103,11 @@ class BiliApiClient(
         val bound = session.bind(endpoint.toString())
         val fields = withCsrf(parameters, bound, endpoint)
         val values = signed(fields, endpoint, bound, wbi, appSigned)
-        val form = FormBody.Builder().apply { values.forEach { (key, value) -> add(key, value) } }.build()
+        val form = if (path == BiliEndpoints.sendLiveMsg) {
+            MultipartBody.Builder().setType(MultipartBody.FORM).apply {
+                values.forEach { (key, value) -> addFormDataPart(key, value) }
+            }.build()
+        } else FormBody.Builder().apply { values.forEach { (key, value) -> add(key, value) } }.build()
         val url = addQuery(endpoint, parameterEntries(query))
         return executeJson(requestBuilder(url, bound, headers, appSigned).post(form).build())
     }
@@ -211,7 +215,8 @@ class BiliApiClient(
     private fun withCsrf(parameters: Map<String, Any?>, bound: NetworkSession, endpoint: HttpUrl): Map<String, Any?> =
         parameters.toMutableMap().apply {
             val csrf = bound.csrfFor(endpoint.toString())
-            if (endpoint.encodedPath == BiliEndpoints.addFavPugv || endpoint.encodedPath == BiliEndpoints.delFavPugv) {
+            if (endpoint.encodedPath == BiliEndpoints.addFavPugv || endpoint.encodedPath == BiliEndpoints.delFavPugv ||
+                endpoint.encodedPath == BiliEndpoints.liveLikeReport.toHttpUrl().encodedPath) {
                 putIfAbsent("csrf", csrf.orEmpty())
             } else if (!csrf.isNullOrEmpty()) {
                 putIfAbsent("csrf", csrf)

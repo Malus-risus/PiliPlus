@@ -80,6 +80,7 @@ object BiliEndpoints {
     const val liveList = "${BiliHttp.liveBaseUrl}/xlive/web-interface/v1/second/getUserRecommend"
     const val liveRoomInfo = "${BiliHttp.liveBaseUrl}/xlive/web-room/v2/index/getRoomPlayInfo"
     const val sendLiveMsg = "${BiliHttp.liveBaseUrl}/msg/send"
+    const val liveEmoticons = "${BiliHttp.liveBaseUrl}/xlive/web-ucenter/v2/emoticon/GetEmoticons"
     const val liveRoomInfoH5 = "${BiliHttp.liveBaseUrl}/xlive/web-room/v1/index/getH5InfoByRoom"
     const val liveRoomDmPrefetch = "${BiliHttp.liveBaseUrl}/xlive/web-room/v1/dM/gethistory"
     const val liveRoomDmToken = "${BiliHttp.liveBaseUrl}/xlive/web-room/v1/index/getDanmuInfo"

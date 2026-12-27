@@ -20,6 +20,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.InflaterInputStream
 
+internal sealed interface LiveRoomMessage
+
 internal data class LiveChat(
     val name: String,
     val text: String,
@@ -29,8 +31,12 @@ internal data class LiveChat(
     val id: Long,
     // The ViewModel can replace the numeric display ID, so keep the server data separately.
     private val copyData: JsonObject,
-) {
+) : LiveRoomMessage {
     val menuUserId: Long get() = uid
+    val medal: JsonObject? get() = copyData["medal"] as? JsonObject
+    val emotes: JsonObject? get() = copyData["emots"] as? JsonObject
+    val uniqueEmote: JsonObject? get() = copyData["uemote"] as? JsonObject
+    val extra: JsonObject get() = copyData.getValue("extra").jsonObject
     val replyMid: Long?
         get() = (copyData["reply"] as? JsonObject).copyScalar("mid")?.longOrNull
     val replyName: String?
@@ -203,10 +209,8 @@ private fun JsonObject.copyEmote(): JsonObject? {
 /** protover=2 requests zlib; callbacks from a replaced socket cannot alter the new connection. */
 internal class LiveDanmakuClient(private val repository: BiliRepository, private val roomId: Long, private val scope: CoroutineScope) : Closeable {
     private val client = OkHttpClient.Builder().readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
-    private val mutableMessages = MutableSharedFlow<LiveChat>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val mutableEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val mutableStatus = MutableStateFlow("连接弹幕中")
-    val messages: SharedFlow<LiveChat> = mutableMessages
     val events: SharedFlow<JsonObject> = mutableEvents
     val status: StateFlow<String> = mutableStatus
     private var socket: WebSocket? = null
@@ -277,7 +281,6 @@ internal class LiveDanmakuClient(private val repository: BiliRepository, private
                         3 -> if (packet.body.size >= 4) mutableStatus.value = "弹幕已连接 · 人气 ${ByteBuffer.wrap(packet.body).int}"
                         5 -> {
                             val message = Json.parseToJsonElement(packet.body.decodeToString()).jsonObject
-                            liveChat(message)?.let(mutableMessages::tryEmit)
                             mutableEvents.tryEmit(message)
                             when (message.text("cmd")) {
                                 "PREPARING" -> mutableStatus.value = "主播已下播"

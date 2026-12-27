@@ -102,6 +102,7 @@ import com.example.piliplus.feature.browse.DynamicPublications
 import com.example.piliplus.feature.browse.DynamicVisibilityDialog
 import com.example.piliplus.feature.browse.EditProfileScreen
 import com.example.piliplus.feature.browse.FansMedalScreen
+import com.example.piliplus.feature.browse.LiveMedalPicker
 import com.example.piliplus.feature.browse.FollowRelationExtraScreen
 import com.example.piliplus.feature.browse.MatchInfoScreen
 import com.example.piliplus.feature.browse.MemberGuardScreen
@@ -124,6 +125,7 @@ import com.example.piliplus.feature.settings.WebDavScreen
 import com.example.piliplus.feature.settings.WebDavViewModel
 import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ToolsScreen
+import com.example.piliplus.feature.tools.rememberImageWriter
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -721,12 +723,28 @@ private fun AppDestination(
         }
         "live" -> {
             val roomId = args["roomId"]?.toLongOrNull()
+            val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
+            val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+            val writeImage = rememberImageWriter("live-sc")
             if (roomId == null || roomId <= 0) PageNotice("直播", "此链接缺少直播间编号", onBack)
             else LiveRoomScreen(
                 graph.repository, roomId, onBack,
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 preferences = playerPreferences.copy(showDanmaku = preferences.showLiveDanmaku),
                 onNotice = feedback::showNotice,
+                mainAccountId = main?.id,
+                mainMid = main?.mid ?: 0L,
+                heartbeatAccountId = roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id,
+                apiForAccount = graph::apiForAccount,
+                onRemoteLoading = feedback::setRemoteLoading,
+                onSaveImage = { name, render -> writeImage(false, name, render) },
+                navigate = navigate,
+                medalPicker = { repository, changed, dismiss, leaving ->
+                    LiveMedalPicker(repository, changed, onManage = {
+                        leaving()
+                        navigate("fansMedal", emptyMap())
+                    }, onDismiss = dismiss, onNotice = feedback::showNotice)
+                },
             )
         }
         "audio" -> {

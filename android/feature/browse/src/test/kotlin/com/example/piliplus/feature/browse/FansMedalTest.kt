@@ -8,6 +8,8 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.util.ArrayDeque
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
@@ -48,7 +50,7 @@ class FansMedalTest {
         if (expected.startsWith("http")) request.url.newBuilder().query(null).build().toString()
         else request.url.encodedPath
 
-    private class Fixture(vararg bodies: String) {
+    private class Fixture(vararg bodies: String, beforeResponse: (Request) -> Unit = {}) {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         private val session = object : NetworkSession by AnonymousSession {
@@ -60,6 +62,7 @@ class FansMedalTest {
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests += request
+            beforeResponse(request)
             val body = synchronized(responses) { responses.removeFirst() }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
@@ -154,6 +157,78 @@ class FansMedalTest {
         assertEquals("test-csrf", form["csrf"])
         assertEquals("test-csrf", form["csrf_token"])
         assertEquals(0, model.state.value.items[0].medal.wearingStatus)
+    }
+
+    @Test fun livePickerNotifiesOnlySuccessfulChanges() {
+        val fixture = Fixture(panel(), """{"code":0,"data":{}}""", """{"code":0,"data":{}}""",
+            """{"code":-500,"message":"佩戴被拒绝"}""")
+        val model = FansMedalViewModel(fixture.repository)
+        val changes = Collections.synchronizedList(mutableListOf<Long?>())
+        waitUntil { !model.state.value.loading }
+
+        model.toggleWearing(model.state.value.items[1]) { changes.add(it) }
+        waitUntil { changes.size == 1 }
+        assertEquals(listOf<Long?>(102L), changes.toList())
+        assertEquals(listOf(0, 1), model.state.value.items.map { it.medal.wearingStatus })
+
+        model.toggleWearing(model.state.value.items[1]) { changes.add(it) }
+        waitUntil { changes.size == 2 }
+        assertEquals(listOf(102L, null), changes.toList())
+        assertEquals(listOf(0, 0), model.state.value.items.map { it.medal.wearingStatus })
+
+        model.toggleWearing(model.state.value.items[0]) { changes.add(it) }
+        waitUntil { model.state.value.notice == "佩戴被拒绝" }
+        assertEquals(listOf(102L, null), changes.toList())
+        assertEquals(listOf(0, 0), model.state.value.items.map { it.medal.wearingStatus })
+    }
+
+    @Test fun livePickerDismissesSilentlyAfterOneEmptyOrFailedPanel() {
+        assertFalse(FansMedalState().shouldDismissLivePicker())
+        for (response in listOf(
+            """{"code":0,"data":{"list":[],"total_number":0}}""",
+            """{"code":-500,"message":"加载失败"}""",
+        )) {
+            val fixture = Fixture(response)
+            val model = FansMedalViewModel(fixture.repository)
+            waitUntil { !model.state.value.loading }
+            assertTrue(model.state.value.shouldDismissLivePicker())
+            assertNull(model.state.value.notice)
+            assertEquals(1, fixture.requests.size)
+            val request = fixture.requests.single()
+            assertEquals("GET", request.method)
+            assertEquals("1", request.url.queryParameter("page"))
+        }
+    }
+
+    @Test fun livePickerDoesNotDismissWhileSettingsAreLoading() {
+        for (success in listOf(true, false)) {
+            val release = CountDownLatch(1)
+            val response = if (success) """{"code":0,"data":{"configs":{}}}"""
+                else """{"code":-500,"message":"展示设置不可用"}"""
+            val fixture = Fixture(panel(), response) { request ->
+                if (endpointOf(BiliEndpoints.liveConfigPlugs, request) == BiliEndpoints.liveConfigPlugs) {
+                    check(release.await(5, TimeUnit.SECONDS))
+                }
+            }
+            val model = FansMedalViewModel(fixture.repository)
+            waitUntil { !model.state.value.loading }
+            val list = model.state.value
+            try {
+                model.openSettings()
+                val pending = model.state.value
+                assertFalse(list.shouldDismissLivePicker())
+                assertTrue(pending.configLoading)
+                assertFalse(pending.showSettings)
+                assertFalse(pending.shouldDismissLivePicker())
+            } finally {
+                release.countDown()
+            }
+            waitUntil { !model.state.value.configLoading }
+            val result = model.state.value
+            assertEquals(success, result.showSettings)
+            assertEquals(!success, result.shouldDismissLivePicker())
+            assertEquals(if (success) null else "展示设置不可用", result.notice)
+        }
     }
 
     @Test fun deleteSendsMedalIdAndRemovesLocalItem() = runBlocking {

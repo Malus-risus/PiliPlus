@@ -1,12 +1,17 @@
 package com.example.piliplus.feature.player
 
 import androidx.lifecycle.ViewModel
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
@@ -45,19 +50,35 @@ internal fun liveStreams(response: JsonObject): List<LiveStream> =
 internal data class LivePlaybackState(
     val info: JsonObject? = null,
     val roomId: Long = 0,
+    val anchorId: Long = 0,
+    val vertical: Boolean = false,
+    val liveTime: Long? = null,
     val streams: List<LiveStream> = emptyList(),
     val qualityNames: Map<Int, String> = emptyMap(),
     val loading: Boolean = true,
     val error: String? = null,
-    val chats: List<LiveChat> = emptyList(),
+    val chats: List<LiveRoomMessage> = emptyList(),
+    val superChats: List<LiveSuperChat> = emptyList(),
+    val fullscreenChat: LiveSuperChat? = null,
+    val medal: JsonObject? = null,
+    val hasMedal: Boolean = false,
+    val pickingMedal: Boolean = false,
     val danmaku: List<Danmaku> = emptyList(),
     val status: String = "连接弹幕中",
-    val message: String = "",
+    val draft: LiveMessageDraft = LiveMessageDraft(),
+    val editorOpen: Boolean = false,
+    val editorEmotes: Boolean = false,
     val sending: Boolean = false,
-    val accountMid: Long = 0,
+    val signedIn: Boolean = false,
+    val likeClicks: Int = 0,
+    val report: LiveRoomMessage? = null,
+    val reporting: Boolean = false,
+    val emotes: List<JsonObject> = emptyList(),
+    val emotesLoading: Boolean = false,
+    val emotesError: String? = null,
     val title: String = "",
     val watched: String = "",
-    val onlineCount: Long = 0,
+    val onlineCount: Long? = null,
     val notice: String? = null,
 )
 
@@ -70,9 +91,87 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
     private var clientRoomId = 0L
     private var chatJob: Job? = null
     private var viewerJob: Job? = null
+    private var medalJob: Job? = null
+    private var historyJob: Job? = null
+    private var expiryJob: Job? = null
+    private val expired = mutableSetOf<LiveSuperChat>()
+    private var options = AppPreferences()
+    private var fullscreen = false
+    private var visible = true
+    private var oldestVisibleIndexFromEnd = 0
+    private var sendJob: Job? = null
+    private var shieldJob: Job? = null
+    private var reportJob: Job? = null
+    private var emotesJob: Job? = null
+    private var likeTimer: Job? = null
+    private var likeRequest: Job? = null
+    private var mainAccountId: String? = null
+    private var mainMid = 0L
+    private var heartbeatAccountId: String? = null
+    var mainRepository: BiliRepository? = null
+        private set
+    private var returningFromMedals = false
+    private var heartbeatRepository: BiliRepository? = null
     private var positionMs = 0L
     private var blockedWords: List<String> = emptyList()
     private var blockedUids: Set<Long> = emptySet()
+
+    private val superChatEnabled get() = options.int("superChatType") != 2
+
+    fun configure(preferences: AppPreferences, fullPlayer: Boolean, foreground: Boolean) {
+        val wasEnabled = superChatEnabled
+        options = preferences
+        visible = foreground
+        fullscreen = fullPlayer && preferences.bool("enableFullScreenSC", true)
+        if (!superChatEnabled && wasEnabled) {
+            historyJob?.cancel()
+            expiryJob?.cancel()
+            expired.clear()
+            mutableState.update { it.copy(superChats = emptyList(), fullscreenChat = null,
+                chats = it.chats.filterIsInstance<LiveChat>()) }
+        } else if (superChatEnabled && !wasEnabled && clientRoomId > 0) {
+            loadSuperChats(clientRoomId)
+        }
+        if (!fullscreen && state.value.fullscreenChat != null) mutableState.update { it.copy(fullscreenChat = null) }
+        if (!visible && state.value.danmaku.isNotEmpty()) mutableState.update { it.copy(danmaku = emptyList()) }
+    }
+
+    fun bindMain(accountId: String?, apiForAccount: (String?) -> BiliApiClient, mid: Long = 0, heartbeatId: String? = null) {
+        val mainChanged = accountId != mainAccountId || mid != mainMid
+        val heartbeatChanged = heartbeatAccountId != heartbeatId
+        if (!mainChanged && !heartbeatChanged && heartbeatRepository != null) return
+        viewerJob?.cancel()
+        medalJob?.cancel()
+        likeTimer?.cancel()
+        likeTimer = null
+        likeRequest?.cancel()
+        heartbeatAccountId = heartbeatId
+        heartbeatRepository = BiliRepository(apiForAccount(heartbeatId))
+        blockedWords = emptyList()
+        blockedUids = emptySet()
+        mutableState.update { it.copy(medal = null, hasMedal = false, pickingMedal = false, likeClicks = 0) }
+        if (heartbeatChanged && clientRoomId > 0) {
+            startChat(clientRoomId, force = true, clear = true)
+        }
+        if (!mainChanged) {
+            if (state.value.roomId > 0) loadViewer(state.value.roomId)
+            return
+        }
+        sendJob?.cancel()
+        shieldJob?.cancel()
+        reportJob?.cancel()
+        emotesJob?.cancel()
+        mainAccountId = accountId
+        returningFromMedals = false
+        mainMid = mid
+        mainRepository = accountId?.let { BiliRepository(apiForAccount(it)) }
+        mutableState.update {
+            it.copy(signedIn = accountId != null, likeClicks = 0, draft = LiveMessageDraft(), editorOpen = false,
+                editorEmotes = false, sending = false, report = null, reporting = false, notice = null,
+                emotes = emptyList(), emotesLoading = false, emotesError = null)
+        }
+        if (state.value.roomId > 0) loadViewer(state.value.roomId)
+    }
 
     fun load(roomId: Long, quality: Int, force: Boolean = false, preferredStream: List<String> = emptyList(), onlyAudio: Boolean = false) {
         request?.cancel()
@@ -92,37 +191,44 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
                 val actualRoom = response.number("room_id").takeIf { it > 0 } ?: resolved
                 val names = response.obj("playurl_info").obj("playurl").objects("g_qn_desc").associate { it.number("qn").toInt() to it.text("desc") }
                 if (info != null) metadataRoomId = roomId
-                mutableState.update { it.copy(info = info, roomId = actualRoom, streams = streams, qualityNames = names,
+                val anchor = response.number("uid").takeIf { it > 0 } ?: info?.obj("room_info")?.number("uid") ?: 0
+                mutableState.update { it.copy(info = info, roomId = actualRoom, anchorId = anchor, streams = streams, qualityNames = names,
+                    vertical = (response["is_portrait"] as? JsonPrimitive)?.booleanOrNull == true,
+                    liveTime = (response["live_time"] as? JsonPrimitive)?.longOrNull,
                     title = info?.obj("room_info")?.text("title").orEmpty(), watched = info?.obj("watched_show")?.text("text_large").orEmpty(), loading = false, error = null) }
+                val changedRoom = actualRoom != clientRoomId
                 startChat(actualRoom, force)
-                loadViewer(actualRoom)
+                if (changedRoom) loadViewer(actualRoom)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { mutableState.update { it.copy(loading = false, error = failure.message ?: "直播地址加载失败") } }
         }
     }
 
-    private fun startChat(roomId: Long, force: Boolean) {
+    private fun startChat(roomId: Long, force: Boolean, clear: Boolean = clientRoomId != roomId) {
         if (clientRoomId == roomId && client != null && !force) return
         chatJob?.cancel(); client?.close()
-        if (clientRoomId != roomId) mutableState.update { it.copy(chats = emptyList(), danmaku = emptyList()) }
+        if (clear) {
+            historyJob?.cancel()
+            expiryJob?.cancel()
+            expired.clear()
+            oldestVisibleIndexFromEnd = 0
+            mutableState.update { it.copy(chats = emptyList(), danmaku = emptyList(), superChats = emptyList(), fullscreenChat = null) }
+        }
         clientRoomId = roomId
-        val connection = LiveDanmakuClient(repository, roomId, viewModelScope)
+        val reader = heartbeatRepository ?: repository
+        val connection = LiveDanmakuClient(reader, roomId, viewModelScope)
         client = connection
+        val prefetch = state.value.chats.isEmpty()
+        if (prefetch && superChatEnabled && state.value.superChats.isEmpty()) loadSuperChats(roomId)
         chatJob = viewModelScope.launch {
             coroutineScope {
-                launch { connection.messages.collect(::addChat) }
                 launch { connection.status.collect { value -> mutableState.update { it.copy(status = value) } } }
-                launch { connection.events.collect { message ->
-                    when (message.text("cmd")) {
-                        "ROOM_CHANGE" -> mutableState.update { it.copy(title = message.obj("data").text("title", it.title)) }
-                        "WATCHED_CHANGE" -> mutableState.update { it.copy(watched = message.obj("data").text("text_large", it.watched)) }
-                        "ONLINE_RANK_COUNT" -> mutableState.update { it.copy(onlineCount = message.obj("data").number("count")) }
-                    }
-                } }
+                launch { connection.events.collect { onLiveEvent(it) } }
                 launch {
-                    if (state.value.chats.isEmpty()) try {
-                        val history = liveHistory(repository.liveDanmakuHistory(roomId)).filterNot(::blocked)
-                        mutableState.update { it.copy(chats = (it.chats + history).takeLast(500)) }
+                    if (prefetch) try {
+                        val history = liveHistory(reader.liveDanmakuHistory(roomId)).filterNot(::blocked)
+                        ensureActive()
+                        mutableState.update { it.copy(chats = it.chats + history) }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { }
                 }
@@ -131,53 +237,313 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
         }
     }
 
+    private fun loadSuperChats(roomId: Long) {
+        historyJob?.cancel()
+        val reader = heartbeatRepository ?: repository
+        historyJob = viewModelScope.launch {
+            try {
+                val history = reader.liveSuperChatHistory(roomId, options.bool("showMedal", true))
+                ensureActive()
+                mutableState.update { it.copy(superChats = it.superChats + history) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Flutter leaves the live stream running when history is unavailable. */ }
+        }
+    }
+
+    fun onLiveEvent(message: JsonObject, now: Long = System.currentTimeMillis() / 1000) {
+        when (message.text("cmd")) {
+            "DANMU_MSG" -> liveChat(message)?.let(::addChat)
+            "ROOM_CHANGE" -> mutableState.update { it.copy(title = message.obj("data").text("title", it.title)) }
+            "WATCHED_CHANGE" -> mutableState.update { it.copy(watched = message.obj("data").text("text_large", it.watched)) }
+            "ONLINE_RANK_COUNT" -> mutableState.update { it.copy(onlineCount = message.obj("data").number("count")) }
+            "SUPER_CHAT_MESSAGE" -> {
+                if (!superChatEnabled || clientRoomId <= 0) return
+                val item = liveSuperChat(message, clientRoomId, options.bool("showMedal", true)) ?: return
+                mutableState.update {
+                    it.copy(chats = appendChat(it.chats, item), superChats = listOf(item) + it.superChats,
+                        fullscreenChat = if (fullscreen && visible) item.copy(endTime = minOf(item.endTime, now + 10))
+                            else it.fullscreenChat)
+                }
+            }
+            "MESSAGEBOX_USER_MEDAL_CHANGE" -> {
+                if (mainRepository == null) return
+                val medal = message.obj("data")["uinfo_medal"] as? JsonObject ?: return
+                val target = state.value.medal?.number("ruid") ?: state.value.anchorId
+                if (target > 0 && medal.number("ruid") == target) mutableState.update { it.copy(medal = medal) }
+            }
+        }
+    }
+
+    fun expireSuperChat(item: LiveSuperChat) {
+        if (options.int("superChatType") != 0) return
+        expired += item
+        expiryJob?.cancel()
+        expiryJob = viewModelScope.launch {
+            delay(300)
+            if (options.int("superChatType") == 0) mutableState.update { it.copy(superChats = it.superChats - expired) }
+            expired.clear()
+        }
+    }
+
+    fun dismissFullscreenChat(item: LiveSuperChat) {
+        mutableState.update { if (it.fullscreenChat === item) it.copy(fullscreenChat = null) else it }
+    }
+
     private fun loadViewer(roomId: Long) {
         viewerJob?.cancel()
+        if (mainRepository == null) return
+        val bound = heartbeatRepository ?: return
         viewerJob = viewModelScope.launch {
             try {
-                val account = repository.nav()
-                mutableState.update { it.copy(accountMid = account.number("mid")) }
-                if (account.number("mid") <= 0) return@launch
-                val info = repository.api.get("https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByUser",
-                    mapOf("room_id" to roomId, "from" to 0, "not_mock_enter_effect" to 1, "web_location" to 444.8), wbi = true)
+                val info = bound.liveViewerInfo(roomId)
+                ensureActive()
+                (info["medal"] as? JsonObject)?.let(::initialMedal)
                 val shield = info.obj("shield_info")
                 blockedWords = (shield["keyword_list"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
                 blockedUids = shield.objects("shield_user_list").map { it.number("uid") }.toSet()
                 mutableState.update {
-                    val blockedIds = it.chats.filter(::blocked).map(LiveChat::id).toSet()
-                    it.copy(chats = it.chats.filterNot(::blocked), danmaku = it.danmaku.filterNot { dm -> dm.id in blockedIds || blockedWords.any { word -> word.isNotBlank() && dm.text.contains(word) } })
+                    val blockedIds = it.chats.filterIsInstance<LiveChat>().filter(::blocked).map(LiveChat::id).toSet()
+                    it.copy(chats = it.chats.filterNot { chat -> chat is LiveChat && blocked(chat) },
+                        danmaku = it.danmaku.filterNot { dm -> dm.id in blockedIds || blockedWords.any { word -> word.isNotBlank() && dm.text.contains(word) } })
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { }
         }
     }
 
+    private fun initialMedal(data: JsonObject) {
+        val bound = mainRepository ?: return
+        val current = data["curr_show"] as? JsonObject
+        val lookup = data["lookup_v2"] as? JsonObject
+        val worn = data["curr_weared_v2"] as? JsonObject
+        val available = data["up_medal"]?.let { it != JsonNull } == true
+        val autoWear = options.bool("autoWearMedal") && lookup != null && lookup["ruid"] != worn?.get("ruid")
+        mutableState.update { it.copy(hasMedal = available, medal = if (autoWear) it.medal else current) }
+        if (!autoWear || lookup == null) return
+        medalJob?.cancel()
+        medalJob = viewModelScope.launch {
+            val selected = try {
+                val candidate = if (lookup.number("id") != 0L) lookup else {
+                    bound.liveUserMedal(mainMid, state.value.anchorId).obj("lookup_v2")
+                }
+                ensureActive()
+                val id = candidate.number("id")
+                if (id > 0) {
+                    bound.wearFansMedal(id)
+                    candidate
+                } else current
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { current }
+            ensureActive()
+            mutableState.update { it.copy(medal = selected) }
+        }
+    }
+
+    fun refreshMedal(requestedId: Long? = null) {
+        val bound = mainRepository ?: return
+        val anchor = state.value.anchorId
+        if (mainMid <= 0 || anchor <= 0) return
+        medalJob?.cancel()
+        medalJob = viewModelScope.launch {
+            try {
+                val data = bound.liveUserMedal(mainMid, anchor)
+                ensureActive()
+                val current = data["curr_show"] as? JsonObject
+                val mismatch = requestedId != null && current != null && current.number("id") != requestedId
+                mutableState.update { it.copy(medal = current, hasMedal = data["up_medal"]?.let { value -> value != JsonNull } == true,
+                    notice = if (mismatch) "该直播间不支持展示其他粉丝牌" else it.notice) }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { /* Keep the last displayed medal. */ }
+        }
+    }
+
+    fun openMedals() {
+        if (mainRepository == null) return
+        refreshMedal()
+        mutableState.update { it.copy(pickingMedal = true) }
+    }
+
+    fun closeMedals() = mutableState.update { it.copy(pickingMedal = false) }
+
+    fun manageMedals() { returningFromMedals = true }
+
+    fun onResume() {
+        if (returningFromMedals) {
+            returningFromMedals = false
+            refreshMedal()
+        }
+    }
+
     private fun blocked(chat: LiveChat): Boolean = chat.uid in blockedUids || blockedWords.any { it.isNotBlank() && chat.text.contains(it) }
+    fun onChatViewport(oldest: Int) { oldestVisibleIndexFromEnd = oldest }
+
+    private fun appendChat(chats: List<LiveRoomMessage>, item: LiveRoomMessage): List<LiveRoomMessage> {
+        val canTrim = chats.size > 550 && 500 - 1 - oldestVisibleIndexFromEnd > 200
+        return (if (canTrim) chats.takeLast(500) else chats) + item
+    }
+
     private fun addChat(chat: LiveChat) {
         if (blocked(chat)) return
-        val visible = chat.copy(id = chat.id.takeIf { it > 0 } ?: System.nanoTime())
-        val entry = Danmaku(visible.id, positionMs, chat.mode, chat.color, chat.text)
-        mutableState.update { it.copy(chats = (it.chats + visible).takeLast(500), danmaku = (it.danmaku + entry).takeLast(500)) }
+        val row = chat.copy(id = chat.id.takeIf { it > 0 } ?: System.nanoTime())
+        val entry = Danmaku(row.id, positionMs, chat.mode, chat.color, chat.text)
+        mutableState.update { it.copy(chats = appendChat(it.chats, row),
+            danmaku = if (visible) (it.danmaku + entry).takeLast(500) else it.danmaku) }
     }
     fun onPosition(value: Long) { positionMs = value }
-    fun setMessage(value: String) = mutableState.update { it.copy(message = value) }
-    fun sendDanmaku() {
+
+    fun likePress(): Boolean {
+        if (mainRepository == null) {
+            mutableState.update { it.copy(notice = "账号未登录") }
+            return false
+        }
+        likeTimer?.cancel()
+        likeTimer = null
+        mutableState.update { it.copy(likeClicks = it.likeClicks + 1) }
+        return true
+    }
+
+    fun likeRelease() {
+        if (state.value.likeClicks == 0 || likeTimer?.isActive == true) return
+        likeTimer = viewModelScope.launch {
+            delay(800)
+            likeRequest?.join()
+            likeTimer = null
+            val current = state.value
+            val bound = heartbeatRepository
+            if (mainRepository == null || bound == null || current.roomId <= 0 || mainMid <= 0) {
+                mutableState.update { it.copy(likeClicks = 0) }
+                return@launch
+            }
+            val mid = mainMid
+            val anchor = current.info?.obj("room_info")?.number("uid")?.takeIf { it > 0 }
+            likeRequest = viewModelScope.launch {
+                val notice = try {
+                    bound.likeLiveRoom(current.roomId, mid, anchor, current.likeClicks)
+                    "点赞成功"
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (failure: Exception) { failure.message ?: "点赞失败" }
+                ensureActive()
+                if (heartbeatRepository === bound) mutableState.update {
+                    it.copy(likeClicks = it.likeClicks - current.likeClicks, notice = notice)
+                }
+            }
+        }
+    }
+
+    fun openEditor(emotes: Boolean = false) {
+        if (mainRepository == null) {
+            mutableState.update { it.copy(notice = "账号未登录") }
+            return
+        }
+        refreshMedal()
+        mutableState.update { it.copy(editorOpen = true, editorEmotes = emotes) }
+        if (emotes) loadEmotes()
+    }
+
+    fun closeEditor() {
+        emotesJob?.cancel()
+        mutableState.update { it.copy(editorOpen = false, editorEmotes = false,
+            emotes = emptyList(), emotesLoading = false, emotesError = null) }
+    }
+
+    fun showEmotes(show: Boolean) {
+        mutableState.update { it.copy(editorEmotes = show) }
+        if (show) loadEmotes()
+    }
+
+    fun loadEmotes() {
+        val bound = mainRepository ?: return
         val current = state.value
-        if (current.sending || current.message.isBlank()) return
-        if (current.accountMid <= 0) { mutableState.update { it.copy(notice = "账号未登录") }; return }
-        mutableState.update { it.copy(sending = true) }
-        viewModelScope.launch {
+        if (!current.editorOpen || current.roomId <= 0 || current.emotesLoading || current.emotes.isNotEmpty()) return
+        mutableState.update { it.copy(emotesLoading = true, emotesError = null) }
+        emotesJob = viewModelScope.launch {
             try {
-                repository.api.post("https://api.live.bilibili.com/msg/send",
-                    mapOf("roomid" to current.roomId, "msg" to current.message, "color" to 16777215, "mode" to 1, "fontsize" to 25,
-                        "rnd" to System.currentTimeMillis() / 1000, "bubble" to 0, "room_type" to 0, "jumpfrom" to 0,
-                        "reply_mid" to 0, "reply_attr" to 0, "replay_dmid" to "", "reply_type" to 0, "reply_uname" to "",
-                        "statistics" to "{\"appId\":100,\"platform\":5}"),
-                    query = repository.api.signWbi(mapOf("web_location" to 444.8)))
-                mutableState.update { it.copy(message = if (it.message == current.message) "" else it.message) }
+                val packages = bound.liveEmoticons(current.roomId).objects("data")
+                ensureActive()
+                mutableState.update { it.copy(emotes = packages, emotesLoading = false) }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { mutableState.update { it.copy(notice = failure.message ?: "发送失败") } }
-            finally { mutableState.update { it.copy(sending = false) } }
+            catch (failure: Exception) {
+                ensureActive()
+                mutableState.update { it.copy(emotesLoading = false, emotesError = failure.message ?: "表情加载失败") }
+            }
+        }
+    }
+
+    fun replyTo(chat: LiveChat) {
+        if (mainRepository == null || chat.menuUserId == 0L) return
+        mutableState.update { it.copy(draft = LiveMessageDraft.replyingTo(chat)) }
+        openEditor()
+    }
+
+    fun editDraft(value: TextFieldValue) = mutableState.update { it.copy(draft = it.draft.edit(value)) }
+    fun addEmote(emote: JsonObject) = mutableState.update { it.copy(draft = it.draft.insertEmote(emote)) }
+    fun clearDraft() = mutableState.update { it.copy(draft = LiveMessageDraft()) }
+
+    fun sendDanmaku() = send(state.value.draft.message, uniqueEmote = false)
+
+    fun sendUniqueEmote(emote: JsonObject) = send(emote.text("emoticon_unique"), uniqueEmote = true)
+
+    private fun send(message: String, uniqueEmote: Boolean) {
+        val bound = mainRepository ?: return
+        val current = state.value
+        if (current.sending || current.roomId <= 0 || (if (uniqueEmote) message.isEmpty() else !current.draft.canSend)) return
+        val reply = current.draft.reply.takeUnless { uniqueEmote }
+        mutableState.update { it.copy(sending = true) }
+        sendJob = viewModelScope.launch {
+            try {
+                bound.sendLiveDanmaku(current.roomId, message, reply?.menuUserId ?: 0L, reply?.extra?.text("id").orEmpty(), uniqueEmote)
+                ensureActive()
+                closeEditor()
+                mutableState.update { it.copy(draft = LiveMessageDraft(), notice = "发送成功") }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { ensureActive(); mutableState.update { it.copy(notice = failure.message ?: "发送失败") } }
+            finally { if (mainRepository === bound) mutableState.update { it.copy(sending = false) } }
+        }
+    }
+
+    fun shieldSender(chat: LiveChat) {
+        val bound = mainRepository ?: return
+        val roomId = state.value.roomId
+        if (roomId <= 0 || chat.menuUserId == 0L || shieldJob?.isActive == true) return
+        shieldJob = viewModelScope.launch {
+            try {
+                bound.shieldLiveSender(roomId, chat.menuUserId)
+                ensureActive()
+                mutableState.update { it.copy(notice = "屏蔽成功") }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { ensureActive(); mutableState.update { it.copy(notice = failure.message ?: "屏蔽失败") } }
+        }
+    }
+
+    fun openReport(chat: LiveRoomMessage) {
+        if (mainRepository == null) {
+            mutableState.update { it.copy(notice = "账号未登录") }
+            return
+        }
+        if (chat is LiveChat && chat.menuUserId == 0L || chat is LiveSuperChat && chat.roomId != state.value.roomId) return
+        if (!state.value.reporting) mutableState.update { it.copy(report = chat) }
+    }
+
+    fun closeReport() = mutableState.update { if (it.reporting) it else it.copy(report = null) }
+
+    fun report(reasonId: Int) {
+        val bound = mainRepository ?: return
+        val current = state.value
+        val chat = current.report ?: return
+        val reason = liveReportReasons[reasonId] ?: return
+        if (current.roomId <= 0 || current.reporting) return
+        mutableState.update { it.copy(reporting = true) }
+        reportJob = viewModelScope.launch {
+            try {
+                when (chat) {
+                    is LiveChat -> bound.reportLiveDanmaku(current.roomId, chat.text, chat.extra, reasonId, reason)
+                    is LiveSuperChat -> bound.reportLiveSuperChat(current.roomId, chat.id, chat.uid, chat.message, reason, chat.ts, chat.token)
+                }
+                ensureActive()
+                mutableState.update { it.copy(report = null, notice = "举报成功") }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (failure: Exception) { ensureActive(); mutableState.update { it.copy(notice = failure.message ?: "举报失败") } }
+            finally { if (mainRepository === bound) mutableState.update { it.copy(reporting = false) } }
         }
     }
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
@@ -192,3 +558,7 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
         }
     }
 }
+
+internal val liveReportReasons = linkedMapOf(
+    1 to "违法违规", 2 to "低俗色情", 3 to "垃圾广告", 4 to "辱骂引战", 5 to "政治敏感", 6 to "青少年不良信息", 0 to "其他",
+)

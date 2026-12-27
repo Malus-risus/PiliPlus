@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -37,14 +38,7 @@ fun PiliPlusTheme(
     fontFamily: FontFamily? = null,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-    val baseColors = remember(context, darkTheme, dynamicColor, customColor, schemeVariant) {
-        if (dynamicColor && Build.VERSION.SDK_INT >= 31) {
-            piliDynamicColorScheme(context, darkTheme)
-        } else {
-            piliSeedColorScheme(resolveCustomColor(customColor), darkTheme, schemeVariant)
-        }
-    }
+    val baseColors = rememberPiliBaseColors(darkTheme, dynamicColor, customColor, schemeVariant)
     val colors = remember(baseColors, darkTheme, pureBlack) {
         piliPureBlackColorScheme(baseColors, darkTheme, pureBlack)
     }
@@ -77,6 +71,28 @@ fun PiliPlusTheme(
         LocalPiliSurfaceColors provides surfaces,
     ) {
         MaterialTheme(colorScheme = colors, typography = typography, content = content)
+    }
+}
+
+@Composable
+fun PiliDarkColors(dynamicColor: Boolean, customColor: Long, schemeVariant: Int, pureBlack: Boolean, content: @Composable () -> Unit) {
+    val base = rememberPiliBaseColors(true, dynamicColor, customColor, schemeVariant)
+    val colors = remember(base, pureBlack) { piliPureBlackColorScheme(base, darkTheme = true, pureBlack = pureBlack) }
+    val surfaces = remember(base, pureBlack) { piliSurfaceColors(base, darkTheme = true, pureBlack = pureBlack) }
+    CompositionLocalProvider(LocalPiliColors provides remember { piliColors(true) }, LocalPiliSurfaceColors provides surfaces) {
+        MaterialTheme(colorScheme = colors, typography = MaterialTheme.typography, content = content)
+    }
+}
+
+@Composable
+private fun rememberPiliBaseColors(darkTheme: Boolean, dynamicColor: Boolean, customColor: Long, schemeVariant: Int): ColorScheme {
+    val context = LocalContext.current
+    return remember(context, darkTheme, dynamicColor, customColor, schemeVariant) {
+        if (dynamicColor && Build.VERSION.SDK_INT >= 31) {
+            piliDynamicColorScheme(context, darkTheme)
+        } else {
+            piliSeedColorScheme(resolveCustomColor(customColor), darkTheme, schemeVariant)
+        }
     }
 }
 

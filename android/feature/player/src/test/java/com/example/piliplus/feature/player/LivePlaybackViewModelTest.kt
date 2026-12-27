@@ -1,19 +1,38 @@
 package com.example.piliplus.feature.player
 
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.io.IOException
+import java.net.URLDecoder
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
 import mockwebserver3.*
+import okhttp3.Call
+import okhttp3.Cookie
+import okhttp3.EventListener
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.*
@@ -22,35 +41,69 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LivePlaybackViewModelTest {
+    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private lateinit var server: MockWebServer
+    private lateinit var transport: OkHttpClient
     private lateinit var model: LivePlaybackViewModel
     private val requests = CopyOnWriteArrayList<String>()
-    private var metadataFailure = false
-    private var stopped = false
+    private val actions = Channel<RecordedRequest>(Channel.UNLIMITED)
+    private val historyRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
+    private val medalRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
+    private val cancelledSends = Channel<String>(Channel.UNLIMITED)
+    private val releaseOldSend = CountDownLatch(1)
+    @Volatile private var sendResponse: () -> String = { """{"code":0}""" }
+    @Volatile private var likesResponse: () -> String = { """{"code":0}""" }
+    @Volatile private var scHistory = """{"list":[]}"""
+    @Volatile private var viewerInfo = """{"shield_info":{"keyword_list":[],"shield_user_list":[]}}"""
+    @Volatile private var userMedal = "{}"
+    @Volatile private var metadataFailure = false
+    @Volatile private var stopped = false
 
     @Before fun setUp() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(main)
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val target = request.requestLine.substringAfter(' ').substringBefore(' ')
                 requests += target
-                val data = when (server.url(target).encodedPath) {
+                val path = server.url(target).encodedPath
+                if (path in setOf(SEND_PATH, SHIELD_PATH, REPORT_PATH, SC_REPORT_PATH, LIKE_PATH, WEAR_PATH)) {
+                    val respond = if (path == LIKE_PATH) likesResponse else sendResponse
+                    actions.trySend(request)
+                    val body = if (path == SEND_PATH || path == LIKE_PATH) respond() else """{"code":0,"data":{}}"""
+                    return MockResponse.Builder().addHeader("Content-Type", "application/json").body(body).build()
+                }
+                val data = when (path) {
                     "/x/web-interface/nav" -> """{"mid":0,"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
                     "/xlive/web-room/v1/index/getH5InfoByRoom" -> {
                         if (metadataFailure) return MockResponse.Builder().body("""{"code":-404,"message":"Metadata unavailable"}""").build()
-                        """{"room_info":{"room_id":99,"title":"Live"}}"""
+                        """{"room_info":{"room_id":99,"title":"Live","uid":71}}"""
                     }
                     "/xlive/web-room/v2/index/getRoomPlayInfo" -> """{"room_id":99,"live_status":${if (stopped) 0 else 1},"playurl_info":{"playurl":{"g_qn_desc":[{"qn":400,"desc":"服务器蓝光"}],"stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"codec_name":"avc","current_qn":400,"accept_qn":[10000,400],"base_url":"/live.m3u8","url_info":[{"host":"https://media.invalid","extra":""}]}]}]}]}}}"""
                     "/xlive/web-room/v1/index/getDanmuInfo" -> """{"token":"","host_list":[]}"""
-                    "/xlive/web-room/v1/dM/gethistory" -> """{"room":[]}"""
+                    "/xlive/web-room/v1/index/getInfoByUser" -> viewerInfo
+                    "/xlive/app-ucenter/v1/fansMedal/user_medal_info" -> {
+                        medalRequests.trySend(request)
+                        userMedal
+                    }
+                    "/av/v1/SuperChat/getMessageList" -> {
+                        historyRequests.trySend(request)
+                        scHistory
+                    }
+                    "/xlive/web-room/v1/dM/gethistory" -> """{"room":[{"text":"原文 + &","user":{"uid":42,"base":{"name":"发送者"}},"id_str":"$RAW_DMID","dm_type":0,"check_info":{"ts":1730000000,"ct":"校验值"}}]}"""
                     else -> return MockResponse.Builder().code(404).body("Unexpected request").build()
                 }
                 return MockResponse.Builder().addHeader("Content-Type", "application/json").body("""{"code":0,"data":$data}""").build()
             }
         }
         server.start()
-        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+        transport = OkHttpClient.Builder().eventListener(object : EventListener() {
+            override fun callFailed(call: Call, ioe: IOException) {
+                if (call.isCanceled() && call.request().url.encodedPath == SEND_PATH) {
+                    cancelledSends.trySend(SEND_PATH)
+                }
+            }
+        }).addInterceptor { chain ->
             val request = chain.request()
             val local = server.url("/")
             val url = request.url.newBuilder().scheme(local.scheme).host(local.host).port(local.port).build()
@@ -59,10 +112,17 @@ class LivePlaybackViewModelTest {
         model = LivePlaybackViewModel(BiliRepository(BiliApiClient(client = transport, baseUrl = server.url("/").toString())))
     }
 
-    @After fun tearDown() { model.viewModelScope.cancel(); server.close(); Dispatchers.resetMain() }
+    @After fun tearDown() {
+        try {
+            runBlocking(main) { withTimeout(5_000) { model.viewModelScope.coroutineContext[Job]?.cancelAndJoin() } }
+        } finally {
+            releaseOldSend.countDown()
+            try { server.close() } finally { Dispatchers.resetMain(); main.close() }
+        }
+    }
     private suspend fun loaded(): LivePlaybackState = withTimeout(10_000) { model.state.first { !it.loading } }
 
-    @Test fun unavailableMetadataDoesNotBlockAPlayableRoom() = runBlocking {
+    @Test fun unavailableMetadataDoesNotBlockAPlayableRoom() = runBlocking(main) {
         metadataFailure = true
         model.load(1, 10000)
         val state = loaded()
@@ -73,7 +133,7 @@ class LivePlaybackViewModelTest {
         assertEquals("服务器蓝光", state.qualityNames[400])
     }
 
-    @Test fun aShortRoomIdIsResolvedBeforeRequestingAudioOnlyPlayback() = runBlocking {
+    @Test fun aShortRoomIdIsResolvedBeforeRequestingAudioOnlyPlayback() = runBlocking(main) {
         model.load(1, 10000, onlyAudio = true)
         assertNull(loaded().error)
         val request = requests.map(server::url).first { it.encodedPath.endsWith("getRoomPlayInfo") }
@@ -81,7 +141,7 @@ class LivePlaybackViewModelTest {
         assertEquals("1", request.queryParameter("only_audio"))
     }
 
-    @Test fun unopenedRoomsUseTheOriginalDialogMessage() = runBlocking {
+    @Test fun unopenedRoomsUseTheOriginalDialogMessage() = runBlocking(main) {
         stopped = true
         model.load(1, 10000)
         val state = loaded()
@@ -89,9 +149,357 @@ class LivePlaybackViewModelTest {
         assertTrue(state.streams.isEmpty())
     }
 
-    @Test fun invalidRoomIdsFailBeforeAnyNetworkRequest() = runBlocking {
+    @Test fun invalidRoomIdsFailBeforeAnyNetworkRequest() = runBlocking(main) {
         model.load(0, 10000)
         assertEquals("直播链接缺少有效的直播间编号", loaded().error)
         assertTrue(requests.isEmpty())
+    }
+
+    @Test fun normalReplyPostsMainMultipartAndKeepsTheRichDraftOnFailure() = runBlocking(main) {
+        val chat = enterRoom()
+        model.replyTo(chat)
+        val text = model.state.value.draft.value.text + "你好"
+        model.editDraft(TextFieldValue(text, TextRange(text.length)))
+        model.addEmote(buildJsonObject { put("emoji", "[微笑]") })
+        val draft = model.state.value.draft
+        val replyFields = mapOf(
+            "msg" to "你好[微笑]", "room_type" to "0", "jumpfrom" to "0", "reply_mid" to "42",
+            "reply_attr" to "0", "replay_dmid" to RAW_DMID, "statistics" to """{"appId":100,"platform":5}""",
+            "reply_type" to "0", "reply_uname" to "",
+        )
+        sendResponse = { """{"code":-400,"message":"弹幕发送被拒绝"}""" }
+        var before = System.currentTimeMillis() / 1000
+        model.sendDanmaku()
+        assertSendFields("a", before, replyFields)
+        val failed = withTimeout(5_000) { model.state.first { !it.sending && it.notice != null } }
+        assertEquals("弹幕发送被拒绝", failed.notice)
+        assertEquals(draft, failed.draft)
+        assertTrue(failed.editorOpen)
+
+        model.clearNotice()
+        sendResponse = { """{"code":0}""" }
+        before = System.currentTimeMillis() / 1000
+        model.sendDanmaku()
+        assertSendFields("a", before, replyFields)
+        assertSendSucceeded()
+    }
+
+    @Test fun uniqueEmoteSendsItsIdWithoutTextOrReplyFields() = runBlocking(main) {
+        val chat = enterRoom()
+        model.replyTo(chat)
+        val text = model.state.value.draft.value.text + "不是直发表情正文"
+        model.editDraft(TextFieldValue(text, TextRange(text.length)))
+        val before = System.currentTimeMillis() / 1000
+        model.sendUniqueEmote(buildJsonObject {
+            put("emoji", "[微笑]")
+            put("emoticon_unique", "fixture_emote_1")
+        })
+        assertSendFields("a", before, mapOf(
+            "msg" to "fixture_emote_1", "dm_type" to "1", "emoticonOptions" to "[object Object]",
+        ))
+        assertSendSucceeded()
+    }
+
+    @Test fun switchingBetweenSignedInMainAccountsCancelsTheOldSend() = runBlocking(main) {
+        enterRoom()
+        sendResponse = {
+            check(releaseOldSend.await(10, TimeUnit.SECONDS))
+            """{"code":0}"""
+        }
+        model.openEditor()
+        model.editDraft(TextFieldValue("旧账号草稿"))
+        model.sendDanmaku()
+        assertEquals("旧账号草稿", multipart(action(SEND_PATH, "a"))["msg"])
+        assertTrue(model.state.value.sending)
+
+        model.bindMain("b", ::mainApi)
+        assertTrue(model.state.value.signedIn)
+        assertFalse(model.state.value.sending)
+        assertFalse(model.state.value.editorOpen)
+        assertEquals("", model.state.value.draft.message)
+        model.openEditor()
+        model.editDraft(TextFieldValue("新账号草稿"))
+        assertEquals(SEND_PATH, withTimeout(5_000) { cancelledSends.receive() })
+        releaseOldSend.countDown()
+        assertEquals("新账号草稿", model.state.value.draft.message)
+        assertTrue(model.state.value.editorOpen)
+        assertNull(model.state.value.notice)
+
+        sendResponse = { """{"code":0}""" }
+        model.sendDanmaku()
+        val fields = multipart(action(SEND_PATH, "b"))
+        assertEquals("新账号草稿", fields["msg"])
+        assertEquals("csrf-b", fields["csrf"])
+        assertEquals("csrf-b", fields["csrf_token"])
+        assertEquals("0", fields["reply_mid"])
+        assertEquals("", fields["replay_dmid"])
+        assertSendSucceeded()
+    }
+
+    @Test fun shieldAndReportPostMainFormsAndReportKeepsTheRawId() = runBlocking(main) {
+        val chat = enterRoom()
+        model.shieldSender(chat)
+        assertEquals(mapOf(
+            "uid" to "42", "roomid" to "99", "type" to "1", "csrf" to "csrf-a", "csrf_token" to "csrf-a",
+        ), form(action(SHIELD_PATH, "a")))
+        assertEquals("屏蔽成功", withTimeout(5_000) { model.state.first { it.notice != null } }.notice)
+        model.clearNotice()
+
+        model.openReport(chat)
+        assertEquals(chat, model.state.value.report)
+        model.report(3)
+        assertEquals(mapOf(
+            "id" to "0", "roomid" to "99", "tuid" to "42", "msg" to "原文 + &", "reason" to "垃圾广告",
+            "ts" to "1730000000", "sign" to "校验值", "reason_id" to "3", "token" to "", "dm_type" to "0",
+            "id_str" to RAW_DMID, "visit_id" to "", "csrf" to "csrf-a", "csrf_token" to "csrf-a",
+        ), form(action(REPORT_PATH, "a")))
+        val reported = withTimeout(5_000) { model.state.first { !it.reporting && it.notice != null } }
+        assertEquals("举报成功", reported.notice)
+        assertNull(reported.report)
+    }
+
+    @Test fun likesBatchClicksWithMainMidAndHeartbeatSession() = runBlocking(main) {
+        model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "watch")
+        model.load(1, 10000)
+        assertNull(loaded().error)
+        assertTrue(model.likePress())
+        model.likeRelease()
+        assertTrue(model.likePress())
+        model.likeRelease()
+        assertEquals(2, model.state.value.likeClicks)
+        val body = form(action(LIKE_PATH, "watch"))
+        assertTrue(Regex("[0-9a-f]{32}").matches(body["w_rid"].orEmpty()))
+        assertEquals(mapOf("room_id" to "99", "click_time" to "2", "uid" to "42", "anchor_id" to "71",
+            "web_location" to "444.8", "csrf" to "csrf-watch", "wts" to WBI_TIME.toString()), body - "w_rid")
+        val liked = withTimeout(5_000) { model.state.first { it.notice == "点赞成功" } }
+        assertEquals(0, liked.likeClicks)
+    }
+
+    @Test fun laterPressesSurviveAnInflightLikeAndSwitchingHeartbeatClearsThePendingBatch() = runBlocking(main) {
+        model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "watch")
+        model.load(1, 10000)
+        assertNull(loaded().error)
+        likesResponse = { check(releaseOldSend.await(10, TimeUnit.SECONDS)); """{"code":0}""" }
+        assertTrue(model.likePress())
+        model.likeRelease()
+        assertEquals("1", form(action(LIKE_PATH, "watch"))["click_time"])
+        assertTrue(model.likePress())
+        model.likeRelease()
+        assertEquals(2, model.state.value.likeClicks)
+        likesResponse = { """{"code":-400,"message":"点赞被拒绝"}""" }
+        releaseOldSend.countDown()
+        assertEquals("1", form(action(LIKE_PATH, "watch"))["click_time"])
+        val denied = withTimeout(5_000) { model.state.first { it.notice == "点赞被拒绝" } }
+        assertEquals(0, denied.likeClicks)
+        assertTrue(model.likePress())
+        model.likeRelease()
+        model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "new")
+        assertEquals(0, model.state.value.likeClicks)
+        assertTrue(model.likePress())
+        model.likeRelease()
+        assertEquals("1", form(action(LIKE_PATH, "new"))["click_time"])
+    }
+
+    @Test fun historyOnlyPopulatesSuperChatButRealtimeAlsoReachesChatAndReportsAsMain() = runBlocking(main) {
+        scHistory = """{"list":[$SC_ITEM]}"""
+        viewerInfo = """{"medal":{"up_medal":{}},"shield_info":{"keyword_list":["SC"],"shield_user_list":[{"uid":42}]}}"""
+        model.bindMain("a", ::mainApi, mid = 66, heartbeatId = "watch")
+        model.load(1, 10000)
+        val request = withTimeout(5_000) { historyRequests.receive() }
+        assertEquals("room_id=99", requireNotNull(request.url).query)
+        assertEquals("SESSDATA=fixture-watch", request.headers["Cookie"])
+        val history = withTimeout(5_000) { model.state.first { it.superChats.isNotEmpty() && it.hasMedal } }
+        assertEquals(7L, history.superChats.single().id)
+        assertTrue(history.chats.isEmpty())
+        model.configure(AppPreferences(), fullPlayer = true, foreground = true)
+        val event = Json.parseToJsonElement("""{"cmd":"SUPER_CHAT_MESSAGE","data":$SC_ITEM}""").jsonObject
+        model.onLiveEvent(event, now = 100)
+        val current = model.state.value
+        assertEquals(listOf("7:0", "7:1"), liveSuperChatKeys(current.superChats))
+        val item = current.superChats.first()
+        assertSame(item, current.chats.single())
+        assertTrue(current.danmaku.isEmpty())
+        assertEquals(110L, current.fullscreenChat?.endTime)
+        assertEquals(130L, item.endTime)
+        model.openReport(item)
+        model.report(3)
+        assertEquals(mapOf(
+            "id" to "7", "roomid" to "99", "uid" to "42", "msg" to "SC + &", "reason" to "垃圾广告",
+            "ts" to "101", "sign" to "", "reason_id" to "垃圾广告", "token" to "test-token",
+            "id_str" to "7", "visit_id" to "", "csrf" to "csrf-a", "csrf_token" to "csrf-a",
+        ), form(action(SC_REPORT_PATH, "a")))
+        val done = withTimeout(5_000) { model.state.first { it.notice == "举报成功" } }
+        assertNull(done.report)
+        model.configure(AppPreferences(), fullPlayer = false, foreground = true)
+        assertNull(model.state.value.fullscreenChat)
+        model.expireSuperChat(item)
+        val expired = withTimeout(5_000) { model.state.first { it.superChats.isEmpty() } }
+        assertSame(item, expired.chats.single())
+    }
+
+    @Test fun disabledSuperChatDoesNotRequestHistoryAndBackgroundEventsNeverMakeFullscreenCards() = runBlocking(main) {
+        fun settings(mode: Int) = AppPreferences(buildJsonObject { put("superChatType", mode) })
+        model.configure(settings(2), fullPlayer = true, foreground = true)
+        val chat = enterRoom()
+        val event = Json.parseToJsonElement("""{"cmd":"SUPER_CHAT_MESSAGE","data":$SC_ITEM}""").jsonObject
+        model.onLiveEvent(event)
+        assertTrue(historyRequests.tryReceive().isFailure)
+        assertTrue(model.state.value.superChats.isEmpty())
+        assertEquals(listOf(chat), model.state.value.chats)
+        model.configure(settings(1), fullPlayer = true, foreground = false)
+        withTimeout(5_000) { historyRequests.receive() }
+        model.onLiveEvent(event, now = 100)
+        val item = model.state.value.superChats.single()
+        model.expireSuperChat(item)
+        assertNull(model.state.value.fullscreenChat)
+        model.configure(settings(1), fullPlayer = true, foreground = true)
+        model.onLiveEvent(event, now = 129)
+        assertEquals(130L, model.state.value.fullscreenChat?.endTime)
+        assertEquals(2, model.state.value.superChats.size)
+        model.dismissFullscreenChat(requireNotNull(model.state.value.fullscreenChat))
+        assertNull(model.state.value.fullscreenChat)
+        model.configure(settings(2), fullPlayer = false, foreground = true)
+        assertTrue(model.state.value.superChats.isEmpty())
+        assertEquals(listOf(chat), model.state.value.chats)
+    }
+
+    @Test fun roomMedalUsesMainForMissingIdLookupAndWearThenRefreshesAfterSelection() = runBlocking(main) {
+        viewerInfo = """{"medal":{"curr_show":{"id":1,"ruid":8},"up_medal":{},"lookup_v2":{"ruid":71}}}"""
+        userMedal = """{"lookup_v2":{"id":89,"ruid":71}}"""
+        model.configure(AppPreferences(buildJsonObject { put("autoWearMedal", true) }), fullPlayer = false, foreground = true)
+        model.bindMain("a", ::mainApi, mid = 66, heartbeatId = "watch")
+        model.load(1, 10000)
+        val lookup = withTimeout(5_000) { medalRequests.receive() }
+        assertEquals("SESSDATA=fixture-a", lookup.headers["Cookie"])
+        assertEquals("uid=66&up_uid=71", requireNotNull(lookup.url).query)
+        assertEquals(mapOf("medal_id" to "89", "target_id" to "0", "room_id" to "0",
+            "csrf" to "csrf-a", "csrf_token" to "csrf-a"), form(action(WEAR_PATH, "a")))
+        assertTrue(withTimeout(5_000) { model.state.first { it.medal?.number("id") == 89L } }.hasMedal)
+        userMedal = """{"curr_show":{"id":89,"ruid":71},"up_medal":{}}"""
+        model.refreshMedal(91)
+        assertEquals("该直播间不支持展示其他粉丝牌", withTimeout(5_000) { model.state.first { it.notice != null } }.notice)
+        model.onLiveEvent(Json.parseToJsonElement(
+            """{"cmd":"MESSAGEBOX_USER_MEDAL_CHANGE","data":{"uinfo_medal":{"ruid":71,"id":89,"level":8}}}""",
+        ).jsonObject)
+        assertEquals(8L, model.state.value.medal?.number("level"))
+        model.openMedals()
+        assertTrue(model.state.value.pickingMedal)
+        model.bindMain(null, ::mainApi, heartbeatId = "watch")
+        assertFalse(model.state.value.pickingMedal)
+        assertNull(model.state.value.medal)
+        assertFalse(model.state.value.hasMedal)
+    }
+
+    @Test fun closingAndReopeningRestoresAnUnsentReplyWithItsEmote() = runBlocking(main) {
+        val chat = enterRoom()
+        model.replyTo(chat)
+        model.addEmote(buildJsonObject { put("emoji", "[微笑]") })
+        val draft = model.state.value.draft
+        model.closeEditor()
+        assertFalse(model.state.value.editorOpen)
+        model.openEditor()
+        assertEquals(draft, model.state.value.draft)
+        assertSame(chat, draft.reply)
+        assertEquals("[微笑]", draft.message)
+    }
+
+    @Test fun guestCannotQueueLikes() = runBlocking(main) {
+        assertFalse(model.likePress())
+        model.likeRelease()
+        assertEquals(0, model.state.value.likeClicks)
+        assertEquals("账号未登录", model.state.value.notice)
+        assertTrue(actions.tryReceive().isFailure)
+    }
+
+    private fun mainApi(account: String?) = BiliApiClient(
+        session = object : NetworkSession {
+            override val csrf = "csrf-$account"
+            override val accessKey: String? = null
+            override fun cookieHeader(url: String) = "SESSDATA=fixture-$account"
+            override fun onCookies(url: String, cookies: List<Cookie>) = Unit
+        },
+        client = transport, baseUrl = server.url("/").toString(), clock = { WBI_TIME },
+    )
+
+    private suspend fun enterRoom(): LiveChat {
+        model.bindMain("a", ::mainApi)
+        model.load(1, 10000)
+        assertNull(loaded().error)
+        return withTimeout(5_000) { model.state.first { it.chats.isNotEmpty() } }.chats.single() as LiveChat
+    }
+
+    private suspend fun action(path: String, account: String): RecordedRequest {
+        val request = withTimeout(5_000) { actions.receive() }
+        assertEquals("POST", request.method)
+        assertEquals(path, requireNotNull(request.url).encodedPath)
+        assertEquals("SESSDATA=fixture-$account", request.headers["Cookie"])
+        return request
+    }
+
+    private suspend fun assertSendFields(account: String, before: Long, expected: Map<String, String>) {
+        val request = action(SEND_PATH, account)
+        val url = requireNotNull(request.url)
+        assertEquals(setOf("web_location", "wts", "w_rid"), url.queryParameterNames)
+        assertEquals(3, url.querySize)
+        assertEquals("444.8", url.queryParameter("web_location"))
+        assertEquals(WBI_TIME.toString(), url.queryParameter("wts"))
+        assertTrue(Regex("[0-9a-f]{32}").matches(url.queryParameter("w_rid").orEmpty()))
+        val fields = multipart(request)
+        val rnd = requireNotNull(fields["rnd"]?.toLongOrNull())
+        assertTrue(rnd in before..(System.currentTimeMillis() / 1000))
+        assertEquals(mapOf(
+            "bubble" to "0", "color" to "16777215", "mode" to "1", "fontsize" to "25", "roomid" to "99",
+            "csrf" to "csrf-$account", "csrf_token" to "csrf-$account",
+        ) + expected, fields - "rnd")
+    }
+
+    private fun multipart(request: RecordedRequest): Map<String, String> {
+        val type = requireNotNull(request.headers["Content-Type"]).toMediaType()
+        assertEquals("multipart", type.type)
+        assertEquals("form-data", type.subtype)
+        val delimiter = "--${requireNotNull(type.parameter("boundary"))}"
+        val body = requireNotNull(request.body).utf8()
+        assertTrue(body.startsWith("$delimiter\r\n"))
+        assertTrue(body.endsWith("\r\n$delimiter--\r\n"))
+        val parts = body.removePrefix("$delimiter\r\n").removeSuffix("\r\n$delimiter--\r\n").split("\r\n$delimiter\r\n")
+        val disposition = Regex("Content-Disposition: form-data; name=\"([^\"]+)\"")
+        val fields = parts.associate { part ->
+            val headers = part.substringBefore("\r\n\r\n")
+            val name = requireNotNull(disposition.matchEntire(headers.lineSequence().first())).groupValues[1]
+            assertTrue("\r\n\r\n" in part)
+            name to part.substringAfter("\r\n\r\n")
+        }
+        assertEquals(parts.size, fields.size)
+        return fields
+    }
+
+    private fun form(request: RecordedRequest): Map<String, String> {
+        assertEquals("application/x-www-form-urlencoded", request.headers["Content-Type"])
+        assertEquals(0, requireNotNull(request.url).querySize)
+        val entries = requireNotNull(request.body).utf8().split('&')
+        fun decode(value: String) = URLDecoder.decode(value, "UTF-8")
+        val fields = entries.associate { decode(it.substringBefore('=')) to decode(it.substringAfter('=')) }
+        assertEquals(entries.size, fields.size)
+        return fields
+    }
+
+    private suspend fun assertSendSucceeded() {
+        val sent = withTimeout(5_000) { model.state.first { !it.sending && it.notice != null } }
+        assertEquals("发送成功", sent.notice)
+        assertEquals("", sent.draft.value.text)
+        assertNull(sent.draft.reply)
+        assertFalse(sent.editorOpen)
+    }
+
+    private companion object {
+        const val SEND_PATH = "/msg/send"
+        const val SHIELD_PATH = "/liveact/shield_user"
+        const val REPORT_PATH = "/xlive/web-ucenter/v1/dMReport/Report"
+        const val SC_REPORT_PATH = "/av/v1/SuperChat/report"
+        const val WEAR_PATH = "/xlive/app-ucenter/v1/fansMedal/wear"
+        const val SC_ITEM = """{"id":7,"uid":42,"price":30,"message":"SC + &","token":"test-token","ts":101,"start_time":100,"end_time":130,"user_info":{"face":"","uname":"发送者"}}"""
+        const val LIKE_PATH = "/xlive/app-ucenter/v1/like_info_v3/like/likeReportV3"
+        const val RAW_DMID = "009223372036854775808"
+        const val WBI_TIME = 1730000000L
     }
 }
