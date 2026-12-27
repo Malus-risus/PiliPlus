@@ -7,7 +7,8 @@ import com.example.piliplus.core.network.BiliRepository
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -56,9 +57,11 @@ class PlaybackParityTest {
     }
 
     @After fun tearDown() {
-        model.viewModelScope.cancel()
-        server.close()
-        Dispatchers.resetMain()
+        try {
+            runBlocking { withTimeout(5_000) { model.viewModelScope.coroutineContext[Job]?.cancelAndJoin() } }
+        } finally {
+            try { server.close() } finally { Dispatchers.resetMain() }
+        }
     }
 
     @Test fun pgcEpisodePassesBvidSeasonAndVoiceBalanceAndKeepsServerResume() = runBlocking {
