@@ -25,7 +25,7 @@ internal fun BrowseItem.withLibraryPlayback(
         put("oid", oid.toString())
         put("favTitle", if (favorite) args["title"].orEmpty() else "稍后再看")
         args["count"]?.takeIf(String::isNotBlank)?.let { put("count", it) }
-        put("desc", (favorite || args["asc"] == "true").toString())
+        put("desc", (if (favorite) args["pageDesc"] != "true" else args["asc"] == "true").toString())
         put("isContinuePlaying", (route == "favSearch" || index != 0).toString())
         if (route == "favoriteFolder") put("isOwner", args["isOwner"].orEmpty())
     })
@@ -50,23 +50,78 @@ internal data class LibrarySelection(
     val folders: List<BrowseItem> = emptyList(),
     val working: Boolean = false,
     val notice: String? = null,
+    val sorting: Boolean = false,
+    val share: ReplyDraft? = null,
 )
 
 internal class LibrarySearchViewModel private constructor(
     repository: BiliRepository, private val main: BiliRepository,
     private val scope: String, args: Map<String, String>, private val mid: Long?,
-) : BrowseViewModel(BiliBrowseDataSource(repository), scope, args, mid, loadImmediately = false) {
+    private val detail: Boolean, source: BrowseDataSource,
+) : BrowseViewModel(source, scope, args, mid, loadImmediately = detail) {
     private val library = BrowseLibrarySource(repository)
-    private val folder = args["mediaId"]?.toLongOrNull()
-    private val ownerRequested = args["isOwner"] == "true"
+    private val folder = (args["mediaId"] ?: args["id"] ?: args["media_id"])?.toLongOrNull()
+    private val ownerRequested = detail || args["isOwner"] == "true"
     val canEdit: Boolean
         get() = scope != "favoriteFolder" || (ownerRequested && folder != null && folder > 0 &&
-            mid != null && mid > 0 && state.value.header?.metadata?.ownerMid == mid)
+            mid != null && mid > 0 && state.value.header?.metadata?.ownerMid == mid &&
+            state.value.header?.id?.toLongOrNull() == folder)
     private val mutable = MutableStateFlow(LibrarySelection())
     val selection = mutable.asStateFlow()
 
+    override fun discardItems(items: Set<BrowseItem>) {
+        super.discardItems(items)
+        mutable.update { it.copy(checked = it.checked - items) }
+    }
+
     fun select(items: Set<BrowseItem>) {
-        if (!mutable.value.working && (items.isEmpty() || canEdit)) mutable.value = LibrarySelection(checked = items)
+        if (!mutable.value.working && !mutable.value.sorting && (items.isEmpty() || canEdit && !state.value.busy))
+            mutable.value = LibrarySelection(checked = items.toSet())
+    }
+
+    fun startSort() {
+        val page = state.value
+        if (!detail || !canEdit || page.items.isEmpty() || page.loading || page.busy ||
+            mutable.value.working || mutable.value.checked.isNotEmpty()) return
+        val count = page.header?.raw?.number("media_count", page.totalResults?.toLong() ?: page.items.size.toLong()) ?: return
+        mutable.value = if (count > 1000)
+            LibrarySelection(notice = "内容太多啦！超过1000不支持排序")
+        else LibrarySelection(sorting = true)
+    }
+
+    fun cancelSort() {
+        if (!mutable.value.working) mutable.value = LibrarySelection()
+    }
+
+    fun shareDraft(draft: ReplyDraft?) {
+        if (!mutable.value.working && detail) mutable.value = LibrarySelection(share = draft)
+    }
+
+    fun shareFailed(message: String) = mutable.update { it.copy(notice = message) }
+
+    fun publishShare(publications: DynamicPublications?) {
+        val current = mutable.value
+        val draft = current.share ?: return
+        val header = state.value.header ?: return
+        if (current.working || mid == null || header.id.toLongOrNull() != folder || folder == null) return
+        execute {
+            val id = BrowseDynamicSource(main).shareFolder(header, mid, draft)
+            mutable.value = LibrarySelection(notice = "转发成功")
+            if (id != null) publications?.created(mid, id, draft.message)
+        }
+    }
+
+    fun saveSort(items: List<BrowseItem>, moves: String) {
+        if (!mutable.value.sorting || mutable.value.working || !canEdit || folder == null || mid == null) return
+        if (moves.isEmpty()) return cancelSort()
+        val sorted = items.toList()
+        val loaded = state.value.items
+        if (sorted.isEmpty() || sorted.size > loaded.size || sorted.toSet() != loaded.take(sorted.size).toSet()) return
+        execute {
+            library.sortFolder(mid, folder, moves)
+            applyFavoriteOrder(sorted)
+            mutable.value = LibrarySelection(notice = "排序完成")
+        }
     }
 
     fun dismiss() {
@@ -93,7 +148,7 @@ internal class LibrarySearchViewModel private constructor(
     }
 
     fun prepare(edit: LibraryEdit) {
-        if (mutable.value.working || mutable.value.checked.isEmpty()) return
+        if (!canEdit || state.value.busy || mutable.value.working || mutable.value.checked.isEmpty()) return
         if (edit == LibraryEdit.DELETE) {
             mutable.update { it.copy(edit = edit) }
         } else if (scope != "history") {
@@ -107,7 +162,7 @@ internal class LibrarySearchViewModel private constructor(
     fun confirm(target: Long?) {
         val current = mutable.value
         val edit = current.edit ?: return
-        if (!canEdit || current.working || current.checked.isEmpty()) return
+        if (!canEdit || state.value.busy || state.value.loading || current.working || current.checked.isEmpty()) return
         if (edit == LibraryEdit.DELETE && target != null) return
         if (edit != LibraryEdit.DELETE && (target == null || current.folders.none { it.id.toLongOrNull() == target })) return
         val items = state.value.items.filter { it in current.checked }
@@ -144,9 +199,12 @@ internal class LibrarySearchViewModel private constructor(
     }
 
     companion object {
-        fun create(api: BiliApiClient, route: String, args: Map<String, String>, mid: Long?): LibrarySearchViewModel {
+        fun create(
+            api: BiliApiClient, route: String, args: Map<String, String>, mid: Long?,
+            dataSource: BrowseDataSource = BrowseDataSource.Unavailable,
+        ): LibrarySearchViewModel {
             val scope = when (route) {
-                "favSearch" -> "favoriteFolder"
+                "favSearch", "favoriteFolder" -> "favoriteFolder"
                 "historySearch" -> "history"
                 "laterSearch" -> "later"
                 else -> error("未知搜索范围")
@@ -154,13 +212,16 @@ internal class LibrarySearchViewModel private constructor(
             // Keep the results and any subsequent deletion bound to the same account.
             val path = if (scope == "history") BiliEndpoints.searchHistory else BiliEndpoints.favResourceList
             val source = BiliRepository(api.boundTo(path))
-            val filters = if (scope == "favoriteFolder") {
-                args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
-            } else emptyMap()
+            val filters = when (route) {
+                "favoriteFolder" -> args
+                "favSearch" -> args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
+                else -> emptyMap()
+            }
             val main = if (scope == "history") {
                 BiliRepository(api.boundTo(BiliEndpoints.toViewLater))
             } else source
-            return LibrarySearchViewModel(source, main, scope, filters, mid)
+            val reader = if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(source) else dataSource
+            return LibrarySearchViewModel(source, main, scope, filters, mid, route == "favoriteFolder", reader)
         }
     }
 }

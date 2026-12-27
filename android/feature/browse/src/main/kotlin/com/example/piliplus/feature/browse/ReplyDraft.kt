@@ -71,6 +71,18 @@ internal data class ReplyDraft(
         })
     }
 
+    fun insertMentions(users: List<ReplyMention>, typedAt: Boolean): ReplyDraft {
+        var draft = this
+        for ((index, user) in users.withIndex()) {
+            val cursor = draft.value.selection
+            val replaceAt = index == 0 && typedAt && cursor.collapsed &&
+                draft.value.text.getOrNull(cursor.end - 1) == '@'
+            val range = if (replaceAt) TextRange(cursor.end - 1, cursor.end) else cursor
+            draft = draft.insert("@${user.name} ", user.name, user.mid, range = range)
+        }
+        return draft
+    }
+
     fun insert(
         text: String, raw: String? = null, mid: Long? = null, image: String? = null,
         formula: Boolean = false, range: TextRange = value.selection,

@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +52,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.designsystem.BindModalSheetFeedback
 import com.example.piliplus.core.designsystem.Dialog
 import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.RootFeedbackState
@@ -70,7 +73,7 @@ private const val DialogInputTag = "feedback-dialog-input"
 private const val DialogActionTag = "feedback-dialog-action"
 
 @RunWith(AndroidJUnit4::class)
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, ExperimentalMaterial3Api::class)
 class RootFeedbackHostTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>(
@@ -87,6 +90,7 @@ class RootFeedbackHostTest {
 
     private var accountDialogVisible by mutableStateOf(false)
     private var useBasicDialog by mutableStateOf(false)
+    private var useSheet by mutableStateOf(false)
     private var page by mutableStateOf(0)
     private var inputText by mutableStateOf("")
     private var dialogInputText by mutableStateOf("")
@@ -139,7 +143,13 @@ class RootFeedbackHostTest {
                             }
                         }
                         if (accountDialogVisible) {
-                            if (useBasicDialog) {
+                            if (useSheet) {
+                                ModalBottomSheet(onDismissRequest = { accountDialogVisible = false }) {
+                                    BindModalSheetFeedback()
+                                    DialogBody()
+                                    ConfirmButton()
+                                }
+                            } else if (useBasicDialog) {
                                 Dialog(onDismissRequest = { accountDialogVisible = false }) {
                                     Surface(color = DialogColor) {
                                         Column(Modifier.padding(24.dp)) {
@@ -329,6 +339,30 @@ class RootFeedbackHostTest {
         compose.onNodeWithText("loading...").assertDoesNotExist()
         tapThroughWindowManager(compose.onNodeWithText("Page action"), pageView)
         compose.runOnIdle { assertEquals(1, pageClickCount) }
+    }
+
+    @Test
+    fun publishingBlocksSheetTouchesUntilLoadingIsDismissed() {
+        compose.runOnIdle {
+            useSheet = true
+            accountDialogVisible = true
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText("Confirm account action").assertExists()
+        compose.runOnIdle { feedback.setRemoteLoading(true) }
+        compose.mainClock.advanceTimeBy(250)
+        tapAccountConfirm()
+        compose.runOnIdle {
+            assertEquals(0, confirmCount)
+            assertTrue(accountDialogVisible)
+            feedback.setRemoteLoading(false)
+        }
+        compose.mainClock.advanceTimeBy(250)
+        tapAccountConfirm()
+        compose.runOnIdle {
+            assertEquals(1, confirmCount)
+            assertFalse(accountDialogVisible)
+        }
     }
 
     @Test

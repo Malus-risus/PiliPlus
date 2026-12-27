@@ -696,7 +696,7 @@ private fun FeedStats(
 }
 
 @Composable
-private fun FeedStat(icon: ImageVector, label: String, value: Long?) {
+internal fun FeedStat(icon: ImageVector, label: String, value: Long?) {
     val color = MaterialTheme.colorScheme.outline.copy(alpha = .8f)
     Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, label, Modifier.size(13.dp), tint = color)

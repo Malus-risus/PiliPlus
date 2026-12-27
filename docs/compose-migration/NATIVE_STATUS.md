@@ -15,7 +15,7 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/webview` | `lib/pages/webview/view.dart:31` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/BrowserScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/setting` | `lib/pages/setting/view.dart:34` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/fav` | `lib/pages/fav/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
-| `/favDetail` | `lib/pages/fav_detail/view.dart:29` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/favDetail` | `lib/pages/fav_detail/view.dart:29` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FavoriteFolderScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/later` | `lib/pages/later/view.dart:20` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/history` | `lib/pages/history/view.dart:22` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/search` | `lib/pages/search/view.dart:23` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseSearchScreen.kt` | present; parity unverified | unverified / unverified | unverified |
@@ -131,7 +131,7 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 
 | Test source | Methods written | Execution |
 |---|---|---|
-| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 13 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 16 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/FloatingNavigationShapeTest.kt` | 2 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/HomeMotionTest.kt` | 12 | See GitHub Actions for the revision |
@@ -139,7 +139,7 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 | `android/app/src/androidTest/kotlin/com/example/piliplus/LiveDirectoryNavigationTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/MainReplyScreenTest.kt` | 4 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/MyReplyScreenTest.kt` | 2 | See GitHub Actions for the revision |
-| `android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt` | 9 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt` | 10 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RootNavigationTest.kt` | 4 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/RouteIntentTest.kt` | 17 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/SavedReplyMigrationTest.kt` | 1 | See GitHub Actions for the revision |

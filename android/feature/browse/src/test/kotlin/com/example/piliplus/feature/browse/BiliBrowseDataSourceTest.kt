@@ -227,7 +227,7 @@ class BiliBrowseDataSourceTest {
         val failure = runCatching { fixture.source.load(request("search")) }.exceptionOrNull()
         assertTrue(failure is UnsupportedOperationException)
         assertTrue(fixture.requests.isEmpty())
-        assertEquals(setOf("addLater", "likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote", "follow", "unfollow", "block", "unblock", "createGroup", "createFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater", "removeHistory", "clearHistory", "sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession"), fixture.source.capabilities)
+        assertEquals(setOf("addLater", "likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote", "follow", "unfollow", "block", "unblock", "createGroup", "createFolder", "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater", "removeHistory", "clearHistory", "sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession"), fixture.source.capabilities)
         assertTrue(runCatching { fixture.source.perform(BrowseAction("delete", "search", emptyMap())) }
             .exceptionOrNull() is UnsupportedOperationException)
     }
@@ -582,6 +582,30 @@ class BiliBrowseDataSourceTest {
         val live = BrowseItem("1", "直播", destination = "live", arguments = mapOf("roomId" to "1"))
         assertEquals("live" to live.arguments, fixture.source.resolveDestination(live, null))
         assertTrue(fixture.requests.isEmpty())
+    }
+
+    @Test fun favoriteFolderActionsRequireTheBoundMainAccount() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"info":{"id":321,"mid":99,"fav_state":0},"medias":[]}}""",
+            """{"code":0}""",
+        )
+        val args = mapOf("mediaId" to "321")
+        val page = fixture.source.load(BrowseRequest("favoriteFolder", args, emptyMap(), 1, emptyMap(), 42L))
+        val action = BrowseAction("toggleFolderFavorite", "favoriteFolder", args, page.header, currentMid = 42L)
+        val guest = Fixture(mainLoggedIn = false)
+        assertTrue(runCatching { guest.source.perform(action) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(guest.requests.isEmpty())
+        assertTrue(runCatching { fixture.source.perform(action.copy(currentMid = 9001L)) }
+            .exceptionOrNull() is IllegalArgumentException)
+        assertEquals(1, fixture.readerRequests().size)
+
+        assertEquals(BrowseActionResult("收藏成功", refresh = false), fixture.source.perform(action))
+        val sent = fixture.readerRequests().last()
+        assertSame(fixture.mainSession, sent.tag(NetworkSession::class.java))
+        assertEquals("DedeUserID=42; SESSDATA=main-cookie", sent.header("Cookie"))
+        val body = sent.body as FormBody
+        assertEquals(mapOf("media_id" to "321", "csrf" to "main-csrf"),
+            (0 until body.size).associate { body.name(it) to body.value(it) })
     }
 
     @Test fun coverWatchLaterKeepsTheMainRoleExactFormAndServerConfirmation() = runBlocking {

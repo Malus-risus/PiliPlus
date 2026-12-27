@@ -1,6 +1,5 @@
 package com.example.piliplus.feature.browse
 
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
@@ -44,16 +43,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -97,7 +92,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.text.input.ImeAction
@@ -160,13 +154,20 @@ fun BrowseScreen(
     replyOrigin: Map<String, String> = args,
     onOpenVideoThread: ((Map<String, String>) -> Unit)? = null,
     dismissVideoThread: (() -> Unit)? = null,
-    folderResult: String? = null,
+    folderResult: Map<String, String>? = null,
     onFolderResultConsumed: () -> Unit = {},
+    smallCardWidth: Float = 240f,
+    publications: DynamicPublications? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
         BrowseSearchScreen(normalized, args, navigate, api, currentMid, dataSource, modifier,
             searchSettings, searchDatabase, searchFeedback)
+        return
+    }
+    if (normalized == "favoriteFolder") {
+        FavoriteFolderScreen(args, navigate, api, currentMid, dataSource, modifier, searchSettings, searchFeedback,
+            enablePlayAll, smallCardWidth, folderResult, onFolderResultConsumed, publications)
         return
     }
     val source = remember(api, dataSource) {
@@ -190,6 +191,12 @@ fun BrowseScreen(
     )
     // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.
     val state = vm.state.collectAsStateWithLifecycle().value
+    if (normalized == "dynamic" && publications != null) {
+        val published by publications.pending.collectAsStateWithLifecycle()
+        LaunchedEffect(vm, published, state.loading, state.filters["type"]) {
+            if (published.isNotEmpty() && vm.insertPublishedDynamics(published)) publications.inserted(published)
+        }
+    }
     LaunchedEffect(vm, folderResult, state.loading, state.loadingMore, state.header != null) {
         if (folderResult != null && vm.applyFavoriteFolderResult(folderResult)) onFolderResultConsumed()
     }
@@ -266,7 +273,8 @@ fun BrowseScreen(
     }
     LaunchedEffect(state.notice) {
         state.notice?.let {
-            if (replies && searchFeedback != null) searchFeedback.showNotice(it) else snackbar.showSnackbar(it)
+            if (replies && searchFeedback != null) searchFeedback.showNotice(it)
+            else snackbar.showSnackbar(it)
             vm.clearNotice()
         }
     }
@@ -297,15 +305,9 @@ fun BrowseScreen(
             refresh = { vm.refresh() },
         )
     }
-    val library = normalized == "favoriteFolder" || normalized == "later"
+    val library = normalized == "later"
     fun openLibrary(item: BrowseItem, index: Int) {
-        val folder = state.header
-        val context = if (normalized == "favoriteFolder") mapOf(
-            "mediaId" to (folder?.id ?: args["mediaId"].orEmpty()),
-            "title" to folder?.title.orEmpty(),
-            "count" to state.totalResults?.toString().orEmpty(),
-            "isOwner" to (currentMid != null && currentMid == folder?.metadata?.ownerMid).toString(),
-        ) else mapOf(
+        val context = mapOf(
             "mid" to currentMid?.toString().orEmpty(),
             "count" to state.totalResults?.toString().orEmpty(),
             "asc" to state.filters["asc"].orEmpty(),
@@ -326,26 +328,9 @@ fun BrowseScreen(
                     }
                 }
                 if (library && searchSettings != null && state.items.isNotEmpty()) {
-                    val slide by animateFloatAsState(if (enablePlayAll) 0f else .75f, tween(120), label = "play-all")
-                    ExtendedFloatingActionButton(
-                        modifier = Modifier.graphicsLayer { translationX = size.width * slide }
-                            .pointerInput(vm, enablePlayAll) {
-                                var distance = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = { distance = 0f },
-                                    onDragEnd = {
-                                        if (distance != 0f && (distance < 0f) != enablePlayAll)
-                                            vm.setPlayAll(searchSettings, distance < 0f)
-                                    },
-                                ) { change, delta -> change.consume(); distance += delta }
-                            },
-                        onClick = {
-                            if (!enablePlayAll) vm.setPlayAll(searchSettings, true)
-                            else state.firstPlayableLibraryItem()?.let { openLibrary(it, 0) }
-                        },
-                        icon = { Icon(Icons.Outlined.PlaylistPlay, null) },
-                        text = { Text("播放全部") },
-                    )
+                    LibraryPlayAllButton(vm, searchSettings, enablePlayAll) {
+                        state.firstPlayableLibraryItem()?.let { openLibrary(it, 0) }
+                    }
                 }
             },
             contentWindowInsets = if (showTopBar) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
@@ -747,6 +732,33 @@ private fun ReplySortHeader(state: BrowseState, vm: BrowseViewModel, detail: Boo
 }
 
 @Composable
+internal fun LibraryPlayAllButton(
+    vm: BrowseViewModel, settings: com.example.piliplus.core.data.SettingsRepository,
+    enablePlayAll: Boolean, onPlay: () -> Unit,
+) {
+    val slide by animateFloatAsState(if (enablePlayAll) 0f else .75f, tween(120), label = "play-all")
+    ExtendedFloatingActionButton(
+        modifier = Modifier.graphicsLayer { translationX = size.width * slide }
+            .pointerInput(vm, enablePlayAll) {
+                var distance = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { distance = 0f },
+                    onDragEnd = {
+                        if (distance != 0f && (distance < 0f) != enablePlayAll)
+                            vm.setPlayAll(settings, distance < 0f)
+                    },
+                ) { change, delta -> change.consume(); distance += delta }
+            },
+        onClick = {
+            if (!enablePlayAll) vm.setPlayAll(settings, true)
+            else onPlay()
+        },
+        icon = { Icon(Icons.Outlined.PlaylistPlay, null) },
+        text = { Text("播放全部") },
+    )
+}
+
+@Composable
 private fun BrowseControls(
     route: String,
     args: Map<String, String>,
@@ -763,7 +775,7 @@ private fun BrowseControls(
         "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome" ->
             BrowseHomeTab.entries.map { it.route to it.label }
         "popularWeekly", "popularPrecious" -> emptyList()
-        "favorite", "favoriteFolder", "later", "history", "subscription" -> listOf(
+        "favorite", "later", "history", "subscription" -> listOf(
             "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
         )
         "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
@@ -813,16 +825,14 @@ private fun BrowseControls(
         } else {
             Spacer(Modifier.weight(1f))
         }
-        if (route in setOf("favorite", "favoriteFolder", "history", "later")) {
+        if (route in setOf("favorite", "history", "later")) {
             IconButton(onClick = {
                 when (route) {
-                    "favorite", "favoriteFolder" -> {
-                        val all = route == "favorite"
-                        val folder = if (all) state.items.firstOrNull() else state.header
+                    "favorite" -> {
+                        val folder = state.items.firstOrNull()
                         if (folder != null) navigate("favSearch", mapOf(
                             "mediaId" to folder.id, "title" to folder.title,
-                            "count" to folder.raw.str("media_count"), "type" to if (all) "1" else "0",
-                            "isOwner" to (all || currentMid != null && folder.metadata.ownerMid == currentMid).toString(),
+                            "count" to folder.raw.str("media_count"), "type" to "1", "isOwner" to "true",
                         ))
                     }
                     "later" -> navigate("laterSearch", mapOf(
@@ -839,45 +849,6 @@ private fun BrowseControls(
                 onClick = { navigate("createFav", emptyMap()) },
                 enabled = currentMid != null,
             ) { Icon(Icons.Filled.Add, contentDescription = "新建收藏夹") }
-            "favoriteFolder" -> state.header?.let { folder ->
-                val context = LocalContext.current
-                if (isPublicFavoriteFolder(folder.raw.number("attr", -1).toInt())) {
-                    IconButton(onClick = {
-                        val link = "https://www.bilibili.com/medialist/detail/ml${folder.id}"
-                        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
-                            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), null))
-                    }) { Icon(Icons.Filled.Share, "分享", Modifier.size(22.dp)) }
-                }
-                var sortExpanded by rememberSaveable(folder.id) { mutableStateOf(false) }
-                Box {
-                    IconButton(onClick = { sortExpanded = true }) {
-                        Icon(Icons.AutoMirrored.Filled.Sort, "排序方式")
-                    }
-                    DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
-                        for ((order, label) in listOf("mtime" to "最近收藏", "view" to "最多播放", "pubtime" to "最近投稿")) {
-                            val selected = (state.filters["order"] ?: "mtime") == order
-                            DropdownMenuItem(text = { Text(label) }, onClick = {
-                                sortExpanded = false
-                                vm.filters(mapOf("order" to order))
-                            }, modifier = if (selected) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest) else Modifier)
-                        }
-                    }
-                }
-                if (currentMid != null && folder.metadata.ownerMid == currentMid) {
-                    var menuExpanded by rememberSaveable(folder.id) { mutableStateOf(false) }
-                    Box {
-                        IconButton(onClick = { menuExpanded = true }) {
-                            Icon(Icons.Outlined.MoreVert, "更多", Modifier.size(22.dp))
-                        }
-                        DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
-                            DropdownMenuItem(text = { Text("编辑信息") }, onClick = {
-                                menuExpanded = false
-                                navigate("createFav", mapOf("mediaId" to folder.id))
-                            })
-                        }
-                    }
-                }
-            }
             "following" -> IconButton(onClick = { navigate("followSearch", args) }) {
                 Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
             }
@@ -983,10 +954,6 @@ private fun CardActions(
                         AssistChip(onClick = { prompt(ActionPrompt("removeHistory", "删除这条观看历史？", entry)) },
                             enabled = "removeHistory" in vm.capabilities, label = { Text("删除记录") })
                     }
-                    "favoriteFolder" -> item {
-                        AssistChip(onClick = { prompt(ActionPrompt("removeFavorite", "从此收藏夹移除？", entry)) },
-                            enabled = "removeFavorite" in vm.capabilities, label = { Text("移除收藏") })
-                    }
                 }
             }
             BrowseKind.Dynamic -> {
@@ -1066,12 +1033,6 @@ private fun CardActions(
                 if (memberMid == currentMid?.toString()) item {
                     AssistChip(onClick = { prompt(ActionPrompt("deleteReply", "删除这条评论？", entry)) },
                         enabled = "deleteReply" in vm.capabilities, label = { Text("删除") })
-                }
-            }
-            BrowseKind.Folder -> {
-                if (route == "favorite") item {
-                    AssistChip(onClick = { prompt(ActionPrompt("deleteFolder", "删除此收藏夹？", entry)) },
-                        enabled = "deleteFolder" in vm.capabilities, label = { Text("删除") })
                 }
             }
             BrowseKind.Message -> {

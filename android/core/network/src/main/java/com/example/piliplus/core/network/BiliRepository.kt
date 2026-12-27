@@ -144,20 +144,27 @@ class BiliRepository(
             if (hostMid != null) mapOf("host_mid" to hostMid) else mapOf("type" to type))
 
     suspend fun dynamicDetail(id: String, byRid: Boolean = false): JsonObject {
-        require(id.isNotBlank()) { "动态标识缺失" }
         val client = api.boundTo(BiliEndpoints.dynamicDetail)
-        return client.get(BiliEndpoints.dynamicDetail, buildMap {
-            put("timezone_offset", -480)
-            if (byRid) {
-                put("rid", id)
-                put("type", 2)
-            } else put("id", id)
-            put("features", DYNAMIC_DETAIL_FEATURES)
-            put("gaia_source", "Athena")
-            put("web_location", "333.1330")
-            put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1330"}""")
-            client.session.csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
-        })
+        return client.get(BiliEndpoints.dynamicDetail, dynamicDetailParameters(id, byRid, client.session.csrf))
+    }
+
+    suspend fun isDynamicPublic(id: String): Boolean {
+        val result = api.anonymous().getEnvelope(BiliEndpoints.dynamicDetail, dynamicDetailParameters(id, false, null))
+        return result.int("code") == 0 && result.obj("data")["item"] is JsonObject
+    }
+
+    private fun dynamicDetailParameters(id: String, byRid: Boolean, csrf: String?): Map<String, Any?> = buildMap {
+        require(id.isNotBlank()) { "动态标识缺失" }
+        put("timezone_offset", -480)
+        if (byRid) {
+            put("rid", id)
+            put("type", 2)
+        } else put("id", id)
+        put("features", DYNAMIC_DETAIL_FEATURES)
+        put("gaia_source", "Athena")
+        put("web_location", "333.1330")
+        put("x-bili-device-req-json", """{"platform":"web","device":"pc","spmid":"333.1330"}""")
+        csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
     }
     suspend fun dynamicPortal(): JsonObject = api.get(BiliEndpoints.followUp, mapOf("up_list_more" to 1, "web_location" to "333.1365"))
     suspend fun likeDynamic(id: String, liked: Boolean): JsonObject = api.post(BiliEndpoints.thumbDynamic,

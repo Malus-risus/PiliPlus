@@ -58,11 +58,11 @@ class BrowseViewModelTest {
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest): BrowsePage {
                 loads++
-                return BrowsePage(listOf(default, existing))
+                return BrowsePage(listOf(default, existing), totalResults = 2)
             }
         }
         val model = vm(source, route = "favorite")
-        val saved = """{"id":3,"title":"新收藏夹","media_count":0}"""
+        val saved = mapOf("folder" to """{"id":3,"title":"新收藏夹","media_count":0}""")
         assertTrue(model.state.value.loading)
         assertFalse(model.applyFavoriteFolderResult(saved))
         runCurrent()
@@ -70,6 +70,10 @@ class BrowseViewModelTest {
         assertTrue(model.applyFavoriteFolderResult(saved))
         assertEquals(listOf("默认收藏夹", "新收藏夹", "已有收藏夹"), model.state.value.items.map { it.title })
         assertEquals(0L, model.state.value.items[1].raw.number("media_count"))
+        assertEquals(3, model.state.value.totalResults)
+        repeat(2) { assertTrue(model.applyFavoriteFolderResult(mapOf("deletedFolderId" to "3"))) }
+        assertEquals(listOf(default, existing), model.state.value.items)
+        assertEquals(2, model.state.value.totalResults)
         assertEquals(1, loads)
     }
 
@@ -81,15 +85,106 @@ class BrowseViewModelTest {
         }
         val model = vm(source, route = "favoriteFolder")
         runCurrent()
-        model.applyFavoriteFolderResult("""{"id":8,"title":"无关收藏夹"}""")
+        model.applyFavoriteFolderResult(mapOf("folder" to """{"id":8,"title":"无关收藏夹"}"""))
         assertEquals(header, model.state.value.header)
-        model.applyFavoriteFolderResult("""{"id":7,"title":"新名称","intro":"新简介","cover":"","attr":1,"media_count":17}""")
+        model.applyFavoriteFolderResult(mapOf("folder" to """{"id":7,"title":"新名称","intro":"新简介","cover":"","attr":1,"media_count":17}"""))
         assertEquals("新名称", model.state.value.header?.title)
         assertEquals("新简介", model.state.value.header?.content)
         assertEquals("共17条视频 · 私密", model.state.value.header?.subtitle)
         assertEquals(17, model.state.value.totalResults)
         assertEquals(1L, model.state.value.header?.raw?.number("attr"))
         assertEquals(listOf(video), model.state.value.items)
+    }
+
+    @Test fun folderFavoriteSurvivesPagingAndFailedUnfavorite() = runTest(dispatcher) {
+        val folder = BrowseItem("7", "收藏夹", raw = JsonObject(mapOf("fav_state" to JsonPrimitive(0))))
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("toggleFolderFavorite")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(
+                listOf(BrowseItem(request.page.toString(), "视频")), header = folder, hasMore = request.page == 1)
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                if (action.item?.raw?.number("fav_state") == 1L) error("取消失败")
+                return BrowseActionResult("收藏成功", refresh = false)
+            }
+        }
+        val model = vm(source, route = "favoriteFolder")
+        runCurrent()
+        model.perform("toggleFolderFavorite", model.state.value.header)
+        runCurrent()
+        model.loadMore()
+        runCurrent()
+        assertEquals(2, model.state.value.items.size)
+        model.perform("toggleFolderFavorite", model.state.value.header)
+        runCurrent()
+        assertEquals("取消失败", model.state.value.notice)
+        assertEquals(1L, model.state.value.header?.raw?.number("fav_state"))
+    }
+
+    @Test fun cleanFolderWaitsForTheServerBeforeReloading() = runTest(dispatcher) {
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("cleanFolder")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(emptyList(), header = BrowseItem("7", "收藏夹"))
+            }
+            override suspend fun perform(action: BrowseAction) = BrowseActionResult("清除成功")
+        }
+        val model = vm(source, route = "favoriteFolder")
+        runCurrent()
+        model.perform("cleanFolder", model.state.value.header)
+        advanceTimeBy(200)
+        assertEquals(1, loads)
+        assertEquals("清除成功", model.state.value.notice)
+        runCurrent()
+        assertEquals(2, loads)
+    }
+
+    @Test fun publishedDynamicsWaitForTheAllTabAndReplaceDuplicateIds() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(listOf(BrowseItem("2", "旧标题"), BrowseItem("1", "之前的动态")))
+        }
+        val model = vm(source, route = "dynamic")
+        val posted = listOf(BrowseItem("2", "新标题"))
+        assertFalse(model.insertPublishedDynamics(posted))
+        runCurrent()
+        model.filters(mapOf("type" to "video"))
+        runCurrent()
+        assertFalse(model.insertPublishedDynamics(posted))
+        model.filters(mapOf("type" to "all"))
+        runCurrent()
+        assertTrue(model.insertPublishedDynamics(posted))
+        assertEquals(listOf("新标题", "之前的动态"), model.state.value.items.map { it.title })
+    }
+
+    @Test fun folderWritesDoNotRaceRefreshAndItemsWithTheSameIdKeepDistinctTypes() = runTest(dispatcher) {
+        val folder = BrowseItem("7", "收藏夹", kind = BrowseKind.Text, metadata = BrowseCardMetadata(ownerMid = 42L),
+            raw = JsonObject(mapOf("media_count" to JsonPrimitive(2), "attr" to JsonPrimitive(2))))
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("removeFavorite")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                val type = if (request.page == 1) 2 else 12
+                val item = BrowseItem("41", "内容", raw = JsonObject(mapOf(
+                    "id" to JsonPrimitive(41), "type" to JsonPrimitive(type))))
+                return BrowsePage(listOf(item), header = folder, hasMore = type == 2, totalResults = 2)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                delay(100)
+                return BrowseActionResult("取消收藏", refresh = false)
+            }
+        }
+        val model = vm(source, mapOf("id" to "7"), "favoriteFolder")
+        runCurrent()
+        model.loadMore()
+        runCurrent()
+        assertEquals(2, model.state.value.items.size)
+        model.perform("removeFavorite", model.state.value.items.first())
+        model.refresh()
+        assertFalse(model.state.value.loading)
+        advanceUntilIdle()
+        assertEquals(12L, model.state.value.items.single().raw.number("type"))
+        assertEquals(1L, model.state.value.header?.raw?.number("media_count"))
     }
 
     @Test fun bulkThreadConfirmsFiveRemainingPagesAndUnknownTotals() = runTest(dispatcher) {

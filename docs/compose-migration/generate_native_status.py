@@ -34,6 +34,7 @@ def native_source(route: str) -> str:
         "/myReply": BROWSE_DIR + "MyReplyScreen.kt",
         "/followSearch": BROWSE_DIR + "FollowSearchScreen.kt",
         "/createFav": BROWSE_DIR + "CreateFavScreen.kt",
+        "/favDetail": BROWSE_DIR + "FavoriteFolderScreen.kt",
         "/editProfile": BROWSE_DIR + "EditProfileScreen.kt",
         "/spaceSetting": BROWSE_DIR + "SpaceSettingScreen.kt",
         "/matchInfo": BROWSE_DIR + "MatchInfoScreen.kt",

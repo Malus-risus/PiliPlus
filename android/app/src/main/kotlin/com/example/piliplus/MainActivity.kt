@@ -97,6 +97,8 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseScrollAction
 import com.example.piliplus.feature.browse.BubbleScreen
 import com.example.piliplus.feature.browse.CreateFavScreen
+import com.example.piliplus.feature.browse.DynamicPublications
+import com.example.piliplus.feature.browse.DynamicVisibilityDialog
 import com.example.piliplus.feature.browse.EditProfileScreen
 import com.example.piliplus.feature.browse.FansMedalScreen
 import com.example.piliplus.feature.browse.FollowRelationExtraScreen
@@ -324,7 +326,10 @@ private fun PiliPlusApp(
     BackHandler(atRoot, onBack = back)
 
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
-    var folderResults by rememberSaveable(account?.id) { mutableStateOf(emptyMap<String, String>()) }
+    val publications: DynamicPublications = viewModel(key = "publications:${account?.id}") {
+        DynamicPublications(graph.repository, graph.settings.preferences, account?.mid)
+    }
+    var folderResults by rememberSaveable(account?.id) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
     // Each configured root keeps its own decorated stack while another root is displayed.
     val entries = RootTab.entries.map { tab ->
         key(tab.id) {
@@ -338,23 +343,28 @@ private fun PiliPlusApp(
                 entryProvider = entryProvider<NavKey> {
                     entry<AppRoute> { route ->
                         val resultKey = "${account?.id}:${route.instanceId}"
+                        fun returnFolder(result: Map<String, String>) {
+                            if (stack.lastOrNull() != route || stack.size < 2) return
+                            val caller = stack[stack.lastIndex - 1] as? AppRoute
+                            if (caller != null && result.isNotEmpty() && (caller.name == "favorite" ||
+                                route.name == "createFav" && caller.name in setOf("favoriteFolder", "video", "audio"))) {
+                                folderResults = folderResults + ("${account?.id}:${caller.instanceId}" to result)
+                            }
+                            stack.removeAt(stack.lastIndex)
+                        }
                         AppDestination(
-                            route, graph, preferences, navigate, back,
+                            route, graph, preferences, { name, args ->
+                                if (route.name == "favoriteFolder" && name == "back" && "deletedFolderId" in args) returnFolder(args)
+                                else navigate(name, args)
+                            }, back,
                             stack.firstOrNull() == route, tab.route, feedback,
                             bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
                             onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
                             account = account,
+                            publications = publications,
                             folderResult = folderResults[resultKey],
                             onFolderResultConsumed = { folderResults = folderResults - resultKey },
-                            onFolderSaved = { result ->
-                                if (stack.lastOrNull() == route && stack.size > 1) {
-                                    val caller = stack[stack.lastIndex - 1] as? AppRoute
-                                    if (result != null && caller != null && caller.name in setOf("favorite", "favoriteFolder", "video", "audio")) {
-                                        folderResults = folderResults + ("${account?.id}:${caller.instanceId}" to result)
-                                    }
-                                    stack.removeAt(stack.lastIndex)
-                                }
-                            },
+                            onFolderSaved = { raw -> returnFolder(if (raw == null) emptyMap() else mapOf("folder" to raw)) },
                         )
                     }
                 },
@@ -374,6 +384,7 @@ private fun PiliPlusApp(
     RootFeedbackHost(
         feedback, toastOpacity = preferences.double("defaultToastOp", 1.0).coerceIn(0.0, 1.0).toFloat(),
     ) {
+        DynamicVisibilityDialog(publications, preferences, feedback, navigate)
         Row(Modifier.fillMaxSize()) {
             if (atRoot && !bottom) {
                 RootSideNavigation(
@@ -532,7 +543,8 @@ private fun AppDestination(
     onTabFeedback: () -> Unit,
     onHome: () -> Unit,
     account: Account?,
-    folderResult: String?,
+    publications: DynamicPublications,
+    folderResult: Map<String, String>?,
     onFolderResultConsumed: () -> Unit,
     onFolderSaved: (String?) -> Unit,
 ) {
@@ -668,7 +680,7 @@ private fun AppDestination(
                 onHome = onHome,
                 accountId = account?.id,
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                folderResult = folderResult,
+                folderResult = folderResult?.get("folder"),
                 onFolderResultConsumed = onFolderResultConsumed,
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
@@ -719,7 +731,7 @@ private fun AppDestination(
                     oid = oid, memberId = memberId, onNavigate = navigate,
                     accountId = account?.id,
                     onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                    folderResult = folderResult,
+                    folderResult = folderResult?.get("folder"),
                     onFolderResultConsumed = onFolderResultConsumed,
                 )
             } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
@@ -730,7 +742,7 @@ private fun AppDestination(
                 onNavigate = navigate,
                 accountId = account?.id,
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                folderResult = folderResult,
+                folderResult = folderResult?.get("folder"),
                 onFolderResultConsumed = onFolderResultConsumed,
             )
         }
@@ -875,11 +887,13 @@ private fun AppDestination(
                         searchDatabase = graph.database,
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
+                        smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat(),
+                        publications = publications,
                         folderResult = folderResult,
                         onFolderResultConsumed = onFolderResultConsumed,
                     )
                 }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favoriteFolder")) browse()
                 else PageFrame(BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)

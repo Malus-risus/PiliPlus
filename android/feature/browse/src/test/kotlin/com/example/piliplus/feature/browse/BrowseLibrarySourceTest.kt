@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
@@ -78,8 +79,8 @@ class BrowseLibrarySourceTest {
         val fixture = Fixture()
         assertEquals(setOf("favorite", "favoriteFolder", "subscription", "subscriptionDetail", "later", "history"),
             fixture.source.routes)
-        assertEquals(setOf("createFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater",
-            "removeHistory", "clearHistory"), fixture.source.capabilities)
+        assertEquals(setOf("createFolder", "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite",
+            "removeLater", "clearLater", "removeHistory", "clearHistory"), fixture.source.capabilities)
     }
 
     @Test fun favoriteFoldersUseTheBaselineListEndpointAndNextPage() = runBlocking {
@@ -138,10 +139,167 @@ class BrowseLibrarySourceTest {
         assertEquals("歌", url.queryParameter("keyword"))
     }
 
+    @Test fun reverseFavoritesStartAtThePartialLastPageAndStopAfterPageOne() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"has_more":false,"medias":[{"id":21,"type":2},{"id":22,"type":2}]}}""",
+            """{"code":0,"data":{"has_more":true,"medias":[{"id":1,"type":2},{"id":2,"type":2}]}}""",
+        )
+        val request = request("favoriteFolder", args = mapOf("id" to "7"),
+            filters = mapOf("count" to "22", "pageDesc" to "true", "order" to "view"))
+        val last = fixture.source.load("favoriteFolder", request)
+        val first = fixture.source.load("favoriteFolder", request.copy(page = 2, cursor = last.cursor))
+        assertEquals(listOf("2", "1"), fixture.libraryRequests().map { it.url.queryParameter("pn") })
+        assertTrue(fixture.libraryRequests().all { it.url.queryParameter("order") == "view" })
+        assertEquals(listOf(22L, 21L, 2L, 1L), (last.items + first.items).map { it.raw.number("id") })
+        assertTrue(last.hasMore)
+        assertFalse(first.hasMore)
+    }
+
     @Test fun favoriteFolderUsesInfoMidForOwnershipRegardlessOfUploader() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"info":{"id":11,"mid":99,"upper":{"mid":42}},"medias":[]}}""")
         val page = fixture.source.load("favoriteFolder", request("favoriteFolder", args = mapOf("id" to "11")))
         assertEquals(99L, page.header?.metadata?.ownerMid)
+    }
+
+    @Test fun favoriteMediaUsesAudioAndRemovedItemDestinationsBeforeVideo() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"medias":[
+            {"id":3,"type":12,"title":"音频"},
+            {"id":4,"type":12,"attr":9,"upper":{"mid":90}},
+            {"id":5,"type":24,"attr":1,"upper":{"mid":91}}
+        ]}}""")
+        val items = fixture.source.load("favoriteFolder", request("favoriteFolder", args = mapOf("id" to "7"))).items
+        assertEquals(listOf("audio", "member", "member"), items.map { it.destination })
+        assertEquals(mapOf("oid" to "3", "itemType" to "3"), items[0].arguments)
+        assertEquals(listOf("90", "91"), items.drop(1).map { it.arguments["mid"] })
+    }
+
+    private val ownedFolder = """{"code":0,"data":{"info":{"id":7,"mid":42,"attr":2,"media_count":1000},
+        "has_more":false,"medias":[{"id":21,"type":2,"title":"首项"},{"id":22,"type":12,"title":"次项"}]}}"""
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun withFolder(fixture: Fixture, check: suspend (LibrarySearchViewModel) -> Unit) = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val vm = LibrarySearchViewModel.create(
+                    BiliApiClient(session = fixture.session, client = fixture.client), "favoriteFolder", mapOf("id" to "7"), 42L,
+                )
+                vm.state.first { !it.loading }
+                check(vm)
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun manualSortingHonorsTheOwnerAndThousandItemLimit() {
+        val large = Fixture(ownedFolder.replace("1000", "1001"))
+        withFolder(large) { vm ->
+            vm.startSort()
+            assertFalse(vm.selection.value.sorting)
+            assertEquals("内容太多啦！超过1000不支持排序", vm.selection.value.notice)
+        }
+        val other = Fixture(ownedFolder.replace("\"mid\":42", "\"mid\":99"))
+        withFolder(other) { vm ->
+            vm.startSort()
+            vm.select(vm.state.value.items.toSet())
+            assertFalse(vm.selection.value.sorting)
+            assertTrue(vm.selection.value.checked.isEmpty())
+        }
+        assertEquals(1, large.requests.size)
+        assertEquals(1, other.requests.size)
+    }
+
+    @Test fun manualSortAppliesOnlyAfterTheSignedSaveSucceeds() {
+        val fixture = Fixture(ownedFolder, """{"code":-403,"message":"排序失败"}""", """{"code":0}""")
+        withFolder(fixture) { vm ->
+            val original = vm.state.value.items
+            vm.startSort()
+            assertTrue(vm.selection.value.sorting)
+            vm.saveSort(original.reversed(), "0:0:22:12")
+            val failed = vm.selection.first { !it.working && it.notice == "排序失败" }
+            assertTrue(failed.sorting)
+            assertEquals(original, vm.state.value.items)
+            vm.saveSort(original.reversed(), "0:0:22:12")
+            vm.selection.first { !it.sorting && it.notice == "排序完成" }
+            assertEquals(original.reversed(), vm.state.value.items)
+            val request = fixture.requests.last()
+            assertEquals("/x/v3/fav/resource/sort", request.url.encodedPath)
+            val form = formBody(request)
+            assertEquals("7", form["media_id"])
+            assertEquals("0:0:22:12", form["sort"])
+            assertEquals("test-csrf", form["csrf"])
+            assertEquals(com.example.piliplus.core.network.AppSigner.sign(
+                mapOf("media_id" to 7, "sort" to "0:0:22:12", "csrf" to "test-csrf"),
+                form.getValue("ts").toLong()), form)
+        }
+    }
+
+    @Test fun folderMoveKeepsSelectionOnFailureAndChangesTheHeaderOnce() {
+        val fixture = Fixture(ownedFolder,
+            """{"code":0,"data":{"list":[{"id":88,"title":"目标"}]}}""",
+            """{"code":-400,"message":"移动失败"}""", """{"code":0}""")
+        withFolder(fixture) { vm ->
+            val first = vm.state.value.items.first()
+            vm.select(setOf(first))
+            vm.prepare(LibraryEdit.MOVE)
+            vm.selection.first { !it.working && it.folders.isNotEmpty() }
+            vm.confirm(87L)
+            assertEquals(2, fixture.requests.size)
+            vm.confirm(88L)
+            val failed = vm.selection.first { !it.working && it.notice == "移动失败" }
+            assertEquals(setOf(first), failed.checked)
+            assertEquals(1000, vm.state.value.totalResults)
+            vm.confirm(88L)
+            vm.selection.first { !it.working && it.checked.isEmpty() }
+            val page = vm.state.value
+            assertEquals(999, page.totalResults)
+            assertEquals(999L, page.header!!.raw.number("media_count"))
+            assertEquals("共999条视频 · 公开", page.header.subtitle)
+            assertEquals("次项", page.items.single().title)
+            val form = formBody(fixture.requests.last())
+            assertEquals("21:2", form["resources"])
+            assertEquals("7", form["src_media_id"])
+            assertEquals("88", form["tar_media_id"])
+            assertFalse("mid" in form)
+        }
+    }
+
+    @Test fun failedSharePreservesDraftAndRetryClosesThePanelWithoutChangingFolderItems() {
+        val fixture = Fixture(ownedFolder, """{"code":-403,"message":"分享失败"}""", """{"code":0,"data":{}}""")
+        withFolder(fixture) { vm ->
+            val draft = ReplyDraft().insert("记录一下")
+            vm.shareDraft(draft)
+            vm.publishShare(null)
+            val failed = vm.selection.first { !it.working && it.notice == "分享失败" }
+            assertEquals(draft, failed.share)
+            vm.publishShare(null)
+            vm.selection.first { !it.working && it.notice == "转发成功" }
+            assertNull(vm.selection.value.share)
+            assertEquals(2, vm.state.value.items.size)
+            assertEquals(3, fixture.requests.size)
+        }
+    }
+
+    @Test fun batchAndSortingRequestsRejectAStaleAccount() = runBlocking {
+        val fixture = Fixture()
+        val item = BrowseItem("1", "视频", raw = json("""{"id":1,"type":2}"""))
+        assertTrue(runCatching { fixture.source.sortFolder(99, 7, "0:0:1:2") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { fixture.source.editSelection("favoriteFolder", listOf(item), 99, 7) }
+            .exceptionOrNull() is IllegalArgumentException)
+        assertTrue(fixture.requests.isEmpty())
+    }
+
+    @Test fun loadedFolderDoesNotSubstituteAnAvatarOrCardTitleForMissingDetails() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"info":{"id":11,"mid":42,"name":"备用标题","upper":{"face":"//example.org/avatar"}}}}""",
+        )
+        val page = fixture.source.load("favoriteFolder", request("favoriteFolder", args = mapOf("id" to "11")))
+        val header = requireNotNull(page.header)
+        assertEquals("", header.title)
+        assertEquals("", header.cover)
+        assertEquals(0L, header.raw.number("attr", -1))
+        assertEquals("共0条视频 · 公开", header.subtitle)
     }
 
     @Test fun favoriteFolderAppliesSearchOrderAndServerPagination() = runBlocking {
@@ -344,6 +502,8 @@ class BrowseLibrarySourceTest {
         val first = video.withLibraryPlayback("favoriteFolder", folder, 0, true)
         assertEquals("false", first.arguments["isContinuePlaying"])
         assertEquals("true", first.arguments["isOwner"])
+        assertEquals("true", first.arguments["desc"])
+        assertEquals("false", video.withLibraryPlayback("favoriteFolder", folder + ("pageDesc" to "true"), 0, true).arguments["desc"])
         assertEquals("true", video.withLibraryPlayback("later", mapOf("mid" to "9", "asc" to "true"),
             2, true).arguments["desc"])
     }
@@ -423,23 +583,96 @@ class BrowseLibrarySourceTest {
         assertTrue(result.refresh)
     }
 
-    @Test fun folderAndFavoriteRemovalUseExactResourceAndFolderIds() = runBlocking {
-        val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
-        val folder = BrowseItem("321", "收藏夹", raw = json("""{"id":321,"title":"收藏夹"}"""),
-            arguments = mapOf("id" to "321"))
-        val deleted = fixture.source.perform(BrowseAction("deleteFolder", "favorite", emptyMap(), item = folder))
-        val delete = fixture.libraryRequests().first()
-        assertEquals("/x/v3/fav/folder/del", delete.url.encodedPath)
-        val deleteBody = formBody(delete)
-        assertEquals("321", deleteBody["media_ids"])
-        assertEquals("web", deleteBody["platform"])
-        assertEquals("删除成功", deleted.message)
+    private fun folderAction(name: String, info: String) = BrowseAction(
+        name, "favoriteFolder", mapOf("mediaId" to "321"),
+        item = BrowseItem("321", "收藏夹", kind = BrowseKind.Text, raw = json(info)), currentMid = 42L,
+    )
 
+    @Test fun favoriteFolderActionsUseExactFormsAndDetailResults() = runBlocking {
+        val fixture = Fixture(*Array(4) { """{"code":0,"data":null}""" })
+        val favorite = fixture.source.perform(folderAction("toggleFolderFavorite",
+            """{"id":321,"mid":99,"upper":{"mid":42}}"""))
+        val unfavorite = fixture.source.perform(folderAction("toggleFolderFavorite",
+            """{"id":321,"mid":99,"fav_state":1}"""))
+        val cleaned = fixture.source.perform(folderAction("cleanFolder", """{"id":321,"mid":42,"attr":0}"""))
+        val deleted = fixture.source.perform(folderAction("deleteFolder",
+            """{"id":321,"mid":42,"upper":{"mid":99},"attr":3}""").copy(arguments = mapOf("id" to "321")))
+
+        val sent = fixture.requests
+        assertEquals(listOf("/x/v3/fav/folder/fav", "/x/v3/fav/folder/unfav", "/x/v3/fav/resource/clean",
+            "/x/v3/fav/folder/del"), sent.map { it.url.encodedPath })
+        assertTrue(sent.all { it.method == "POST" && it.url.query == null })
+        assertTrue(sent.all { it.header("Origin") == null && it.header("x-bili-mid") == "42" &&
+            it.header("app-key") == "android64" && it.header("Accept-Encoding") == "br,gzip" })
+        val form = mapOf("media_id" to "321", "csrf" to "test-csrf")
+        assertEquals(listOf(form, form, form + ("platform" to "web"),
+            mapOf("media_ids" to "321", "platform" to "web", "csrf" to "test-csrf")), sent.map(::formBody))
+        assertEquals(BrowseActionResult("收藏成功", refresh = false), favorite)
+        assertEquals(BrowseActionResult("取消收藏成功", refresh = false), unfavorite)
+        assertEquals(BrowseActionResult("清除成功", refresh = true), cleaned)
+        assertEquals(BrowseActionResult("删除成功", refresh = false,
+            navigation = "back" to mapOf("deletedFolderId" to "321")), deleted)
+    }
+
+    @Test fun favoriteFolderActionsRejectInvalidDetailsAndOwnershipBeforeNetwork() = runBlocking {
+        val fixture = Fixture()
+        val own = """{"id":321,"mid":42,"attr":2}"""
+        val other = """{"id":321,"mid":99,"upper":{"mid":42},"attr":2}"""
+        suspend fun reject(action: BrowseAction) {
+            val failure = runCatching { fixture.source.perform(action) }.exceptionOrNull()
+            assertTrue(action.toString(), failure is IllegalArgumentException)
+        }
+        for (name in listOf("toggleFolderFavorite", "cleanFolder", "deleteFolder")) {
+            val toggle = name == "toggleFolderFavorite"
+            val action = folderAction(name, if (toggle) other else own)
+            val header = requireNotNull(action.item)
+            reject(action.copy(route = "favorite"))
+            reject(action.copy(item = null))
+            reject(action.copy(item = BrowseParsers.folder(header.raw)))
+            reject(action.copy(currentMid = null))
+            reject(action.copy(currentMid = 0L))
+            reject(folderAction(name, """{"id":321,"mid":77,"attr":2}""").copy(currentMid = if (toggle) 99L else 77L))
+            reject(action.copy(arguments = emptyMap(), values = action.arguments))
+            reject(action.copy(arguments = mapOf("id" to "322")))
+            reject(action.copy(arguments = mapOf("mediaId" to "322", "id" to "321")))
+            reject(action.copy(item = header.copy(id = "322")))
+            reject(folderAction(name, if (toggle) own else other))
+            reject(folderAction(name, """{"id":321,"upper":{"mid":42},"attr":2}"""))
+            reject(folderAction(name, """{"id":321,"mid":0,"attr":2}"""))
+            reject(action.copy(item = header.copy(raw = JsonObject(header.raw - "id"))))
+        }
+        val delete = folderAction("deleteFolder", own)
+        val zero = BrowseItem("0", "收藏夹", kind = BrowseKind.Text, raw = json("""{"id":0,"mid":42,"attr":2}"""))
+        reject(delete.copy(arguments = mapOf("mediaId" to "0"), item = zero))
+        reject(folderAction("deleteFolder", """{"id":321,"mid":42}"""))
+        for (attr in listOf("0", "1", "-1", "null", "false", "9223372036854775810")) {
+            reject(folderAction("deleteFolder", """{"id":321,"mid":42,"attr":$attr}"""))
+        }
+        assertTrue(fixture.requests.isEmpty())
+    }
+
+    @Test fun favoriteFolderActionsPreserveServerErrors() = runBlocking {
+        val error = """{"code":-403,"message":"原始错误文字","data":null}"""
+        val fixture = Fixture(error, error, error)
+        for (action in listOf(
+            folderAction("toggleFolderFavorite", """{"id":321,"mid":99}"""),
+            folderAction("cleanFolder", """{"id":321,"mid":42}"""),
+            folderAction("deleteFolder", """{"id":321,"mid":42,"attr":2}"""),
+        )) {
+            val failure = runCatching { fixture.source.perform(action) }.exceptionOrNull() as ApiException
+            assertEquals(-403, failure.code)
+            assertEquals("原始错误文字", failure.message)
+            assertEquals(json(error), failure.payload)
+        }
+    }
+
+    @Test fun favoriteRemovalUsesExactResourceAndFolderIds() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{}}""")
         val favorite = BrowseItem("BV1", "视频", raw = json("""{"id":9001,"type":2,"title":"视频"}"""),
             arguments = mapOf("aid" to "9001", "bvid" to "BV1"))
         val removed = fixture.source.perform(BrowseAction("removeFavorite", "favoriteFolder",
-            arguments = mapOf("id" to "321"), item = favorite))
-        val remove = fixture.libraryRequests()[1]
+            arguments = mapOf("id" to "321"), item = favorite, currentMid = 42L))
+        val remove = fixture.libraryRequests().single()
         assertEquals("/x/v3/fav/resource/batch-deal", remove.url.encodedPath)
         val removeBody = formBody(remove)
         assertEquals("9001:2", removeBody["resources"])

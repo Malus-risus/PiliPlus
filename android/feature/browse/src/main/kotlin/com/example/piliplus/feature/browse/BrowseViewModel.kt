@@ -59,8 +59,30 @@ open class BrowseViewModel(
         if (loadImmediately && route != "dynamicEditor") refresh()
     }
 
-    protected fun discardItems(items: Set<BrowseItem>) {
-        mutableState.update { state -> state.copy(items = state.items.filterNot { it in items }) }
+    protected open fun discardItems(items: Set<BrowseItem>) {
+        mutableState.update { old ->
+            val remaining = old.items.filterNot { it in items }
+            val header = old.header
+            if (route != "favoriteFolder" || header == null) return@update old.copy(items = remaining)
+            val removed = old.items.size - remaining.size
+            val count = (header.raw.number("media_count") - removed).coerceAtLeast(0)
+            val info = JsonObject(header.raw + ("media_count" to JsonPrimitive(count)))
+            old.copy(items = remaining, totalResults = old.totalResults?.minus(removed)?.coerceAtLeast(0),
+                header = header.copy(raw = info, subtitle = favoriteFolderSubtitle(info)))
+        }
+    }
+
+    protected fun applyFavoriteOrder(sorted: List<BrowseItem>) {
+        // Another page may have arrived while the user was saving the loaded prefix.
+        mutableState.update { old -> old.copy(items = sorted + old.items.drop(sorted.size)) }
+    }
+
+    internal fun insertPublishedDynamics(items: List<BrowseItem>): Boolean {
+        if (route != "dynamic" || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
+        mutableState.update { old ->
+            old.copy(items = (items + old.items).distinctBy { it.id }, error = null)
+        }
+        return true
     }
 
     fun clearSearch() {
@@ -71,6 +93,7 @@ open class BrowseViewModel(
 
     fun filters(values: Map<String, String>) {
         if (state.value.showThread) return
+        if (route == "favoriteFolder" && state.value.busy) return
         if (route == "reply" && state.value.featuredReplies && "sort" in values) return
         mutableState.update {
             val changedArea = "area_id" in values || "parent_area_id" in values
@@ -83,10 +106,19 @@ open class BrowseViewModel(
 
     fun refresh(clear: Boolean = false) = beginRefresh(clear, liveSelection = false)
 
-    internal fun applyFavoriteFolderResult(raw: String): Boolean {
+    internal fun applyFavoriteFolderResult(result: Map<String, String>): Boolean {
         if (route != "favorite" && route != "favoriteFolder") return true
         val oldState = state.value
         if (oldState.loading || oldState.loadingMore || route == "favoriteFolder" && oldState.header == null) return false
+        val deleted = result["deletedFolderId"]
+        if (deleted != null) {
+            if (route == "favorite") mutableState.update { old ->
+                val items = old.items.filterNot { it.kind == BrowseKind.Folder && it.id == deleted }
+                old.copy(items = items, totalResults = old.totalResults?.minus(old.items.size - items.size)?.coerceAtLeast(0))
+            }
+            return true
+        }
+        val raw = result["folder"] ?: return true
         val folder = (runCatching { Json.parseToJsonElement(raw) }.getOrNull() as? JsonObject) ?: return true
         val id = folder.str("id").ifBlank { folder.str("media_id") }
         if (id.toLongOrNull()?.let { it > 0 } != true) return true
@@ -111,6 +143,7 @@ open class BrowseViewModel(
 
     private fun beginRefresh(clear: Boolean, liveSelection: Boolean) {
         if (state.value.showThread) return
+        if (route == "favoriteFolder" && state.value.busy) return
         threadDelay?.cancel()
         resumeThreadOnRetry = false
         failedCursor = null
@@ -130,7 +163,7 @@ open class BrowseViewModel(
                     else it.filters,
                 cursor = emptyMap(), hasMore = true,
                 items = if (clear) emptyList() else it.items,
-                header = if (clear) null else it.header,
+                header = if (clear && route != "favoriteFolder") null else it.header,
                 lastRecommendAt = if (clear) null else it.lastRecommendAt,
                 sections = it.sections.map { section -> section.copy(loading = false) },
             )
@@ -221,6 +254,8 @@ open class BrowseViewModel(
                         preferences.saveLastRecommend && old.items.isNotEmpty()
                     val items = when {
                         append && (result.endless || result.retainDuplicates) -> old.items + result.items.map(::snapshotBrowseItem)
+                        append && route == "favoriteFolder" -> (old.items + result.items.map(::snapshotBrowseItem))
+                            .distinctBy { it.raw.str("type") to it.raw.str("id", it.id) }
                         append -> (old.items + result.items.map(::snapshotBrowseItem)).distinctBy { it.kind to it.id }
                         saved -> result.items.map(::snapshotBrowseItem) + if (old.items.size > 200) old.items.take(50) else old.items
                         else -> result.items.map(::snapshotBrowseItem)
@@ -237,7 +272,8 @@ open class BrowseViewModel(
                     } == true) 1 else 0
                     val reachedCount = replies && total != null && total >= 0 && shown > 0 && shown >= total
                     old.copy(
-                        items = items, header = result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
+                        items = items, header = if (append && route == "favoriteFolder" && old.header != null) old.header
+                            else result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
                         loading = false, loadingMore = false, error = null,
                         page = if (folded) old.page else result.nextPage?.minus(1) ?: page,
                         cursor = if (folded) old.cursor else result.cursor.toMap(),
@@ -318,7 +354,10 @@ open class BrowseViewModel(
     private fun request(page: Int, cursor: Map<String, String>): BrowseRequest {
         val args = if (replyTargetShown) arguments - listOf("rootRpId", "comment_root_id", "secondRpId", "comment_secondary_id", "anchor")
             else arguments
-        return BrowseRequest(route, args, mutableState.value.filters.toMap(), page, cursor.toMap(), currentMid)
+        val current = state.value
+        val filters = if (route == "favoriteFolder" && current.filters["pageDesc"] == "true" && current.totalResults != null)
+            current.filters + ("count" to current.totalResults.toString()) else current.filters.toMap()
+        return BrowseRequest(route, args, filters, page, cursor.toMap(), currentMid)
     }
 
     fun refreshSection(id: String) {
@@ -512,6 +551,12 @@ open class BrowseViewModel(
 
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
         if (mutableState.value.busy) return
+        if (route == "favoriteFolder") {
+            if (state.value.loading) return
+            if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
+                    state.value.header?.metadata?.ownerMid != currentMid)) return
+            if (name in setOf("cleanFolder", "toggleFolderFavorite", "deleteFolder") && item != state.value.header) return
+        }
         if (name == "sendReply" && state.value.inputDisabled) {
             mutableState.update { it.copy(notice = it.rootText) }
             return
@@ -533,7 +578,22 @@ open class BrowseViewModel(
                     drafts.remove(item?.id)
                     setReplyDraft(null)
                 }
-                mutableState.update { it.copy(busy = false, notice = result.message) }
+                if (name == "removeFavorite" && item != null) discardItems(setOf(item))
+                if (name == "cleanFolder" && result.refresh) {
+                    mutableState.update { it.copy(notice = result.message) }
+                    delay(200)
+                    mutableState.update { it.copy(busy = false) }
+                    refresh(clear = true)
+                    return@launch
+                }
+                mutableState.update { old ->
+                    val header = old.header
+                    if (name == "toggleFolderFavorite" && item != null && header?.id == item.id) {
+                        val flag = JsonPrimitive(if (item.raw.number("fav_state") == 1L) 0 else 1)
+                        old.copy(busy = false, notice = result.message,
+                            header = header.copy(raw = JsonObject(header.raw + ("fav_state" to flag))))
+                    } else old.copy(busy = false, notice = result.message)
+                }
                 result.navigation?.let { mutableNavigation.value = it.first to it.second.toMap() }
                 if (result.refresh && route != "dynamicEditor") {
                     if (route == "reply" || route == "replyDetail") {

@@ -35,7 +35,7 @@ class BrowseDynamicSourceTest {
             override fun bind(url: String): NetworkSession = this
             override val csrf: String? = csrf
             override fun csrfFor(url: String): String? = csrf
-            override fun cookieHeader(url: String): String? = if (csrf == null) null else "DEDEUSERID=42; SESSDATA=main-cookie"
+            override fun cookieHeader(url: String): String? = if (csrf == null) null else "DedeUserID=42; SESSDATA=main-cookie"
         }
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -301,6 +301,60 @@ class BrowseDynamicSourceTest {
         assertEquals("main-csrf", editSent.url.queryParameter("csrf"))
         assertTrue(editSent.url.queryParameter("wts") != null)
         assertEquals("create.dynamic.web", (json(editSent)["dyn_req"]!!.jsonObject["meta"]!!.jsonObject["app_meta"]!!.jsonObject["from"] as JsonPrimitive).content)
+    }
+
+    private fun folder(attr: Int = 2) = BrowseItem(
+        "321", "收藏夹名称", kind = BrowseKind.Text,
+        raw = Json.parseToJsonElement("""{"id":321,"attr":$attr,"mid":99}""").jsonObject,
+    )
+
+    @Test fun publicFolderQuickShareUsesNumericSourceAndDoesNotEditAnExistingDynamic() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"dyn_id":"789"}}""")
+        assertEquals("789", fixture.source.shareFolder(folder(), 42L, ReplyDraft()))
+        val sent = fixture.requests.single()
+        assertEquals(BiliEndpoints.createDynamic, sent.url.encodedPath)
+        assertEquals(setOf("platform", "csrf", "x-bili-device-req-json", "x-bili-web-req-json"), sent.url.queryParameterNames)
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        assertEquals("42", sent.header("x-bili-mid"))
+        assertEquals(null, sent.header("Origin"))
+        val body = json(sent)
+        assertFalse("dyn_id_str" in body)
+        assertEquals(Json.parseToJsonElement("""{"revs_id":{"dyn_type":4300,"rid":321}}"""), body["web_repost_src"])
+        val dyn = body.obj("dyn_req")
+        assertEquals(5L, dyn.number("scene"))
+        assertTrue(dyn.str("upload_id").startsWith("0_"))
+        assertEquals(kotlinx.serialization.json.JsonNull, dyn["attach_card"])
+        assertEquals(Json.parseToJsonElement("""{"contents":[{"raw_text":"","type":1,"biz_id":""}]}"""), dyn["content"])
+    }
+
+    @Test fun folderSharesKeepWhitespaceAndEncodeTextEmotesAfterMultipleMentions() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
+        fixture.source.shareFolder(folder(), 42L, ReplyDraft().insert("  \n "))
+        val draft = ReplyDraft().insert("@").insertMentions(
+            listOf(ReplyMention("甲", 11L), ReplyMention("乙", 22L)), typedAt = true,
+        ).insert("[笑]", "[笑]")
+        fixture.source.shareFolder(folder(), 42L, draft)
+        val (empty, rich) = fixture.requests.map { json(it).obj("dyn_req").obj("content").list("contents") }
+        assertEquals("  \n ", empty.single().str("raw_text"))
+        assertEquals(listOf("@甲", " ", "@乙", " ", "[笑]"), rich.map { it.str("raw_text") })
+        assertEquals(listOf(2L, 1L, 2L, 1L, 9L), rich.map { it.number("type") })
+        assertEquals(listOf("11", "", "22", "", ""), rich.map { it.str("biz_id") })
+    }
+
+    @Test fun sharingPreservesSpacesMentionIdsAndEmotesAndRejectsInvalidSources() = runBlocking {
+        val draft = ReplyDraft().insert(" 前 ").insert("@用户 ", "用户", 85L)
+            .insert(REPLY_IMAGE_PLACEHOLDER, "[笑]", image = "https://example.org/1").insert(" 后 ")
+        val fixture = Fixture("""{"code":0,"data":null}""")
+        for (invalid in listOf(folder(3), folder(-1), folder().copy(id = "322"))) {
+            assertTrue(runCatching { fixture.source.shareFolder(invalid, 42L, draft) }.isFailure)
+        }
+        assertTrue(runCatching { fixture.source.shareFolder(folder(), 99L, draft) }.isFailure)
+        assertTrue(fixture.requests.isEmpty())
+        fixture.source.shareFolder(folder(), 42L, draft)
+        val contents = json(fixture.requests.single()).obj("dyn_req").obj("content").list("contents")
+        assertEquals(listOf(1L, 2L, 1L, 9L, 1L), contents.map { it.number("type") })
+        assertEquals(listOf(" 前 ", "@用户", " ", "[笑]", " 后 "), contents.map { it.str("raw_text") })
+        assertEquals(listOf("", "85", "", "", ""), contents.map { it.str("biz_id") })
     }
 
     @Test fun publishDynamicValidatesTextAndLoginBeforeNetwork() = runBlocking {

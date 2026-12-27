@@ -8,7 +8,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -33,6 +36,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.browse.BrowseDataSource
+import com.example.piliplus.feature.browse.BrowseCardMetadata
 import com.example.piliplus.feature.browse.BrowseItem
 import com.example.piliplus.feature.browse.BrowseKind
 import com.example.piliplus.feature.browse.BrowsePage
@@ -104,6 +108,85 @@ class BrowseNavigationTest {
                 }
             }
         }
+    }
+
+    private fun waitForFolder() {
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription("页码顺序")).fetchSemanticsNodes(
+                atLeastOneRootRequired = false,
+            ).isNotEmpty()
+        }
+    }
+
+    @Test fun privateDefaultFolderAllowsEditingButNotSharingOrDeleting() {
+        show("favoriteFolder", mapOf("id" to "7")) {
+            BrowsePage(emptyList(), header = BrowseItem("7", "默认收藏夹", kind = BrowseKind.Text,
+                metadata = BrowseCardMetadata(ownerMid = 42L), raw = buildJsonObject { put("attr", 1) }))
+        }
+        waitForFolder()
+        compose.onNodeWithText("默认收藏夹").assertIsDisplayed()
+        compose.onNodeWithContentDescription("分享").assertDoesNotExist()
+        compose.onNodeWithContentDescription("收藏").assertDoesNotExist()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("清除失效内容").assertIsDisplayed()
+        compose.onNodeWithText("分享至动态").assertDoesNotExist()
+        compose.onNodeWithText("删除").assertDoesNotExist()
+        compose.onNodeWithText("编辑信息").performClick()
+        compose.runOnIdle { assertEquals("createFav" to mapOf("mediaId" to "7"), destination) }
+    }
+
+    @Test fun publicFolderExposesTheSameSubscriptionStateOnCoverAndMenu() {
+        show("favoriteFolder", mapOf("id" to "8")) {
+            BrowsePage(emptyList(), header = BrowseItem("8", "公开夹", kind = BrowseKind.Text,
+                metadata = BrowseCardMetadata(ownerMid = 55L), raw = buildJsonObject {
+                    put("attr", 2); put("fav_state", 1)
+                }))
+        }
+        waitForFolder()
+        compose.onNodeWithContentDescription("分享").assertIsDisplayed()
+        compose.onNodeWithContentDescription("取消收藏").assertIsDisplayed()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("取消收藏").assertIsDisplayed()
+        compose.onNodeWithText("编辑信息").assertDoesNotExist()
+        compose.onNodeWithText("删除").assertDoesNotExist()
+        compose.onNodeWithText("分享至动态").performClick()
+        compose.onNodeWithText("立即发布").assertIsDisplayed()
+        compose.onNodeWithText("说点什么吧").performClick()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("发布").assertIsDisplayed()
+        compose.onNodeWithContentDescription("@").assertIsDisplayed()
+        compose.onNodeWithText("同时评论").assertDoesNotExist()
+        compose.onNode(hasContentDescription("返回") and hasAnySibling(hasText("分享至动态"))).performClick()
+        compose.runOnIdle { assertEquals(null, destination) }
+    }
+
+    @Test fun favoriteFolderOwnerCanSelectAllCancelAndOpenManualSort() {
+        show("favoriteFolder", mapOf("mediaId" to "7")) {
+            BrowsePage(listOf(1, 2).map { id ->
+                BrowseItem(id.toString(), "收藏视频$id", raw = buildJsonObject { put("id", id); put("type", 2) })
+            }, header = BrowseItem("7", "示例收藏", kind = BrowseKind.Text,
+                metadata = BrowseCardMetadata(ownerMid = 42L), raw = buildJsonObject {
+                    put("id", 7); put("mid", 42); put("attr", 2); put("media_count", 2)
+                }), totalResults = 2)
+        }
+        waitForFolder()
+        compose.onNodeWithText("收藏视频1").performTouchInput { longClick() }
+        compose.onNodeWithText("已选: 1").assertIsDisplayed()
+        compose.onNodeWithText("全选").performClick()
+        compose.onNodeWithText("已选: 2").assertIsDisplayed()
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("确认删除所选收藏吗？").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("确认删除所选收藏吗？").assertDoesNotExist()
+        pressBack()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("排序").performClick()
+        compose.onNodeWithText("排序: 示例收藏").assertIsDisplayed()
+        compose.onNodeWithText("完成").performClick()
+        compose.onNodeWithText("示例收藏").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(null, destination) }
     }
 
     @Test fun commentSourceRequiresAValidDestinationAndOpensItInApp() {

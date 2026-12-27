@@ -1,11 +1,8 @@
 package com.example.piliplus.feature.browse
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Close
@@ -22,7 +19,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
 
@@ -123,6 +119,12 @@ fun LibrarySearchScreen(
                     else BrowseFeedError(state.error, onRetry = submit)
                 }
                 itemsIndexed(state.items) { index, item ->
+                    if (route == "favSearch") {
+                        FavoriteMediaRow(item, vm, selection, onOpen = {
+                            vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
+                        }, onCover = { cover = item })
+                        return@itemsIndexed
+                    }
                     fun toggle() = vm.select(if (item in checked) checked - item else checked + item)
                     Box {
                         HorizontalFeedCard(item, { _, _ ->
@@ -177,30 +179,5 @@ fun LibrarySearchScreen(
     cover?.let { item ->
         BrowseCoverDialog(item, false, api, addLater = { vm.perform("addLater", item) }, onDismiss = { cover = null })
     }
-    selection.edit?.let { edit ->
-        var target by rememberSaveable(edit) { mutableStateOf<Long?>(null) }
-        val deleting = edit == LibraryEdit.DELETE
-        AlertDialog(
-            onDismissRequest = vm::dismiss,
-            title = { Text(if (deleting) "提示" else edit.label + "到") },
-            text = {
-                if (deleting) Text(when (route) {
-                    "historySearch" -> "确认删除所选历史记录吗？"
-                    "laterSearch" -> "确认删除所选稍后再看吗？"
-                    else -> "确认删除所选收藏吗？"
-                }) else Column(Modifier.verticalScroll(rememberScrollState())) {
-                    selection.folders.forEach { folder ->
-                        val id = folder.id.toLongOrNull() ?: return@forEach
-                        Row(Modifier.fillMaxWidth().clickable { target = id }.heightIn(min = 48.dp),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = target == id, onClick = { target = id })
-                            Text(folder.title)
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { vm.confirm(target) }) { Text("确认") } },
-            dismissButton = { TextButton(onClick = vm::dismiss) { Text("取消") } },
-        )
-    }
+    LibraryEditDialog(route, selection, onDismiss = vm::dismiss, onConfirm = vm::confirm)
 }

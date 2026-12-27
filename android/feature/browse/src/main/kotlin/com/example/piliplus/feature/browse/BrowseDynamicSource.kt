@@ -32,7 +32,10 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     suspend fun perform(action: BrowseAction): BrowseActionResult = when (action.name) {
         "likeDynamic" -> likeDynamic(action)
         "deleteDynamic" -> deleteDynamic(action)
-        "publishDynamic" -> publishDynamic(action)
+        "publishDynamic" -> {
+            publishDynamic(action)
+            BrowseActionResult("发布成功", refresh = false)
+        }
         "vote" -> vote(action)
         "createVote" -> createVote(action)
         else -> throw UnsupportedOperationException("此操作尚未迁移")
@@ -316,9 +319,20 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         )
     }
 
-    private suspend fun publishDynamic(action: BrowseAction): BrowseActionResult {
+    suspend fun shareFolder(folder: BrowseItem, mid: Long, draft: ReplyDraft): String? {
+        val id = folder.raw.number("id")
+        require(id > 0 && id == folder.id.toLongOrNull() && isPublicFavoriteFolder(folder.raw.number("attr", -1).toInt())) {
+            "收藏夹不可分享"
+        }
+        // A folder's route id must never reach the dynamic edit endpoint as a post id.
+        val action = BrowseAction("publishDynamic", "favoriteFolder", emptyMap(),
+            values = mapOf("rid" to id.toString(), "dynType" to "4300"), currentMid = mid)
+        return publishDynamic(action, draft).str("dyn_id").takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun publishDynamic(action: BrowseAction, share: ReplyDraft? = null): JsonObject {
         val text = pick(action, "text", "rawText").trim()
-        require(text.isNotBlank()) { "动态内容不能为空" }
+        require(share != null || text.isNotBlank()) { "动态内容不能为空" }
         val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
         val title = pick(action, "title").trim()
         val topicId = pick(action, "topicId", "topic_id").trim()
@@ -346,7 +360,19 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             text = text, title = title, topicId = topicId, topicName = topicName, voteId = voteId,
             voteTitle = voteTitle, privatePost = privatePost, closeComments = closeComments, scene = scene, uploadId = uploadId,
             dynId = editId, repostId = repostId, rid = rid, dynType = dynType, edit = editId != null,
+            share = share,
         )
+        if (share != null) {
+            val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
+            val response = reader.post(BiliEndpoints.createDynamic, json = body, parameters = { bound, url ->
+                val account = browseAccountMetadata(bound, url)
+                val csrf = bound.csrfFor(url)
+                require(account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
+                createParameters(csrf)
+            }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })
+            BiliBrowseDataSource.checkCode(response)
+            return response.obj("data")
+        }
         val csrf = repository.api.session.csrf.orEmpty()
         val parameters = if (editId != null) {
             buildMap<String, Any?> {
@@ -356,29 +382,43 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 put("w_dyn_req.upload_id", uploadId)
                 put("w_dyn_req.meta", """{"app_meta":{"from":"create.dynamic.web","mobi_app":"web"}}""")
             }
-        } else {
-            buildMap<String, Any?> {
-                put("platform", "web")
-                put("csrf", csrf)
-                put("x-bili-device-req-json", """{"platform": "web", "device": "pc"}""")
-                put("x-bili-web-req-json", """{"spm_id": "333.999"}""")
-            }
-        }
-        repository.api.postJson(
+        } else createParameters(csrf)
+        return repository.api.postJson(
             if (editId == null) BiliEndpoints.createDynamic else BiliEndpoints.editDyn,
             body,
             parameters = parameters,
             wbi = editId != null,
         )
-        return BrowseActionResult("发布成功", refresh = false)
+    }
+
+    private fun createParameters(csrf: String) = mapOf(
+        "platform" to "web", "csrf" to csrf,
+        "x-bili-device-req-json" to """{"platform": "web", "device": "pc"}""",
+        "x-bili-web-req-json" to """{"spm_id": "333.999"}""",
+    )
+
+    private fun shareContents(draft: ReplyDraft): List<JsonObject> = buildList {
+        fun part(text: String, type: Int = 1, id: String = "") {
+            add(buildJsonObject { put("raw_text", text); put("type", type); put("biz_id", id) })
+        }
+        var cursor = 0
+        for (block in draft.blocks) {
+            if (cursor < block.start) part(draft.value.text.substring(cursor, block.start))
+            if (block.mid == null) part(block.raw, 9) else {
+                part("@${block.raw}", 2, block.mid.toString())
+                part(" ")
+            }
+            cursor = block.end
+        }
+        if (cursor < draft.value.text.length || isEmpty()) part(draft.value.text.substring(cursor))
     }
 
     private fun dynamicRequestBody(
         text: String, title: String, topicId: String, topicName: String, voteId: String,
         voteTitle: String, privatePost: Boolean, closeComments: Boolean, scene: Int, uploadId: String,
-        dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean,
+        dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean, share: ReplyDraft?,
     ): JsonObject = buildJsonObject {
-        val contents = buildList<JsonObject> {
+        val contents = if (share != null) shareContents(share) else buildList<JsonObject> {
             add(buildJsonObject {
                 put("raw_text", text)
                 put("type", JsonPrimitive(1))
@@ -424,6 +464,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             put("content", content)
             if (privatePost || closeComments) put("option", option)
             put("scene", JsonPrimitive(scene))
+            if (share != null) put("attach_card", JsonNull)
             put("upload_id", uploadId)
             put("meta", meta)
             topic?.let { put("topic", it) }
@@ -435,8 +476,13 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 repostId?.let { put("dyn_id_str", it) }
                 if (rid != null) {
                     putJsonObject("revs_id") {
-                        put("dyn_type", dynType)
-                        put("rid", rid)
+                        if (share != null) {
+                            put("dyn_type", dynType.toInt())
+                            put("rid", rid.toLong())
+                        } else {
+                            put("dyn_type", dynType)
+                            put("rid", rid)
+                        }
                     }
                 }
             }

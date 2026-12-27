@@ -47,6 +47,28 @@ class BiliApiClientTest {
     private fun response(body: String, code: Int = 200): MockResponse = MockResponse.Builder()
         .code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+    @Test fun dynamicVisibilityCheckDoesNotSendAccountCookiesOrCsrf() = runBlocking {
+        val repository = BiliRepository(api(SnapshotSession("author")))
+        repeat(2) { server.enqueue(response("""{"code":0,"data":{"item":{"id_str":"789"}}}""")) }
+        repository.dynamicDetail("789")
+        assertTrue(repository.isDynamicPublic("789"))
+        val own = server.takeRequest(5, TimeUnit.SECONDS)!!
+        val anonymous = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("SESSDATA=author", own.headers["Cookie"])
+        assertEquals("csrf-author", own.url.queryParameter("csrf"))
+        assertEquals("789", anonymous.url.queryParameter("id"))
+        assertNull(anonymous.headers["Cookie"])
+        assertNull(anonymous.url.queryParameter("csrf"))
+    }
+
+    @Test fun dynamicVisibilityDistinguishesMissingPostsFromNetworkFailures() = runBlocking {
+        val repository = BiliRepository(api(SnapshotSession("author")))
+        server.enqueue(response("""{"code":-404,"message":"动态不存在"}"""))
+        server.enqueue(response("""{"code":-404,"message":"服务不可用"}""", code = 503))
+        assertFalse(repository.isDynamicPublic("789"))
+        assertTrue(runCatching { repository.isDynamicPublic("789") }.exceptionOrNull() is ApiException)
+    }
+
     @Test fun favoriteRequestsKeepEpisodeIdentityAndUnfavoriteAllUsesRid() = runBlocking {
         val repository = BiliRepository(api(SnapshotSession("owner")))
         repeat(3) { server.enqueue(response("""{"code":0,"data":{}}""")) }

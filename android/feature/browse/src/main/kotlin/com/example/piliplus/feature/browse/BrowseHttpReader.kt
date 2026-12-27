@@ -22,7 +22,9 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.brotli.dec.BrotliInputStream
 
@@ -75,14 +77,19 @@ internal class BrowseHttpReader(private val api: BiliApiClient, private val cloc
     suspend fun post(
         path: String, parameters: (NetworkSession, String) -> Map<String, Any?>,
         headers: (NetworkSession, String) -> Map<String, String>,
+        json: JsonObject? = null,
     ): JsonObject {
         val endpoint = (BiliHttp.apiBaseUrl + path).toHttpUrl()
         val url = endpoint.toString()
         val account = api.session.bind(url)
-        val body = FormBody.Builder().apply {
-            parameters(account, url).forEach { (key, value) -> if (value != null) add(key, value.toString()) }
+        val fields = parameters(account, url)
+        val body = if (json == null) FormBody.Builder().apply {
+            fields.forEach { (key, value) -> if (value != null) add(key, value.toString()) }
+        }.build() else json.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val target = if (json == null) endpoint else endpoint.newBuilder().apply {
+            fields.forEach { (key, value) -> if (value != null) addQueryParameter(key, value.toString()) }
         }.build()
-        val request = Request.Builder().url(endpoint)
+        val request = Request.Builder().url(target)
             .tag(NetworkSession::class.java, account)
             .tag(BrowseRequestAccount::class.java, BrowseRequestAccount(account))
             .header("Accept-Encoding", "br,gzip")

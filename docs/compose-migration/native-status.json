@@ -106,7 +106,7 @@
       "original_sources": [
         "lib/pages/fav_detail/view.dart:29"
       ],
-      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt",
+      "native_entrypoint_candidate": "android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FavoriteFolderScreen.kt",
       "source_exists": true,
       "implementation_status": "source_present_parity_unverified",
       "still_flutter_entrypoint": false,
@@ -1095,7 +1095,7 @@
   "app_instrumentation_tests": [
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt",
-      "test_methods_written": 13,
+      "test_methods_written": 16,
       "execution_status": "See GitHub Actions for the revision"
     },
     {
@@ -1135,7 +1135,7 @@
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/RootFeedbackHostTest.kt",
-      "test_methods_written": 9,
+      "test_methods_written": 10,
       "execution_status": "See GitHub Actions for the revision"
     },
     {

@@ -32,6 +32,16 @@ class ReplyDraftTest {
     @Before fun setMainDispatcher() { Dispatchers.setMain(dispatcher) }
     @After fun resetMainDispatcher() { Dispatchers.resetMain() }
 
+    @Test fun mentionPickerReplacesOnlyTheTypedAtAndKeepsEverySelectedAccount() {
+        val users = listOf(ReplyMention("甲", 11L), ReplyMention("乙", 22L))
+        val draft = ReplyDraft(value = TextFieldValue("前@后", TextRange(2)))
+        val typed = draft.insertMentions(users, typedAt = true)
+        assertEquals("前@甲 @乙 后", typed.message)
+        assertEquals(mapOf("甲" to 11L, "乙" to 22L), typed.mentions)
+        assertEquals("前@@甲 @乙 后", draft.insertMentions(users, typedAt = false).message)
+        assertEquals(draft, draft.insertMentions(emptyList(), typedAt = true))
+    }
+
     @Test fun mentionAndTitleKeepTheirSubmittedTextAndMentionMid() {
         val mention = "名字"
         val title = "标题 "

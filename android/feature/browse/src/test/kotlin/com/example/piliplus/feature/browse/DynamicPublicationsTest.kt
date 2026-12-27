@@ -1,0 +1,158 @@
+package com.example.piliplus.feature.browse
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.util.concurrent.ConcurrentLinkedQueue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DynamicPublicationsTest {
+    private val dispatcher = StandardTestDispatcher()
+    private val store = ViewModelStore()
+
+    @Before fun mainDispatcher() { Dispatchers.setMain(dispatcher) }
+    @After fun cleanUp() { store.clear(); Dispatchers.resetMain() }
+
+    @Test fun matchingAuthorQueuesInsertionAfter450msWithoutAnAnonymousCheckByDefault() = runTest(dispatcher) {
+        val fixture = Fixture()
+        val model = publications(fixture)
+        val start = currentTime
+
+        model.created(AUTHOR, ID, TEXT)
+        advanceTimeBy(449)
+        runCurrent()
+        assertTrue(fixture.requests.isEmpty())
+        assertTrue(model.pending.value.isEmpty())
+
+        finishPublications(model)
+
+        assertEquals(450L, currentTime - start)
+        val item = model.pending.value.single()
+        assertEquals(ID, item.id)
+        assertEquals(TEXT, item.content)
+        model.inserted(listOf(item))
+        assertTrue(model.pending.value.isEmpty())
+        assertDetailRequest(fixture.requests.single(), anonymous = false)
+        assertTrue(model.results.value.isEmpty())
+    }
+
+    @Test fun enabledCheckQueriesAnonymouslyAfterFiveSecondsAndDismissConsumesTheResult() = runTest(dispatcher) {
+        val fixture = Fixture()
+        val model = publications(fixture, preferences = checksEnabled)
+        val start = currentTime
+
+        model.created(AUTHOR, ID, TEXT)
+        advanceTimeBy(4_999)
+        runCurrent()
+        assertTrue(fixture.requests.none { it.isAnonymous() })
+        assertTrue(model.results.value.isEmpty())
+
+        finishPublications(model)
+
+        assertEquals(5_000L, currentTime - start)
+        val (anonymous, signedIn) = fixture.requests.partition { it.isAnonymous() }
+        assertDetailRequest(signedIn.single(), anonymous = false)
+        assertDetailRequest(anonymous.single(), anonymous = true)
+        val result = model.results.value.single()
+        assertEquals(DynamicCheck(ID, TEXT, visible = false), result)
+        model.dismiss(result)
+        assertTrue(model.results.value.isEmpty())
+    }
+
+    @Test fun differentViewModelAccountSkipsBothRequests() = runTest(dispatcher) {
+        assertPublicationSkipped(Fixture(), mid = OTHER_ACCOUNT)
+    }
+
+    @Test fun differentCookieAccountSkipsBothRequests() = runTest(dispatcher) {
+        assertPublicationSkipped(Fixture(cookieMid = OTHER_ACCOUNT), mid = AUTHOR)
+    }
+
+    private suspend fun TestScope.assertPublicationSkipped(fixture: Fixture, mid: Long) {
+        val model = publications(fixture, mid, preferences = checksEnabled)
+        model.created(AUTHOR, ID, TEXT)
+        finishPublications(model)
+
+        assertTrue(fixture.requests.isEmpty())
+        assertTrue(model.pending.value.isEmpty())
+        assertTrue(model.results.value.isEmpty())
+    }
+
+    private suspend fun TestScope.finishPublications(model: DynamicPublications) {
+        advanceUntilIdle()
+        // ViewModel jobs can still be waiting for Dispatchers.IO after the virtual delays run.
+        model.viewModelScope.coroutineContext.job.children.toList().joinAll()
+    }
+
+    private fun publications(fixture: Fixture, mid: Long = AUTHOR, preferences: AppPreferences = AppPreferences()) =
+        ViewModelProvider(store, object : ViewModelProvider.Factory {
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                modelClass.cast(DynamicPublications(fixture.repository, MutableStateFlow(preferences), mid))
+        })[DynamicPublications::class.java]
+
+    private fun assertDetailRequest(request: Request, anonymous: Boolean) {
+        assertEquals(BiliEndpoints.dynamicDetail, request.url.encodedPath)
+        assertEquals(ID, request.url.queryParameter("id"))
+        assertEquals(anonymous, request.isAnonymous())
+    }
+
+    private class Fixture(cookieMid: Long = AUTHOR) {
+        val requests = ConcurrentLinkedQueue<Request>()
+        private val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession = this
+            override fun cookieHeader(url: String): String = "DedeUserID=$cookieMid; SESSDATA=synthetic"
+        }
+        private val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request)
+            val body = if (request.isAnonymous()) """{"code":-404,"message":"not found"}""" else DETAIL
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val repository = BiliRepository(BiliApiClient(session = session, client = client))
+    }
+
+    private companion object {
+        const val AUTHOR = 42L
+        const val OTHER_ACCOUNT = 43L
+        const val ID = "100"
+        const val TEXT = "正文"
+        const val DETAIL = """{"code":0,"data":{"item":{"id_str":"$ID","modules":{"module_author":{"mid":$AUTHOR},"module_dynamic":{"desc":{"text":"$TEXT"}}}}}}"""
+        val checksEnabled = AppPreferences(setting = JsonObject(mapOf("enableCreateDynAntifraud" to JsonPrimitive(true))))
+
+        fun Request.isAnonymous() = tag(NetworkSession::class.java) === AnonymousSession
+    }
+}

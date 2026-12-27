@@ -19,7 +19,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 /**
- * Home, Rank/Zone, search and popular readers from Flutter revision 72422c23d816e7d0b227f43f8917b04a1e2c2dd2.
+ * Home, Rank/Zone, search and popular readers use the Flutter request conventions.
  * Requests reuse the host's role-bound session and WBI/app signers.
  */
 class BiliBrowseDataSource(
@@ -34,7 +34,7 @@ class BiliBrowseDataSource(
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     private val dynamicSource = BrowseDynamicSource(repository)
     private val memberSource = BrowseMemberSource(repository)
-    private val librarySource = BrowseLibrarySource(repository)
+    private val librarySource = BrowseLibrarySource(repository, clockSeconds)
     private val messageSource = BrowseMessageSource(repository, replyPreferences, replyGrpc, replyContext?.applicationContext)
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
@@ -359,35 +359,6 @@ class BiliBrowseDataSource(
         return data as? JsonObject ?: throw ApiException(-32700, "浏览响应 $field 格式错误", envelope)
     }
 
-    private fun checkCode(envelope: JsonObject) {
-        val code = envelope.int("code")
-        if (code != 0) throw ApiException(code, firstText(envelope.str("message"), envelope.str("msg")), envelope)
-    }
-
-    private fun headers(account: BrowseAccountMetadata, app: Boolean = false, live: Boolean = false): Map<String, String> {
-        return buildMap {
-            put("User-Agent", when { live -> LIVE_USER_AGENT; app -> APP_USER_AGENT; else -> DART_USER_AGENT })
-            put("Referer", BiliHttp.baseUrl)
-            if (app) {
-                put("buvid", account.buvid)
-                put("fp_local", "1".repeat(64))
-                put("fp_remote", "1".repeat(64))
-                put("session_id", "11111111")
-                put("x-bili-trace-id", "11111111111111111111111111111111:1111111111111111:0:0")
-                put("x-bili-aurora-eid", "")
-                put("bili-http-engine", "cronet")
-            }
-            // AccountManager.addAll(account.headers) runs after the per-reader headers in Flutter.
-            put("env", "prod")
-            put("app-key", "android64")
-            put("x-bili-aurora-zone", "sh001")
-            if (account.loggedIn) account.mid?.let {
-                put("x-bili-mid", it.toString())
-                put("x-bili-aurora-eid", browseAuroraEid(it))
-            }
-        }
-    }
-
     /** The source permits both a null list and an empty list; neither invents an edition. */
     suspend fun popularSeriesList(): List<JsonObject>? {
         val data = getData(
@@ -536,7 +507,36 @@ class BiliBrowseDataSource(
         }
     }
 
-    private companion object {
+    internal companion object {
+        fun checkCode(envelope: JsonObject) {
+            val code = envelope.int("code")
+            if (code != 0) throw ApiException(code, firstText(envelope.str("message"), envelope.str("msg")), envelope)
+        }
+
+        fun headers(account: BrowseAccountMetadata, app: Boolean = false, live: Boolean = false): Map<String, String> {
+            return buildMap {
+                put("User-Agent", when { live -> LIVE_USER_AGENT; app -> APP_USER_AGENT; else -> DART_USER_AGENT })
+                put("Referer", BiliHttp.baseUrl)
+                if (app) {
+                    put("buvid", account.buvid)
+                    put("fp_local", "1".repeat(64))
+                    put("fp_remote", "1".repeat(64))
+                    put("session_id", "11111111")
+                    put("x-bili-trace-id", "11111111111111111111111111111111:1111111111111111:0:0")
+                    put("x-bili-aurora-eid", "")
+                    put("bili-http-engine", "cronet")
+                }
+                // AccountManager.addAll(account.headers) runs after the per-reader headers in Flutter.
+                put("env", "prod")
+                put("app-key", "android64")
+                put("x-bili-aurora-zone", "sh001")
+                if (account.loggedIn) account.mid?.let {
+                    put("x-bili-mid", it.toString())
+                    put("x-bili-aurora-eid", browseAuroraEid(it))
+                }
+            }
+        }
+
         // lib/http/browser_ua.dart BrowserUa.pc; the shared client's default UA is mobile.
         const val PC_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Safari/605.1.15"
@@ -549,7 +549,7 @@ class BiliBrowseDataSource(
     }
 }
 
-private fun browseAccountMetadata(session: NetworkSession, url: String): BrowseAccountMetadata {
+internal fun browseAccountMetadata(session: NetworkSession, url: String): BrowseAccountMetadata {
     val cookies = session.cookieHeader(url).orEmpty().split(';').mapNotNull { entry ->
         val separator = entry.indexOf('=')
         if (separator < 0) null else entry.substring(0, separator).trim() to entry.substring(separator + 1).trim()

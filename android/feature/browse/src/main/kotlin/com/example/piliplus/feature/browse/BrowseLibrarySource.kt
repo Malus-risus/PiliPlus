@@ -1,8 +1,11 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.network.ApiException
+import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -11,12 +14,17 @@ import kotlinx.serialization.json.contentOrNull
  * Library routes backed by the same Bilibili endpoints and pagination rules as Flutter.
  * Hosts compose this source with the existing browse source; capabilities only list implemented actions.
  */
-internal class BrowseLibrarySource(private val repository: BiliRepository) {
+internal class BrowseLibrarySource(
+    private val repository: BiliRepository,
+    private val clockSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
+) {
+    private val reader = BrowseHttpReader(repository.api, clockSeconds)
     val routes: Set<String> = setOf(
         "favorite", "favoriteFolder", "subscription", "subscriptionDetail", "later", "history",
     )
     val capabilities: Set<String> = setOf(
-        "createFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater", "removeHistory", "clearHistory",
+        "createFolder", "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite",
+        "removeLater", "clearLater", "removeHistory", "clearHistory",
     )
 
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
@@ -36,7 +44,7 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         if (action.name !in capabilities) throw UnsupportedOperationException("此操作尚未迁移")
         return when (action.name) {
             "createFolder" -> createFolder(action)
-            "deleteFolder" -> deleteFolder(action)
+            "toggleFolderFavorite", "cleanFolder", "deleteFolder" -> performFolderAction(action)
             "removeFavorite" -> removeFavorite(action)
             "removeLater" -> removeLater(action)
             "clearLater" -> clearLater(action)
@@ -46,9 +54,32 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         }
     }
 
+    private suspend fun getFavorites(path: String, fields: Map<String, Any>): JsonObject {
+        val envelope = reader.get(path, parameters = { _, _ -> fields },
+            headers = { account, url -> BiliBrowseDataSource.headers(browseAccountMetadata(account, url)) })
+        BiliBrowseDataSource.checkCode(envelope)
+        return envelope["data"] as? JsonObject ?: throw ApiException(-32700, "收藏响应格式错误", envelope)
+    }
+
+    private suspend fun postFavorite(mid: Long, path: String, fields: Map<String, Any?>) {
+        val envelope = reader.post(path, parameters = { bound, url ->
+            val account = browseAccountMetadata(bound, url)
+            val csrf = bound.csrfFor(url)
+            require(account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
+            val form = fields + ("csrf" to csrf)
+            if (path == BiliEndpoints.sortFav) AppSigner.sign(form, clockSeconds()) else form
+        }, headers = { account, url -> BiliBrowseDataSource.headers(browseAccountMetadata(account, url)) })
+        BiliBrowseDataSource.checkCode(envelope)
+    }
+
+    suspend fun sortFolder(mid: Long, folder: Long, moves: String) {
+        require(folder > 0 && moves.isNotBlank()) { "排序信息无效" }
+        postFavorite(mid, BiliEndpoints.sortFav, mapOf("media_id" to folder, "sort" to moves))
+    }
+
     suspend fun destinations(mid: Long): List<BrowseItem> {
         require(mid > 0) { "账号未登录" }
-        val data = repository.api.get(BiliEndpoints.favFolder, mapOf("up_mid" to mid))
+        val data = getFavorites(BiliEndpoints.favFolder, mapOf("up_mid" to mid))
         return BrowseParsers.objects(data, "list").map { BrowseParsers.folder(it) }
     }
 
@@ -86,17 +117,18 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
                 copy -> BiliEndpoints.copyToview
                 else -> BiliEndpoints.moveToview
             }
-            repository.api.post(endpoint, buildMap<String, Any?> {
+            val fields = buildMap<String, Any?> {
                 if (favorites) put("src_media_id", folder)
                 put("tar_media_id", target)
                 if (copy) put("mid", mid)
                 put("resources", resources.joinToString(","))
                 put("platform", "web")
-            })
+            }
+            if (favorites) postFavorite(mid, endpoint, fields) else repository.api.post(endpoint, fields)
         } else when {
             history -> repository.api.post(BiliEndpoints.delHistory,
                 mapOf("kid" to resources.joinToString(","), "jsonp" to "jsonp"))
-            favorites -> repository.api.post(BiliEndpoints.favVideo,
+            favorites -> postFavorite(requireNotNull(mid) { "账号未登录" }, BiliEndpoints.favVideo,
                 mapOf("resources" to resources.joinToString(","), "add_media_ids" to "", "del_media_ids" to folder))
             else -> repository.deleteWatchLater(resources.map(String::toLong))
         }
@@ -130,18 +162,29 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         val order = firstText(request.parameters["order"].orEmpty(), "mtime")
         require(order in FAVORITE_ORDERS) { "收藏排序无效" }
         val type = if (request.parameters["searchType"] == "1") 1 else 0
-        val data = repository.favoriteVideos(mediaId, request.page, keyword, order, type)
+        val reverse = request.filters["pageDesc"] == "true"
+        val page = if (!reverse) request.page else request.cursor["previousPage"]?.toIntOrNull()
+            ?: ((request.filters["count"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1) - 1) / PAGE_SIZE + 1
+        require(page > 0) { "页码无效" }
+        val data = getFavorites(BiliEndpoints.favResourceList, mapOf(
+            "media_id" to mediaId, "pn" to page, "ps" to PAGE_SIZE, "keyword" to keyword,
+            "order" to order, "type" to type, "tid" to 0, "platform" to "web",
+        ))
         val info = data.obj("info").takeIf { it.isNotEmpty() }
-        val items = BrowseParsers.objects(data, "medias").map { favoriteMedia(it) }
+        val rows = BrowseParsers.objects(data, "medias")
+        val items = (if (reverse) rows.asReversed() else rows).map { favoriteMedia(it) }
         val total = info?.textAt("media_count")?.toLongOrNull() ?: data.textAt("count").toLongOrNull()
         val declared = data.flag("has_more")
         val loaded = (request.page - 1).toLong() * PAGE_SIZE + items.size
-        val hasMore = items.isNotEmpty() && (total == null || loaded < total) && when {
+        val hasMore = items.isNotEmpty() && when {
+            reverse -> page > 1
+            total != null && loaded >= total -> false
             declared != null -> declared
             else -> items.size >= PAGE_SIZE
         }
         return BrowsePage(
             items = items,
+            cursor = if (reverse && hasMore) mapOf("previousPage" to (page - 1).toString()) else emptyMap(),
             hasMore = hasMore,
             header = info?.let { folderHeader(it) },
             advancePage = items.isNotEmpty(),
@@ -279,53 +322,51 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         return BrowseActionResult("创建成功")
     }
 
-    private suspend fun deleteFolder(action: BrowseAction): BrowseActionResult {
-        val item = action.item
-        val raw = item?.raw
-        val mediaId = positiveId(
-            firstText(
-                raw?.str("id").orEmpty(),
-                item?.arguments?.get("mediaId").orEmpty(),
-                item?.arguments?.get("id").orEmpty(),
-                item?.id.orEmpty(),
-                action.values["mediaId"].orEmpty(),
-                action.values["id"].orEmpty(),
-                action.arguments["mediaId"].orEmpty(),
-                action.arguments["id"].orEmpty(),
-            ),
-            "收藏夹标识缺失",
-        )
-        repository.api.post(BiliEndpoints.deleteFolder, mapOf("media_ids" to mediaId.toString(), "platform" to "web"))
-        return BrowseActionResult("删除成功")
+    private suspend fun performFolderAction(action: BrowseAction): BrowseActionResult {
+        require(action.route == "favoriteFolder") { "请在收藏夹详情页操作" }
+        val mid = action.currentMid
+        require(mid != null && mid > 0) { "账号未登录" }
+        val header = requireNotNull(action.item) { "收藏夹信息缺失" }
+        val info = header.raw
+        val id = positiveId(info.str("id"), "收藏夹标识缺失")
+        val routeIds = listOfNotNull(action.arguments["mediaId"], action.arguments["id"], action.arguments["media_id"])
+        require(header.kind == BrowseKind.Text && header.id.toLongOrNull() == id &&
+            routeIds.isNotEmpty() && routeIds.all { it.toLongOrNull() == id }) { "收藏夹信息不匹配" }
+        val owner = positiveId(info.str("mid"), "收藏夹创建者信息缺失")
+
+        if (action.name == "toggleFolderFavorite") {
+            require(owner != mid) { "不能收藏自己的收藏夹" }
+            val isFavorite = info.number("fav_state") == 1L
+            val path = if (isFavorite) BiliEndpoints.unfavFavFolder else BiliEndpoints.favFavFolder
+            postFavorite(mid, path, mapOf("media_id" to id))
+            return BrowseActionResult(if (isFavorite) "取消收藏成功" else "收藏成功", refresh = false)
+        }
+        require(owner == mid) { "只能操作自己的收藏夹" }
+        if (action.name == "cleanFolder") {
+            postFavorite(mid, BiliEndpoints.cleanFav, mapOf("media_id" to id, "platform" to "web"))
+            return BrowseActionResult("清除成功", refresh = true)
+        }
+        require(action.name == "deleteFolder")
+        val attr = info.number("attr")
+        require(attr > 0 && (attr and 2L) != 0L) { "不能删除默认收藏夹" }
+        postFavorite(mid, BiliEndpoints.deleteFolder, mapOf("media_ids" to id, "platform" to "web"))
+        return BrowseActionResult("删除成功", refresh = false,
+            navigation = "back" to mapOf("deletedFolderId" to id.toString()))
     }
 
     private suspend fun removeFavorite(action: BrowseAction): BrowseActionResult {
+        require(action.route == "favoriteFolder") { "请在收藏夹详情页操作" }
         val mediaId = positiveId(
             firstText(
                 action.arguments["mediaId"].orEmpty(),
                 action.arguments["id"].orEmpty(),
-                action.values["mediaId"].orEmpty(),
-                action.values["folderId"].orEmpty(),
+                action.arguments["media_id"].orEmpty(),
             ),
             "收藏夹标识缺失",
         )
         val item = requireNotNull(action.item) { "收藏内容标识缺失" }
-        val raw = item.raw
-        val resourceId = positiveId(
-            firstText(raw.str("id"), raw.str("aid"), item.arguments["aid"].orEmpty(), item.id),
-            "收藏内容标识缺失",
-        )
-        val resourceType = firstText(raw.str("type"), item.arguments["type"].orEmpty(), "2")
-            .toIntOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException("收藏内容类型无效")
-        repository.api.post(
-            BiliEndpoints.favVideo,
-            mapOf(
-                "resources" to "$resourceId:$resourceType",
-                "add_media_ids" to "",
-                "del_media_ids" to mediaId.toString(),
-            ),
-        )
-        return BrowseActionResult("取消收藏")
+        editSelection("favoriteFolder", listOf(item), action.currentMid, mediaId)
+        return BrowseActionResult("取消收藏", refresh = false)
     }
 
     private suspend fun removeLater(action: BrowseAction): BrowseActionResult {
@@ -363,6 +404,11 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
     private fun folderHeader(info: JsonObject, subscription: Boolean = false): BrowseItem {
         val folder = BrowseParsers.folder(info, subscription)
         return folder.copy(
+            title = if (subscription) folder.title else info.str("title"),
+            cover = if (subscription) folder.cover else secureImage(info.str("cover")),
+            // FavFolderInfo.fromJson defaults attr to zero only after loading the folder.
+            raw = if (!subscription && (info["attr"] == null || info["attr"] == JsonNull))
+                JsonObject(info + ("attr" to JsonPrimitive(0))) else info,
             kind = BrowseKind.Text,
             destination = null,
             arguments = emptyMap(),
@@ -401,11 +447,16 @@ internal class BrowseLibrarySource(private val repository: BiliRepository) {
         val upperMid = entry.textAt("upper", "mid")
         val invalid = attr == 1 || attr == 9
         val destination = when {
-            invalid && upperMid.isNotBlank() -> "member"
+            invalid -> "member"
+            type == 12L -> "audio"
             type == 24L || bvid.isNotBlank() || aid.isNotBlank() -> "video"
             else -> parsed.destination
         }
-        val finalArgs = if (invalid && upperMid.isNotBlank()) mapOf("mid" to upperMid) else args
+        val finalArgs = when {
+            invalid -> mapOf("mid" to upperMid)
+            type == 12L -> mapOf("oid" to entry.str("id"), "itemType" to "3")
+            else -> args
+        }
         return parsed.copy(
             id = firstText(bvid, aid, parsed.id),
             destination = destination,

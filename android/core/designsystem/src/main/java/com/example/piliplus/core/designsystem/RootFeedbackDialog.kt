@@ -79,10 +79,20 @@ fun AlertDialog(
     )
 }
 
+/** ModalBottomSheet can host its content in a separate Android window. */
 @Composable
-private fun BindNativeDialog(registry: RootFeedbackWindowRegistry) {
+fun BindModalSheetFeedback() {
+    val registry = LocalRootFeedbackRegistry.current ?: return
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
+    BindNativeDialog(registry, window)
+}
+
+@Composable
+private fun BindNativeDialog(
+    registry: RootFeedbackWindowRegistry,
+    window: android.view.Window = checkNotNull((LocalView.current.parent as? DialogWindowProvider)?.window),
+) {
     val view = LocalView.current
-    val window = checkNotNull((view.parent as? DialogWindowProvider)?.window)
     RootLoadingBackHandler(registry.state, window)
     DisposableEffect(view, window, registry) {
         // The dialog's ViewRoot must finish attaching before the overlay can move above it.

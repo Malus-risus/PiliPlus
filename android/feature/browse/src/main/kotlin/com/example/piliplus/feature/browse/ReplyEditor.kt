@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -29,17 +30,19 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
@@ -52,7 +55,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private enum class ReplyPanel { None, Keyboard, Emote, More, Mention, Search }
-private const val REPLY_IMAGE_PLACEHOLDER = "\uFFFC"
+internal const val REPLY_IMAGE_PLACEHOLDER = "\uFFFC"
 
 @Composable
 internal fun ReplyEditor(
@@ -82,6 +85,7 @@ internal fun ReplyEditor(
     Dialog(onDismissRequest = vm::closeReplyEditor,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val keyboard = LocalSoftwareKeyboardController.current
+        val panelHeight = rememberPublishPanelHeight()
         var visible by remember { mutableStateOf(false) }
         val offset by animateFloatAsState(if (visible) 0f else 1f, tween(500, easing = LinearEasing), label = "publish")
         LaunchedEffect(Unit) { visible = true }
@@ -153,13 +157,13 @@ internal fun ReplyEditor(
                             crop.launch(UCrop.of(input, output).withOptions(options).getIntent(context))
                         }
                     }) { vm.changeReply(draft.copy(pictures = it)) }
-                    if (panel == ReplyPanel.Emote) Box(Modifier.height(300.dp)) {
+                    if (panel == ReplyPanel.Emote) Box(Modifier.height(panelHeight)) {
                         ReplyEmotePanel(api, navigate) { text, url, width ->
                             vm.changeReply(if (url == null) draft.insert(text)
                                 else draft.insert(REPLY_IMAGE_PLACEHOLDER, text, image = url, imageSize = width ?: 24))
                         }
                     }
-                    if (panel == ReplyPanel.More) Row(Modifier.fillMaxWidth().height(170.dp).padding(16.dp),
+                    if (panel == ReplyPanel.More) Row(Modifier.fillMaxWidth().height(panelHeight).padding(16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         if (settings != null && oid != null) MoreButton("插入内容", Icons.Default.PostAdd) { panel = ReplyPanel.Search }
                         if (positionMs != null) MoreButton("视频进度", Icons.Default.MyLocation) {
@@ -180,15 +184,8 @@ internal fun ReplyEditor(
                 ReplyMention(args["uploaderName"].orEmpty(), it, args["uploaderFace"].orEmpty())
             }
             ReplyMentionPicker(api, top, mentionScroll, { panel = ReplyPanel.Keyboard }) { users ->
-                var next = draft
-                for (user in users) {
-                    val cursor = next.value.selection
-                    val range = if (typedAt && cursor.collapsed && next.value.text.getOrNull(cursor.end - 1) == '@')
-                        TextRange(cursor.end - 1, cursor.end) else cursor
-                    next = next.insert("@${user.name} ", user.name, user.mid, range = range)
-                    typedAt = false
-                }
-                vm.changeReply(next)
+                vm.changeReply(draft.insertMentions(users, typedAt))
+                typedAt = false
                 panel = ReplyPanel.Keyboard
             }
         }
@@ -201,9 +198,23 @@ internal fun ReplyEditor(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReplyInput(
-    draft: ReplyDraft, hint: String, focus: FocusRequester, enabled: Boolean, edit: (ReplyDraft) -> Unit,
+internal fun rememberPublishPanelHeight(): Dp {
+    val configuration = LocalConfiguration.current
+    val minimum = if (configuration.smallestScreenWidthDp >= 600) 300.dp else 170.dp
+    val density = LocalDensity.current
+    val target = with(density) { WindowInsets.imeAnimationTarget.getBottom(density).toDp() }
+    var lastHeight by remember(configuration.orientation, density) { mutableStateOf(0.dp) }
+    if (target > 0.dp) SideEffect { lastHeight = target }
+    return maxOf(minimum, lastHeight)
+}
+
+@Composable
+internal fun ReplyInput(
+    draft: ReplyDraft, hint: String, focus: FocusRequester, enabled: Boolean,
+    modifier: Modifier = Modifier.padding(start = 15.dp, end = 15.dp, top = 12.dp, bottom = 10.dp),
+    maxLines: Int = 8, keyboardActions: KeyboardActions = KeyboardActions.Default, edit: (ReplyDraft) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -216,10 +227,10 @@ private fun ReplyInput(
     }
     BasicTextField(
         value = draft.value.copy(annotatedString = text), onValueChange = { edit(draft.edit(it)) },
-        modifier = Modifier.padding(start = 15.dp, end = 15.dp, top = 12.dp, bottom = 10.dp)
-            .fillMaxWidth().focusRequester(focus), enabled = enabled,
+        modifier = modifier.fillMaxWidth().focusRequester(focus), enabled = enabled,
+        keyboardActions = keyboardActions,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-        minLines = 4, maxLines = 8, cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it },
+        minLines = 4, maxLines = maxLines, cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it },
         decorationBox = { field ->
             Box(Modifier.clipToBounds()) {
                 if (text.isEmpty()) Text(hint, color = colors.onSurfaceVariant, fontSize = 14.sp)
