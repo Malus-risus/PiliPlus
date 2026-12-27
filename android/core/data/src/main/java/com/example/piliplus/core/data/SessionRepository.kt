@@ -170,7 +170,6 @@ class SessionRepository(
     private data class TokenSnapshot(
         val token: AccountToken,
         val deletionRevision: Long,
-        val deleted: Boolean,
     )
     private data class CommitSnapshot(
         val state: StoredSessions,
@@ -252,6 +251,16 @@ class SessionRepository(
     /** Account mutations remain bound to the requested account's lifetime. */
     fun sessionForAccount(accountId: String): NetworkSession = synchronized(lock) {
         bindAccount(state.accounts.firstOrNull { it.id == accountId })
+    }
+
+    /** A cached client may reuse this account ID, but each request pins its own credentials. */
+    fun requestsForAccount(accountId: String): NetworkSession = object : NetworkSession by GuestSession {
+        override fun bind(url: String): NetworkSession = sessionForAccount(accountId)
+        override val csrf: String? get() = sessionForAccount(accountId).csrf
+        override val accessKey: String? get() = sessionForAccount(accountId).accessKey
+        override fun csrfFor(url: String): String? = bind(url).csrfFor(url)
+        override fun accessKeyFor(url: String): String? = bind(url).accessKeyFor(url)
+        override fun cookieHeader(url: String): String? = bind(url).cookieHeader(url)
     }
 
     private fun bindAccount(bound: StoredAccount?): NetworkSession {
@@ -550,7 +559,7 @@ class SessionRepository(
                 CommitSnapshot(
                     state, storageLoaded,
                     accountTokens.mapValues { (_, token) ->
-                        TokenSnapshot(token, token.deletionRevision, token.deleted)
+                        TokenSnapshot(token, token.deletionRevision)
                     },
                 )
             }
@@ -561,8 +570,8 @@ class SessionRepository(
         val next = transform(snapshot.state)
         val proposedTokens = next.accounts.associate { account ->
             val previous = snapshot.tokens[account.id]
-            account.id to if (previous == null ||
-                (account.id in renewedAccountIds && previous.deleted)) {
+            // Replacing credentials invalidates in-flight responses even when the UID is unchanged.
+            account.id to if (previous == null || account.id in renewedAccountIds) {
                 AccountToken()
             } else {
                 previous.token

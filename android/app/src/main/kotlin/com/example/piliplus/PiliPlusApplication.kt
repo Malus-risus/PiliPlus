@@ -65,7 +65,7 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
     internal fun apiForAccount(id: String?) =
-        BiliApiClient(id?.let(sessions::sessionForAccount) ?: AnonymousSession, api.httpClient)
+        BiliApiClient(id?.let(sessions::requestsForAccount) ?: AnonymousSession, api.httpClient)
 
     val repository = BiliRepository(api, onReplyDeleted = history::deleteSavedReply, onReplyAdded = history::savePostedReply)
     internal val mine = MineRepository(this)

@@ -30,6 +30,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import okhttp3.Cookie
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -118,6 +120,41 @@ class SessionDeletionOrderTest {
         assertFixtureSession(repository.sessionForAccount(ACCOUNT_ID))
         assertInvalidSession(oldSession)
         assertStaleCookiesAreIgnored(oldSession)
+    }
+
+    @Test
+    fun sameUidLoginIgnoresResponsesBoundBeforeCredentialReplacement() = runBlocking {
+        importAccountWithAllRoles()
+        val cachedClientSession = repository.requestsForAccount(ACCOUNT_ID)
+        val oldSession = cachedClientSession.bind(TRUSTED_URL)
+        assertFixtureSession(oldSession)
+        val login = repository.newLoginSession().apply {
+            importCookieHeader("SESSDATA=renewed-session; DedeUserID=100; bili_jct=renewed-csrf")
+        }
+        val gate = controlledStore.pauseNextWrite()
+        val relogin = async(start = CoroutineStart.UNDISPATCHED) {
+            repository.completeLogin(login, buildJsonObject { put("mid", JsonPrimitive(100)) }, "renewed-access")
+        }
+        try {
+            withTimeout(TIMEOUT_MS) { gate.entered.await() }
+            assertFixtureSession(oldSession)
+            // These callbacks enter while the old login is still valid, but must not write after the commit.
+            oldSession.onCookies(TRUSTED_URL, staleCookies())
+            oldSession.onAuthenticationExpired()
+        } finally {
+            gate.release.complete(Unit)
+        }
+
+        withTimeout(TIMEOUT_MS) {
+            assertEquals(ACCOUNT_ID, relogin.await().id)
+            repository.select(ACCOUNT_ID) // Wait behind the queued callbacks on the repository mutex.
+        }
+        assertInvalidSession(oldSession)
+        assertStaleCookiesAreIgnored(oldSession)
+        val current = cachedClientSession.bind(TRUSTED_URL)
+        assertTrue(current.cookieHeader(TRUSTED_URL)?.contains("SESSDATA=renewed-session") == true)
+        assertEquals("renewed-csrf", current.csrf)
+        assertEquals("renewed-access", current.accessKey)
     }
 
     @Test
@@ -230,7 +267,7 @@ class SessionDeletionOrderTest {
     }
 
     private fun assertInvalidSession(session: NetworkSession) {
-        assertTrue("Deleted binding has no cookie header", session.cookieHeader(TRUSTED_URL).isNullOrEmpty())
+        assertTrue("Invalidated binding has no cookie header", session.cookieHeader(TRUSTED_URL).isNullOrEmpty())
         assertNull(session.csrf)
         assertNull(session.csrfFor(TRUSTED_URL))
         assertNull(session.accessKey)
@@ -241,7 +278,7 @@ class SessionDeletionOrderTest {
         val attempts = controlledStore.updateCalls.get()
         session.onCookies(TRUSTED_URL, staleCookies())
         session.onAuthenticationExpired()
-        assertEquals("Deleted binding cannot start updateData", attempts, controlledStore.updateCalls.get())
+        assertEquals("Invalidated binding cannot start updateData", attempts, controlledStore.updateCalls.get())
         assertTrue("An expired response from an old binding cannot expire the current account", repository.accounts.value.none { it.needsLogin })
     }
 
