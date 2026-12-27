@@ -36,7 +36,7 @@ class LegacyHiveMigrationCoordinator(
             when (name) {
                 "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
                 "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
-                "localcache" -> settings.importLegacyPreferences(data.cachedPreferences(), PreferenceBox.SETTING)
+                "localcache" -> settings.importLegacyLocalCache(data.cachedPreferences())
                 "account" -> {
                     // importAccounts permits recovery of unreadable storage only for explicit imports.
                     check(sessions.storageError.value == null)

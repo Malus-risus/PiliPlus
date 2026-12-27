@@ -1,10 +1,12 @@
 package com.example.piliplus.core.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -30,11 +32,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 private val Context.piliSettings by preferencesDataStore("pili_settings")
 
-/** The original Flutter backup shape is preserved, including unknown keys. */
+// Older native installs stored these Flutter localCache entries in setting_json.
+private val localCacheKeys = setOf("blackMids", "historyPause")
+private val legacySettingsSources = setOf("setting", "video", "localcache.buvid")
+
+private fun JsonObject.withoutLocalCache() = JsonObject(this - localCacheKeys)
+
+/** The original Flutter backup shape is preserved, including unknown settings. */
 object SettingsJsonCodec {
     val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
 
@@ -52,7 +61,7 @@ object SettingsJsonCodec {
             ?: throw IllegalArgumentException("缺少 video 播放设置对象")
         validate(setting, 0)
         validate(video, 0)
-        return AppPreferences(migrateLegacySetting(setting), video)
+        return AppPreferences(migrateLegacySetting(setting.withoutLocalCache()), video.withoutLocalCache())
     }
 
     internal fun migrateLegacySetting(setting: JsonObject): JsonObject {
@@ -68,8 +77,8 @@ object SettingsJsonCodec {
     fun encode(preferences: AppPreferences): String = json.encodeToString(
         JsonObject.serializer(),
         buildJsonObject {
-            put("setting", preferences.setting)
-            put("video", preferences.video)
+            put("setting", preferences.setting.withoutLocalCache())
+            put("video", preferences.video.withoutLocalCache())
         },
     )
 
@@ -134,14 +143,21 @@ internal fun mergeSettingEntries(current: JsonObject, entries: Map<String, JsonE
     return JsonObject(current + entries)
 }
 
-class SettingsRepository(
-    context: Context,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+class SettingsRepository internal constructor(
+    private val store: DataStore<Preferences>,
+    scope: CoroutineScope,
 ) {
-    private val store = context.applicationContext.piliSettings
+    constructor(
+        context: Context,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(context.applicationContext.piliSettings, scope)
+
     private val settingKey = stringPreferencesKey("setting_json")
     private val videoKey = stringPreferencesKey("video_json")
+    private val localCacheKey = stringPreferencesKey("local_cache_json")
+    private val legacyImportsKey = stringSetPreferencesKey("legacy_settings_imports")
     private val webDavPasswordKey = stringPreferencesKey("webdav_password_aes_v1")
+    private val unreadableSettings = "读取设置失败，请导入有效的设置备份恢复"
     private val webDavEncryption = WebDavCredentialEncryption()
     private val publicationMutex = Mutex()
     private var pendingPublication: Preferences? = null
@@ -168,16 +184,18 @@ class SettingsRepository(
                 }.collect { data ->
                     publicationMutex.withLock {
                         try {
-                            val current = resolvePublication(data)
-                            _preferences.value = snapshot(current)
+                            val resolved = resolvePublication(data)
+                            val current = if (resolved[localCacheKey] == null && resolved[settingKey] != null) {
+                                store.edit { migrateLocalCache(it) }
+                            } else resolved
+                            publishSnapshot(current)
                             try { migrateWebDavPassword(current) }
                             catch (cancelled: CancellationException) { throw cancelled }
                             catch (_: Exception) { _webDavCredentialError.value = "无法保护 WebDAV 密码，请重新保存配置" }
-                            _storageError.value = null
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
-                            _storageError.value = "读取设置失败，请导入有效的设置备份恢复"
+                            _storageError.value = unreadableSettings
                         }
                         _ready.value = true
                     }
@@ -209,6 +227,7 @@ class SettingsRepository(
 
     suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) {
         require(key.isNotBlank() && key.length <= 128)
+        require(key !in localCacheKeys)
         validateSettingValue(key, value)
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         withContext(Dispatchers.IO) {
@@ -224,6 +243,7 @@ class SettingsRepository(
     suspend fun setAll(entries: Map<String, JsonElement>, box: PreferenceBox = PreferenceBox.SETTING) {
         val values = entries.toMap()
         if (values.isEmpty()) return
+        require(values.keys.none { it in localCacheKeys })
         validateSettingEntries(values)
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         withContext(Dispatchers.IO) {
@@ -256,24 +276,75 @@ class SettingsRepository(
     suspend fun setBoolean(key: String, value: Boolean, box: PreferenceBox = PreferenceBox.SETTING) =
         set(key, JsonPrimitive(value), box)
 
-    internal suspend fun importLegacyPreferences(values: JsonObject, box: PreferenceBox) {
+    suspend fun blockUser(mid: Long) {
+        require(mid > 0) { "用户标识缺失" }
+        editLocalCache { cache ->
+            val mids = AppPreferences(setting = cache).blackMids + mid
+            JsonObject(cache + ("blackMids" to JsonArray(mids.map(::JsonPrimitive))))
+        }
+    }
+
+    suspend fun restoreBlockedUsers(mids: JsonArray) {
+        val ids = mids.map {
+            requireNotNull((it as? JsonPrimitive)?.takeUnless { id -> id.isString }?.longOrNull) { "黑名单数据格式不正确" }
+        }.distinct()
+        editLocalCache { JsonObject(it + ("blackMids" to JsonArray(ids.map(::JsonPrimitive)))) }
+    }
+
+    internal suspend fun importLegacyLocalCache(values: JsonObject) {
+        val cache = values.filterKeys { it in localCacheKeys }
+        if (cache.isNotEmpty()) editLegacy("localcache") { prefs ->
+            val existing = parse(prefs[localCacheKey], PreferenceBox.VIDEO)
+            prefs[localCacheKey] = JsonObject(cache + existing).toString()
+        }
+        // buvid moved to the Flutter settings box; the other entries remain independent.
+        values["buvid"]?.let { buvid ->
+            importLegacyPreferences(JsonObject(mapOf("buvid" to buvid)), PreferenceBox.SETTING, "localcache.buvid")
+        }
+    }
+
+    private suspend fun editLocalCache(transform: (JsonObject) -> JsonObject) = withContext(Dispatchers.IO) {
         publicationMutex.withLock {
-            check(storageError.value == null)
             val saved = store.edit { prefs ->
-                val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
-                val current = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
-                val merged = SettingsJsonCodec.mergeLegacyPreferences(
-                    current, values, box == PreferenceBox.SETTING && prefs[webDavPasswordKey] != null,
-                )
-                if (merged == current) return@edit
+                migrateLocalCache(prefs)
+                prefs[localCacheKey] = transform(parse(prefs[localCacheKey], PreferenceBox.VIDEO)).toString()
+            }
+            publishEdited(saved)
+        }
+    }
+
+    internal suspend fun importLegacyPreferences(values: JsonObject, box: PreferenceBox) =
+        importLegacyPreferences(values, box, if (box == PreferenceBox.SETTING) "setting" else "video")
+
+    private suspend fun importLegacyPreferences(values: JsonObject, box: PreferenceBox, source: String) =
+        editLegacy(source) { prefs ->
+            val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
+            val current = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box).withoutLocalCache()
+            val merged = SettingsJsonCodec.mergeLegacyPreferences(
+                current, values.withoutLocalCache(), box == PreferenceBox.SETTING && prefs[webDavPasswordKey] != null,
+            )
+            if (merged != current) {
                 if (box == PreferenceBox.VIDEO) prefs[target] = merged.toString()
                 else writeSetting(prefs, merged, preservePassword = true)
+            }
+        }
+
+    private suspend fun editLegacy(source: String, apply: (MutablePreferences) -> Unit) {
+        publicationMutex.withLock {
+            val saved = store.edit { prefs ->
+                val done = prefs[legacyImportsKey].orEmpty()
+                if (source in done) return@edit
+                migrateLocalCache(prefs)
+                apply(prefs)
+                // The old external marker may fail after this transaction commits.
+                prefs[legacyImportsKey] = done + source
             }
             publishEdited(saved)
         }
     }
 
     suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
+        require(key !in localCacheKeys)
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         withContext(Dispatchers.IO) {
             store.edit { prefs ->
@@ -301,42 +372,95 @@ class SettingsRepository(
         }
     }
 
-    /** A validated backup replaces both boxes, including absent connection keys. */
-    internal suspend fun importWebDavSettings(imported: AppPreferences) = withContext(Dispatchers.IO) {
+    internal suspend fun importWebDavSettings(imported: AppPreferences) = replaceSettings(imported)
+
+    internal suspend fun webDavBackupSnapshot(): AppPreferences = readWebDavPreferences(includeVideo = true)
+
+    // Restore replaces the video box; it does not need to decode it.
+    internal suspend fun webDavRestoreConfiguration(): WebDavConfig =
+        WebDavConfig.from(readWebDavPreferences(includeVideo = false))
+
+    private suspend fun readWebDavPreferences(includeVideo: Boolean): AppPreferences = withContext(Dispatchers.IO) {
+        ready.first { it }
+        publicationMutex.withLock {
+            val stored = store.data.first()
+            check(webDavCredentialError.value == null) { webDavCredentialError.value.orEmpty() }
+            val setting = readSetting(stored, strictCredentials = true)
+            if (!includeVideo) return@withLock AppPreferences(setting = setting)
+            val video = try { parse(stored[videoKey], PreferenceBox.VIDEO) }
+            catch (error: IllegalArgumentException) { throw IllegalStateException(unreadableSettings, error) }
+            AppPreferences(setting, video)
+        }
+    }
+
+    /** Replace the exportable settings in both boxes, including absent connection keys. */
+    private suspend fun replaceSettings(imported: AppPreferences, reset: Boolean = false) = withContext(Dispatchers.IO) {
         publicationMutex.withLock {
             val saved = store.edit { prefs ->
+                migrateLocalCache(prefs)
                 writeSetting(prefs, imported.setting, preservePassword = false)
                 prefs[videoKey] = imported.video.toString()
+                if (reset) prefs[legacyImportsKey] = prefs[legacyImportsKey].orEmpty() + legacySettingsSources
             }
             publishEdited(saved)
         }
     }
 
+    private fun migrateLocalCache(prefs: MutablePreferences) {
+        if (prefs[localCacheKey] != null) return
+        val setting = settingForRead(prefs) ?: return
+        val stored = setting.filterKeys { it in localCacheKeys }
+        if (stored.isEmpty()) return
+        prefs[localCacheKey] = JsonObject(stored).toString()
+        prefs[settingKey] = setting.withoutLocalCache().toString()
+    }
+
     /** Validation completes before either box changes; both keys use one transaction. */
     suspend fun importJson(text: String) {
         val imported = withContext(Dispatchers.Default) { SettingsJsonCodec.decode(text) }
-        importWebDavSettings(imported)
+        replaceSettings(imported)
     }
 
     fun exportJson(): String = SettingsJsonCodec.encode(preferences.value)
 
+    suspend fun resetSettings() = replaceSettings(AppPreferences(), reset = true)
+
+    /** Full reset also clears the independent local cache. */
     suspend fun resetAll() {
-        store.edit { it.remove(settingKey); it.remove(videoKey); it.remove(webDavPasswordKey) }
+        publicationMutex.withLock {
+            val saved = store.edit {
+                it.remove(settingKey)
+                it.remove(videoKey)
+                it.remove(localCacheKey)
+                it.remove(webDavPasswordKey)
+                // A reset supersedes even legacy imports that never reached their first commit.
+                it[legacyImportsKey] = legacySettingsSources + "localcache"
+            }
+            publishEdited(saved)
+        }
     }
 
     // Flutter uses case-sensitive matching only until this filter is edited or the app restarts.
-    private fun snapshot(data: Preferences, fromSelection: Boolean = false): AppPreferences {
+    private fun publishSnapshot(data: Preferences, fromSelection: Boolean = false) {
         val previous = _preferences.value
-        val setting = readSetting(data)
-        val keepCase = previous.replyFilterCaseSensitive && setting["banWordForReply"] == previous.setting["banWordForReply"]
-        return AppPreferences(setting, parse(data[videoKey], PreferenceBox.VIDEO), fromSelection || keepCase)
+        val setting = try { readSetting(data) } catch (_: IllegalArgumentException) { null }
+        val cache = try { parse(data[localCacheKey], PreferenceBox.VIDEO) }
+        catch (_: IllegalArgumentException) { null }
+        val combined = JsonObject((setting ?: previous.setting).withoutLocalCache() +
+            (cache ?: previous.setting).filterKeys { it in localCacheKeys })
+        val keepCase = previous.replyFilterCaseSensitive && combined["banWordForReply"] == previous.setting["banWordForReply"]
+        val video = try { parse(data[videoKey], PreferenceBox.VIDEO) }
+        catch (_: IllegalArgumentException) { null }
+        val readable = setting != null && video != null && cache != null
+        if (!readable) _storageError.value = unreadableSettings
+        _preferences.value = AppPreferences(combined, video ?: previous.video, fromSelection || keepCase)
+        if (readable) _storageError.value = null
     }
 
     /** Called under publicationMutex after the DataStore transaction succeeds. */
     private fun publishEdited(data: Preferences, fromSelection: Boolean = false) {
         pendingPublication = data
-        _preferences.value = snapshot(data, fromSelection)
-        _storageError.value = null
+        publishSnapshot(data, fromSelection)
         _ready.value = true
     }
 
@@ -364,8 +488,11 @@ class SettingsRepository(
         return if (prefs[webDavPasswordKey] != null) JsonObject(setting - "webdavPassword") else setting
     }
 
+    private fun settingForRead(prefs: Preferences): JsonObject? = try { parse(prefs[settingKey]) }
+    catch (_: IllegalArgumentException) { null }
+
     private suspend fun migrateWebDavPassword(prefs: Preferences) {
-        if (!parse(prefs[settingKey]).containsKey("webdavPassword")) return
+        if (settingForRead(prefs)?.containsKey("webdavPassword") != true) return
         store.edit { current ->
             val setting = parse(current[settingKey])
             if (!setting.containsKey("webdavPassword")) return@edit

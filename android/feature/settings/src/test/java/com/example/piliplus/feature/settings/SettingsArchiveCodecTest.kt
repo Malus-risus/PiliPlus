@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.settings
 
+import com.example.piliplus.core.data.SettingsJsonCodec
 import java.io.ByteArrayOutputStream
 import java.nio.charset.CharacterCodingException
 import java.util.zip.ZipEntry
@@ -44,6 +45,20 @@ class SettingsArchiveCodecTest {
         assertEquals(Json.parseToJsonElement(settings), contents.json("setting.json"))
         assertNull(contents.json("account.json"))
         assertNull(SettingsArchiveCodec.warning(contents, 1, "1.0"))
+    }
+
+    @Test
+    fun legacySettingsInAnArchiveCannotSubstituteForItsBlacklistEntry() {
+        val meta = "meta.json" to META
+        val settings = "setting.json" to """{"setting":{"themeMode":1,"blackMids":[42],"historyPause":true},"video":{}}"""
+        val settingsOnly = decode(meta, settings)
+        val backup = SettingsJsonCodec.decode(SettingsArchiveCodec.utf8(settingsOnly.files.getValue("setting.json")))
+        assertEquals(setOf("themeMode"), backup.setting.keys)
+        assertNull(settingsOnly.json("blacklist.json"))
+        for (blacklist in listOf("[]", "[6000000000]")) {
+            val archive = decode(meta, settings, "blacklist.json" to blacklist)
+            assertEquals(Json.parseToJsonElement(blacklist), archive.json("blacklist.json"))
+        }
     }
 
     @Test

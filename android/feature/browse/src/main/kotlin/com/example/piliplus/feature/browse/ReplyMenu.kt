@@ -48,8 +48,6 @@ import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ReplyPoster
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonPrimitive
 
 internal data class ReplyMenuPermissions(
     val delete: Boolean, val block: Boolean, val report: Boolean, val pin: Boolean, val check: Boolean,
@@ -131,8 +129,7 @@ internal class ReplyMenuViewModel(private val api: BiliApiClient, private val se
         remove(); notice("屏蔽成功")
     }) {
         val mid = item.raw.obj("member").number("mid", item.raw.number("mid"))
-        require(mid > 0) { "用户标识缺失" }
-        settings.set("blackMids", JsonArray((settings.preferences.value.blackMids + mid).map(::JsonPrimitive)))
+        settings.blockUser(mid)
     }
 
     fun report(item: BrowseItem, reason: Int, description: String?, blacklist: Boolean,

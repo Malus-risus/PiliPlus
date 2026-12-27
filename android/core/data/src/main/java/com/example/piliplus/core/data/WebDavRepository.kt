@@ -19,7 +19,7 @@ class WebDavRepository(private val settings: SettingsRepository) {
     }
 
     suspend fun backup(device: WebDavDevice = WebDavDevice.PHONE) {
-        val snapshot = snapshot()
+        val snapshot = settings.webDavBackupSnapshot()
         val configuration = WebDavConfig.from(snapshot)
         val data = SettingsJsonCodec.encode(snapshot)
         val connected = try {
@@ -46,9 +46,8 @@ class WebDavRepository(private val settings: SettingsRepository) {
     }
 
     suspend fun restore(device: WebDavDevice = WebDavDevice.PHONE) {
-        val configuration = WebDavConfig.from(snapshot())
         val connected = try {
-            connect(configuration)
+            connect(settings.webDavRestoreConfiguration())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -64,12 +63,6 @@ class WebDavRepository(private val settings: SettingsRepository) {
         } catch (error: Exception) {
             throw Failure("恢复失败: $error", error)
         }
-    }
-
-    private fun snapshot(): AppPreferences {
-        check(settings.storageError.value == null) { "本地设置未成功读取，请先恢复设置存储" }
-        check(settings.webDavCredentialError.value == null) { settings.webDavCredentialError.value.orEmpty() }
-        return settings.preferences.value
     }
 
     private suspend fun connect(config: WebDavConfig, force: Boolean = false): WebDavConfig {

@@ -19,7 +19,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 internal fun myReplyDestination(row: JsonObject): Pair<String, Map<String, String>> {
     val oid = row.str("oid")
@@ -129,9 +128,7 @@ internal class MyReplyViewModel(
 
     fun block(row: JsonObject, notify: Boolean = true) = runAction("屏蔽失败：") {
         val mid = row.number("mid")
-        require(mid > 0) { "用户标识缺失" }
-        val mids = settings.preferences.value.blackMids + mid
-        settings.set("blackMids", JsonArray(mids.map { JsonPrimitive(it) }))
+        settings.blockUser(mid)
         hide(row)
         if (notify) notice("屏蔽成功")
     }

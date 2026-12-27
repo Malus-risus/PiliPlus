@@ -1,0 +1,305 @@
+package com.example.piliplus.core.data
+
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class SettingsRepositoryTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val store = PreferenceDataStoreFactory.create(scope = scope) {
+        temporary.root.resolve("settings.preferences_pb")
+    }
+    private val settings by lazy { SettingsRepository(store, scope) }
+
+    @After fun closeStore() = runBlocking { scope.coroutineContext.job.cancelAndJoin() }
+
+    @Test fun localRestorePreservesCacheAndIgnoresCacheInOldBackups() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            for (backup in listOf(
+                """{"setting":{"themeMode":1,"unknown":42},"video":{"playSpeedDefault":1.5}}""",
+                """{"setting":{"themeMode":1,"unknown":42,"blackMids":[7],"historyPause":false},"video":{"playSpeedDefault":1.5,"blackMids":[8]}}""",
+            )) {
+                settings.importJson(backup)
+                val restored = settings.preferences.value
+                assertEquals(ThemeMode.DARK, restored.themeMode)
+                assertEquals(1.5f, restored.playbackSpeed, 0f)
+                assertEquals(42, restored.int("unknown"))
+                assertNull(restored.buvid)
+                assertNull(restored.value("blackMids", PreferenceBox.VIDEO))
+                assertStoredCache()
+            }
+        }
+    }
+
+    @Test fun settingsResetPreservesCacheAndFullResetRemovesIt() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val encryptedPassword = stringPreferencesKey("webdav_password_aes_v1")
+            store.edit { it[encryptedPassword] = "unreadable" }
+
+            settings.resetSettings()
+            assertEquals(setOf("blackMids", "historyPause"), settings.preferences.value.setting.keys)
+            assertTrue(settings.preferences.value.video.isEmpty())
+            assertNull(store.data.first()[encryptedPassword])
+            assertStoredCache()
+
+            settings.resetAll()
+            settings.preferences.first { it.setting.isEmpty() && it.video.isEmpty() }
+            assertEquals(setOf("legacy_settings_imports"), store.data.first().asMap().keys.map { it.name }.toSet())
+        }
+    }
+
+    @Test fun fullResetSupersedesCommittedAndPendingLegacySettingsWithoutBlockingNewData() = runBlocking {
+        withTimeout(10_000) {
+            val old = Json.parseToJsonElement("""{"blackMids":[42],"historyPause":true,"buvid":"old"}""").jsonObject
+            val oldVideo = Json.parseToJsonElement("""{"playSpeedDefault":2.0}""").jsonObject
+            settings.importLegacyLocalCache(old)
+            assertEquals(setOf(42L), settings.preferences.value.blackMids)
+            assertEquals("old", settings.preferences.value.buvid)
+
+            settings.resetAll()
+            val reloaded = SettingsRepository(store, scope)
+            reloaded.ready.first { it }
+            reloaded.importLegacyLocalCache(old)
+            reloaded.importLegacyPreferences(oldVideo, PreferenceBox.VIDEO)
+            assertTrue(reloaded.preferences.value.setting.isEmpty())
+            assertTrue(reloaded.preferences.value.video.isEmpty())
+
+            reloaded.blockUser(43)
+            reloaded.importJson("""{"setting":{"themeMode":1},"video":{"playSpeedDefault":1.5}}""")
+            reloaded.importLegacyLocalCache(old)
+            val fresh = SettingsRepository(store, scope)
+            fresh.ready.first { it }
+            assertEquals(setOf(43L), fresh.preferences.value.blackMids)
+            assertEquals(ThemeMode.DARK, fresh.preferences.value.themeMode)
+            assertEquals(1.5f, fresh.preferences.value.playbackSpeed, 0f)
+        }
+    }
+
+    @Test fun importRecoversUnreadableSettingsAndKeepsCacheInTheReadableBox() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            store.edit { it[stringPreferencesKey("video_json")] = "[]" }
+            settings.importJson("""{"setting":{"themeMode":1},"video":{"playSpeedDefault":1.5}}""")
+            assertEquals(1.5f, settings.preferences.value.playbackSpeed, 0f)
+            assertNull(settings.storageError.value)
+            assertStoredCache()
+        }
+    }
+
+    @Test fun localExportExcludesCacheFromBothBoxesAndKeepsConnectionFields() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            store.edit { it[stringPreferencesKey("video_json")] = """{"playSpeedDefault":2.0,"historyPause":false}""" }
+            settings.preferences.first { it.value("historyPause", PreferenceBox.VIDEO) == JsonPrimitive(false) }
+            val snapshot = settings.preferences.value
+            val exported = Json.parseToJsonElement(SettingsJsonCodec.encode(snapshot.copy(
+                setting = JsonObject(snapshot.setting + ("webdavPassword" to JsonPrimitive("backup-password"))),
+            ))).jsonObject
+            val local = Json.parseToJsonElement(settings.exportJson()).jsonObject
+            assertEquals(setOf("setting", "video"), local.keys)
+            assertEquals(setOf("buvid", "webdavUsername"), local.getValue("setting").jsonObject.keys)
+            assertEquals(setOf("playSpeedDefault"), local.getValue("video").jsonObject.keys)
+            assertEquals(JsonPrimitive("backup-password"), exported.getValue("setting").jsonObject["webdavPassword"])
+            assertStoredCache()
+        }
+    }
+
+    @Test fun blockedUsersCanBeRestoredWithDamagedSettingsAndAnEmptyListIsExplicit() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val settingKey = stringPreferencesKey("setting_json")
+            store.edit { it[settingKey] = "[]" }
+
+            val reloaded = SettingsRepository(store, scope)
+            reloaded.ready.first { it }
+            assertEquals(setOf(6_000_000_000L), reloaded.preferences.value.blackMids)
+            assertNotNull(reloaded.storageError.value)
+            reloaded.restoreBlockedUsers(JsonArray(listOf(JsonPrimitive(9_007_199_254_740_993L))))
+            assertEquals(setOf(9_007_199_254_740_993L), reloaded.preferences.value.blackMids)
+            assertEquals("[]", store.data.first()[settingKey])
+            assertEquals(2f, reloaded.preferences.value.playbackSpeed, 0f)
+            assertNotNull(reloaded.storageError.value)
+
+            reloaded.restoreBlockedUsers(JsonArray(emptyList()))
+            reloaded.importLegacyLocalCache(JsonObject(mapOf("blackMids" to JsonArray(listOf(JsonPrimitive(42))))))
+            val fresh = SettingsRepository(store, scope)
+            fresh.ready.first { it }
+            assertTrue(fresh.preferences.value.blackMids.isEmpty())
+            assertEquals(JsonArray(emptyList()), fresh.preferences.value.value("blackMids"))
+            assertTrue(fresh.preferences.value.bool("historyPause"))
+            fresh.importJson("""{"setting":{"themeMode":1},"video":{}}""")
+            assertNull(fresh.storageError.value)
+            assertTrue(fresh.preferences.value.bool("historyPause"))
+        }
+    }
+
+    @Test fun multipleBlockActionsMergeWithPersistedBlacklist() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            listOf(42L, 43L).map { mid -> async { settings.blockUser(mid) } }.awaitAll()
+            val fresh = SettingsRepository(store, scope)
+            fresh.ready.first { it }
+            assertEquals(setOf(6_000_000_000L, 42L, 43L), fresh.preferences.value.blackMids)
+            assertTrue(fresh.preferences.value.bool("historyPause"))
+        }
+    }
+
+    @Test fun webDavUploadOmitsCacheAndRestoreKeepsTheLocalValues() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            withTimeout(10_000) {
+                seedSettings()
+                val uri = server.url("/dav/").toString()
+                settings.setAll(mapOf("webdavUri" to JsonPrimitive(uri)))
+                server.enqueue(response(207, """
+                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat>
+                    <d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/>
+                    </d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>
+                """.trimIndent()))
+                server.enqueue(response(201))
+                server.enqueue(response(204))
+                server.enqueue(response(204))
+                server.enqueue(response(200, """
+                    {"setting":{"themeMode":1,"blackMids":[9],"historyPause":false},"video":{}}
+                """.trimIndent()))
+
+                val webDav = WebDavRepository(settings)
+                webDav.backup()
+                repeat(3) { checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)) }
+                val put = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+                assertEquals("PUT /dav/PiliPlus/piliplus_settings_phone.json HTTP/1.1", put.requestLine)
+                val payload = Json.parseToJsonElement(put.body!!.utf8()).jsonObject
+                assertEquals(setOf("buvid", "webdavUri", "webdavUsername"), payload.getValue("setting").jsonObject.keys)
+                assertEquals(setOf("playSpeedDefault"), payload.getValue("video").jsonObject.keys)
+
+                webDav.restore()
+                assertEquals(ThemeMode.DARK, settings.preferences.value.themeMode)
+                assertEquals(WebDavConfig(), webDav.currentConfiguration)
+                assertTrue(settings.preferences.value.video.isEmpty())
+                assertStoredCache()
+            }
+        }
+    }
+
+    @Test fun webDavRestoreRepairsUnreadableVideoUsingTheStoredSettingsConnection() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            withTimeout(10_000) {
+                seedSettings()
+                val uri = server.url("/dav/").toString()
+                settings.set("webdavUri", JsonPrimitive(uri))
+                val videoKey = stringPreferencesKey("video_json")
+                store.edit { it[videoKey] = "[]" }
+
+                // Cold load must expose the connection without treating the video box as readable.
+                val reloaded = SettingsRepository(store, scope)
+                reloaded.ready.first { it }
+                val webDav = WebDavRepository(reloaded)
+                assertEquals(uri, webDav.currentConfiguration.uri)
+                assertNotNull(reloaded.storageError.value)
+                reloaded.setAll(mapOf("themeMode" to JsonPrimitive(1)))
+                assertEquals(ThemeMode.DARK, reloaded.preferences.value.themeMode)
+                assertEquals("[]", store.data.first()[videoKey])
+                assertNotNull(reloaded.storageError.value)
+                val backupFailure = try { webDav.backup(); null }
+                catch (error: IllegalStateException) { error }
+                assertNotNull("A backup cannot export an unreadable video box", backupFailure)
+                assertEquals(0, server.requestCount)
+
+                server.enqueue(response(207, """
+                    <d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat>
+                    <d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/>
+                    </d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>
+                """.trimIndent()))
+                server.enqueue(response(201))
+                server.enqueue(response(200, """{"setting":{},"video":{"playSpeedDefault":1.25}}"""))
+
+                webDav.restore()
+
+                assertEquals(1.25f, reloaded.preferences.value.playbackSpeed, 0f)
+                assertEquals(JsonPrimitive(1.25), Json.parseToJsonElement(
+                    checkNotNull(store.data.first()[videoKey]),
+                ).jsonObject["playSpeedDefault"])
+                assertNull(reloaded.storageError.value)
+                assertEquals(setOf(6_000_000_000L), reloaded.preferences.value.blackMids)
+            }
+        }
+    }
+
+    @Test fun webDavRestoreDoesNotConnectWithUnreadableCredentials() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            withTimeout(10_000) {
+                val uri = server.url("/dav/").toString()
+                val passwordKey = stringPreferencesKey("webdav_password_aes_v1")
+                store.edit {
+                    it[stringPreferencesKey("setting_json")] = JsonObject(mapOf(
+                        "webdavUri" to JsonPrimitive(uri),
+                        "webdavUsername" to JsonPrimitive("local"),
+                    )).toString()
+                    it[passwordKey] = "unreadable"
+                }
+                val failure = try { WebDavRepository(settings).restore(); null }
+                catch (error: WebDavRepository.Failure) { error }
+                assertNotNull(failure)
+                assertNotNull(settings.webDavCredentialError.value)
+                assertEquals(0, server.requestCount)
+                assertEquals("unreadable", store.data.first()[passwordKey])
+            }
+        }
+    }
+
+    private suspend fun seedSettings() {
+        store.edit {
+            it[stringPreferencesKey("setting_json")] =
+                """{"blackMids":[6000000000],"historyPause":true,"buvid":"device","webdavUsername":"local"}"""
+            it[stringPreferencesKey("video_json")] = """{"playSpeedDefault":2.0}"""
+        }
+        settings.ready.first { it }
+    }
+
+    private suspend fun assertStoredCache() {
+        val persisted = store.data.first()
+        val normal = Json.parseToJsonElement(checkNotNull(persisted[stringPreferencesKey("setting_json")])).jsonObject
+        assertNull(normal["blackMids"])
+        assertNull(normal["historyPause"])
+        val cache = Json.parseToJsonElement(checkNotNull(persisted[stringPreferencesKey("local_cache_json")])).jsonObject
+        val saved = AppPreferences(setting = cache)
+        assertEquals(setOf(6_000_000_000L), saved.blackMids)
+        assertTrue(saved.bool("historyPause"))
+        assertEquals(saved.blackMids, settings.preferences.value.blackMids)
+        assertTrue(settings.preferences.value.bool("historyPause"))
+    }
+
+    private fun response(code: Int, body: String = "") = MockResponse.Builder().code(code).body(body).build()
+}

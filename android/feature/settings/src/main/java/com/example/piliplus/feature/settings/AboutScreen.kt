@@ -750,7 +750,7 @@ private class AboutViewModel(
 
     fun resetSettings() = runOperation("重置失败") {
         awaitReady(AboutBackup.SETTINGS, requireReadable = false)
-        settings.resetAll()
+        settings.resetSettings()
         showMessage("重置成功")
     }
 

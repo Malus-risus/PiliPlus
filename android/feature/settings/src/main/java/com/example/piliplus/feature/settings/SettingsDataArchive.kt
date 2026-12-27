@@ -91,7 +91,7 @@ internal class SettingsDataArchive(
         }
         restore("setting.json") { settings.importJson(SettingsArchiveCodec.utf8(contents.files.getValue("setting.json"))) }
         restore("account.json") { sessions.importAccounts(SettingsArchiveCodec.utf8(contents.files.getValue("account.json"))) }
-        restore("blacklist.json") { settings.set("blackMids", contents.json("blacklist.json")!!) }
+        restore("blacklist.json") { settings.restoreBlockedUsers(contents.json("blacklist.json") as JsonArray) }
         restore("local_data.json") { restoreSnapshot(contents.json("local_data.json") as JsonObject) }
         if ("local_data.json" !in contents.files) {
             restore("search.json") {
