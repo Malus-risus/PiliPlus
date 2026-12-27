@@ -47,31 +47,23 @@ stores the local password with Android Keystore encryption. Backup and restore
 retain the local connection by default; including connection credentials is an
 explicit option. Server and device behavior still require verification.
 
-Remaining work includes real browse data and mutations; complete account
+Remaining acceptance work includes real browse data and mutations; complete account
 authentication; all source route behavior; all persisted settings' consumers;
-source download import; season-only links;
+source download import; season-only link parity;
 DRM/PUGV; advanced danmaku; player-integrated casting and SponsorBlock; and
 device verification of playback, background sessions, PiP and downloads.
 Existing video action and PGC request parameters still need behavior review.
 Repeated App query values are signed and transmitted as ordered entries.
 BV page and initial timestamp arguments are connected for DASH and progressive
-streams, including segment index conversion. PR run 50835986618 on
-74e1011beea873456c048b648d7a497379f9da2d passed 110 JVM tests, all ten module
-lint reports, Debug/Release compilation and APK assembly, including release R8.
-API 26 and 37.2 each passed 13 navigation/route instrumentation tests. An
-installable debug APK and an unsigned release APK were downloaded with SHA256
-evidence. Those tests do not validate playback or complete UX parity.
+streams, including segment index conversion. See [CI verification evidence](CI_STATUS.md) for the latest
+exact-commit build, JVM, lint and device results and [the resume checkpoint](resume-checkpoint.md)
+for current integration and outstanding parity checks. Device smoke tests do not
+validate production playback or complete UX parity. Original autoplay, navigation,
+settings, account and full-screen player UX still need comparison with Flutter.
+Real WebDAV servers, authenticated playback, background/PiP and performance
+remain unverified. Source mapping reports retain these gaps.
 
-Changes after that verified commit connect AV references, offline progress and
-account-bound ordered progress saves; correct the audio initial media setter;
-keep AU and BGM routes distinct; and add real MediaController and deep-link
-regressions. Their compilation and execution are pending a new Actions run.
-Original autoplay, navigation, settings, account and full-screen player UX
-still require correction and comparison with the Flutter baseline. WebDAV
-servers, real account playback, background/PiP and performance remain
-unverified. Source mapping reports retain these gaps.
-
-See CI_STATUS.md for actual workflow outcomes. See BASELINE.md, baseline.json,
+See BASELINE.md, baseline.json,
 NATIVE_STATUS.md and native-status.json for
 the original route, setting, cache, README feature and HTTP-method inventories.
 Run the included Python generators only to update source inventories. Those

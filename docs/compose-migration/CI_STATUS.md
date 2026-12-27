@@ -2,7 +2,11 @@
 
 All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests run in GitHub Actions. No local compilation or test execution is permitted for this migration. Local YAML/TOML/XML parsing, source review and Git diff checks are static evidence only.
 
-## Runs observed by 2026-12-22
+## Latest audited result (2026-12-27 CST)
+
+[PR #1 run 52086420157](https://github.com/Malus-risus/PiliPlus/actions/runs/52086420157) completed successfully for `352ed825b7ab6adaaf04df3a85e0d7ae625153e9`. The verification job passed compilation, APK assembly, JVM tests and lint. The reports contain 820 passed JVM tests across 98 suites and no Error/Fatal in 10 lint reports. Both API 26 and API 37.2 ran 85 app and 39 account tests each, all passing without skips. The single-picture draft preview test passed on both APIs. The predecessor [run 52071277422](https://github.com/Malus-risus/PiliPlus/actions/runs/52071277422) on `095053a74` had the same test counts but one app failure on API 37.2 in that case. These results belong to the named commits, not local or subsequent changes. See [the resume checkpoint](resume-checkpoint.md) for still-open acceptance work.
+
+## Historical runs observed by 2026-12-22
 
 | Run | Head commit | Observed result |
 |---|---|---|
@@ -23,7 +27,7 @@ the unsigned release APK is 3,430,199 bytes (SHA256
 `de1e48e8de2aecb452158d0b6ec15e6e9891dbcb72dff481353398eef924628e`).
 The workspace evidence records exact run, job, artifact and report paths.
 
-## Current verification and pending UI work
+## Historical verification details for 9d38bc32f
 
 PR #1 run 50878984885 used the exact head
 `9d38bc32fff7e9b46ac5ba8d5d4875ab7d411cd0`, event `pull_request`, attempt 1.
