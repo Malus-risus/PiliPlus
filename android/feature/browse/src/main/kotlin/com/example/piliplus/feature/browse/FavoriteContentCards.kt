@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -59,7 +60,7 @@ internal fun FavoriteArticleCard(
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 Text(
                     item.title, Modifier.weight(1f).fillMaxWidth(),
-                    style = body.copy(lineHeight = body.fontSize * 1.42f, letterSpacing = 0.3.sp),
+                    style = body.copy(lineHeight = 1.42.em, letterSpacing = 0.3.sp),
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 Text(item.raw.textAt("author", "name"), style = detail, maxLines = 1)
@@ -67,7 +68,7 @@ internal fun FavoriteArticleCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.ThumbUp, "点赞", Modifier.size(13.dp), tint = outline)
                     Text(favoriteArticleLikeText(item), Modifier.padding(start = 2.dp),
-                        color = outline, fontSize = 12.sp, maxLines = 1)
+                        style = body, color = outline, fontSize = 12.sp, lineHeight = 1.43.em, maxLines = 1)
                     val pubTime = item.raw.str("pub_time", "null")
                     Text("  ·  $pubTime", style = detail, maxLines = 1)
                 }
@@ -114,12 +115,12 @@ internal fun FavoriteCourseCard(
                 Text(item.title, style = body, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 (item.raw["status"] as? JsonPrimitive)?.contentOrNull?.let { status ->
                     Spacer(Modifier.height(6.dp))
-                    Text(status, style = body, fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    Text(status, style = body, fontSize = 13.sp, lineHeight = 1.43.em, color = colors.onSurfaceVariant)
                 }
                 item.raw.str("ctime").toLongOrNull()?.let { seconds ->
                     Spacer(Modifier.weight(1f))
                     val date = browsePubdate(seconds)
-                    Text("收藏于$date", style = body, fontSize = 12.sp, color = colors.outline)
+                    Text("收藏于$date", style = body, fontSize = 12.sp, lineHeight = 1.43.em, color = colors.outline)
                 }
             }
         }

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -152,9 +151,7 @@ internal fun FavoriteFolderSortScreen(
         onDone = { result, _ -> onSave(result.items) },
         onDefaultFolderMove = { onNotice("默认收藏夹不支持排序") },
     ) { item, modifier ->
-        Box(modifier.fillMaxWidth().height(favoriteSortRowHeight)) {
-            FavoriteFolderCard(item = item, onOpen = null, onSaveCover = null, coverImage = coverImage)
-        }
+        FavoriteFolderCard(item = item, onOpen = null, onSaveCover = null, coverImage = coverImage, modifier = modifier)
     }
 }
 
@@ -186,6 +183,7 @@ private fun FavoriteReorderScreen(
     var dragTop by remember { mutableFloatStateOf(0f) }
     var drop by remember { mutableStateOf<FavoriteSortDrop?>(null) }
     var edgeScrolled by remember { mutableStateOf(false) }
+    // Keep the default row visible while retaining the attempted drop target for feedback.
     fun previewTarget(target: Int): Int = if (sortFolders) target.coerceAtLeast(1) else target
 
     val activeDrag = drag
