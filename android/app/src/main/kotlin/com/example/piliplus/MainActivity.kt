@@ -79,6 +79,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
 import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -111,6 +112,7 @@ import com.example.piliplus.feature.browse.UpowerRankScreen
 import com.example.piliplus.feature.download.DownloadScreen
 import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.LiveRoomScreen
+import com.example.piliplus.feature.player.SeasonAccounts
 import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.VideoScreen
 import com.example.piliplus.feature.settings.AboutScreen
@@ -648,6 +650,8 @@ private fun AppDestination(
         )
         "video" -> {
             val replySource = rememberReplySource(graph)
+            val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
+            val images = MineImages(preferences.int("defaultPicQa", 10), preferences.long("reduceLuxColor", 0xffffffffL))
             val bvid = args["bvid"].orEmpty()
             val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
             val episodeId = args["epId"]?.toLongOrNull()?.takeIf { it > 0 }
@@ -679,6 +683,12 @@ private fun AppDestination(
                 onBack = onBack,
                 onHome = onHome,
                 accountId = account?.id,
+                seasonAccounts = SeasonAccounts(
+                    roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.id,
+                    roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id,
+                ),
+                apiForAccount = graph::apiForAccount,
+                courseImage = { url, modifier, avatar -> MineImage(url, images, modifier, avatar) },
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
                 folderResult = folderResult?.get("folder"),
                 onFolderResultConsumed = onFolderResultConsumed,
@@ -716,6 +726,7 @@ private fun AppDestination(
                 graph.repository, roomId, onBack,
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 preferences = playerPreferences.copy(showDanmaku = preferences.showLiveDanmaku),
+                onNotice = feedback::showNotice,
             )
         }
         "audio" -> {
@@ -888,12 +899,17 @@ private fun AppDestination(
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
                         smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat(),
+                        refreshDisplacement = preferences.double("refreshDisplacement", 20.0).toFloat(),
+                        folderImage = { url, imageModifier, shape ->
+                            MineImage(url, MineImages(preferences.int("defaultPicQa", 10),
+                                preferences.long("reduceLuxColor", 0xffffffffL)), imageModifier, shape = shape)
+                        },
                         publications = publications,
                         folderResult = folderResult,
                         onFolderResultConsumed = onFolderResultConsumed,
                     )
                 }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favoriteFolder")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder")) browse()
                 else PageFrame(BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)

@@ -67,7 +67,7 @@ internal class BrowseLibrarySource(
             val csrf = bound.csrfFor(url)
             require(account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
             val form = fields + ("csrf" to csrf)
-            if (path == BiliEndpoints.sortFav) AppSigner.sign(form, clockSeconds()) else form
+            if (path == BiliEndpoints.sortFav || path == BiliEndpoints.sortFavFolder) AppSigner.sign(form, clockSeconds()) else form
         }, headers = { account, url -> BiliBrowseDataSource.headers(browseAccountMetadata(account, url)) })
         BiliBrowseDataSource.checkCode(envelope)
     }
@@ -75,6 +75,12 @@ internal class BrowseLibrarySource(
     suspend fun sortFolder(mid: Long, folder: Long, moves: String) {
         require(folder > 0 && moves.isNotBlank()) { "排序信息无效" }
         postFavorite(mid, BiliEndpoints.sortFav, mapOf("media_id" to folder, "sort" to moves))
+    }
+
+    suspend fun sortFolders(mid: Long, folders: List<BrowseItem>) {
+        val ids = folders.map { positiveId(it.id, "收藏夹标识缺失") }
+        require(ids.isNotEmpty() && ids.distinct().size == ids.size) { "排序信息无效" }
+        postFavorite(mid, BiliEndpoints.sortFavFolder, mapOf("sort" to ids.joinToString(",")))
     }
 
     suspend fun destinations(mid: Long): List<BrowseItem> {

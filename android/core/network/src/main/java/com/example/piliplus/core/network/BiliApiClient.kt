@@ -210,9 +210,12 @@ class BiliApiClient(
 
     private fun withCsrf(parameters: Map<String, Any?>, bound: NetworkSession, endpoint: HttpUrl): Map<String, Any?> =
         parameters.toMutableMap().apply {
-            bound.csrfFor(endpoint.toString())?.takeIf { it.isNotEmpty() }?.let {
-                putIfAbsent("csrf", it)
-                putIfAbsent("csrf_token", it)
+            val csrf = bound.csrfFor(endpoint.toString())
+            if (endpoint.encodedPath == BiliEndpoints.addFavPugv || endpoint.encodedPath == BiliEndpoints.delFavPugv) {
+                putIfAbsent("csrf", csrf.orEmpty())
+            } else if (!csrf.isNullOrEmpty()) {
+                putIfAbsent("csrf", csrf)
+                putIfAbsent("csrf_token", csrf)
             }
         }
 

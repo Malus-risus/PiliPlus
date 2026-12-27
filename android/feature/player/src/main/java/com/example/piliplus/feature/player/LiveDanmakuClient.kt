@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okio.ByteString
@@ -19,7 +20,34 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.InflaterInputStream
 
-internal data class LiveChat(val name: String, val text: String, val color: Int = 0xffffff, val uid: Long = 0, val mode: Int = 1, val id: Long = 0)
+internal data class LiveChat(
+    val name: String,
+    val text: String,
+    val color: Int,
+    val uid: Long,
+    val mode: Int,
+    val id: Long,
+    // The ViewModel can replace the numeric display ID, so keep the server data separately.
+    private val copyData: JsonObject,
+) {
+    val menuUserId: Long get() = uid
+    val replyMid: Long?
+        get() = (copyData["reply"] as? JsonObject).copyScalar("mid")?.longOrNull
+    val replyName: String?
+        get() = (copyData["reply"] as? JsonObject).copyScalar("name")?.contentOrNull
+
+    fun copyJson(showMedal: Boolean): String {
+        val data = if (showMedal) copyData else JsonObject(copyData - "medal")
+        return liveChatJson.encodeToString(JsonObject.serializer(), data)
+    }
+}
+
+@OptIn(ExperimentalSerializationApi::class)
+private val liveChatJson = Json {
+    prettyPrint = true
+    prettyPrintIndent = "    "
+}
+
 internal data class LivePacket(val operation: Int, val body: ByteArray)
 
 internal object LiveDanmakuCodec {
@@ -75,28 +103,101 @@ internal object LiveDanmakuCodec {
 }
 
 internal fun liveChat(message: JsonObject): LiveChat? {
-    if (!message.text("cmd").startsWith("DANMU_MSG")) return null
+    if (message.text("cmd") != "DANMU_MSG") return null
     val info = message["info"] as? JsonArray ?: return null
-    val text = (info.getOrNull(1) as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return null
-    val appearance = info.getOrNull(0) as? JsonArray
-    val legacyUser = info.getOrNull(2) as? JsonArray
-    val content = appearance?.getOrNull(15) as? JsonObject
-    val user = content?.obj("user")
-    val extra = (content?.get("extra") as? JsonPrimitive)?.contentOrNull?.let {
-        runCatching { Json.parseToJsonElement(it) as? JsonObject }.getOrNull()
-    }
-    val color = (extra?.get("color") as? JsonPrimitive)?.longOrNull
-        ?: (appearance?.getOrNull(3) as? JsonPrimitive)?.longOrNull ?: 0xffffff
-    val mode = (extra?.get("mode") as? JsonPrimitive)?.longOrNull
-        ?: (appearance?.getOrNull(1) as? JsonPrimitive)?.longOrNull ?: 1
-    return LiveChat(
-        user?.obj("base")?.text("name")?.takeIf(String::isNotBlank)
-            ?: (legacyUser?.getOrNull(1) as? JsonPrimitive)?.contentOrNull ?: "观众",
-        text, color.takeIf { it in 0..0xffffff }?.toInt() ?: 0xffffff,
-        user?.number("uid")?.takeIf { it > 0 } ?: (legacyUser?.getOrNull(0) as? JsonPrimitive)?.longOrNull ?: 0,
-        mode.takeIf { it in listOf(1L, 4L, 5L) }?.toInt() ?: 1,
-        extra?.text("id_str")?.toLongOrNull() ?: 0,
+    val first = info.getOrNull(0) as? JsonArray ?: return null
+    val content = first.getOrNull(15) as? JsonObject ?: return null
+    val extra = content.copyScalar("extra")?.takeIf { it.isString }?.let {
+        runCatching { Json.parseToJsonElement(it.content) as? JsonObject }.getOrNull()
+    } ?: return null
+    val mode = extra.integer("mode") ?: return null
+    val color = extra.integer("color") ?: return null
+    return parseChat(
+        info.getOrNull(1), content.obj("user"), extra, info.getOrNull(9), extra, first.getOrNull(13) as? JsonObject,
+        color = color.toInt() and 0xffffff, mode = if (mode == 4L || mode == 5L || mode == 7L) mode.toInt() else 1,
+        id = extra.text("id_str").toLongOrNull() ?: 0,
     )
+}
+
+internal fun liveHistoryChat(message: JsonObject): LiveChat? {
+    val emoticon = message["emoticon"] as? JsonObject
+    return parseChat(
+        message["text"], message.obj("user"), message, message["check_info"], message.obj("reply"),
+        emoticon?.takeIf { it.text("emoticon_unique").isNotEmpty() }, color = message.number("color", 0xffffff).toInt(),
+    )
+}
+
+internal fun liveHistory(data: JsonObject): List<LiveChat> {
+    val room = data["room"] as? JsonArray ?: return emptyList()
+    // Flutter rejects the whole prefetch if any entry is malformed.
+    return room.map { entry -> liveHistoryChat(entry as? JsonObject ?: return emptyList()) ?: return emptyList() }
+}
+
+private fun JsonObject.integer(key: String): Long? = copyScalar(key)?.takeUnless { it.isString }?.longOrNull
+
+private fun parseChat(
+    body: JsonElement?, user: JsonObject, fields: JsonObject, checkInfo: JsonElement?,
+    reply: JsonObject, emoticon: JsonObject?, color: Int, mode: Int = 1, id: Long = 0,
+): LiveChat? {
+    val text = (body as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+    val name = user.obj("base").copyScalar("name")?.takeIf { it.isString }?.content ?: return null
+    val uid = user.integer("uid") ?: return null
+    val serverId = fields["id_str"]?.takeUnless { it == JsonNull } ?: return null
+    val dmType = fields.integer("dm_type") ?: return null
+    val check = checkInfo as? JsonObject ?: return null
+    val ts = check["ts"]?.takeUnless { it == JsonNull } ?: return null
+    val ct = check["ct"]?.takeUnless { it == JsonNull } ?: return null
+    val emots = fields["emots"]?.takeUnless { it == JsonNull }?.let { value ->
+        if (value !is JsonObject) return null
+        JsonObject(value.mapValues { (_, emote) -> (emote as? JsonObject)?.copyEmote() ?: return null })
+    }
+    val unique = emoticon?.let { it.copyEmote() ?: return null }
+    val replyMid = reply.integer("reply_mid")?.takeIf { it != 0L }
+    val copyData = buildJsonObject {
+        put("name", name)
+        put("text", text)
+        emots?.let { put("emots", it) }
+        unique?.let { put("uemote", it) }
+        if (replyMid != null) putJsonObject("reply") {
+            put("mid", replyMid)
+            put("name", reply.copyScalar("reply_uname") ?: JsonNull)
+            put("face", JsonNull)
+        }
+        putJsonObject("extra") {
+            put("id", serverId)
+            put("mid", uid)
+            put("dm_type", dmType)
+            put("ts", ts)
+            put("ct", ct)
+        }
+        (user["medal"] as? JsonObject)?.copyLightMedal()?.let { put("medal", it) }
+    }
+    return LiveChat(name, text, color, uid, mode, id, copyData)
+}
+
+private fun JsonObject.copyLightMedal(): JsonObject? {
+    if (get("is_light") != JsonPrimitive(1)) return null
+    return buildJsonObject {
+        for (key in listOf("name", "level", "id", "ruid", "v2_medal_color_start", "v2_medal_color_text")) {
+            put(key, copyScalar(key) ?: JsonNull)
+        }
+    }
+}
+
+private fun JsonObject?.copyScalar(key: String): JsonPrimitive? =
+    (this?.get(key) as? JsonPrimitive)?.takeUnless { it == JsonNull }
+
+private fun JsonObject.copyEmote(): JsonObject? {
+    val url = copyScalar("url")?.takeIf { it.isString } ?: return null
+    val unique = copyScalar("emoticon_unique")?.takeIf { it.isString } ?: return null
+    val width = copyScalar("width")?.takeUnless { it.isString }?.doubleOrNull?.takeIf(Double::isFinite) ?: return null
+    val height = copyScalar("height")?.let { n -> n.takeUnless { it.isString }?.doubleOrNull?.takeIf(Double::isFinite) ?: return null } ?: width
+    return buildJsonObject {
+        put("url", url)
+        put("emoticon_unique", unique)
+        put("width", width)
+        put("height", height)
+    }
 }
 
 /** protover=2 requests zlib; callbacks from a replaced socket cannot alter the new connection. */

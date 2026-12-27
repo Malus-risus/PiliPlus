@@ -107,6 +107,106 @@ class BrowseLibrarySourceTest {
         assertFalse(second.advancePage)
     }
 
+    @Test fun favoriteTabsHonorDeepLinksAndTheFollowedSeriesEntry() {
+        assertEquals(listOf("视频", "追番", "追剧", "专栏", "笔记", "话题", "课堂"), FavoriteTab.entries.map { it.title })
+        assertEquals(6, initialFavoriteTab(mapOf("tabIndex" to "6", "type" to "1")))
+        assertEquals(2, initialFavoriteTab(mapOf("type" to "2")))
+        assertEquals(0, initialFavoriteTab(mapOf("tabIndex" to "7")))
+    }
+
+    @Test fun topicColumnsUseSidePaddingAndSpacingInsteadOfDoubleCardWidth() {
+        assertEquals(1, favoriteFoldersColumnCount(276f, 240f, topic = true))
+        assertEquals(2, favoriteFoldersColumnCount(276.5f, 240f, topic = true))
+        assertEquals(2, favoriteFoldersColumnCount(528f, 240f, topic = true))
+        assertEquals(3, favoriteFoldersColumnCount(529f, 240f, topic = true))
+    }
+
+    @Test fun favoriteTabPagingAndDestinationsUseTheIndividualResponseFields() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[{"season_id":31,"title":"剧集"}]}}""",
+            """{"code":0,"data":{"has_more":false,"items":[{"opus_id":"12345678901234567890","content":"文章"}]}}""",
+            """{"code":0,"data":{"topic_list":{"topic_items":[{"id":81,"name":"游戏"}],"page_info":{"total":25}}}}""",
+            """{"code":0,"data":{"page":{"next":false},"items":[{"season_id":45,"cover":"//example.org/a.jpg"}]}}""",
+        )
+        val content = FavoriteContent(BiliApiClient(fixture.session, fixture.client), 42L)
+        val series = content.load(FavoriteSection(FavoriteTab.Cinema), 1, 0)
+        assertEquals(mapOf("seasonId" to "31", "videoType" to "pgc"), series.items.single().arguments)
+        assertTrue(series.hasMore)
+        val article = content.load(FavoriteSection(FavoriteTab.Article), 2, 20)
+        assertEquals(mapOf("type" to "opus", "id" to "12345678901234567890"), article.items.single().arguments)
+        assertFalse(article.hasMore)
+        val topic = content.load(FavoriteSection(FavoriteTab.Topic), 2, 24)
+        assertEquals(mapOf("name" to "游戏", "id" to "81"), topic.items.single().arguments)
+        assertFalse(topic.hasMore)
+        val course = content.load(FavoriteSection(FavoriteTab.Course), 1, 0)
+        assertEquals(mapOf("seasonId" to "45", "videoType" to "pugv"), course.items.single().arguments)
+        assertFalse(course.hasMore)
+        assertEquals(listOf(
+            "/x/space/bangumi/follow/list?vmid=42&type=2&follow_status=2&pn=1",
+            "/x/polymer/web-dynamic/v1/opus/feed/fav?page_size=20&page=2",
+            "/x/topic/web/fav/list?page_size=24&page_num=2&web_location=333.1387",
+            "/pugv/app/web/favorite/page?mid=42&ps=20&pn=1&web_location=333.1387",
+        ), fixture.requests.map { it.url.encodedPath + "?" + it.url.encodedQuery })
+    }
+
+    @Test fun notesUseSeparatePublishedAndPrivateIdsAndArticleRemovalUsesJson() = runBlocking {
+        val note = """{"code":0,"data":{"list":[{"note_id":51,"cvid":85,"arc":{"pic":"//example.org/pic"},"web_url":"https://example.org"}]}}"""
+        val fixture = Fixture(note, note, """{"code":0}""", """{"code":0}""", """{"code":0}""")
+        val content = FavoriteContent(BiliApiClient(fixture.session, fixture.client), 42L)
+        val draft = FavoriteSection(FavoriteTab.Note)
+        val published = draft.copy(filter = 1)
+        val privateItem = content.load(draft, 1, 0).items.single()
+        val publicItem = content.load(published, 1, 0).items.single()
+        assertEquals("https://example.org/pic", privateItem.cover)
+        assertEquals("true", publicItem.arguments["inApp"])
+        assertEquals("删除成功", content.change(draft, listOf(privateItem.id, "52"), 0))
+        content.change(published, listOf(publicItem.id), 0)
+        content.change(FavoriteSection(FavoriteTab.Article), listOf("12345678901234567890"), 0)
+        val requests = fixture.requests
+        assertEquals(listOf("/x/note/list", "/x/note/publish/list/user", "/x/note/del", "/x/note/publish/del",
+            "/x/community/cosmo/interface/simple_action"), requests.map { it.url.encodedPath })
+        assertEquals("pn=1&ps=10&csrf=test-csrf", requests[0].url.encodedQuery)
+        assertEquals(mapOf("note_ids" to "51,52", "csrf" to "test-csrf"), formBody(requests[2]))
+        assertEquals(mapOf("cvids" to "85", "csrf" to "test-csrf"), formBody(requests[3]))
+        assertEquals("csrf=test-csrf", requests[4].url.encodedQuery)
+        val body = okio.Buffer().also { requests[4].body!!.writeTo(it) }.readUtf8()
+        assertEquals(json("""{"entity":{"object_id_str":"12345678901234567890","type":{"biz":2}},"action":4}"""), json(body))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun failedBatchKeepsTheSelectionAndSuccessMovesItToTheLoadedStatusOnly() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[{"season_id":31},{"season_id":32}]}}""",
+            """{"code":0,"data":{"list":[{"season_id":33}]}}""",
+            """{"code":-403,"message":"更新失败"}""", """{"code":0,"result":{"toast":"已更新"}}""",
+        )
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val model = FavoriteContentViewModel(FavoriteContent(BiliApiClient(fixture.session, fixture.client), 42L))
+                val watching = FavoriteSection(FavoriteTab.Anime)
+                val watched = watching.copy(filter = 3)
+                model.show(watching)
+                val first = model.pages.first { it[watching]?.loading == false }.getValue(watching).items.first()
+                model.show(watched)
+                model.pages.first { it[watched]?.loading == false }
+                model.select(watching, setOf(first.id))
+                model.change(watching, listOf(first), 3, batch = true)
+                model.pages.first { it[watching]?.notice == "更新失败" }
+                assertEquals(setOf("31"), model.selected.value[watching])
+                assertEquals(2, model.pages.value.getValue(watching).items.size)
+                model.change(watching, listOf(first), 3, batch = true)
+                val pages = model.pages.first { it[watching]?.notice == "已更新" && it[watched]?.items?.size == 2 }
+                assertNull(model.selected.value[watching])
+                assertEquals("32", pages.getValue(watching).items.single().id)
+                assertEquals(listOf("31", "33"), pages.getValue(watched).items.map { it.id })
+                assertEquals(mapOf("season_id" to "31", "status" to "3", "csrf" to "test-csrf"), formBody(fixture.requests.last()))
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun libraryBatchRequestsKeepSourceOrderAndAccountFields() = runBlocking {
         val fixture = Fixture(*Array(4) { """{"code":0}""" })
         val first = BrowseItem("1", "A", raw = json("""{"id":1,"type":2,"aid":11,"kid":21,"history":{"business":"archive"}}"""))
@@ -177,18 +277,50 @@ class BrowseLibrarySourceTest {
         "has_more":false,"medias":[{"id":21,"type":2,"title":"首项"},{"id":22,"type":12,"title":"次项"}]}}"""
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun withFolder(fixture: Fixture, check: suspend (LibrarySearchViewModel) -> Unit) = runBlocking {
+    private fun withFolder(fixture: Fixture, route: String = "favoriteFolder", check: suspend (LibrarySearchViewModel) -> Unit) = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
         try {
             withTimeout(5000) {
                 val vm = LibrarySearchViewModel.create(
-                    BiliApiClient(session = fixture.session, client = fixture.client), "favoriteFolder", mapOf("id" to "7"), 42L,
+                    BiliApiClient(session = fixture.session, client = fixture.client), route, mapOf("id" to "7"), 42L,
                 )
                 vm.state.first { !it.loading }
                 check(vm)
             }
         } finally {
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun folderListSortRequiresAllPagesKeepsDefaultFirstAndSavesSignedFolderIds() {
+        val fixture = Fixture(
+            """{"code":0,"data":{"has_more":true,"list":[{"id":11},{"id":12}]}}""",
+            """{"code":0,"data":{"has_more":false,"list":[{"id":13}]}}""",
+            """{"code":-403,"message":"排序失败"}""", """{"code":0}""",
+        )
+        withFolder(fixture, "favorite") { vm ->
+            vm.startSort()
+            assertFalse(vm.selection.value.sorting)
+            assertEquals("加载全部收藏夹再排序", vm.selection.value.notice)
+            vm.loadMore()
+            val original = vm.state.first { !it.loadingMore && !it.hasMore }.items
+            vm.startSort()
+            assertTrue(vm.selection.value.sorting)
+            vm.saveFolderOrder(original.reversed())
+            vm.saveFolderOrder(original.dropLast(1))
+            assertEquals(2, fixture.requests.size)
+            val sorted = listOf(original[0], original[2], original[1])
+            vm.saveFolderOrder(sorted)
+            vm.selection.first { !it.working && it.notice == "排序失败" }
+            assertEquals(original, vm.state.value.items)
+            vm.saveFolderOrder(sorted)
+            vm.selection.first { !it.sorting && it.notice == "排序完成" }
+            assertEquals(sorted, vm.state.value.items)
+            val sent = fixture.requests.last()
+            assertEquals("/x/v3/fav/folder/sort", sent.url.encodedPath)
+            val form = formBody(sent)
+            assertEquals(com.example.piliplus.core.network.AppSigner.sign(
+                mapOf("sort" to "11,13,12", "csrf" to "test-csrf"), form.getValue("ts").toLong()), form)
         }
     }
 

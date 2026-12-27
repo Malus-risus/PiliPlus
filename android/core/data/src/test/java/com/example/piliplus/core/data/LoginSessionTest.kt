@@ -38,6 +38,9 @@ class LoginSessionTest {
     }
 
     @Test fun sourceAccountRolesStayIndependent() {
+        assertEquals(AccountRole.HEARTBEAT, roleForUrl("https://api.bilibili.com/pugv/view/web/season"))
+        assertEquals(AccountRole.MAIN, roleForUrl("https://api.bilibili.com/pugv/app/web/favorite/add"))
+        assertEquals(AccountRole.MAIN, roleForUrl("https://api.bilibili.com/pugv/app/web/favorite/del"))
         assertEquals(AccountRole.VIDEO, roleForUrl("https://api.bilibili.com/x/player/wbi/playurl"))
         assertEquals(AccountRole.HEARTBEAT, roleForUrl("https://api.bilibili.com/x/click-interface/web/heartbeat"))
         assertEquals(AccountRole.RECOMMEND, roleForUrl("https://api.bilibili.com/x/web-interface/wbi/index/top/feed/rcmd"))

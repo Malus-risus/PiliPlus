@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -52,6 +53,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -88,7 +90,14 @@ internal class FavoriteSortOrder private constructor(
         }
         return FavoriteSortOrder(preview(from, to), moves + "$anchor:$resource")
     }
+
+    fun moveFolder(from: Int, to: Int): FavoriteSortOrder {
+        if (isDefaultFolderMove(from, to) || from == to || from !in rows.indices || to !in rows.indices) return this
+        return FavoriteSortOrder(preview(from, to), moves)
+    }
 }
+
+private fun isDefaultFolderMove(from: Int, to: Int): Boolean = from == 0 || to == 0
 
 private fun BrowseItem.favoriteSortResource(): String? {
     val id = raw.number("id")
@@ -102,7 +111,6 @@ private class FavoriteSortDrop(val key: Int, distance: Float) {
     val offset = Animatable(distance)
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 internal fun FavoriteSortScreen(
     title: String,
@@ -113,21 +121,84 @@ internal fun FavoriteSortScreen(
     onBack: () -> Unit,
     onSave: (List<BrowseItem>, String) -> Unit,
 ) {
+    FavoriteReorderScreen(
+        title = "排序: $title",
+        items = items,
+        busy = busy,
+        onBack = onBack,
+        onDone = { result, leave ->
+            val sort = result.sort
+            if (sort.isEmpty()) leave() else onSave(result.items, sort)
+        },
+        hasMore = hasMore,
+        onLoadMore = onLoadMore,
+    ) { item, modifier -> FavoriteMediaCard(item, modifier) }
+}
+
+@Composable
+internal fun FavoriteFolderSortScreen(
+    items: List<BrowseItem>,
+    working: Boolean,
+    onBack: () -> Unit,
+    onSave: (List<BrowseItem>) -> Unit,
+    onNotice: (String) -> Unit,
+    coverImage: @Composable (String, Modifier) -> Unit,
+) {
+    FavoriteReorderScreen(
+        title = "收藏夹排序",
+        items = items,
+        busy = working,
+        onBack = onBack,
+        onDone = { result, _ -> onSave(result.items) },
+        onDefaultFolderMove = { onNotice("默认收藏夹不支持排序") },
+    ) { item, modifier ->
+        Box(modifier.fillMaxWidth().height(favoriteSortRowHeight)) {
+            FavoriteFolderCard(item = item, onOpen = null, onSaveCover = null, coverImage = coverImage)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun FavoriteReorderScreen(
+    title: String,
+    items: List<BrowseItem>,
+    busy: Boolean,
+    onBack: () -> Unit,
+    onDone: (FavoriteSortOrder, () -> Unit) -> Unit,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
+    onDefaultFolderMove: (() -> Unit)? = null,
+    card: @Composable (BrowseItem, Modifier) -> Unit,
+) {
     val list = rememberLazyListState()
     val loadedItems by rememberUpdatedState(items)
     val canLoadMore by rememberUpdatedState(hasMore && !busy)
     val loadMore by rememberUpdatedState(onLoadMore)
     val working by rememberUpdatedState(busy)
+    val defaultFolderMove by rememberUpdatedState(onDefaultFolderMove)
+    val sortFolders = onDefaultFolderMove != null
     val loadDistance = with(LocalDensity.current) { 300.dp.toPx() }
     val maxOverdrag = with(LocalDensity.current) { 20.dp.toPx() }
     var order by remember { mutableStateOf(FavoriteSortOrder(items)) }
-    val loadedOrder by remember { derivedStateOf { order.append(loadedItems) } }
+    val loadedOrder by remember { derivedStateOf { if (sortFolders) order else order.append(loadedItems) } }
     var drag by remember { mutableStateOf<FavoriteSortDrag?>(null) }
     var dragTop by remember { mutableFloatStateOf(0f) }
     var drop by remember { mutableStateOf<FavoriteSortDrop?>(null) }
     var edgeScrolled by remember { mutableStateOf(false) }
-    val preview = remember(loadedOrder, drag) {
-        drag?.let { loadedOrder.preview(it.from, it.to) } ?: loadedOrder.rows
+    fun previewTarget(target: Int): Int = if (sortFolders) target.coerceAtLeast(1) else target
+
+    val activeDrag = drag
+    val previewIndex = activeDrag?.let { previewTarget(it.to) }
+    val preview = remember(loadedOrder, activeDrag?.from, previewIndex) {
+        if (activeDrag == null || previewIndex == null) loadedOrder.rows
+        else loadedOrder.preview(activeDrag.from, previewIndex)
+    }
+
+    fun move(current: FavoriteSortOrder, from: Int, to: Int): FavoriteSortOrder {
+        if (!sortFolders) return current.move(from, to)
+        if (isDefaultFolderMove(from, to)) defaultFolderMove?.invoke()
+        return current.moveFolder(from, to)
     }
 
     fun loadNearEnd() {
@@ -168,9 +239,9 @@ internal fun FavoriteSortScreen(
     fun finishDrag(commit: Boolean) {
         val active = drag ?: return
         val current = loadedOrder
-        val result = if (commit) current.move(active.from, active.to) else current
+        val result = if (commit) move(current, active.from, active.to) else current
         val destination = if (result === current) active.from else active.to
-        if (destination != active.to) keepScrollPosition()
+        if (destination != previewTarget(active.to)) keepScrollPosition()
         if (commit) {
             list.layoutInfo.visibleItemsInfo.firstOrNull()?.let { first ->
                 val targetTop = first.offset + (destination - first.index) * active.height
@@ -184,7 +255,7 @@ internal fun FavoriteSortScreen(
     }
 
     fun leave() {
-        if (drag?.let { it.from != it.to } == true) keepScrollPosition()
+        if (drag?.let { it.from != previewTarget(it.to) } == true) keepScrollPosition()
         drag = null
         edgeScrolled = false
         onBack()
@@ -229,16 +300,12 @@ internal fun FavoriteSortScreen(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
             TopAppBar(
-                title = { Text("排序: $title", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = ::leave) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                 },
                 actions = {
-                    TextButton(enabled = !busy, onClick = {
-                        val result = loadedOrder
-                        val sort = result.sort
-                        if (sort.isEmpty()) leave() else onSave(result.items, sort)
-                    }) { Text("完成") }
+                    TextButton(enabled = !busy, onClick = { onDone(loadedOrder, ::leave) }) { Text("完成") }
                     Spacer(Modifier.width(16.dp))
                 },
                 expandedHeight = 56.dp,
@@ -267,9 +334,13 @@ internal fun FavoriteSortScreen(
                                 list.layoutInfo.visibleItemsInfo.firstOrNull {
                                     position.y >= it.offset && position.y < it.offset + it.size
                                 }?.let {
-                                    drop = null
-                                    dragTop = it.offset.toFloat()
-                                    drag = FavoriteSortDrag(it.index, it.index, it.size)
+                                    if (sortFolders && it.index == 0) {
+                                        defaultFolderMove?.invoke()
+                                    } else {
+                                        drop = null
+                                        dragTop = it.offset.toFloat()
+                                        drag = FavoriteSortDrag(it.index, it.index, it.size)
+                                    }
                                 }
                             }
                         },
@@ -286,7 +357,7 @@ internal fun FavoriteSortScreen(
                 },
             ) {
                 itemsIndexed(preview, key = { _, row -> row.key }) { index, row ->
-                    if (index == drag?.to) {
+                    if (index == previewIndex) {
                         Spacer(Modifier.height(favoriteSortRowHeight))
                     } else {
                         val settling = drop?.takeIf { it.key == row.key }
@@ -295,11 +366,17 @@ internal fun FavoriteSortScreen(
                         } else {
                             Modifier.zIndex(1f).graphicsLayer { translationY = settling.offset.value }.background(proxyColor)
                         }
-                        FavoriteMediaCard(row.item, motion.semantics(mergeDescendants = true) {
+                        card(row.item, motion.semantics(mergeDescendants = true) {
+                            if (sortFolders && index == 0 && !busy && drag == null) {
+                                onLongClick {
+                                    defaultFolderMove?.invoke()
+                                    true
+                                }
+                            }
                             customActions = if (busy || drag != null) emptyList() else buildList {
                                 fun moveTo(target: Int): Boolean {
                                     val current = loadedOrder
-                                    val result = current.move(index, target)
+                                    val result = move(current, index, target)
                                     if (result === current) return false
                                     keepScrollPosition()
                                     order = result
@@ -313,7 +390,7 @@ internal fun FavoriteSortScreen(
                 }
             }
             drag?.let { active ->
-                FavoriteMediaCard(
+                card(
                     loadedOrder.rows[active.from].item,
                     Modifier.graphicsLayer { translationY = dragTop }.background(proxyColor),
                 )

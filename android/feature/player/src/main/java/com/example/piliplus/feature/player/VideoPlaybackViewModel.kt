@@ -125,8 +125,13 @@ internal class VideoPlaybackIntent(initialAutoPlay: Boolean) {
     fun onPlayUrlUnavailable() { autoPlay = false; playUrlUnavailable = true }
 }
 
+data class SeasonAccounts(val main: String?, val heartbeat: String?)
+
 internal data class VideoPlaybackState(
     val detail: JsonObject? = null,
+    val seasonAccounts: SeasonAccounts? = null,
+    val isPugv: Boolean = false,
+    val pugvSeasonId: Long? = null,
     val source: PlaybackSource? = null,
     val related: List<JsonObject> = emptyList(),
     val loading: Boolean = true,
@@ -143,7 +148,6 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
     val state = mutableState.asStateFlow()
     private var request: Job? = null
     private var metadataKey = ""
-    private var metadataPugv = false
     private var relatedKey = ""
     private var relatedRequest: Job? = null
     private val initialPosition = VideoStartPosition()
@@ -196,6 +200,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
         bvid: String, episodeId: Long?, cid: Long, quality: Int, force: Boolean = false, page: Int? = null,
         startMs: Long? = null, initialCid: Long? = cid, aid: Long? = null,
         seasonId: Long? = null, pugvAid: Long? = null, pugv: Boolean? = null, voiceBalance: Boolean = false,
+        seasonAccounts: SeasonAccounts? = null,
     ) {
         initialPosition.capture(startMs)
         request?.cancel()
@@ -208,16 +213,20 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
                 val initialPugv = pugv == true || pugvAid != null || (pugv == null && knownPugv)
                 val allowFallback = pugv == null && pugvAid == null && !knownPugv
                 val key = "$bvid-$aid-$episodeId-$seasonHint-${pugv ?: pugvAid != null}-${pugvAid ?: 0}"
-                val cached = state.value.detail?.takeIf { !force && key == metadataKey }
+                val cached = state.value.detail?.takeIf {
+                    !force && key == metadataKey && state.value.seasonAccounts == seasonAccounts
+                }
                 val (metadata, pugvMode) = when {
-                    cached != null -> cached to metadataPugv
+                    cached != null -> cached to state.value.isPugv
                     seasonRequest -> loadPgcSeason(seasonHint, episodeId, initialPugv, allowFallback)
                     else -> repository.video(bvid, aid) to false
                 }
-                mutableState.update { it.copy(detail = metadata) }
-                metadataKey = key
-                metadataPugv = pugvMode
                 val episode = if (seasonRequest) metadata.findPgcEpisode(episodeId, pugvMode, pugvAid ?: aid) else null
+                val resolvedSeasonId = seasonHint ?: metadata.number("season_id").takeIf { it > 0 } ?: episode?.number("season_id")?.takeIf { it > 0 }
+                // A course can be favorited even when the episode stream is unavailable.
+                metadataKey = key
+                mutableState.update { it.copy(detail = metadata, seasonAccounts = seasonAccounts, isPugv = pugvMode,
+                    pugvSeasonId = resolvedSeasonId.takeIf { pugvMode }) }
                 val resolvedEpisodeId = episodeId ?: episode?.playbackEpisodeId(pugvMode)
                 require(!seasonRequest || resolvedEpisodeId != null) { "剧集编号缺失" }
                 fun targetCid(requested: Long?): Long = if (seasonRequest) {
@@ -237,7 +246,6 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
                     ?: bvid.takeIf(String::isNotBlank)
                     ?: ""
                 require(resolvedEpisodeId != null || actualBvid.isNotBlank()) { "视频信息缺少 BV 编号，无法请求播放流" }
-                val resolvedSeasonId = seasonHint ?: metadata.number("season_id").takeIf { it > 0 } ?: episode?.number("season_id")?.takeIf { it > 0 }
                 val (playUrl, info) = coroutineScope {
                     val stream = async {
                         try {

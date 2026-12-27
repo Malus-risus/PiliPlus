@@ -58,7 +58,7 @@ internal class LibrarySearchViewModel private constructor(
     repository: BiliRepository, private val main: BiliRepository,
     private val scope: String, args: Map<String, String>, private val mid: Long?,
     private val detail: Boolean, source: BrowseDataSource,
-) : BrowseViewModel(source, scope, args, mid, loadImmediately = detail) {
+) : BrowseViewModel(source, scope, args, mid, loadImmediately = detail || scope == "favorite") {
     private val library = BrowseLibrarySource(repository)
     private val folder = (args["mediaId"] ?: args["id"] ?: args["media_id"])?.toLongOrNull()
     private val ownerRequested = detail || args["isOwner"] == "true"
@@ -81,6 +81,15 @@ internal class LibrarySearchViewModel private constructor(
 
     fun startSort() {
         val page = state.value
+        if (scope == "favorite") {
+            if (page.loading || page.error != null || mutable.value.working) return
+            mutable.value = when {
+                page.hasMore -> LibrarySelection(notice = "加载全部收藏夹再排序")
+                page.items.isEmpty() -> return
+                else -> LibrarySelection(sorting = true)
+            }
+            return
+        }
         if (!detail || !canEdit || page.items.isEmpty() || page.loading || page.busy ||
             mutable.value.working || mutable.value.checked.isNotEmpty()) return
         val count = page.header?.raw?.number("media_count", page.totalResults?.toLong() ?: page.items.size.toLong()) ?: return
@@ -119,6 +128,19 @@ internal class LibrarySearchViewModel private constructor(
         if (sorted.isEmpty() || sorted.size > loaded.size || sorted.toSet() != loaded.take(sorted.size).toSet()) return
         execute {
             library.sortFolder(mid, folder, moves)
+            applyFavoriteOrder(sorted)
+            mutable.value = LibrarySelection(notice = "排序完成")
+        }
+    }
+
+    fun saveFolderOrder(items: List<BrowseItem>) {
+        if (scope != "favorite" || !mutable.value.sorting || mutable.value.working || mid == null) return
+        val loaded = state.value.items
+        val sorted = items.toList()
+        if (sorted.isEmpty() || sorted.first() != loaded.firstOrNull() || sorted.size != loaded.size ||
+            sorted.toSet() != loaded.toSet() || state.value.hasMore) return
+        execute {
+            library.sortFolders(mid, sorted)
             applyFavoriteOrder(sorted)
             mutable.value = LibrarySelection(notice = "排序完成")
         }
@@ -204,13 +226,18 @@ internal class LibrarySearchViewModel private constructor(
             dataSource: BrowseDataSource = BrowseDataSource.Unavailable,
         ): LibrarySearchViewModel {
             val scope = when (route) {
+                "favorite" -> "favorite"
                 "favSearch", "favoriteFolder" -> "favoriteFolder"
                 "historySearch" -> "history"
                 "laterSearch" -> "later"
                 else -> error("未知搜索范围")
             }
             // Keep the results and any subsequent deletion bound to the same account.
-            val path = if (scope == "history") BiliEndpoints.searchHistory else BiliEndpoints.favResourceList
+            val path = when (scope) {
+                "history" -> BiliEndpoints.searchHistory
+                "favorite" -> BiliEndpoints.userFavFolder
+                else -> BiliEndpoints.favResourceList
+            }
             val source = BiliRepository(api.boundTo(path))
             val filters = when (route) {
                 "favoriteFolder" -> args

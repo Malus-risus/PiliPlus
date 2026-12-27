@@ -14,6 +14,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
@@ -50,8 +51,8 @@ internal fun MineImage(
     images: MineImages,
     modifier: Modifier = Modifier,
     avatar: Boolean = false,
+    shape: Shape = if (avatar) CircleShape else RoundedCornerShape(10.dp),
 ) {
-    val shape = if (avatar) CircleShape else RoundedCornerShape(10.dp)
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val colorFilter = remember(dark, images.reduceLuxColor) {
         if (dark && images.reduceLuxColor != 0xffffffffL) {

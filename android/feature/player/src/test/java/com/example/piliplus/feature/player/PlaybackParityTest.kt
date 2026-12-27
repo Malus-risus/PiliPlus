@@ -41,7 +41,7 @@ class PlaybackParityTest {
                 val data = when (server.url(target).encodedPath) {
                     "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
                     BiliEndpoints.pgcInfo -> """{"title":"PGC","season_id":9,"episodes":[{"id":123,"ep_id":123,"cid":42,"bvid":"BV1episode","title":"1"}]}"""
-                    BiliEndpoints.pugvInfo -> """{"title":"课程","season_id":88,"episodes":[{"id":10,"cid":101,"aid":170001,"cover":"c10"}]}"""
+                    BiliEndpoints.pugvInfo -> """{"title":"课程","season_id":88,"cover":"season","user_status":{"favored":1},"episodes":[{"id":10,"cid":101,"aid":170001,"cover":"c10"}]}"""
                     BiliEndpoints.ogvUrl -> """{"video_info":{"timelength":40000,"durl":[{"length":40000,"url":"https://media.invalid/episode.mp4"}]},"watch_progress":{"current_watch_progress":12500}}"""
                     BiliEndpoints.playInfo -> "{}"
                     "/x/web-interface/archive/related" -> """{"items":[]}"""
@@ -97,6 +97,9 @@ class PlaybackParityTest {
         assertNull(state.error)
         val source = requireNotNull(state.source)
         assertEquals(170001L, source.pugvAid)
+        assertEquals(88L, state.pugvSeasonId)
+        assertEquals("season", state.detail?.text("cover"))
+        assertEquals("c10", source.cover)
         assertEquals(88L, source.seasonId)
         assertEquals("BV17x411w7KC", source.bvid)
         val urls = requests.map(server::url)
@@ -110,5 +113,19 @@ class PlaybackParityTest {
         assertEquals("BV17x411w7KC", stream.queryParameter("bvid"))
         assertEquals("1", stream.queryParameter("voice_balance"))
         assertTrue(urls.none { it.encodedPath == BiliEndpoints.pgcInfo })
+    }
+
+    @Test fun courseMetadataCacheBelongsToBothMainAndWatchAccounts() = runBlocking {
+        suspend fun load(accounts: SeasonAccounts) {
+            model.load("", 10, 101, 80, seasonId = 88, pugv = true, seasonAccounts = accounts)
+            val state = withTimeout(10_000) { model.state.first { !it.loading && it.seasonAccounts == accounts } }
+            assertNull(state.error)
+            assertEquals(88L, state.pugvSeasonId)
+        }
+        load(SeasonAccounts("a", "watch"))
+        load(SeasonAccounts("a", "watch"))
+        load(SeasonAccounts("b", "watch"))
+        load(SeasonAccounts("b", null))
+        assertEquals(3, requests.count { server.url(it).encodedPath == BiliEndpoints.pugvInfo })
     }
 }

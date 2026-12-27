@@ -54,6 +54,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import com.example.piliplus.core.data.PreferenceBox
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -90,6 +92,11 @@ fun VideoScreen(
     onCreateFavoriteFolder: (() -> Unit)? = null,
     folderResult: String? = null,
     onFolderResultConsumed: () -> Unit = {},
+    seasonAccounts: SeasonAccounts = SeasonAccounts(accountId, accountId),
+    apiForAccount: (String?) -> BiliApiClient = { repository.api.boundTo(BiliEndpoints.addFavPugv) },
+    courseImage: @Composable (String, Modifier, Boolean) -> Unit = { url, imageModifier, _ ->
+        coil3.compose.AsyncImage(https(url), null, imageModifier, contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+    },
 ) {
     val context = LocalContext.current
     val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
@@ -113,7 +120,6 @@ fun VideoScreen(
     var playing by remember { mutableStateOf(false) }
     val ui by model.state.collectAsStateWithLifecycle()
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
-    val detail = ui.detail
     var source by remember(bvid, aid, episodeId) { mutableStateOf<PlaybackSource?>(null) }
     var activeBvid by rememberSaveable(bvid, aid, episodeId) { mutableStateOf(bvid) }
     var activeEpisodeId by rememberSaveable(bvid, aid, episodeId) { mutableStateOf(episodeId) }
@@ -154,12 +160,33 @@ fun VideoScreen(
     val fullPlayer = pip || expanded
     val landscapePanels = horizontalLayout && !fullPlayer
     val ugc = activeEpisodeId == null && seasonId == null && pugvAid == null && pugv != true
+    val metadataAccounts = seasonAccounts.takeUnless { ugc }
+    val detail = ui.detail.takeIf { ui.seasonAccounts == metadataAccounts }
+    val course = !ugc && (pugv == true || pugvAid != null || ui.isPugv)
+    val courseId = ui.pugvSeasonId.takeIf { detail != null && course }
+    val courseFavorites = if (course) viewModel<PugvFavoriteViewModel>(
+        key = "course-favorite-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv",
+        factory = PugvFavoriteViewModel.factory(apiForAccount),
+    ) else null
+    val favorite = courseFavorites?.state?.collectAsStateWithLifecycle()?.value
+    val favored = (detail?.obj("user_status")?.get("favored") as? JsonPrimitive)?.longOrNull
+    val boundFavorite = favorite?.takeIf {
+        courseId != null && it.seasonId == courseId && it.accountId == metadataAccounts?.main
+    }
+    if (courseFavorites != null) {
+        LaunchedEffect(courseFavorites, courseId, metadataAccounts, favored) {
+            courseFavorites.bind(courseId, metadataAccounts?.main, favored)
+        }
+        LaunchedEffect(courseFavorites, boundFavorite?.notice) {
+            boundFavorite?.notice?.let { onNotice(it); courseFavorites.clearNotice() }
+        }
+    }
     val showRelatedContent = ugc && savedSettings.bool("showRelatedVideo", true)
     val showRelatedTab = horizontalLayout && showRelatedContent
-    val episode = if (ugc) null else detail?.findPgcEpisode(activeEpisodeId, ui.source?.pugvAid != null, pugvAid)
+    val episode = if (ugc) null else detail?.findPgcEpisode(activeEpisodeId, course, pugvAid)
     val actionBvid = (episode ?: detail)?.text("bvid")?.takeIf(String::isNotBlank) ?: activeBvid
     val actionAid = episode?.number("aid")?.takeIf { it > 0 } ?: detail?.number("aid") ?: 0
-    val actionEpisode = if (ugc || pugv == true || pugvAid != null || ui.source?.pugvAid != null) null
+    val actionEpisode = if (ugc || course) null
         else ui.source?.episodeId?.takeIf { it > 0 && (activeEpisodeId == null || it == activeEpisodeId) }
     val replyTarget = videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
     var threadTarget by rememberSaveable(activeBvid, aid, activeEpisodeId, selectedCid, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
@@ -342,8 +369,8 @@ fun VideoScreen(
         }
         onDispose { runOnMain { lifecycle.removeObserver(observer); player?.removeListener(listener) } }
     }
-    LaunchedEffect(activeBvid, aid, activeEpisodeId, selectedCid, quality, reload, page, startMs, seasonId, pugvAid, pugv, resolvedPreferences.voiceBalance) {
-        model.load(activeBvid, activeEpisodeId, selectedCid, quality, force = reload != appliedReload, page = page, startMs = startMs, initialCid = cid, aid = aid.takeIf { activeBvid == bvid }, seasonId = seasonId, pugvAid = pugvAid, pugv = pugv, voiceBalance = resolvedPreferences.voiceBalance)
+    LaunchedEffect(activeBvid, aid, activeEpisodeId, selectedCid, quality, reload, page, startMs, seasonId, pugvAid, pugv, resolvedPreferences.voiceBalance, metadataAccounts) {
+        model.load(activeBvid, activeEpisodeId, selectedCid, quality, force = reload != appliedReload, page = page, startMs = startMs, initialCid = cid, aid = aid.takeIf { activeBvid == bvid }, seasonId = seasonId, pugvAid = pugvAid, pugv = pugv, voiceBalance = resolvedPreferences.voiceBalance, seasonAccounts = metadataAccounts)
         appliedReload = reload
     }
     LaunchedEffect(resolvedPreferences.videoQuality) { quality = resolvedPreferences.videoQuality }
@@ -512,10 +539,18 @@ fun VideoScreen(
 
     @Composable
     fun introContent() {
-        LazyColumn(Modifier.fillMaxSize(), state = introList, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = introList,
+            contentPadding = if (course) PaddingValues(12.dp, 12.dp, 12.dp, 62.dp) else PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (course) 6.dp else 12.dp)) {
             if (loading || ui.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
             (error ?: ui.error)?.let { text -> item { Text(text, color = MaterialTheme.colorScheme.error); TextButton(onClick = { reload++ }) { Text("重试") } } }
-            item {
+            if (course) {
+                if (detail != null) item {
+                    PugvIntroduction(detail, boundFavorite?.favorited ?: (favored == 1L),
+                        if (boundFavorite != null && courseFavorites != null) courseFavorites::toggle else null,
+                        onUploader, courseImage)
+                }
+            } else item {
                 Text(source?.title ?: detail?.text("title") ?: bvid, style = MaterialTheme.typography.titleLarge)
                 val owner = detail?.obj("owner")
                 TextButton(onClick = { owner?.number("mid")?.let(onUploader) }, enabled = owner?.number("mid") != null && owner.number("mid") > 0) { Text(owner?.text("name") ?: "UP主") }
@@ -524,7 +559,7 @@ fun VideoScreen(
             item {
                 Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) { streamControls() }
             }
-            item {
+            if (!course) item {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
                     TripleLikeButton(actions.liked, ugc && !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { tripling = it }
                     TextButton(onClick = actionsModel::showCoins, enabled = ugc && !actions.busy) { Text("投币") }

@@ -316,7 +316,10 @@ open class BrowseViewModel(
             } catch (failure: Exception) {
                 if (generation != requestGeneration) return@launch
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
-                if (folded) {
+                if (append && route == "favorite") {
+                    // CommonListController keeps the existing list and retries the same page on the next load.
+                    mutableState.update { it.copy(loadingMore = false) }
+                } else if (folded) {
                     mutableState.update { it.copy(loadingMore = false, notice = message) }
                 } else {
                     failedCursor = cursor.takeIf { append }

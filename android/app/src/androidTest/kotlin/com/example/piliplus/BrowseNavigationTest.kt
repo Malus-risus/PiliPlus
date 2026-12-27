@@ -118,6 +118,53 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun favoriteGridRoutesSearchAndFolderResultsToTheVideoTab() {
+        val result = mutableStateOf<Map<String, String>?>(null)
+        var requests = 0
+        val api = BiliApiClient()
+        val data = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests++
+                return BrowsePage(listOf(BrowseItem("7", "默认收藏夹", kind = BrowseKind.Folder,
+                    destination = "favoriteFolder", arguments = mapOf("id" to "7"),
+                    raw = buildJsonObject { put("title", "默认收藏夹"); put("media_count", 12); put("attr", 1) })))
+            }
+        }
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("/fav", emptyMap(), { route, args -> destinations += route to args }, api,
+                    currentMid = 42L, dataSource = data, showTopBar = false, folderResult = result.value,
+                    onFolderResultConsumed = { result.value = null })
+            }
+        }
+        compose.onNodeWithText("我的收藏").assertIsDisplayed()
+        compose.onNodeWithText("视频").assertIsSelected().performClick()
+        compose.onNodeWithText("12个内容").assertIsDisplayed()
+        compose.onNodeWithText("私密").assertIsDisplayed()
+        compose.onNodeWithContentDescription("搜索").performClick()
+        compose.runOnIdle {
+            assertEquals("favSearch" to mapOf("mediaId" to "7", "title" to "默认收藏夹", "count" to "12",
+                "type" to "1", "isOwner" to "true"), destination)
+        }
+        compose.onNodeWithContentDescription("新建收藏夹").performClick()
+        compose.runOnIdle {
+            assertEquals("createFav", destination?.first)
+            result.value = mapOf("folder" to """{"id":8,"title":"新建夹","media_count":5,"attr":0}""")
+        }
+        compose.onNodeWithText("新建夹").assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals("favoriteFolder", destination?.first)
+            assertEquals("8", destination?.second?.get("mediaId"))
+            result.value = mapOf("deletedFolderId" to "8")
+        }
+        compose.onNodeWithText("新建夹").assertDoesNotExist()
+        compose.onNodeWithContentDescription("收藏夹排序").performClick()
+        compose.onNodeWithText("收藏夹排序").assertIsDisplayed()
+        pressBack()
+        compose.onNodeWithText("默认收藏夹").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, requests); assertEquals(null, result.value) }
+    }
+
     @Test fun privateDefaultFolderAllowsEditingButNotSharingOrDeleting() {
         show("favoriteFolder", mapOf("id" to "7")) {
             BrowsePage(emptyList(), header = BrowseItem("7", "默认收藏夹", kind = BrowseKind.Text,
@@ -187,6 +234,48 @@ class BrowseNavigationTest {
         compose.onNodeWithText("完成").performClick()
         compose.onNodeWithText("示例收藏").assertIsDisplayed()
         compose.runOnIdle { assertEquals(null, destination) }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun courseSeasonStarRemainsAvailableWithoutAnEpisodeStream() {
+        val show = mutableStateOf(true)
+        val notices = mutableListOf<String>()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val body = when (request.url.encodedPath) {
+                        BiliEndpoints.pugvInfo -> """{"code":0,"data":{"title":"课程名称","subtitle":"课程副标题","season_id":88,"user_status":{"favored":1},"episodes":[{"id":10,"cid":101,"aid":170001}]}}"""
+                        BiliEndpoints.delFavPugv -> """{"code":0}"""
+                        else -> """{"code":-400,"message":"无法播放"}"""
+                    }
+                    return MockResponse.Builder().addHeader("Content-Type", "application/json").body(body).build()
+                }
+            }
+            server.start()
+            val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
+            compose.setContent {
+                MaterialTheme {
+                    if (show.value) VideoScreen(repository, "", onHome = {}, episodeId = 10, seasonId = 88, pugv = true,
+                        replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
+                        onNotice = { notices += it })
+                }
+            }
+            try {
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasContentDescription("取消收藏")).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                }
+                compose.onNodeWithText("课程名称").assertExists()
+                compose.onNodeWithText("课程副标题").assertExists()
+                compose.onNodeWithContentDescription("取消收藏").performScrollTo().assertIsEnabled().performClick()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasContentDescription("收藏")).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                }
+                compose.runOnIdle { assertEquals(listOf("取消收藏成功"), notices) }
+            } finally {
+                compose.runOnIdle { show.value = false }
+                compose.waitForIdle()
+            }
+        }
     }
 
     @Test fun commentSourceRequiresAValidDestinationAndOpensItInApp() {

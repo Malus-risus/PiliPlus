@@ -51,6 +51,28 @@ class BrowseViewModelTest {
             }
         }
 
+    @Test fun failedFolderAppendPreservesGridAndRetriesSamePage() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val vm = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                if (pages.size == 2) error("加载失败")
+                val id = request.page.toString()
+                return BrowsePage(listOf(BrowseItem(id, id, kind = BrowseKind.Folder)), hasMore = request.page == 1)
+            }
+        }, route = "favorite")
+        advanceUntilIdle()
+        vm.loadMore()
+        advanceUntilIdle()
+        assertEquals("1", vm.state.value.items.single().id)
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.loadingMore)
+        vm.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), pages)
+        assertEquals(listOf("1", "2"), vm.state.value.items.map { it.id })
+    }
+
     @Test fun savedFavoriteFolderIsInsertedAfterDefaultWithoutReloading() = runTest(dispatcher) {
         val default = BrowseItem("1", "默认收藏夹", kind = BrowseKind.Folder)
         val existing = BrowseItem("2", "已有收藏夹", kind = BrowseKind.Folder)

@@ -7,6 +7,7 @@ import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.PlaybackPosition
 import com.example.piliplus.feature.player.PlaybackProgressStore
@@ -59,6 +60,9 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val database = PiliDatabase.create(context)
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
+    internal fun apiForAccount(id: String?) =
+        BiliApiClient(id?.let(sessions::sessionForAccount) ?: AnonymousSession, api.httpClient)
+
     val repository = BiliRepository(api, onReplyDeleted = history::deleteSavedReply, onReplyAdded = history::savePostedReply)
     internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {

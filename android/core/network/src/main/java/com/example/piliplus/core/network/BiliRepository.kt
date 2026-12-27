@@ -338,7 +338,10 @@ class BiliRepository(
     suspend fun liveDanmakuToken(roomId: Long): JsonObject = api.get(BiliEndpoints.liveRoomDmToken,
         mapOf("id" to roomId, "web_location" to "444.8"), wbi = true)
     suspend fun liveDanmakuHistory(roomId: Long): JsonObject = api.get(BiliEndpoints.liveRoomDmPrefetch,
-        mapOf("roomid" to roomId), headers = mapOf("Referer" to "https://live.bilibili.com/$roomId"))
+        mapOf("roomid" to roomId), headers = mapOf(
+            "Referer" to "https://live.bilibili.com/$roomId",
+            "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Safari/605.1.15",
+        ))
     suspend fun sendLiveDanmaku(roomId: Long, message: String): JsonObject = api.post(BiliEndpoints.sendLiveMsg,
         mapOf("roomid" to roomId, "msg" to message, "bubble" to 0, "color" to 16777215, "mode" to 1,
             "fontsize" to 25, "rnd" to System.currentTimeMillis() / 1000, "room_type" to 0, "jumpfrom" to 0,

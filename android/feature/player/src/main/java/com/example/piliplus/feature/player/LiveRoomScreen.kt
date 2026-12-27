@@ -3,6 +3,8 @@ package com.example.piliplus.feature.player
 import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,10 +16,24 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -46,7 +62,7 @@ internal fun runOnMain(block: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
 @Composable
-fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit = {}, onUploader: (Long) -> Unit = {}, preferences: PlayerPreferences = PlayerPreferences(), modifier: Modifier = Modifier) {
+fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit = {}, onUploader: (Long) -> Unit = {}, preferences: PlayerPreferences = PlayerPreferences(), modifier: Modifier = Modifier, onNotice: (String) -> Unit = {}) {
     val context = LocalContext.current
     val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
     val saved by settings.state.collectAsStateWithLifecycle()
@@ -238,8 +254,28 @@ fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit 
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) { streamControls() }
                 Text(ui.status + if (ui.watched.isBlank()) "" else " · " + ui.watched, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                 if (chatScroll.firstVisibleItemIndex > 0) TextButton(onClick = { scope.launch { chatScroll.animateScrollToItem(0) } }) { Text("回到底部") }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f), state = chatScroll, reverseLayout = true, contentPadding = PaddingValues(12.dp)) {
-                    items(ui.chats.asReversed()) { chat -> Text("${chat.name}：${chat.text}", modifier = Modifier.padding(vertical = 4.dp)) }
+                var chatMenu by remember(roomId) { mutableStateOf<Pair<LiveChat, List<LiveChat>>?>(null) }
+                // Keep the selected row anchored while new messages arrive.
+                val visibleChats = chatMenu?.second ?: ui.chats
+                val showMedal = saved.bool("showMedal", true)
+                fun dismissChatMenu() {
+                    val frozen = chatMenu?.second ?: return
+                    val index = chatScroll.firstVisibleItemIndex
+                    val offset = chatScroll.firstVisibleItemScrollOffset
+                    if (frozen !== ui.chats && (index != 0 || offset != 0)) {
+                        val anchor = frozen.getOrNull(frozen.lastIndex - index)
+                        val newIndex = ui.chats.indexOfLast { it === anchor }
+                        if (newIndex >= 0) chatScroll.requestScrollToItem(ui.chats.lastIndex - newIndex, offset)
+                    }
+                    chatMenu = null
+                }
+                LazyColumn(Modifier.fillMaxWidth().weight(1f), state = chatScroll, reverseLayout = true,
+                    contentPadding = PaddingValues(12.dp), userScrollEnabled = chatMenu == null) {
+                    items(visibleChats.asReversed()) { chat ->
+                        LiveChatRow(chat, chatMenu?.first === chat, showMedal,
+                            onOpenMenu = { chatMenu = chat to visibleChats },
+                            onDismissMenu = ::dismissChatMenu, onUploader = onUploader, onNotice = onNotice)
+                    }
                 }
                 Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(ui.message, model::setMessage, placeholder = { Text("发送直播弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
@@ -255,4 +291,109 @@ fun LiveRoomScreen(repository: BiliRepository, roomId: Long, onBack: () -> Unit 
         dismissButton = { TextButton(onClick = { composeMessage = false }) { Text("关闭") } })
     if (showErrorDialog) ui.error?.let { message -> AlertDialog(onDismissRequest = { showErrorDialog = false }, title = { Text(message) },
         confirmButton = { TextButton(onClick = onBack) { Text("退出") } }, dismissButton = { TextButton(onClick = { showErrorDialog = false }) { Text("关闭") } }) }
+}
+
+@Composable
+private fun LiveChatRow(
+    chat: LiveChat,
+    menuOpen: Boolean,
+    showMedal: Boolean,
+    onOpenMenu: () -> Unit,
+    onDismissMenu: () -> Unit,
+    onUploader: (Long) -> Unit,
+    onNotice: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val senderId = chat.menuUserId
+    val replyId = chat.replyMid
+    val sender = "${chat.name}: "
+    val senderStyle = SpanStyle(color = LocalContentColor.current.copy(alpha = 0.6f))
+    val replyStyle = SpanStyle(color = MaterialTheme.colorScheme.primary)
+    val openMenu by rememberUpdatedState(onOpenMenu)
+    val openUploader by rememberUpdatedState(onUploader)
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var releaseX by remember { mutableFloatStateOf(0f) }
+    var menuX by remember { mutableFloatStateOf(0f) }
+    val label = remember(chat, senderStyle, replyStyle) {
+        buildAnnotatedString {
+            if (senderId != 0L) {
+                withLink(LinkAnnotation.Clickable("sender", TextLinkStyles(senderStyle)) {
+                    menuX = releaseX
+                    openMenu()
+                }) { append(sender) }
+            } else {
+                withStyle(senderStyle) { append(sender) }
+            }
+            if (replyId != null) {
+                withLink(LinkAnnotation.Clickable("reply", TextLinkStyles(replyStyle)) { openUploader(replyId) }) {
+                    append("@${chat.replyName} ")
+                }
+            }
+            append(chat.text)
+        }
+    }
+    fun copy(value: String) {
+        onDismissMenu()
+        context.copyPlayerText(value)
+        onNotice("已复制")
+    }
+    Box {
+        Text(label, fontSize = 14.sp, modifier = Modifier.padding(vertical = 4.dp).then(
+            if (senderId == 0L && replyId == null) Modifier else Modifier.pointerInput(label) {
+                // Keep native link activation and reject touches in its expanded touch target.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val pressedLayout = layout
+                    val link = pressedLayout?.linkAt(down.position)
+                    if (awaitPointerEvent(PointerEventPass.Final).changes.none { it.id == down.id && it.isConsumed }) {
+                        return@awaitEachGesture
+                    }
+                    var valid = link != null
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        valid = valid && event.changes.size == 1 &&
+                            (change.position - down.position).getDistance() <= viewConfiguration.touchSlop
+                        if (change.changedToUp()) {
+                            if (valid && layout === pressedLayout && pressedLayout?.linkAt(change.position) == link) {
+                                releaseX = change.position.x
+                            } else {
+                                change.consume()
+                            }
+                            awaitPointerEvent(PointerEventPass.Final)
+                            releaseX = 0f
+                            break
+                        }
+                        if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed } || !change.pressed) break
+                    }
+                }
+            }
+        ), onTextLayout = { layout = it })
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = onDismissMenu,
+            offset = DpOffset(with(LocalDensity.current) { menuX.toDp() }, (-4).dp),
+        ) {
+            Box(Modifier.height(38.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+                Text(chat.name, fontSize = 13.sp)
+            }
+            HorizontalDivider(thickness = 1.dp)
+            DropdownMenuItem(text = { Text("复制弹幕文本", fontSize = 13.sp) }, onClick = { copy(chat.text) }, modifier = Modifier.height(38.dp))
+            DropdownMenuItem(text = { Text("复制弹幕信息", fontSize = 13.sp) }, onClick = { copy(chat.copyJson(showMedal)) }, modifier = Modifier.height(38.dp))
+            DropdownMenuItem(text = { Text("去TA的个人空间", fontSize = 13.sp) }, onClick = {
+                onDismissMenu()
+                onUploader(senderId)
+            }, modifier = Modifier.height(38.dp))
+        }
+    }
+}
+
+private fun TextLayoutResult.linkAt(position: Offset): LinkAnnotation? {
+    if (position.x < 0f || position.x >= size.width || position.y < 0f || position.y >= size.height) return null
+    val line = getLineForVerticalPosition(position.y)
+    val lineStart = getLineStart(line)
+    val lineEnd = getLineEnd(line)
+    return layoutInput.text.getLinkAnnotations(lineStart, lineEnd).firstOrNull { link ->
+        (maxOf(link.start, lineStart) until minOf(link.end, lineEnd)).any { position in getBoundingBox(it) }
+    }?.item
 }

@@ -47,6 +47,22 @@ class BiliApiClientTest {
     private fun response(body: String, code: Int = 200): MockResponse = MockResponse.Builder()
         .code(code).addHeader("Content-Type", "application/json").body(body).build()
 
+    @Test fun liveHistoryUsesRoomRefererAndDesktopBrowserHeaders() = runBlocking {
+        server.enqueue(response("""{"code":0,"data":{"room":[]}}"""))
+        val requests = CopyOnWriteArrayList<Request>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request)
+            chain.proceed(request.newBuilder().url(server.url("/")).build())
+        }.build()
+        BiliRepository(BiliApiClient(client = client)).liveDanmakuHistory(42)
+        val request = requests.single()
+        assertEquals("https://api.live.bilibili.com/xlive/web-room/v1/dM/gethistory?roomid=42", request.url.toString())
+        assertEquals("https://live.bilibili.com/42", request.header("Referer"))
+        assertEquals("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " +
+            "(KHTML, like Gecko) Version/15.2 Safari/605.1.15", request.header("User-Agent"))
+    }
+
     @Test fun dynamicVisibilityCheckDoesNotSendAccountCookiesOrCsrf() = runBlocking {
         val repository = BiliRepository(api(SnapshotSession("author")))
         repeat(2) { server.enqueue(response("""{"code":0,"data":{"item":{"id_str":"789"}}}""")) }

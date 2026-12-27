@@ -121,11 +121,8 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
                 } }
                 launch {
                     if (state.value.chats.isEmpty()) try {
-                        val history = repository.liveDanmakuHistory(roomId).objects("room").mapNotNull {
-                            val text = it.text("text").takeIf(String::isNotBlank) ?: return@mapNotNull null
-                            LiveChat(it.text("nickname", "观众"), text, it.number("color", 0xffffff).toInt(), it.number("uid"))
-                        }.filterNot { blocked(it) }
-                        mutableState.update { it.copy(chats = (history + it.chats).takeLast(500)) }
+                        val history = liveHistory(repository.liveDanmakuHistory(roomId)).filterNot(::blocked)
+                        mutableState.update { it.copy(chats = (it.chats + history).takeLast(500)) }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { }
                 }

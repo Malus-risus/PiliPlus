@@ -14,7 +14,7 @@ Run `python docs/compose-migration/generate_native_status.py` after source edits
 | `/videoV` | `lib/pages/video/view.dart:91` | `android/feature/player/src/main/java/com/example/piliplus/feature/player/VideoScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/webview` | `lib/pages/webview/view.dart:31` | `android/feature/tools/src/main/kotlin/com/example/piliplus/feature/tools/BrowserScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/setting` | `lib/pages/setting/view.dart:34` | `android/feature/settings/src/main/java/com/example/piliplus/feature/settings/SettingsScreen.kt` | present; parity unverified | unverified / unverified | unverified |
-| `/fav` | `lib/pages/fav/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
+| `/fav` | `lib/pages/fav/view.dart:16` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FavoriteScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/favDetail` | `lib/pages/fav_detail/view.dart:29` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/FavoriteFolderScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/later` | `lib/pages/later/view.dart:20` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
 | `/history` | `lib/pages/history/view.dart:22` | `android/feature/browse/src/main/kotlin/com/example/piliplus/feature/browse/BrowseScreen.kt` | present; parity unverified | unverified / unverified | unverified |
@@ -118,6 +118,7 @@ Written tool state sources: `android/feature/tools/src/main/kotlin/com/example/p
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DeepLinkParserTest.kt` | 36 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaClientTest.kt` | 6 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaControlUrlTest.kt` | 3 | See GitHub Actions for the revision |
+| `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/DlnaMediaUrlTest.kt` | 2 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/MusicAndLogsTest.kt` | 4 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/SponsorBlockClientTest.kt` | 9 | See GitHub Actions for the revision |
 | `android/feature/tools/src/test/kotlin/com/example/piliplus/feature/tools/SponsorBlockConfigTest.kt` | 4 | See GitHub Actions for the revision |
@@ -131,7 +132,7 @@ RootNavigationTest covers cold start, the original Home/Dynamics/Profile bottom 
 
 | Test source | Methods written | Execution |
 |---|---|---|
-| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 16 | See GitHub Actions for the revision |
+| `android/app/src/androidTest/kotlin/com/example/piliplus/BrowseNavigationTest.kt` | 18 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/ControllerStartPositionTest.kt` | 1 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/FloatingNavigationShapeTest.kt` | 2 | See GitHub Actions for the revision |
 | `android/app/src/androidTest/kotlin/com/example/piliplus/HomeMotionTest.kt` | 12 | See GitHub Actions for the revision |

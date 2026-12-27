@@ -42,7 +42,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewComfy
@@ -72,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -85,6 +85,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -158,11 +159,22 @@ fun BrowseScreen(
     onFolderResultConsumed: () -> Unit = {},
     smallCardWidth: Float = 240f,
     publications: DynamicPublications? = null,
+    refreshDisplacement: Float = 20f,
+    folderImage: @Composable (String, Modifier, Shape) -> Unit = { url, imageModifier, shape ->
+        AsyncImage(url, null, imageModifier.clip(shape), contentScale = ContentScale.Crop)
+    },
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
         BrowseSearchScreen(normalized, args, navigate, api, currentMid, dataSource, modifier,
             searchSettings, searchDatabase, searchFeedback)
+        return
+    }
+    if (normalized == "favorite") {
+        key(currentMid, args) {
+            FavoriteScreen(args, navigate, api, currentMid, dataSource, modifier, searchFeedback, smallCardWidth,
+                refreshDisplacement, folderImage, folderResult, onFolderResultConsumed)
+        }
         return
     }
     if (normalized == "favoriteFolder") {
@@ -775,7 +787,7 @@ private fun BrowseControls(
         "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome" ->
             BrowseHomeTab.entries.map { it.route to it.label }
         "popularWeekly", "popularPrecious" -> emptyList()
-        "favorite", "later", "history", "subscription" -> listOf(
+        "later", "history", "subscription" -> listOf(
             "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
         )
         "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
@@ -819,22 +831,15 @@ private fun BrowseControls(
         )) { vm.filters(mapOf("type" to it)) }
         "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
-    if (showTopBar || showRefreshControl || route in setOf("favorite", "followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (showTopBar || showRefreshControl || route in setOf("followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showTopBar) {
             Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         } else {
             Spacer(Modifier.weight(1f))
         }
-        if (route in setOf("favorite", "history", "later")) {
+        if (route in setOf("history", "later")) {
             IconButton(onClick = {
                 when (route) {
-                    "favorite" -> {
-                        val folder = state.items.firstOrNull()
-                        if (folder != null) navigate("favSearch", mapOf(
-                            "mediaId" to folder.id, "title" to folder.title,
-                            "count" to folder.raw.str("media_count"), "type" to "1", "isOwner" to "true",
-                        ))
-                    }
                     "later" -> navigate("laterSearch", mapOf(
                         "type" to "0", "mid" to currentMid?.toString().orEmpty(),
                         "mediaId" to currentMid?.toString().orEmpty(), "title" to "稍后再看",
@@ -845,10 +850,6 @@ private fun BrowseControls(
             }) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
         }
         when (route) {
-            "favorite" -> IconButton(
-                onClick = { navigate("createFav", emptyMap()) },
-                enabled = currentMid != null,
-            ) { Icon(Icons.Filled.Add, contentDescription = "新建收藏夹") }
             "following" -> IconButton(onClick = { navigate("followSearch", args) }) {
                 Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
             }

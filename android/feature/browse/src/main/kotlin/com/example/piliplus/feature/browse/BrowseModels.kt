@@ -138,7 +138,7 @@ object BrowseRoutes {
         "fans" -> "粉丝"
         "blacklist" -> "黑名单"
         "followGroups" -> "关注分组"
-        "favorite" -> "收藏夹"
+        "favorite" -> "我的收藏"
         "favoriteFolder" -> "收藏内容"
         "later" -> "稍后再看"
         "history" -> "观看历史"

@@ -248,7 +248,7 @@ internal fun BrowseFeedList(
                     Spacer(headerModifier("gridTop").height(gridTop))
                 }
                 state.error?.let { error -> item("error") {
-                    BrowseFeedError(error, headerModifier("error"), vm::retry)
+                    BrowseFeedError(error, headerModifier("error"), onRetry = vm::retry)
                 } }
                 if (state.items.isEmpty() && state.error == null) {
                     if (state.loading && !pgc) {
@@ -304,10 +304,11 @@ internal fun BrowseFeedList(
 /** HttpError keeps the baseline illustration, selectable message and tonal retry button. */
 @Composable
 internal fun BrowseFeedError(
-    message: String? = null, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null,
+    message: String? = null, modifier: Modifier = Modifier, includeNavigationBar: Boolean = true,
+    onRetry: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
-    val safeBottom = with(density) { WindowInsets.navigationBars.getBottom(density).toDp() }
+    val safeBottom = if (includeNavigationBar) with(density) { WindowInsets.navigationBars.getBottom(density).toDp() } else 0.dp
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(40.dp))
         ComposeImage(painterResource(R.drawable.browse_http_error), null,
