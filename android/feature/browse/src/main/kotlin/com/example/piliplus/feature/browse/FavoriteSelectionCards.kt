@@ -39,8 +39,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.example.piliplus.core.designsystem.Dialog
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -49,6 +51,7 @@ import kotlinx.serialization.json.contentOrNull
 
 private val PgcCoverShape = RoundedCornerShape(4.dp)
 private val NoteCoverShape = RoundedCornerShape(10.dp)
+private val FavoriteLineHeight = LineHeightStyle(LineHeightStyle.Alignment.Proportional, LineHeightStyle.Trim.None)
 
 @Composable
 internal fun FavoritePgcCard(
@@ -63,8 +66,8 @@ internal fun FavoritePgcCard(
 ) {
     assert(status in 0..3)
     val colors = MaterialTheme.colorScheme
-    val body = MaterialTheme.typography.bodyMedium
-    val detail = body.copy(fontSize = 13.sp, lineHeight = 18.6.sp, color = colors.onSurfaceVariant)
+    val body = MaterialTheme.typography.bodyMedium.copy(lineHeightStyle = FavoriteLineHeight)
+    val detail = body.copy(fontSize = 13.sp, lineHeight = 1.43.em, color = colors.onSurfaceVariant)
     val episode = (item.raw.at("new_ep", "index_show") as? JsonPrimitive)?.contentOrNull
     val renewal = item.raw.str("renewal_time")
     val progress = item.raw.str("progress")
@@ -84,15 +87,16 @@ internal fun FavoritePgcCard(
                         badge,
                         Modifier.align(AbsoluteAlignment.TopRight).padding(4.dp)
                             .background(colors.primary, RoundedCornerShape(3.dp))
-                            .padding(horizontal = 2.dp, vertical = 1.dp),
-                        style = body, fontSize = 10.sp, lineHeight = 10.sp,
+                            // PBadge adds its transparent 1 dp border to its 2/1 padding.
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                        style = body, fontSize = 10.sp, lineHeight = 1.em,
                         color = colors.onPrimary, fontWeight = FontWeight.Bold,
                     )
                 }
                 FavoriteSelectionMask(selected, PgcCoverShape, Modifier.matchParentSize())
             }
             Column(Modifier.weight(1f)) {
-                Text(item.title, style = body, letterSpacing = 0.3.sp)
+                Text(item.title, style = body)
                 if (episode != null) {
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -131,7 +135,7 @@ internal fun FavoriteNoteCard(
     coverImage: @Composable (String, Modifier) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val body = MaterialTheme.typography.bodyMedium
+    val body = MaterialTheme.typography.bodyMedium.copy(lineHeightStyle = FavoriteLineHeight)
     Row(
         Modifier.fillMaxWidth().height(110.dp).favoriteSelectionGestures(
             selecting, selected, onOpen = { if (item.raw.str("web_url").isNotEmpty()) onOpen() }, onSelect = onSelect,
@@ -145,14 +149,14 @@ internal fun FavoriteNoteCard(
             }
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
-            Text(item.title, style = body, fontSize = 14.sp, lineHeight = 19.6.sp,
+            Text(item.title, style = body, fontSize = 14.sp, lineHeight = 1.4.em,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.weight(1f))
             Text(item.raw.str("summary"), style = body, color = colors.outline,
-                fontSize = 14.sp, lineHeight = 14.sp, maxLines = 1)
+                fontSize = 14.sp, lineHeight = 1.em, maxLines = 1)
             Spacer(Modifier.weight(1f))
             Text(item.raw.str("message"), style = body, color = colors.outline,
-                fontSize = 13.sp, lineHeight = 13.sp, maxLines = 1)
+                fontSize = 13.sp, lineHeight = 1.em, maxLines = 1)
         }
     }
 }

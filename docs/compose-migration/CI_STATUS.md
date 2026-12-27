@@ -2,9 +2,13 @@
 
 All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests run in GitHub Actions. No local compilation or test execution is permitted for this migration. Local YAML/TOML/XML parsing, source review and Git diff checks are static evidence only.
 
-## Latest audited result (2026-12-27 CST)
+## Latest audited result (rechecked 2026-12-28 CST)
 
-[PR #1 run 52103828473](https://github.com/Malus-risus/PiliPlus/actions/runs/52103828473) failed on `e6744c2ba05454610942be580d7dc80f4a3f3d20`. Browse Kotlin compilation stopped at the unsupported `threshold` named argument on the Material3 refresh indicator. Both emulator jobs were skipped. The repair preserves the gesture threshold and renders the indicator using the Flutter layout. Its results require a new run.
+The recovery audit counted individual XML cases and matched every suite total. Each API ran 14 app suites and 3 account suites. The concurrent [push run 52111568606](https://github.com/Malus-risus/PiliPlus/actions/runs/52111568606) was cancelled.
+
+[PR #1 run 52111572269](https://github.com/Malus-risus/PiliPlus/actions/runs/52111572269) passed on `cda3a8f7ef142e5ec2960d210a5c4062f05c4217`. The build, both APK uploads, all 855 JVM cases across 103 suites, and lint passed (10 reports without Error/Fatal). API 26 and 37.2 each passed 87 app and 39 account tests with no failures, errors or skips. This verifies the committed code, not the uncommitted live editor or route-level Flutter parity.
+
+[PR #1 run 52103828473](https://github.com/Malus-risus/PiliPlus/actions/runs/52103828473) failed on `e6744c2ba05454610942be580d7dc80f4a3f3d20`. Browse Kotlin compilation stopped at the unsupported `threshold` named argument on the Material3 refresh indicator. Both emulator jobs were skipped. The follow-up above preserves the gesture threshold and renders the indicator using the Flutter layout.
 
 [PR #1 run 52094201380](https://github.com/Malus-risus/PiliPlus/actions/runs/52094201380) passed on `3a0c4e6a282eba1070a9c5f9a030bdde44697c9f`. The build and both APK uploads succeeded. All 822 JVM cases passed in 99 suites, including both DLNA CDN URL rewrites. Ten lint reports contain no Error or Fatal issues. The XML from each of API 26 and 37.2 contains 85 app and 39 account cases, with zero failures, errors or skips. Hardware casting and route parity remain open.
 

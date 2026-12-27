@@ -1,12 +1,27 @@
 # Compose migration resume checkpoint
 
-Updated 2026-12-27, China Standard Time. Resume in `PiliPlusCompose` on `compose/native-android` and [draft PR #1](https://github.com/Malus-risus/PiliPlus/pull/1). The latest [main commit](https://github.com/Malus-risus/PiliPlus/commit/531510cc81f678e9b9344e2b81d0346d12b6a8fa) at the remote check was `531510cc81f678e9b9344e2b81d0346d12b6a8fa`. Check `git ls-remote origin refs/heads/main` again before acceptance. If main advances, refresh the snapshot and inventory from that commit and review the affected screens.
+Updated 2026-12-28, China Standard Time. Resume in `PiliPlusCompose` on `compose/native-android` and [draft PR #1](https://github.com/Malus-risus/PiliPlus/pull/1). The latest [main commit](https://github.com/Malus-risus/PiliPlus/commit/531510cc81f678e9b9344e2b81d0346d12b6a8fa) at the remote check was `531510cc81f678e9b9344e2b81d0346d12b6a8fa`. Check `git ls-remote origin refs/heads/main` again before acceptance. If main advances, refresh the snapshot and inventory from that commit and review the affected screens.
 
-## Current integration
+## Recovery audit
 
-- At the next recovery check, the local branch, remote migration branch and PR all pointed to `3a0c4e6a282eba1070a9c5f9a030bdde44697c9f`. The index was empty. DLNA CDN host replacements now use port 443 while retaining the encoded path and signed query. [Run 52094201380](https://github.com/Malus-risus/PiliPlus/actions/runs/52094201380) passed the build and APK jobs, 822 JVM tests (99 suites including both DLNA cases) and lint (10 reports without Error or Fatal). Both API 26 and 37.2 each passed 85 app and 39 account tests. All XML case counts match the declared totals, with no errors, failures or skips. Hardware casting remains unverified.
+- Local HEAD, the remote migration branch and draft PR #1 matched `cda3a8f7ef142e5ec2960d210a5c4062f05c4217` with an empty index. The PR's base metadata still showed `72422c23d`. Use the remote main SHA above.
+- All 33 indexed source files match the recorded SHA-256 values after applying the Windows checkout's CRLF line endings to the Git blobs. The inventory contains 71 named routes, 255 persisted settings, 156 README features and 300 static HTTP methods. All 71 mapped native paths exist. The two WebDAV aliases are separate. No route has recorded Flutter parity evidence.
+
+## Committed integration and CI
+
+- [Revision e6744c2ba](https://github.com/Malus-risus/PiliPlus/commit/e6744c2ba05454610942be580d7dc80f4a3f3d20) connects the seven favorite tabs, folder order, folder search, follow status changes, notes and collection removal. It also connects course season favorites to MAIN with account-aware playback metadata and adds ordinary live message copying and sender links from realtime and prefetched data.
+- [Run 52103828473](https://github.com/Malus-risus/PiliPlus/actions/runs/52103828473) failed to compile the favorite refresh indicator on `e6744c2ba`. Neither emulator job ran.
+- [Run 52111572269](https://github.com/Malus-risus/PiliPlus/actions/runs/52111572269) passed on `cda3a8f7ef142e5ec2960d210a5c4062f05c4217`. The build, both APK uploads, all 855 JVM cases across 103 suites, and lint passed (10 reports without Error/Fatal). API 26 and 37.2 each passed 87 app and 39 account tests with no failures, errors or skips. This verifies the committed code, not the uncommitted live editor or route-level Flutter parity.
+
+- The audit counted individual XML cases and checked declared totals across 103 JVM suites and 14 app plus 3 account suites on each device. [Push run 52111568606](https://github.com/Malus-risus/PiliPlus/actions/runs/52111568606) for the same SHA was cancelled. Only the completed PR run supplies the results above.
+
+## Work in progress at recovery
+
+The local changes cover the MAIN-bound live message editor and replies, emotes, shielding, reports, dark colors, the live danmaku switch, 800 ms like batching and favorite-card text metrics. Likes use the MAIN UID and the HEARTBEAT session. Check inline emote scrolling, paging gestures, medal controls and SuperChat integration in the next run. Run 52111572269 predates these changes.
 
 ## Earlier integration
+
+- Earlier DLNA revision `3a0c4e6a282eba1070a9c5f9a030bdde44697c9f` uses port 443 for CDN host replacement while retaining the encoded path and signed query. [Run 52094201380](https://github.com/Malus-risus/PiliPlus/actions/runs/52094201380) passed the build and APK jobs, 822 JVM tests (99 suites including both DLNA cases) and lint (10 reports without Error or Fatal). Both API 26 and 37.2 each passed 85 app and 39 account tests. All XML case counts match the declared totals, with no errors, failures or skips. Hardware casting remains unverified.
 
 - Recovery audit: local branch, remote migration branch and draft PR #1 were all at `352ed825b7ab6adaaf04df3a85e0d7ae625153e9`. The index was empty. The remote `main` SHA, Flutter inventories and native mapping all agree. The mapping finds written entrypoint candidates for 71/71 routes; it records no route-level UX acceptance evidence.
 - [Run 52086420157](https://github.com/Malus-risus/PiliPlus/actions/runs/52086420157) verified that exact commit: build and APK assembly passed, 820 JVM tests passed (98 report suites), and all 10 lint reports have no Error/Fatal. The downloaded device reports show 85 app and 39 account tests passed on **each** of API 26 and 37.2, with no failures, errors or skips. The single-image draft preview regression passed on both APIs using the exposed thumbnail; this verifies the test interaction, not full Flutter preview parity.
@@ -16,11 +31,11 @@ Updated 2026-12-27, China Standard Time. Resume in `PiliPlusCompose` on `compose
 - Folder editor results return to the originating account and navigation entry. The library keeps the server count. Video and audio pickers select the new folder and scope selection changes by account, resource and type. PGC uses ep_id when available and PUGV uses id.
 - Commit `095053a743bc138e9aaac39d7cf42c190736930d` adds a dedicated `/favDetail` grid and toolbar, owner controls, non-owner collection, reverse pagination, reorder and batch actions, public links and sharing to dynamics. [Run 52071277422](https://github.com/Malus-risus/PiliPlus/actions/runs/52071277422) passed the build, unit tests, lint and API 26 (85 app and 39 account tests). API 37.2 failed at the single-image draft preview visibility assertion. The follow-up run above passed with the exposed-thumbnail tap instead of the center, which can overlap the crop control.
 
-## Preserved work outside the green commit
+## Checks for the new integration
 
-- Live chat: ordinary danmaku menu and payload WIP spans UI, realtime and history codecs. Review baseline trigger and malformed-field behavior before committing; SuperChat copying is not included.
-- `/fav`: the folder grid and unit fixtures exist but are not wired into the library route; the Flutter header, tab state, scroll and sorting entry still need comparison and integration.
-- PUGV: favorite state holder and fixtures exist but are not wired. Flutter reads via HEARTBEAT and writes via MAIN; verify binding, payload and UI on landscape and portrait layouts.
+- Compare ordinary live chat links, original JSON, moderator data, badges, scroll anchoring, TalkBack and malformed message handling. Check signed-in replies, shielding and reports separately. SuperChat is still open.
+- For `/fav`, verify all seven tabs, follow filters, initial tab arguments, reselect gestures, paging, folder drag bounds, batch edits and navigation with real accounts. Confirm that failures leave existing selections and folder order intact.
+- For PUGV, verify the HEARTBEAT read and MAIN write on different accounts, guest responses, repeated taps, cancellation, playback errors, and both orientations. Check the remaining introduction content against Flutter.
 
 ## Parity checks still needed
 
