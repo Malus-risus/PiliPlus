@@ -57,6 +57,12 @@ private fun mirrorHost(service: String): String? = when (service) {
     else -> null
 }
 
+private fun URI.withCdnHost(host: String): String {
+    val port = if (scheme.equals("https", ignoreCase = true)) "" else ":443"
+    // Keep the encoded path and signed query unchanged.
+    return "$scheme://$host$port" + toString().substringAfter("://$rawAuthority")
+}
+
 internal fun dlnaMediaUrl(data: JsonObject, service: String = "backupUrl"): String? {
     val first = data.array("durl").firstOrNull().asObject()
     val urls = (listOf(first.string("url")) + first.array("backup_url").mapNotNull { (it as? JsonPrimitive)?.contentOrNull })
@@ -70,7 +76,7 @@ internal fun dlnaMediaUrl(data: JsonObject, service: String = "backupUrl"): Stri
     for (url in urls) {
         val uri = URI(url)
         if (mirror.containsMatchIn(url) && url.toHttpUrl().queryParameter("os") != "mcdn") {
-            return if (host == null) url else url.replaceFirst(uri.host, host)
+            return if (host == null) url else uri.withCdnHost(host)
         }
         when {
             resource.containsMatchIn(url) -> mcdn = url
@@ -83,7 +89,7 @@ internal fun dlnaMediaUrl(data: JsonObject, service: String = "backupUrl"): Stri
             }
         }
     }
-    fallback?.let { return it.replaceFirst(URI(it).host, host ?: "upos-sz-mirrorali.bilivideo.com") }
+    fallback?.let { return URI(it).withCdnHost(host ?: "upos-sz-mirrorali.bilivideo.com") }
     mcdn?.let { return "https://proxy-tf-all-ws.bilivideo.com?url=" + URLEncoder.encode(it, "UTF-8") }
     return urls.last()
 }
