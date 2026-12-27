@@ -8,6 +8,8 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.LiveRoomScreen
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -25,7 +27,7 @@ class LiveRoomInteractionTest {
         val request = chain.request()
         val data = when (request.url.encodedPath.substringAfterLast('/')) {
             "nav" -> """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
-            "getH5InfoByRoom" -> """{"room_info":{"room_id":99,"uid":71},"anchor_info":{"base_info":{"face":"","uname":"测试主播"}}}"""
+            "getH5InfoByRoom" -> """{"room_info":{"room_id":99,"uid":71,"cover":"room.png","title":"直播测试"},"anchor_info":{"base_info":{"face":"","uname":"测试主播"}}}"""
             "getRoomPlayInfo" -> """{"room_id":99,"uid":71,"live_status":1,"playurl_info":{"playurl":{"stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"codec_name":"avc","current_qn":400,"base_url":"/live.m3u8","url_info":[{"host":"https://127.0.0.1:1"}]}]}]}]}}}"""
             "getDanmuInfo" -> """{"token":"","host_list":[]}"""
             "gethistory" -> """{"room":[]}"""
@@ -40,13 +42,16 @@ class LiveRoomInteractionTest {
     }.build()
 
     @androidx.annotation.OptIn(UnstableApi::class)
-    private fun show(loggedIn: Boolean) {
+    private fun show(loggedIn: Boolean, onShare: (JsonObject) -> Unit = { error("Unexpected share") }) {
         val repository = BiliRepository(BiliApiClient(client = client))
         compose.setContent {
             PiliPlusTheme {
                 LiveRoomScreen(repository, 1, mainAccountId = if (loggedIn) "fixture" else null, mainMid = if (loggedIn) 66L else 0L,
                     onNotice = { notices.add(it) }, onSaveImage = { _, _ -> error("Unexpected export") },
                     navigate = { _, _ -> error("Unexpected navigation") },
+                    shareToMessage = { content, dismiss ->
+                        androidx.compose.runtime.LaunchedEffect(content) { onShare(content); dismiss() }
+                    },
                     medalPicker = { _, _, _, _ -> error("Unexpected medal dialog") })
             }
         }
@@ -61,6 +66,19 @@ class LiveRoomInteractionTest {
         compose.onNodeWithText("SC(1)").performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithText("来自专页的留言").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("来自专页的留言").assertIsDisplayed()
+    }
+
+    @Test fun messageShareUsesTheResolvedRoomAndAnchor() {
+        val shared = CopyOnWriteArrayList<JsonObject>()
+        show(true) { shared.add(it) }
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("分享至消息").performClick()
+        compose.waitUntil(5_000) { shared.isNotEmpty() }
+        org.junit.Assert.assertEquals(mapOf(
+            "cover" to "room.png", "sourceID" to "99", "title" to "直播测试",
+            "url" to "https://live.bilibili.com/99", "authorID" to "71", "source" to "直播",
+            "desc" to "直播测试", "author" to "测试主播",
+        ), shared.single().mapValues { it.value.jsonPrimitive.content })
     }
 
     @Test fun longDraftKeepsTheLastInlineEmoteInViewAfterFailedSend() {

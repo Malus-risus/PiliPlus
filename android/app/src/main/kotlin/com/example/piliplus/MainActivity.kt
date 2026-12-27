@@ -86,6 +86,7 @@ import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
+import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.account.AccountScreen
 import com.example.piliplus.feature.account.LoginScreen
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
@@ -103,6 +104,7 @@ import com.example.piliplus.feature.browse.DynamicVisibilityDialog
 import com.example.piliplus.feature.browse.EditProfileScreen
 import com.example.piliplus.feature.browse.FansMedalScreen
 import com.example.piliplus.feature.browse.LiveMedalPicker
+import com.example.piliplus.feature.browse.MessageShareSheet
 import com.example.piliplus.feature.browse.FollowRelationExtraScreen
 import com.example.piliplus.feature.browse.MatchInfoScreen
 import com.example.piliplus.feature.browse.MemberGuardScreen
@@ -134,6 +136,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import kotlinx.serialization.modules.subclass
@@ -739,6 +742,7 @@ private fun AppDestination(
                 onRemoteLoading = feedback::setRemoteLoading,
                 onSaveImage = { name, render -> writeImage(false, name, render) },
                 navigate = navigate,
+                shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                 medalPicker = { repository, changed, dismiss, leaving ->
                     LiveMedalPicker(repository, changed, onManage = {
                         leaving()
@@ -773,6 +777,7 @@ private fun AppDestination(
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
                 folderResult = folderResult?.get("folder"),
                 onFolderResultConsumed = onFolderResultConsumed,
+                shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
             )
         }
         "favSearch", "laterSearch", "historySearch" ->
@@ -934,6 +939,17 @@ private fun AppDestination(
             } else PageNotice("页面", args["reason"] ?: "此页面暂未完成迁移", onBack)
         }
     }
+}
+
+@Composable
+private fun MainAccountMessageShare(
+    graph: AppGraph, feedback: RootFeedbackState, content: JsonObject, onDismiss: () -> Unit,
+) {
+    val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
+    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+    val repository = remember(graph, main?.id) { BiliRepository(graph.apiForAccount(main?.id)) }
+    MessageShareSheet(repository, main?.mid ?: 0L, graph.settings::grpcBuvid, content,
+        feedback::showNotice, feedback::setRemoteLoading, onDismiss)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

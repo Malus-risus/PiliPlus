@@ -29,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ForwardToInbox
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
@@ -55,6 +56,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.Role
@@ -92,6 +94,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import coil3.compose.AsyncImage
 import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.designsystem.BindModalSheetFeedback
 import com.example.piliplus.core.designsystem.PiliDarkColors
 import com.example.piliplus.core.designsystem.ReportDialog
 import com.example.piliplus.core.network.BiliApiClient
@@ -119,6 +122,7 @@ fun LiveRoomScreen(
     onRemoteLoading: (Boolean) -> Unit = {},
     onSaveImage: (String, suspend () -> ImageBitmap) -> Unit,
     navigate: (String, Map<String, String>) -> Unit,
+    shareToMessage: @Composable (JsonObject, () -> Unit) -> Unit,
     medalPicker: @Composable (BiliRepository, (Long?) -> Unit, () -> Unit, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
@@ -157,6 +161,8 @@ fun LiveRoomScreen(
     val available = ui.streams
     val stream = available.getOrNull(cdn)
     val realRoomId = ui.roomId.takeIf { it > 0 } ?: roomId
+    var ranking by remember(realRoomId, ui.anchorId, mainAccountId) { mutableStateOf(false) }
+    var share by remember(realRoomId, mainAccountId) { mutableStateOf<JsonObject?>(null) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val pip = context.activity()?.isInPictureInPictureMode == true
     var expanded by remember { mutableStateOf(false) }
@@ -260,9 +266,9 @@ fun LiveRoomScreen(
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { onNotice(it); model.clearNotice() } }
     val remoteLoading by rememberUpdatedState(onRemoteLoading)
-    DisposableEffect(ui.reporting) {
-        if (ui.reporting) remoteLoading(true)
-        onDispose { if (ui.reporting) remoteLoading(false) }
+    if (ui.reporting) DisposableEffect(Unit) {
+        remoteLoading(true)
+        onDispose { remoteLoading(false) }
     }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settings.clearError() } }
     fun changeFullscreen(value: Boolean) { expanded = value; landscapeExited = !value && landscape }
@@ -340,7 +346,8 @@ fun LiveRoomScreen(
                         Modifier.matchParentSize(), contentScale = ContentScale.Crop)
                     else AsyncImage(liveEmoteImageUrl(image, 60, saved.int("defaultPicQa", 10)), null,
                         Modifier.matchParentSize(), contentScale = ContentScale.Crop, alpha = 0.6f)
-                    LiveRoomHeader(ui, realRoomId, onUploader, onBack, onNotice)
+                    LiveRoomHeader(ui, realRoomId, onUploader, onBack, onNotice,
+                        onRank = { if (ui.anchorId > 0) ranking = true }, onShare = { share = it })
                 }
                 Box(Modifier.align(AbsoluteAlignment.TopLeft)
                     .absoluteOffset(x = if (!portrait && !fullPlayer) left else 0.dp, y = header)
@@ -474,6 +481,12 @@ fun LiveRoomScreen(
         }
         if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settings::saveDanmaku, live = true)
         if (ui.editorOpen && !pip) LiveMessageEditor(ui, model, saved)
+        if (ranking && !pip) {
+            CompositionLocalProvider(LocalLiveEmotePreferences provides saved) {
+                LiveRankSheet(repository, ui.anchorId, realRoomId, onUploader) { ranking = false }
+            }
+        }
+        if (!pip) share?.let { content -> shareToMessage(content) { share = null } }
         if (ui.pickingMedal && !pip) model.mainRepository?.let { bound ->
             key(bound) { medalPicker(bound, model::refreshMedal, model::closeMedals, model::manageMedals) }
         }
@@ -515,9 +528,52 @@ internal fun liveElapsed(seconds: Long): String {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LiveRankSheet(
+    repository: BiliRepository, anchorId: Long, roomId: Long, onUploader: (Long) -> Unit, dismiss: () -> Unit,
+) {
+    val size = LocalWindowInfo.current.containerSize
+    val density = LocalDensity.current
+    val insets = WindowInsets.safeDrawing
+    val width = with(density) {
+        (size.width - insets.getLeft(this, androidx.compose.ui.unit.LayoutDirection.Ltr) -
+            insets.getRight(this, androidx.compose.ui.unit.LayoutDirection.Ltr)).coerceAtLeast(0).toDp()
+    }
+    val height = with(density) { (size.height - insets.getTop(this)).coerceAtLeast(0).toDp() }
+    val shortSide = minOf(width, height)
+    ModalBottomSheet(
+        onDismissRequest = dismiss, dragHandle = null, sheetMaxWidth = minOf(shortSide, 640.dp),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
+    ) {
+        BindModalSheetFeedback()
+        val panelHeight = if (shortSide < 640.dp && width > height) height else height * 0.7f
+        Box(Modifier.fillMaxWidth().height(panelHeight).windowInsetsPadding(insets.only(WindowInsetsSides.Bottom))) {
+            LiveContributionRankPanel(repository, anchorId, roomId, onUploader)
+        }
+    }
+}
+
+internal fun liveShareContent(info: JsonObject, roomId: Long): JsonObject {
+    val room = info.obj("room_info")
+    val author = info.obj("anchor_info").obj("base_info")
+    return buildJsonObject {
+        put("cover", room.text("cover"))
+        put("sourceID", roomId.toString())
+        put("title", room.text("title"))
+        put("url", "https://live.bilibili.com/$roomId")
+        put("authorID", room.text("uid"))
+        put("source", "直播")
+        put("desc", room.text("title"))
+        put("author", author.text("uname"))
+    }
+}
+
 @Composable
 private fun LiveRoomHeader(
     ui: LivePlaybackState, roomId: Long, onUploader: (Long) -> Unit, onBack: () -> Unit, onNotice: (String) -> Unit,
+    onRank: () -> Unit, onShare: (JsonObject) -> Unit,
 ) {
     val context = LocalContext.current
     val link = "https://live.bilibili.com/$roomId"
@@ -538,7 +594,10 @@ private fun LiveRoomHeader(
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
                             Text(anchor.text("uname"), Modifier.weight(1f, fill = false), color = Color.White,
                                 fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            ui.onlineCount?.let { Text("高能观众(${mediaCount(it)})", color = Color.White, fontSize = 12.sp) }
+                            ui.onlineCount?.let {
+                                Text("高能观众(${mediaCount(it)})", Modifier.clickable(onClick = onRank),
+                                    color = Color.White, fontSize = 12.sp)
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             if (ui.watched.isNotBlank()) Text(ui.watched, fontSize = 12.sp, color = Color.White)
@@ -566,6 +625,10 @@ private fun LiveRoomHeader(
                     Modifier.height(40.dp), leadingIcon = { Icon(Icons.Default.ContentCopy, null, Modifier.size(19.dp)) })
                 DropdownMenuItem({ Text("分享直播间") }, { menu = false; context.sharePlayerText(link) },
                     Modifier.height(40.dp), leadingIcon = { Icon(Icons.Default.Share, null, Modifier.size(19.dp)) })
+                ui.info?.let { info ->
+                    DropdownMenuItem({ Text("分享至消息") }, { menu = false; onShare(liveShareContent(info, roomId)) },
+                        Modifier.height(40.dp), leadingIcon = { Icon(Icons.Default.ForwardToInbox, null, Modifier.size(19.dp)) })
+                }
             }
         }
     }

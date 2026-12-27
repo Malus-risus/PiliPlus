@@ -4,7 +4,7 @@ Updated 2026-12-28, China Standard Time. Resume in `PiliPlusCompose` on `compose
 
 ## Recovery audit
 
-- Local HEAD, the remote migration branch and draft PR #1 matched `cda3a8f7ef142e5ec2960d210a5c4062f05c4217` with an empty index. The PR's base metadata still showed `72422c23d`. Use the remote main SHA above.
+- At recovery, local HEAD, the remote migration branch and draft PR #1 matched `6775ebd6b8b79aba177ac28b7d247b61226ea9c6` with an empty index and sharing/rank WIP in the worktree. The PR's base metadata still showed `72422c23d`. Use the independently verified remote main SHA above.
 - All 33 indexed source files match the recorded SHA-256 values after applying the Windows checkout's CRLF line endings to the Git blobs. The inventory contains 71 named routes, 255 persisted settings, 156 README features and 300 static HTTP methods. All 71 mapped native paths exist. The two WebDAV aliases are separate. No route has recorded Flutter parity evidence.
 
 ## Committed integration and CI
@@ -21,7 +21,9 @@ Updated 2026-12-28, China Standard Time. Resume in `PiliPlusCompose` on `compose
 
 [PR run 52150923577](https://github.com/Malus-risus/PiliPlus/actions/runs/52150923577) on `8642f41f0a12c9280164139b503fafdd77b17ead` failed in Browse. The uploaded XML contains 893 cases in 107 suites with 7 failures, no errors or skips. Four medal cases reported an illegal JVM method name in `FansMedalScreenKt`, two timed out and the following reply test reported uncaught exceptions from the medal tests. All 48 live player cases passed. Both emulator suites were skipped. The duplicate [push run 52150917956](https://github.com/Malus-risus/PiliPlus/actions/runs/52150917956) was cancelled.
 
-Check live inline emote scrolling, pager gestures, medal controls, signed-in actions and SuperChat export against Flutter. The viewer rankings and private sharing flow are pending integration.
+[PR run 52152013113](https://github.com/Malus-risus/PiliPlus/actions/runs/52152013113), attempt 1, passed on `6775ebd6b8b79aba177ac28b7d247b61226ea9c6`. The build, both APK uploads and lint passed (10 lint XML files with no Error/Fatal). The JVM XML declares and contains 893 cases in 107 suites. API 26 and API 37.2 each report 89 app cases in 15 suites and 39 account cases in 3 suites. All counts match the test cases in the reports; there are no failures, errors or skips. Both devices passed the long inline-emote draft and guest SuperChat history regressions. The duplicate [push run 52152008802](https://github.com/Malus-risus/PiliPlus/actions/runs/52152008802) was cancelled and is not used as evidence.
+
+The next source batch connects the four live viewer rank tabs and private message sharing for live rooms and UGC audio. It includes the MAIN-account share protocol, recent recipients, the following/fans contact picker and search, and optional text after the card. The source and written regressions are not covered by run 52152013113. Compare the share dialog/sheet and rank layout, authenticated endpoints, IME/back behavior and failure states against Flutter. The remaining private-share callers are article, dynamics, UGC video and PGC video.
 
 ## Earlier integration
 

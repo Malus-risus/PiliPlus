@@ -1130,12 +1130,17 @@
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/LiveRoomInteractionTest.kt",
-      "test_methods_written": 2,
+      "test_methods_written": 3,
       "execution_status": "See GitHub Actions for the revision"
     },
     {
       "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MainReplyScreenTest.kt",
       "test_methods_written": 4,
+      "execution_status": "See GitHub Actions for the revision"
+    },
+    {
+      "source": "android/app/src/androidTest/kotlin/com/example/piliplus/MessageShareInteractionTest.kt",
+      "test_methods_written": 2,
       "execution_status": "See GitHub Actions for the revision"
     },
     {

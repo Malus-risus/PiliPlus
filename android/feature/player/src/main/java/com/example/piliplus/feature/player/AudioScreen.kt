@@ -27,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.style.TextOverflow
@@ -40,9 +41,14 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.designsystem.Dialog
+import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
@@ -63,6 +69,7 @@ fun AudioScreen(
     onCreateFavoriteFolder: (() -> Unit)? = null,
     folderResult: String? = null,
     onFolderResultConsumed: () -> Unit = {},
+    shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
@@ -105,6 +112,7 @@ fun AudioScreen(
     var orderMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
     var shareDialog by remember { mutableStateOf(false) }
+    var messageShare by remember(identity, accountId) { mutableStateOf<JsonObject?>(null) }
     var volumeDialog by remember { mutableStateOf(false) }
     var infoDialog by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf(false) }
@@ -501,20 +509,29 @@ fun AudioScreen(
     }
     if (shareDialog && current != null) {
         val url = au?.url ?: "https://www.bilibili.com/video/$activeBvid"
-        androidx.compose.ui.window.Dialog(onDismissRequest = { shareDialog = false }) {
-            Surface(shape = MaterialTheme.shapes.extraLarge) {
-                Column(Modifier.padding(12.dp)) {
-                    TextButton(onClick = { shareDialog = false; context.copyPlayerText(url) }) { Text("复制链接") }
-                    TextButton(onClick = {
+        val messageContent = if (oid == null && shareToMessage != null && current.bvid == activeBvid) {
+            detail?.takeIf { it.text("bvid", activeBvid) == activeBvid }?.let(::audioMessageShareContent)
+        } else null
+        Dialog(onDismissRequest = { shareDialog = false }) {
+            Surface(shape = MaterialTheme.shapes.extraLarge, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
+                Column(Modifier.widthIn(min = 280.dp).width(IntrinsicSize.Max)
+                    .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+                    AudioShareOption("复制链接") { shareDialog = false; context.copyPlayerText(url) }
+                    AudioShareOption("其它app打开") {
                         shareDialog = false
                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(url)), null))
-                    }) { Text("其它app打开") }
-                    TextButton(onClick = { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }) { Text("分享视频") }
-                    TextButton(onClick = { shareDialog = false; actionsModel.showRepost() }) { Text("分享至动态") }
+                    }
+                    AudioShareOption("分享视频") { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }
+                    AudioShareOption("分享至动态") { shareDialog = false; actionsModel.showRepost() }
+                    if (messageContent != null) AudioShareOption("分享至消息") {
+                        shareDialog = false
+                        messageShare = messageContent
+                    }
                 }
             }
         }
     }
+    messageShare?.let { content -> shareToMessage?.invoke(content) { messageShare = null } }
     if (actions.repost != null && current != null) ModalBottomSheet(onDismissRequest = { actionsModel.editRepost(null) }) {
         Column(Modifier.fillMaxWidth().padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -541,4 +558,25 @@ fun AudioScreen(
         stopAt = deadline; timerWaiting = false; PlaybackTransport.stopAtMs = if (waitForCompletion) 0 else deadline; timerDialog = false
     }, enabled = minutes.toIntOrNull()?.let { it > 0 } == true) { Text("确定") } },
         dismissButton = { TextButton(onClick = { timerDialog = false }) { Text("取消") } })
+}
+
+@Composable
+private fun AudioShareOption(label: String, action: () -> Unit) {
+    Text(label, Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = action)
+        .padding(horizontal = 16.dp, vertical = 14.dp), style = MaterialTheme.typography.bodyMedium)
+}
+
+internal fun audioMessageShareContent(detail: JsonObject): JsonObject? {
+    val aid = detail.number("aid").takeIf { it > 0 } ?: return null
+    val title = detail.text("title")
+    val owner = detail.obj("owner")
+    return buildJsonObject {
+        put("id", aid.toString())
+        put("title", title)
+        put("headline", title)
+        put("source", 5)
+        put("thumb", detail.text("pic"))
+        put("author", owner.text("name"))
+        put("author_id", owner.number("mid").toString())
+    }
 }

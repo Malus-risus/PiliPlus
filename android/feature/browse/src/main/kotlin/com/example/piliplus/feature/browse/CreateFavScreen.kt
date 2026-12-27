@@ -90,7 +90,7 @@ private const val FAV_TITLE_LIMIT = 20
 private const val FAV_INTRO_LIMIT = 200
 private const val FAV_COVER_LIMIT = 20 * 1024 * 1024
 
-private fun String.limitFavoriteField(maxLength: Int): String {
+internal fun String.limitInputCharacters(maxLength: Int): String {
     if (length <= maxLength) return this
     // Android 8's regex engine can split a joined emoji at the field limit.
     val characters = BreakIterator.getCharacterInstance(Locale.ROOT)
@@ -205,9 +205,9 @@ internal class CreateFavViewModel(
         if (mediaId != null) load()
     }
 
-    fun setTitle(value: String) = mutableState.update { it.copy(title = value.limitFavoriteField(FAV_TITLE_LIMIT)) }
+    fun setTitle(value: String) = mutableState.update { it.copy(title = value.limitInputCharacters(FAV_TITLE_LIMIT)) }
 
-    fun setIntro(value: String) = mutableState.update { it.copy(intro = value.limitFavoriteField(FAV_INTRO_LIMIT)) }
+    fun setIntro(value: String) = mutableState.update { it.copy(intro = value.limitInputCharacters(FAV_INTRO_LIMIT)) }
 
     fun setPublic(value: Boolean) = mutableState.update { it.copy(isPublic = value) }
 

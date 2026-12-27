@@ -2,6 +2,12 @@
 
 All Kotlin/Gradle compilation, unit tests, lint, APK assembly and emulator tests run in GitHub Actions. No local compilation or test execution is permitted for this migration. Local YAML/TOML/XML parsing, source review and Git diff checks are static evidence only.
 
+## Medal settings follow-up
+
+[PR run 52152013113](https://github.com/Malus-risus/PiliPlus/actions/runs/52152013113), attempt 1, passed on `6775ebd6b8b79aba177ac28b7d247b61226ea9c6`. The build, both APK uploads and lint passed (10 lint XML files with no Error/Fatal). The JVM XML declares and contains 893 cases in 107 suites. API 26 and API 37.2 each report 89 app cases in 15 suites and 39 account cases in 3 suites. All counts match the test cases in the reports; there are no failures, errors or skips. Both devices passed the long inline-emote draft and guest SuperChat history regressions. The duplicate [push run 52152008802](https://github.com/Malus-risus/PiliPlus/actions/runs/52152008802) was cancelled and is not used as evidence.
+
+This evidence does not cover later message sharing or the viewer rank panel and does not establish route parity.
+
 ## Live integration (2026-12-28 CST)
 
 [PR run 52150923577](https://github.com/Malus-risus/PiliPlus/actions/runs/52150923577) on `8642f41f0a12c9280164139b503fafdd77b17ead` failed in Browse. The uploaded XML contains 893 cases in 107 suites with 7 failures, no errors or skips. Four medal cases reported an illegal JVM method name in `FansMedalScreenKt`, two timed out and the following reply test reported uncaught exceptions from the medal tests. All 48 live player cases passed. Both emulator suites were skipped. The duplicate [push run 52150917956](https://github.com/Malus-risus/PiliPlus/actions/runs/52150917956) was cancelled.

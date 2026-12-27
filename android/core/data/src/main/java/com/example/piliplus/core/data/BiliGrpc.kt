@@ -91,7 +91,8 @@ class BiliGrpc(private val api: BiliApiClient, private val buvid: suspend () -> 
     private val client by lazy { api.httpClient.newBuilder().followRedirects(false).build() }
 
     suspend fun request(service: String, method: String, data: ByteArray): ByteArray = withContext(Dispatchers.IO) {
-        require(service == "bilibili.app.listener.v1.Listener" || service == "bilibili.main.community.reply.v1.Reply")
+        require(service == "bilibili.app.listener.v1.Listener" || service == "bilibili.main.community.reply.v1.Reply" ||
+            service == "bilibili.im.interface.v1.ImInterface" && (method == "ShareList" || method == "SendMsg"))
         require(method.isNotEmpty() && method.all { it.isLetterOrDigit() })
         val url = "${BiliHttp.appBaseUrl}/$service/$method"
         val session = api.session.bind(url)
