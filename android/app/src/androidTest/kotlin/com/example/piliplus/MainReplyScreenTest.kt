@@ -1,10 +1,12 @@
 package com.example.piliplus
 
 import android.graphics.Bitmap
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -12,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
@@ -71,7 +74,10 @@ class MainReplyScreenTest {
         }
         compose.onNodeWithText("发送").assertIsEnabled()
         val screenshot = cache.listFiles().orEmpty().single { it !in existing && it.name.startsWith("reply-") }
-        compose.onNodeWithContentDescription("已选图片 1").performClick()
+        // Tap exposed image pixels, away from both buttons overlaid on the right.
+        compose.onNodeWithContentDescription("已选图片 1").performTouchInput {
+            click(Offset(width / 8f, height * .96f))
+        }
         compose.onNodeWithText("1/1").assertIsDisplayed()
         compose.onNodeWithContentDescription("图片 1/1").assertIsDisplayed().performClick()
         compose.onNodeWithText("1/1").assertDoesNotExist()
