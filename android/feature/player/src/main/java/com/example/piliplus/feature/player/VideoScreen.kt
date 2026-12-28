@@ -74,6 +74,7 @@ fun VideoScreen(
     repository: BiliRepository,
     bvid: String,
     settingsRepository: SettingsRepository,
+    videoDanmaku: VideoDanmakuRepository,
     onBack: () -> Unit = {},
     onHome: () -> Unit,
     onVideo: (String) -> Unit = {},
@@ -86,7 +87,6 @@ fun VideoScreen(
     startMs: Long? = null,
     aid: Long? = null,
     progressStore: PlaybackProgressStore? = null,
-    blockedWords: List<String> = emptyList(),
     onAudio: (String, Long, Long?) -> Unit = { _, _, _ -> },
     preferences: PlayerPreferences = PlayerPreferences(),
     modifier: Modifier = Modifier,
@@ -470,7 +470,7 @@ fun VideoScreen(
         }
     }
     LaunchedEffect(source?.cid, segment, showDanmaku) {
-        source?.takeIf { showDanmaku }?.let { model.requestDanmaku(it.cid, segment) }
+        source?.takeIf { showDanmaku }?.let { model.requestDanmaku(videoDanmaku, it.cid, segment) }
     }
     LaunchedEffect(selectedSubtitle, source?.cid) { model.requestSubtitle(source?.subtitles?.getOrNull(selectedSubtitle)) }
     LaunchedEffect(source?.cid, resolvedPreferences.showSeekPreview) {
@@ -684,7 +684,7 @@ fun VideoScreen(
             if (player != null && ownsCurrentMedia && activeOwner == ownershipToken) PlayerSurface(player,
                 modifier = playerModifier
                     .onGloballyPositioned { playerBounds = it.boundsInWindow() },
-                danmaku = ui.danmaku, showDanmaku = showDanmaku, blockedWords = blockedWords, subtitles = ui.subtitleCues, preferences = resolvedPreferences, ownershipToken = ownershipToken,
+                danmaku = ui.danmaku, showDanmaku = showDanmaku, subtitles = ui.subtitleCues, preferences = resolvedPreferences, ownershipToken = ownershipToken,
                 onPosition = { position = it }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen,
                 fullscreenVideoIsVertical = ratio < 1f, error = error ?: ui.error, onRetry = { reload++ },
                 onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } },

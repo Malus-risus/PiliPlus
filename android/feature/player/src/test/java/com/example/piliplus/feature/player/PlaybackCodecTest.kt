@@ -1,6 +1,9 @@
 package com.example.piliplus.feature.player
 
 import androidx.media3.common.util.UnstableApi
+import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleType
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -29,6 +32,37 @@ class PlaybackCodecTest {
     }
     @Test fun truncatedDanmakuIsRejectedInsteadOfReadingPastBuffer() {
         assertThrows(IllegalArgumentException::class.java) { DanmakuCodec.protobuf(hex("0a7f08")) }
+    }
+
+    @Test fun onlyLoggedInSelfSkipsDanmakuRulesAndMerging() {
+        val source = DanmakuCodec.protobuf(hex("0a23087b10d20918012019288080fc073207613632313664393a06e4bda0e5a5bdb201012a")).single()
+        val account = Account("active", 33, "test")
+        val matches = listOf(
+            DanmakuRule("word", DanmakuRuleType.WORD, "你好"),
+            DanmakuRule("regex", DanmakuRuleType.REGEX, "/^你/"),
+            DanmakuRule("user", DanmakuRuleType.USER, "a6216d9"),
+        )
+        val input = listOf(source, source.copy(id = 456))
+        assertEquals(input.map { it.copy(isSelf = true) }, ingestVideoDanmaku(input, matches, account, merge = true))
+        for (other in listOf(null, account.copy(needsLogin = true), account.copy(mid = 34))) {
+            for (rule in matches) assertTrue(ingestVideoDanmaku(input, listOf(rule), other, merge = false).isEmpty())
+        }
+        val different = source.copy(midHash = "0a6216d9")
+        assertEquals(listOf(different), ingestVideoDanmaku(listOf(different), listOf(matches.last()), account, merge = false))
+    }
+
+    @Test fun danmakuMergeUsesTheFirstSenderInWireOrderBeforeSortingOrFiltering() {
+        val blocked = Danmaku(1, 3000, 1, 0, "same", midHash = "blocked")
+        val visible = blocked.copy(id = 2, timeMs = 1000, midHash = "other")
+        val own = blocked.copy(id = 3, timeMs = 2000, midHash = "a6216d9")
+        val account = Account("active", 33, "test")
+        val rules = listOf(DanmakuRule("1", DanmakuRuleType.USER, "blocked"))
+        assertEquals(listOf(own.copy(isSelf = true)),
+            ingestVideoDanmaku(listOf(blocked, visible, own), rules, account, merge = true))
+        assertEquals(listOf(visible.copy(count = 2), own.copy(isSelf = true)),
+            ingestVideoDanmaku(listOf(visible, own, blocked), rules, account, merge = true))
+        assertEquals(listOf(visible, own.copy(isSelf = true)),
+            ingestVideoDanmaku(listOf(own, blocked, visible), rules, account, merge = false))
     }
 
     private fun source() = PlaybackSource.parse("BV1fixture", 7, "fixture", "", Json.parseToJsonElement("""

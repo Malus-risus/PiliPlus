@@ -659,6 +659,7 @@ private fun AppDestination(
         )
         "download" -> DownloadScreen(
             repository = graph.repository,
+            videoDanmaku = graph.videoDanmaku,
             onBack = onBack,
             progressStore = graph.progress,
             feedback = feedback,
@@ -690,6 +691,7 @@ private fun AppDestination(
             } else VideoScreen(
                 repository = graph.repository,
                 settingsRepository = graph.settings,
+                videoDanmaku = graph.videoDanmaku,
                 mediaArguments = args,
                 mediaCover = { raw, addLater, dismiss ->
                     com.example.piliplus.feature.browse.MediaListCoverDialog(raw, graph.api, addLater, dismiss)

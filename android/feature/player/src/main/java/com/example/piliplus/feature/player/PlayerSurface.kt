@@ -56,7 +56,6 @@ internal fun PlayerSurface(
     modifier: Modifier = Modifier,
     danmaku: List<Danmaku> = emptyList(),
     showDanmaku: Boolean = true,
-    blockedWords: List<String> = emptyList(),
     subtitles: List<SubtitleCue> = emptyList(),
     onPip: () -> Unit = {},
     onPosition: (Long) -> Unit = {},
@@ -294,7 +293,7 @@ internal fun PlayerSurface(
             }
         }) {
         if (video) ContentFrame(player = player, modifier = Modifier.matchParentSize(), contentScale = ContentScale.Fit)
-        position?.let { DanmakuOverlay(danmaku, it, showDanmaku && !pip, blockedWords, Modifier.matchParentSize(), preferences, fullscreen) }
+        position?.let { DanmakuOverlay(danmaku, it, showDanmaku && !pip, Modifier.matchParentSize(), preferences, fullscreen) }
         val cue = position?.let { current -> subtitles.lastOrNull { current in it.startMs until it.endMs } }
         cue?.let { Text(it.text, color = Color.White, style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = if (controls && !locked) 88.dp else 24.dp).background(Color.Black.copy(alpha = 0.7f)).padding(6.dp)) }

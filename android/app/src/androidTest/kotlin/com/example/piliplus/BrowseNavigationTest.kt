@@ -253,10 +253,10 @@ class BrowseNavigationTest {
             }
             server.start()
             val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
-            val settings = awaitTestAppGraph().settings
+            val graph = awaitTestAppGraph()
             compose.setContent {
                 MaterialTheme {
-                    if (show.value) VideoScreen(repository, "", settings, onHome = {}, episodeId = 10, seasonId = 88, pugv = true,
+                    if (show.value) VideoScreen(repository, "", graph.settings, graph.videoDanmaku, onHome = {}, episodeId = 10, seasonId = 88, pugv = true,
                         replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
                         onNotice = { notices += it })
                 }
@@ -424,10 +424,10 @@ class BrowseNavigationTest {
             server.start()
             val api = BiliApiClient(baseUrl = server.url("/").toString())
             val repository = BiliRepository(api)
-            val settings = awaitTestAppGraph().settings
+            val graph = awaitTestAppGraph()
             compose.setContent {
                 MaterialTheme {
-                    if (show.value) VideoScreen(repository, "BV17x411w7KC", settings, onHome = {}, onBack = { backs++ },
+                    if (show.value) VideoScreen(repository, "BV17x411w7KC", graph.settings, graph.videoDanmaku, onHome = {}, onBack = { backs++ },
                         replies = { args, list, _, _, _, openThread ->
                             commentList = list
                             BrowseScreen("reply", args, { _, _ -> }, api, dataSource = source,

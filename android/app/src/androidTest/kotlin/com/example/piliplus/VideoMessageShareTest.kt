@@ -37,6 +37,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.SeasonAccounts
 import com.example.piliplus.feature.player.VideoDynamicShare
 import com.example.piliplus.feature.player.VideoScreen
+import com.example.piliplus.feature.player.VideoDanmakuRepository
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -105,6 +106,7 @@ class VideoMessageShareTest {
                 server.start()
                 val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
                 val settings = awaitTestAppGraph().settings
+                val videoDanmaku = VideoDanmakuRepository(settings, sessions)
                 compose.setContent {
                     PiliPlusTheme {
                         if (show.value) {
@@ -117,7 +119,7 @@ class VideoMessageShareTest {
                                 }
                             }
                             CompositionLocalProvider(LocalContext provides shareContext) {
-                                VideoScreen(repository, "", settings, onHome = {}, episodeId = 10, seasonId = 88, pugv = false,
+                                VideoScreen(repository, "", settings, videoDanmaku, onHome = {}, episodeId = 10, seasonId = 88, pugv = false,
                                     replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
                                     accountId = account?.id,
                                     seasonAccounts = SeasonAccounts(

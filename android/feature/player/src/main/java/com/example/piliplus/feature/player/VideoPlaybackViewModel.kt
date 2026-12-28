@@ -305,7 +305,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
         playbackIntent.onConfigured(configuration, playWhenReady)
     }
 
-    fun requestDanmaku(cid: Long, segment: Long) {
+    fun requestDanmaku(videoDanmaku: VideoDanmakuRepository, cid: Long, segment: Long) {
         if (cid != danmakuCid) {
             danmakuRequest?.cancel()
             danmakuCid = cid
@@ -316,7 +316,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
         danmakuRequest?.cancel()
         danmakuRequest = viewModelScope.launch {
             try {
-                val entries = loadDanmaku(repository, cid, segment)
+                val entries = videoDanmaku.segment(repository, cid, segment)
                 if (danmakuCid != cid) return@launch
                 mutableState.update { it.copy(danmaku = (it.danmaku + entries).distinctBy { dm -> Triple(dm.id, dm.timeMs, dm.text) }.sortedBy(Danmaku::timeMs).takeLast(100_000)) }
                 loadedSegments += segment
@@ -355,7 +355,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
 
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
 
-    fun addSentDanmaku(item: Danmaku) = mutableState.update { it.copy(danmaku = it.danmaku + item) }
+    fun addSentDanmaku(item: Danmaku) = mutableState.update { it.copy(danmaku = it.danmaku + item.copy(isSelf = true)) }
 
     private fun loadRelated(bvid: String) {
         if (bvid.isBlank() || bvid == relatedKey) return

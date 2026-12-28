@@ -1,5 +1,7 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleType
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.PreferenceBox
 import kotlinx.serialization.json.*
@@ -28,7 +30,7 @@ class PlayerParityTest {
     @Test fun coloredDanmakuBecomesWhiteInsteadOfDisappearing() {
         val item = Danmaku(1, 1000, 1, 0xff0000, "彩色弹幕")
         val preferences = PlayerPreferences(danmakuBlockTypes = setOf(6))
-        assertTrue(danmakuVisible(item, 2000, emptyList(), preferences))
+        assertTrue(danmakuVisible(item, 2000, preferences))
         assertEquals(-1, danmakuColor(item, preferences))
         assertEquals(0xffff0000.toInt(), danmakuColor(item, preferences.copy(danmakuBlockTypes = emptySet())))
     }
@@ -37,13 +39,17 @@ class PlayerParityTest {
         val item = Danmaku(1, 1000, 4, 0xffffff, "Hello PiliPlus", weight = 5)
         val preferences = PlayerPreferences(danmakuDurationMs = 7000, danmakuStaticDurationMs = 4000)
         assertEquals(4000L, danmakuDuration(item, preferences))
-        assertTrue(danmakuVisible(item, 4999, emptyList(), preferences))
-        assertFalse(danmakuVisible(item, 5000, emptyList(), preferences))
-        assertFalse(danmakuVisible(item, 999, emptyList(), preferences))
-        assertFalse(danmakuVisible(item, 2000, listOf("piliplus"), preferences))
-        assertFalse(danmakuVisible(item, 2000, emptyList(), preferences.copy(danmakuBlockTypes = setOf(4))))
-        assertFalse(danmakuVisible(item, 2000, emptyList(), preferences.copy(danmakuWeight = 6)))
-        assertTrue(danmakuVisible(item, 2000, emptyList(), preferences.copy(danmakuWeight = 5)))
+        assertTrue(danmakuVisible(item, 4999, preferences))
+        assertFalse(danmakuVisible(item, 5000, preferences))
+        assertFalse(danmakuVisible(item, 999, preferences))
+        val word = DanmakuRule("1", DanmakuRuleType.WORD, "piliplus")
+        assertEquals(listOf(item), ingestVideoDanmaku(listOf(item), listOf(word), null, merge = false))
+        assertTrue(ingestVideoDanmaku(listOf(item), listOf(word.copy(value = "PiliPlus")), null, merge = false).isEmpty())
+        val regex = word.copy(type = DanmakuRuleType.REGEX, value = "/piliplus$/")
+        assertTrue(ingestVideoDanmaku(listOf(item), listOf(regex), null, merge = false).isEmpty())
+        assertFalse(danmakuVisible(item, 2000, preferences.copy(danmakuBlockTypes = setOf(4))))
+        assertFalse(danmakuVisible(item, 2000, preferences.copy(danmakuWeight = 6)))
+        assertTrue(danmakuVisible(item, 2000, preferences.copy(danmakuWeight = 5)))
         assertEquals(7000L, danmakuDuration(item, preferences.copy(danmakuStaticToScroll = true)))
     }
 

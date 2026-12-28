@@ -231,6 +231,16 @@ object OfflineDownloads {
     private val sidecars = mutableMapOf<String, JsonObject>()
     private fun directory(context: Context, id: String) = offlineSidecarDirectory(File(context.filesDir, "offline-sidecars"), id)
 
+    internal fun readDanmaku(context: Context, entry: OfflineDownload): ByteArray? {
+        if (!entry.complete || entry.cid <= 0) return null
+        val directory = directory(context, entry.groupId) ?: return null
+        val metadata = readOfflineSidecar(directory) ?: return null
+        if (metadata.number("cid") != entry.cid || metadata.text("bvid") != entry.bvid) return null
+        if (JsonPrimitive("danmaku.pb") !in (metadata["files"] as? JsonArray).orEmpty()) return null
+        val file = File(directory, "danmaku.pb")
+        return if (file.regularFile()) file.readBytes() else null
+    }
+
     private fun sidecar(context: Context, id: String): JsonObject = sidecars.getOrPut(id) {
         try { directory(context, id)?.let(::readOfflineSidecar) ?: JsonObject(emptyMap()) }
         catch (_: Exception) { JsonObject(emptyMap()) }

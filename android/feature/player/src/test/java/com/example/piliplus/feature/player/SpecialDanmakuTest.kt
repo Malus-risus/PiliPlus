@@ -1,5 +1,7 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleType
 import com.example.piliplus.core.data.grpcProto as listenerProto
 
 import org.junit.Assert.*
@@ -15,11 +17,15 @@ class SpecialDanmakuTest {
         assertEquals(36, item.fontSize)
         assertEquals(0xffabcdef.toInt(), danmakuColor(item, preferences))
         assertEquals(2000L, danmakuDuration(item, preferences))
-        assertTrue(danmakuVisible(item, 2999, listOf("sans-serif"), preferences))
-        assertFalse(danmakuVisible(item, 3000, emptyList(), preferences))
-        assertFalse(danmakuVisible(item, 2000, listOf("字幕"), preferences))
-        assertFalse(danmakuVisible(item, 2000, emptyList(), preferences.copy(danmakuBlockTypes = setOf(7))))
-        assertFalse(danmakuVisible(item, 2000, emptyList(), preferences.copy(danmakuWeight = 6)))
+        assertTrue(danmakuVisible(item, 2999, preferences))
+        assertFalse(danmakuVisible(item, 3000, preferences))
+        // The original controller filters the full JSON before the painter extracts the subtitle.
+        for (word in listOf("sans-serif", "字幕")) {
+            val rule = DanmakuRule("1", DanmakuRuleType.WORD, word)
+            assertTrue(ingestVideoDanmaku(listOf(item), listOf(rule), null, merge = false).isEmpty())
+        }
+        assertFalse(danmakuVisible(item, 2000, preferences.copy(danmakuBlockTypes = setOf(7))))
+        assertFalse(danmakuVisible(item, 2000, preferences.copy(danmakuWeight = 6)))
         val special = requireNotNull(specialDanmaku(raw))
         assertFalse(special.outline)
         assertEquals(0.5f, special.frame(400).point.x, 0.001f)
@@ -36,7 +42,7 @@ class SpecialDanmakuTest {
         assertEquals(SpecialPoint(1f, 0.5f), data.frame(1500).point)
         for (raw in listOf("[]", "raw", """["NaN",0,"1",3,"bad"]""", """[0,0,"1",0,"bad"]""")) {
             assertNull(specialDanmaku(raw))
-            assertFalse(danmakuVisible(Danmaku(1, 0, 7, 0, raw), 0, emptyList(), PlayerPreferences()))
+            assertFalse(danmakuVisible(Danmaku(1, 0, 7, 0, raw), 0, PlayerPreferences()))
         }
     }
 }

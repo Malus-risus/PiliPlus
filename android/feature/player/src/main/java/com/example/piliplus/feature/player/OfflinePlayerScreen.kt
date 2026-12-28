@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -38,17 +39,31 @@ private fun saveOfflineProgress(context: Context, player: MediaController, owner
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
 @Composable
-fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: Modifier = Modifier, progressStore: PlaybackProgressStore? = null) {
+fun OfflinePlayerScreen(
+    downloadId: String,
+    videoDanmaku: VideoDanmakuRepository,
+    onBack: () -> Unit = {},
+    modifier: Modifier = Modifier,
+    progressStore: PlaybackProgressStore? = null,
+) {
     val context = LocalContext.current
     val ownershipToken = remember { java.util.UUID.randomUUID().toString() }
     val configuration = LocalConfiguration.current
     val pip = remember(configuration) { context.activity()?.isInPictureInPictureMode == true }
     var fullscreen by remember { mutableStateOf(false) }
-    val downloads by OfflineDownloads.entries.collectAsState()
+    val downloads by OfflineDownloads.entries.collectAsStateWithLifecycle()
     val download = downloads.firstOrNull { it.id == downloadId }
+    val saved by videoDanmaku.preferences.collectAsStateWithLifecycle()
+    val preferences = remember(saved) { PlayerPreferences().withSettings(saved) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableIntStateOf(0) }
+    var danmaku by remember(downloadId, download?.groupId, reload) { mutableStateOf(emptyList<Danmaku>()) }
+    LaunchedEffect(controller, download?.groupId, download?.complete, preferences.showDanmaku) {
+        if (controller != null && preferences.showDanmaku && download != null) {
+            danmaku = videoDanmaku.offline(context.applicationContext, download)
+        }
+    }
     LaunchedEffect(downloadId, reload, progressStore) {
         withContext(Dispatchers.Main.immediate) {
             error = null
@@ -102,7 +117,8 @@ fun OfflinePlayerScreen(downloadId: String, onBack: () -> Unit = {}, modifier: M
     BackHandler(fullscreen && !pip) { fullscreen = false; fullscreenExitOrientation(0)?.let { context.activity()?.requestedOrientation = it } }
     Scaffold(modifier = modifier, topBar = { if (!fullscreen && !pip) TopAppBar(title = { Text(download?.groupTitle ?: "离线播放") }, navigationIcon = { TextButton(onClick = onBack) { Text("返回") } }) }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            controller?.let { PlayerSurface(it, modifier = Modifier.fillMaxWidth().weight(1f), showDanmaku = false,
+            controller?.let { PlayerSurface(it, modifier = Modifier.fillMaxWidth().weight(1f),
+                danmaku = danmaku, showDanmaku = preferences.showDanmaku, preferences = preferences,
                 fullscreen = fullscreen, onFullscreen = { expanded -> fullscreen = expanded }, onPip = { enterPlayerPip(context) },
                 error = error, onRetry = { reload++ }, ownershipToken = ownershipToken) }
                 ?: if (error == null) CircularProgressIndicator() else Unit

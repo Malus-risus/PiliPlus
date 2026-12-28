@@ -5,18 +5,12 @@ import android.content.SharedPreferences
 import com.example.piliplus.core.data.DanmakuRule
 import com.example.piliplus.core.data.DanmakuRuleFilter
 import com.example.piliplus.core.data.DanmakuRuleType
-import java.util.zip.CRC32
+import com.example.piliplus.core.data.videoUidHash
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-
-/** The video API accepts CRC32 of the ASCII UID, not the UID itself (or a padded hash). */
-internal fun videoUidHash(uid: String): String {
-    require(uid.isNotEmpty() && uid.all { it in '0'..'9' }) { "请输入用户UID" }
-    return CRC32().apply { update(uid.toByteArray(Charsets.US_ASCII)) }.value.toString(16)
-}
 
 internal class LiveDanmakuRuleStore(
     context: Context,

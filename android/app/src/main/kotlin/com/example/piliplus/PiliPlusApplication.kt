@@ -14,6 +14,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.browse.BrowseHomeTab
 import com.example.piliplus.feature.player.PlaybackPosition
 import com.example.piliplus.feature.player.PlaybackProgressStore
+import com.example.piliplus.feature.player.VideoDanmakuRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +70,7 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     // First read after startup data is ready. Activity recreation is not an app restart.
     internal val launchNavigation by lazy { LaunchNavigation(settings.preferences.value) }
     val sessions = SessionRepository(context, operationScope, deviceBuvid = settings::deviceBuvid)
+    val videoDanmaku = VideoDanmakuRepository(settings, sessions)
     val database = PiliDatabase.create(context)
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
