@@ -139,11 +139,14 @@ internal fun readOfflineSidecar(directory: File): JsonObject? {
     return Json.parseToJsonElement(file.readText()).jsonObject.takeIf { it.text("group") == directory.name && it.text("format") == "piliplus-media3-v1" }
 }
 
-internal fun saveOfflineSidecar(directory: File, changes: JsonObject, files: Map<String, ByteArray> = emptyMap()) {
+internal fun saveOfflineSidecar(
+    directory: File, changes: JsonObject, files: Map<String, ByteArray> = emptyMap(),
+    publishEntry: (File, ByteArray) -> Unit = File::writeOfflineFile,
+) {
     val entry = File(directory, "entry.json")
     val previous = readOfflineSidecar(directory)
-    if (previous == null) {
-        check(directory.mkdir() || directory.list()?.isEmpty() == true) { "缓存目录已被占用" }
+    if (previous == null && Files.exists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+        check(directory.list()?.isEmpty() == true) { "缓存目录已被占用" }
     }
     val owned = previous?.get("files") as? JsonArray
     val names = owned?.map { it.jsonPrimitive.content }.orEmpty().toSet()
@@ -151,7 +154,7 @@ internal fun saveOfflineSidecar(directory: File, changes: JsonObject, files: Map
         require(offlineFileName(name))
         val target = File(directory, name)
         require(!Files.isSymbolicLink(target.parentFile!!.toPath()))
-        check(!target.exists() || name in names && target.regularFile()) { "缓存文件已被占用" }
+        check(!Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS) || name in names && target.regularFile()) { "缓存文件已被占用" }
         target
     }
     val next = buildJsonObject {
@@ -161,12 +164,26 @@ internal fun saveOfflineSidecar(directory: File, changes: JsonObject, files: Map
         put("group", directory.name)
         put("files", JsonArray((names + files.keys).map(::JsonPrimitive)))
     }
-    for ((name, target) in targets) {
-        target.parentFile!!.mkdirs()
-        target.writeOfflineFile(files.getValue(name))
+    val createdDirectories = mutableListOf<File>()
+    val publishedUnregistered = mutableListOf<File>()
+    try {
+        if (directory.mkdir()) createdDirectories += directory
+        for ((name, target) in targets) {
+            val parent = target.parentFile!!
+            if (parent != directory && parent.mkdir()) createdDirectories += parent
+            target.writeOfflineFile(files.getValue(name))
+            if (name !in names) publishedUnregistered += target
+        }
+        // A file-only replacement must not report failure after replacing the owned bytes.
+        if (next != previous) publishEntry(entry, next.toString().encodeToByteArray())
+    } catch (failure: Exception) {
+        // An unregistered file would prevent a retry from claiming its own output.
+        for (file in publishedUnregistered.asReversed() + createdDirectories.asReversed()) {
+            try { Files.deleteIfExists(file.toPath()) }
+            catch (cleanup: Exception) { failure.addSuppressed(cleanup) }
+        }
+        throw failure
     }
-    // A file-only replacement must not report failure after replacing the owned bytes.
-    if (next != previous) entry.writeOfflineFile(next.toString().encodeToByteArray())
 }
 
 internal fun deleteOfflineSidecar(directory: File) {

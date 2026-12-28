@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.player
 
 import java.io.File
+import java.io.IOException
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -24,6 +25,52 @@ class OfflineDownloadMetadataTest {
         assertArrayEquals(byteArrayOf(2), File(dir, "danmaku.pb").readBytes())
         assertEquals(registered, entry.readText())
         assertEquals(originalTime, entry.lastModified())
+    }
+
+    @Test fun firstRegistrationFailureRemovesPublishedFilesAndAllowsRetry() {
+        val dir = File(temporary.root, "BV1fixture-42")
+        val identity = buildJsonObject { put("cid", 42L); put("bvid", "BV1fixture") }
+        val files = mapOf("danmaku.pb" to byteArrayOf(1), "subtitles/1.subtitle" to byteArrayOf(2))
+        val rejected = IOException("entry registration failed")
+
+        val failure = runCatching {
+            saveOfflineSidecar(dir, identity, files) { entry, _ ->
+                assertEquals(File(dir, "entry.json"), entry)
+                assertFalse(entry.exists())
+                for ((path, bytes) in files) assertArrayEquals(bytes, File(dir, path).readBytes())
+                throw rejected
+            }
+        }.exceptionOrNull()
+        assertSame(rejected, failure)
+        assertFalse(dir.exists())
+
+        saveOfflineSidecar(dir, identity, files)
+        assertEquals(JsonArray(files.keys.map(::JsonPrimitive)), readOfflineSidecar(dir)?.get("files"))
+        for ((path, bytes) in files) assertArrayEquals(bytes, File(dir, path).readBytes())
+    }
+
+    @Test fun failedRegistrationOfNewFilesPreservesExistingSidecar() {
+        val dir = File(temporary.root, "BV1fixture-42")
+        val identity = buildJsonObject { put("cid", 42L); put("bvid", "BV1fixture") }
+        val danmaku = byteArrayOf(1)
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to danmaku))
+        val previous = File(dir, "entry.json").readBytes()
+        val files = mapOf("subtitles/1.subtitle" to byteArrayOf(2))
+        val rejected = IOException("entry registration failed")
+
+        val failure = runCatching {
+            saveOfflineSidecar(dir, identity, files) { _, _ ->
+                assertTrue(File(dir, "subtitles/1.subtitle").isFile)
+                throw rejected
+            }
+        }.exceptionOrNull()
+        assertSame(rejected, failure)
+        assertArrayEquals(previous, File(dir, "entry.json").readBytes())
+        assertArrayEquals(danmaku, File(dir, "danmaku.pb").readBytes())
+        assertFalse(File(dir, "subtitles").exists())
+
+        saveOfflineSidecar(dir, identity, files)
+        assertTrue(File(dir, "subtitles/1.subtitle").isFile)
     }
 
     @Test fun separatePagesKeepTheirMediaTitlePageTitleAndCollectionIdentity() {
