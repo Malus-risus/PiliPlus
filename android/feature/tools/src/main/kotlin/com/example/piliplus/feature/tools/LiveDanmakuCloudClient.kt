@@ -11,8 +11,8 @@ class LiveDanmakuCloudClient(
     private val cookieHeader: (String) -> String?,
     private val wbiQuery: (suspend (Map<String, String>) -> Map<String, String>)?,
     private val baseUrl: String = "https://api.live.bilibili.com",
-) : DanmakuCloudGateway {
-    override suspend fun rules(): List<DanmakuRule> {
+) {
+    suspend fun rules(): List<DanmakuRule> {
         require(roomId.toLongOrNull()?.let { it > 0 } == true) { "请从直播间打开屏蔽管理，或填写直播间 ID" }
         val signer = wbiQuery ?: error("暂时无法读取直播屏蔽规则，请重试")
         val query = signer(mapOf("room_id" to roomId, "from" to "0", "not_mock_enter_effect" to "1", "web_location" to "444.8"))
@@ -33,7 +33,7 @@ class LiveDanmakuCloudClient(
         }
     }
 
-    override suspend fun add(type: DanmakuRuleType, value: String) {
+    suspend fun add(type: DanmakuRuleType, value: String) {
         require(value.isNotBlank())
         when (type) {
             DanmakuRuleType.WORD -> request("/xlive/web-ucenter/v1/banned/AddShieldKeyword", form = mapOf("keyword" to value))
@@ -45,7 +45,7 @@ class LiveDanmakuCloudClient(
         }
     }
 
-    override suspend fun remove(id: String) {
+    suspend fun remove(id: String) {
         when {
             id.startsWith("live:word:") -> {
                 val keyword = id.removePrefix("live:word:")

@@ -31,7 +31,7 @@ class DanmakuCloudClientTest {
             {"id":7,"type":0,"filter":"ABC"},{"id":8,"type":1,"filter":"/^spam$/"},
             {"id":9,"type":2,"filter":"cbf43926"},{"id":10,"type":99,"filter":"future"}
         ]}}"""))
-        val rules = video().rules()
+        val rules = video().rules().rules
         assertEquals(listOf(DanmakuRuleType.WORD, DanmakuRuleType.REGEX, DanmakuRuleType.USER), rules.map { it.type })
         assertEquals(listOf("cloud:7", "cloud:8", "cloud:9"), rules.map { it.id })
         assertTrue(rules.all { it.cloud })
@@ -47,13 +47,17 @@ class DanmakuCloudClientTest {
     }
 
     @Test fun videoUidUsesTheIndependentCrc32GoldenWhileWordsKeepTheirText() = runBlocking {
-        server.enqueue(reply()); server.enqueue(reply()); server.enqueue(reply())
+        server.enqueue(reply("""{"code":0,"data":{"id":8,"type":2,"filter":"cbf43926"}}"""))
+        server.enqueue(reply("""{"code":0,"data":{"id":9,"type":0,"filter":"初音+test & value"}}"""))
+        server.enqueue(reply())
         val client = video()
-        client.add(DanmakuRuleType.USER, "123456789")
+        val added = client.add(DanmakuRuleType.USER, "123456789")
+        assertEquals("cloud:8", added.id)
+        assertEquals("cbf43926", added.value)
         val user = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("POST /x/dm/filter/user/add HTTP/1.1", user.requestLine)
         assertEquals(mapOf("type" to "2", "filter" to "cbf43926", "csrf" to "csrf-value"), form(user.body!!.utf8()))
-        client.add(DanmakuRuleType.WORD, "初音+test & value")
+        assertEquals("cloud:9", client.add(DanmakuRuleType.WORD, "初音+test & value").id)
         val word = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("初音+test & value", form(word.body!!.utf8())["filter"])
         client.remove("cloud:7")

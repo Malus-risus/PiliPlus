@@ -22,12 +22,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.piliplus.core.designsystem.RootFeedbackState
+import kotlinx.coroutines.CoroutineScope
 
 @Composable
 fun ToolsScreen(
     route: String,
     args: Map<String, String>,
     navigate: (String, Map<String, String>) -> Unit,
+    feedback: RootFeedbackState,
+    operationScope: CoroutineScope,
     cookieHeader: (String) -> String? = { null },
     webViewCookies: (() -> List<String>)? = null,
     wbiQuery: (suspend (Map<String, String>) -> Map<String, String>)? = null,
@@ -42,8 +46,18 @@ fun ToolsScreen(
         "/musicDetail" -> MusicScreen(args["musicId"].orEmpty(), repository, settings, navigate, onBack)
         "/dlna" -> DlnaScreen(args, repository, settings, onBack)
         "/sponsorBlock" -> SponsorBlockScreen(args, navigate)
-        "/danmakuBlock" -> DanmakuRulesScreen(cookieHeader, false, args, wbiQuery, requireNotNull(settings))
-        "/liveDmBlockPage" -> DanmakuRulesScreen(cookieHeader, true, args, wbiQuery, null)
+        "/danmakuBlock" -> DanmakuRulesScreen(
+            model = viewModel {
+                DanmakuRulesViewModel(VideoDanmakuRules(DanmakuCloudClient(cookieHeader), requireNotNull(settings), operationScope))
+            },
+            feedback = feedback,
+        )
+        "/liveDmBlockPage" -> DanmakuRulesScreen(
+            model = viewModel {
+                DanmakuRulesViewModel(LiveDanmakuRuleStore(context, args["roomId"].orEmpty(), cookieHeader, wbiQuery))
+            },
+            feedback = feedback,
+        )
         "/logs" -> LogsScreen(logs, onBack)
         else -> ToolsHomeScreen(navigate)
     }
