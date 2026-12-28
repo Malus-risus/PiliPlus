@@ -143,7 +143,7 @@ internal fun mergeSettingEntries(current: JsonObject, entries: Map<String, JsonE
     return JsonObject(current + entries)
 }
 
-class SettingsRepository internal constructor(
+class SettingsRepository(
     private val store: DataStore<Preferences>,
     scope: CoroutineScope,
 ) {
@@ -225,33 +225,29 @@ class SettingsRepository internal constructor(
         return checkNotNull(AppPreferences(settingForEdit(saved)).buvid)
     }
 
-    suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) {
-        require(key.isNotBlank() && key.length <= 128)
-        require(key !in localCacheKeys)
-        validateSettingValue(key, value)
-        val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
-        withContext(Dispatchers.IO) {
-            store.edit { prefs ->
-                val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
-                val updated = JsonObject(source.toMutableMap().apply { put(key, value) })
-                if (box == PreferenceBox.SETTING) writeSetting(prefs, updated, preservePassword = true)
-                else prefs[target] = updated.toString()
-            }
-        }
-    }
+    suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) =
+        setAll(mapOf(key to value), box)
 
     suspend fun setAll(entries: Map<String, JsonElement>, box: PreferenceBox = PreferenceBox.SETTING) {
         val values = entries.toMap()
         if (values.isEmpty()) return
         require(values.keys.none { it in localCacheKeys })
-        validateSettingEntries(values)
+        editBox(box, preservePassword = true) { mergeSettingEntries(it, values) }
+    }
+
+    suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
+        require(key !in localCacheKeys)
+        editBox(box, preservePassword = key != "webdavPassword") { JsonObject(it - key) }
+    }
+
+    private suspend fun editBox(box: PreferenceBox, preservePassword: Boolean, edit: (JsonObject) -> JsonObject) {
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
         withContext(Dispatchers.IO) {
             publicationMutex.withLock {
                 val saved = store.edit { prefs ->
                     val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
-                    val updated = mergeSettingEntries(source, values)
-                    if (box == PreferenceBox.SETTING) writeSetting(prefs, updated, preservePassword = true)
+                    val updated = edit(source)
+                    if (box == PreferenceBox.SETTING) writeSetting(prefs, updated, preservePassword = preservePassword)
                     else prefs[target] = updated.toString()
                 }
                 publishEdited(saved)
@@ -340,20 +336,6 @@ class SettingsRepository internal constructor(
                 prefs[legacyImportsKey] = done + source
             }
             publishEdited(saved)
-        }
-    }
-
-    suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
-        require(key !in localCacheKeys)
-        val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
-        withContext(Dispatchers.IO) {
-            store.edit { prefs ->
-                val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
-                val updated = JsonObject(source.toMutableMap().apply { remove(key) })
-                if (box == PreferenceBox.SETTING) {
-                    writeSetting(prefs, updated, preservePassword = key != "webdavPassword")
-                } else prefs[target] = updated.toString()
-            }
         }
     }
 

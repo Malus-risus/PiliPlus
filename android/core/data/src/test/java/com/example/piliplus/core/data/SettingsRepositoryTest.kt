@@ -41,6 +41,24 @@ class SettingsRepositoryTest {
 
     @After fun closeStore() = runBlocking { scope.coroutineContext.job.cancelAndJoin() }
 
+    @Test fun singleEditsPublishBeforeTheNextReadEvenWithoutACollector() = runBlocking {
+        withTimeout(10_000) {
+            // Keep DataStore running, but prevent the observer from publishing on behalf of the writer.
+            val observer = SupervisorJob()
+            observer.cancel()
+            val repository = SettingsRepository(store, CoroutineScope(observer + Dispatchers.IO))
+            repository.setBoolean("recordSearchHistory", false)
+            assertEquals(false, repository.preferences.value.recordSearchHistory)
+            repository.set("playSpeedDefault", JsonPrimitive(1.5), PreferenceBox.VIDEO)
+            assertEquals(1.5f, repository.preferences.value.playbackSpeed, 0f)
+            repository.reset("recordSearchHistory")
+            assertTrue(repository.preferences.value.recordSearchHistory)
+            assertEquals(1.5f, repository.preferences.value.playbackSpeed, 0f)
+            repository.reset("playSpeedDefault", PreferenceBox.VIDEO)
+            assertTrue(repository.preferences.value.video.isEmpty())
+        }
+    }
+
     @Test fun localRestorePreservesCacheAndIgnoresCacheInOldBackups() = runBlocking {
         withTimeout(10_000) {
             seedSettings()
