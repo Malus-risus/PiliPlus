@@ -93,6 +93,8 @@ internal class PlayerSettingsViewModel(private val settings: SettingsRepository)
         save { settings.set(key, value, box) }
     }
 
+    fun clearQuickFavorite() = save { settings.reset("quickFavId") }
+
     fun saveDanmaku(original: PlayerPreferences, value: PlayerPreferences) = save {
         settings.setAll(value.danmakuChangesFrom(original))
     }

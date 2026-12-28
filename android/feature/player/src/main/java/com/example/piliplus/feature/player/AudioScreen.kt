@@ -40,6 +40,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.Dialog
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -55,6 +56,7 @@ import kotlinx.serialization.json.put
 @Composable
 fun AudioScreen(
     repository: BiliRepository,
+    settingsRepository: SettingsRepository,
     bvid: String,
     onBack: () -> Unit = {},
     cid: Long? = null,
@@ -72,14 +74,14 @@ fun AudioScreen(
     shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
+    val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(settingsRepository))
     val saved by settings.state.collectAsStateWithLifecycle()
     val settingsError by settings.error.collectAsStateWithLifecycle()
     val wifi = remember(context) { context.playerOnWifi() }
     val audioQuality = saved.int(if (wifi) "defaultAudioQa" else "defaultAudioQaCellular", if (wifi) preferences.audioQuality else 30280)
     val resolvedPreferences = preferences.withSettings(saved)
     val identity = oid?.let { "au$it-$memberId" } ?: bvid
-    val model: AudioPlaybackViewModel = viewModel(key = "audio-$identity", factory = AudioPlaybackViewModel.factory(repository, settings))
+    val model: AudioPlaybackViewModel = viewModel(key = "audio-$identity", factory = AudioPlaybackViewModel.factory(repository, settingsRepository))
     val ui by model.state.collectAsStateWithLifecycle()
     val actionsModel: VideoActionsViewModel = viewModel(key = "audio-actions-$accountId-$identity", factory = VideoActionsViewModel.factory(repository))
     val actions by actionsModel.state.collectAsStateWithLifecycle()

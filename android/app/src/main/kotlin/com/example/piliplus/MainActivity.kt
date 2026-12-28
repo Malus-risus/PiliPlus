@@ -791,7 +791,7 @@ private fun AppDestination(
             if (args["itemType"] == "3") {
                 if (oid == null) PageNotice("AU 音频", "此音频链接缺少有效的 AU 编号", onBack)
                 else AudioScreen(
-                    repository = graph.repository, bvid = bvid, onBack = onBack,
+                    repository = graph.repository, settingsRepository = graph.settings, bvid = bvid, onBack = onBack,
                     cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                     preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                     oid = oid, memberId = memberId, onNavigate = navigate,
@@ -802,7 +802,7 @@ private fun AppDestination(
                 )
             } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
             else AudioScreen(
-                repository = graph.repository, bvid = bvid, onBack = onBack,
+                repository = graph.repository, settingsRepository = graph.settings, bvid = bvid, onBack = onBack,
                 cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                 preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                 onNavigate = navigate,

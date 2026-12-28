@@ -3,6 +3,7 @@ package com.example.piliplus.feature.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -158,10 +159,10 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, va
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
 
     companion object {
-        fun factory(repository: BiliRepository, settings: PlayerSettingsViewModel): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        fun factory(repository: BiliRepository, settings: SettingsRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                AudioPlaybackViewModel(repository, AudioListenerRepository(repository.api, settings::audioBuvid)) as T
+                AudioPlaybackViewModel(repository, AudioListenerRepository(repository.api, settings::deviceBuvid)) as T
         }
     }
 }
