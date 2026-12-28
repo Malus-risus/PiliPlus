@@ -296,6 +296,25 @@ class SettingsRepository(
     suspend fun setBoolean(key: String, value: Boolean, box: PreferenceBox = PreferenceBox.SETTING) =
         set(key, JsonPrimitive(value), box)
 
+    suspend fun disableUnavailableDynamicColor() {
+        publicationMutex.withLock {
+            var changed = false
+            val saved = try {
+                store.edit { prefs ->
+                    val current = settingForRead(prefs) ?: return@edit
+                    if (!AppPreferences(current).dynamicColor) return@edit
+                    // Leave credential migration independent of the palette fallback.
+                    prefs[settingKey] = JsonObject(current + ("dynamicColor" to JsonPrimitive(false))).toString()
+                    changed = true
+                }
+            } catch (error: IOException) {
+                if (changed) throw error
+                return@withLock
+            }
+            if (changed) publishEdited(saved)
+        }
+    }
+
     suspend fun blockUser(mid: Long) {
         require(mid > 0) { "用户标识缺失" }
         editLocalCache { cache ->

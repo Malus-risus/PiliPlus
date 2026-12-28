@@ -8,6 +8,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -30,6 +32,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -42,25 +47,49 @@ class DynamicColorTest {
     @get:Rule val folder = TemporaryFolder(app.cacheDir)
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private suspend fun openSettings(): SettingsRepository {
+    private suspend fun openSettings(corruptVideo: Boolean = false, seed: Boolean = false): SettingsRepository {
         val store = PreferenceDataStoreFactory.create(scope = scope) { folder.root.resolve("theme.preferences_pb") }
+        val videoKey = stringPreferencesKey("video_json")
+        if (seed) store.edit {
+            it[stringPreferencesKey("setting_json")] = """{"customColor":1,"dynamicColor":true}"""
+            if (corruptVideo) it[videoKey] = "[]"
+        }
         val settings = SettingsRepository(store, scope)
         withTimeout(10_000) { settings.ready.first { it } }
-        check(settings.storageError.value == null)
+        if (corruptVideo) {
+            assertNotNull(settings.storageError.value)
+            assertEquals("[]", store.data.first()[videoKey])
+        } else assertNull(settings.storageError.value)
         return settings
     }
 
     @After fun closeSettings() = runBlocking { scope.coroutineContext.job.cancelAndJoin() }
 
-    @Test fun dynamicColorStartupPersistsFallbackAndDrivesBothThemesAndSettings() {
+    @Test fun dynamicColorStartupPersistsFallbackAndDrivesBothThemesAndSettings() = checkStartup(false)
+
+    @Test fun corruptVideoSettingsDoNotPreventDynamicColorFallback() = checkStartup(true)
+
+    @Test fun corruptAppSettingsAreNotOverwrittenAtStartup() = runBlocking {
+        val store = PreferenceDataStoreFactory.create(scope = scope) { folder.root.resolve("damaged.preferences_pb") }
+        val settingKey = stringPreferencesKey("setting_json")
+        store.edit { it[settingKey] = "[]" }
+        val settings = SettingsRepository(store, scope)
+        withTimeout(10_000) { settings.ready.first { it } }
+        settings.initializeDynamicColor(app)
+        assertNotNull(settings.storageError.value)
+        assertEquals("[]", store.data.first()[settingKey])
+    }
+
+    private fun checkStartup(corruptVideo: Boolean) {
         val graph = runBlocking { withTimeout(30_000) { app.graph.filterNotNull().first() } }
         val settings = runBlocking {
-            val original = openSettings()
-            original.importJson("""{"setting":{"customColor":1,"dynamicColor":true},"video":{}}""")
+            val original = openSettings(corruptVideo, seed = true)
+            assertEquals(1L, original.preferences.value.customColor)
+            assertTrue(original.preferences.value.dynamicColor)
             original.initializeDynamicColor(app)
             scope.coroutineContext.job.cancelAndJoin()
             scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            openSettings()
+            openSettings(corruptVideo)
         }
         val dynamic = settings.preferences.value.dynamicColor
         if (Build.VERSION.SDK_INT < 31 || Build.VERSION.SDK_INT >= 33) {

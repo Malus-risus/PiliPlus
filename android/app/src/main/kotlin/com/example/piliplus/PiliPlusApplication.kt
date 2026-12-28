@@ -60,8 +60,8 @@ class PiliPlusApplication : Application() {
 }
 
 internal suspend fun SettingsRepository.initializeDynamicColor(app: Application) {
-    if (preferences.value.dynamicColor && !PiliDynamicColors.initialize(app) && storageError.value == null) {
-        setBoolean("dynamicColor", false)
+    if (preferences.value.dynamicColor && !PiliDynamicColors.initialize(app)) {
+        disableUnavailableDynamicColor()
     }
 }
 
