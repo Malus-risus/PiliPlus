@@ -3,6 +3,7 @@ package com.example.piliplus.core.data
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -180,6 +181,106 @@ class SettingsRepositoryTest {
             } finally {
                 reopened.coroutineContext.job.cancelAndJoin()
             }
+        }
+    }
+
+    @Test fun videoRulesPreserveNativeDisabledValuesAndIgnoreOrdinarySettingsBackup() = runBlocking {
+        withTimeout(10_000) {
+            settings.rememberLegacyImport("localcache")
+            settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            val native = listOf(DanmakuRule("cloud:7", DanmakuRuleType.WORD, "ABC", enabled = false, cloud = true))
+            settings.importVideoDanmakuRules { canReadHive ->
+                assertEquals(false, canReadHive)
+                native
+            }
+            settings.importJson("""{"setting":{"danmakuFilterRules":["wrong"]},"video":{"danmakuFilterRules":[]}}""")
+            settings.resetSettings()
+            assertEquals(native, settings.videoDanmakuRules.value)
+            assertEquals(false, settings.exportJson().contains("danmakuFilterRules"))
+
+            val reopened = SettingsRepository(store, scope)
+            reopened.ready.first { it }
+            reopened.importVideoDanmakuRules { error("A committed rule import must not be replayed") }
+            assertEquals(native, reopened.videoDanmakuRules.value)
+            assertEquals(false, DanmakuRuleFilter(reopened.videoDanmakuRules.value).blocks("ABC"))
+        }
+    }
+
+    @Test fun failedRuleSeedCanRetryAfterCacheImportAndStoreReopen() = runBlocking {
+        withTimeout(10_000) {
+            val rules = listOf(DanmakuRule("hive:word:0", DanmakuRuleType.WORD, "keep"))
+            settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            val failure = runCatching {
+                settings.importVideoDanmakuRules { canReadHive ->
+                    assertTrue(canReadHive)
+                    throw IOException("Temporarily unreadable rules")
+                }
+            }
+            assertTrue(failure.exceptionOrNull() is IOException)
+            assertTrue(settings.videoDanmakuRules.value.isEmpty())
+            settings.importLegacyLocalCache(JsonObject(mapOf(
+                "historyPause" to JsonPrimitive(true), "buvid" to JsonPrimitive("imported"),
+            )))
+            assertTrue(settings.hasLegacyImport("localcache"))
+            scope.coroutineContext.job.cancelAndJoin()
+
+            val reopened = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val repository = SettingsRepository(openStore(reopened), reopened)
+                repository.ready.first { it }
+                // The generic import also published its external completion marker.
+                repository.prepareVideoDanmakuRulesImport(hasUnmarkedHive = false)
+                repository.importVideoDanmakuRules { canReadHive -> assertTrue(canReadHive); rules }
+                assertEquals("imported", repository.preferences.value.buvid)
+                assertEquals(rules, repository.videoDanmakuRules.value)
+                repository.importVideoDanmakuRules { error("A committed rule import must not be replayed") }
+            } finally {
+                reopened.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun ruleResetRejectsOldSessionEditsAndRetiresLegacySources() = runBlocking {
+        withTimeout(10_000) {
+            val old = LegacyHiveRuleFilter(listOf("ABC"), listOf("/^spam$/"), setOf("abc")).toDanmakuRules()
+            settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            settings.importVideoDanmakuRules { canReadHive -> assertTrue(canReadHive); old }
+            assertEquals(old, settings.videoDanmakuRules.value)
+            val generation = settings.videoDanmakuRulesGeneration
+
+            settings.resetAll()
+            settings.editVideoDanmakuRules(generation) { error("An old edit must not run") }
+            val reopened = SettingsRepository(store, scope)
+            reopened.ready.first { it }
+            reopened.importVideoDanmakuRules { error("Reset must prevent both old sources from replaying") }
+            assertTrue(reopened.videoDanmakuRules.value.isEmpty())
+
+            val fresh = DanmakuRule("fresh", DanmakuRuleType.USER, "abcd")
+            reopened.editVideoDanmakuRules(reopened.videoDanmakuRulesGeneration) { it + fresh }
+            assertEquals(listOf(fresh), reopened.videoDanmakuRules.value)
+        }
+    }
+
+    @Test fun resetRetiresAReservedHiveRuleImportEvenWhenTheOldFileRemains() = runBlocking {
+        withTimeout(10_000) {
+            settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            settings.resetAll()
+            val reopened = SettingsRepository(store, scope)
+            reopened.ready.first { it }
+            reopened.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            reopened.importVideoDanmakuRules { error("Reset retired the pending rule import") }
+            assertTrue(reopened.videoDanmakuRules.value.isEmpty())
+        }
+    }
+
+    @Test fun explicitEmptyVideoRulesStayEmptyAfterReopening() = runBlocking {
+        withTimeout(10_000) {
+            settings.importVideoDanmakuRules { emptyList() }
+            assertEquals("[]", store.data.first()[stringPreferencesKey("video_danmaku_rules")])
+            val reopened = SettingsRepository(store, scope)
+            reopened.ready.first { it }
+            reopened.importVideoDanmakuRules { error("A valid empty snapshot is not a missing value") }
+            assertTrue(reopened.videoDanmakuRules.value.isEmpty())
         }
     }
 

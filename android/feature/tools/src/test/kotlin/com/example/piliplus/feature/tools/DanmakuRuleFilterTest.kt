@@ -1,5 +1,8 @@
 package com.example.piliplus.feature.tools
 
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleFilter
+import com.example.piliplus.core.data.DanmakuRuleType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

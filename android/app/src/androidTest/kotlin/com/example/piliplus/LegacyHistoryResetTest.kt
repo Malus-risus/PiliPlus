@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.DanmakuRuleFilter
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
@@ -312,6 +313,68 @@ class LegacyHistoryResetTest {
             app.deleteDatabase("$fixture.db")
             app.deleteSharedPreferences("$fixture-playback-progress")
             files.deleteRecursively()
+        }
+    }
+
+    @Test fun videoRulesRetryAfterCacheMigrationAndKeepTheStoredRegexPattern() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val files = temporary.newFolder("video-rules")
+        val fixture = "legacy-video-rules-${UUID.randomUUID()}"
+        val preferencesName = "$fixture-compose-danmaku-rules"
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                app.getSharedPreferences("$fixture-$name", mode)
+        }
+        val hive = File(files, "hive").apply { check(mkdir()) }
+        val pattern = "/spam/".encodeToByteArray()
+        File(hive, "localcache.hive").writeBytes(
+            frame("historyPause", byteArrayOf(3, 1)) +
+                frame("danmakuFilterRules", byteArrayOf(44) + int(0) + int(1) + int(pattern.size) + pattern + int(0)),
+        )
+        val legacyRules = app.getSharedPreferences(preferencesName, Context.MODE_PRIVATE)
+        val database = PiliDatabase.create(app, "$fixture.db")
+        suspend fun openRules(check: suspend (SettingsRepository, LegacyHiveMigrationCoordinator) -> Unit) {
+            val ruleScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val store = PreferenceDataStoreFactory.create(scope = ruleScope) { files.resolve("rules.preferences_pb") }
+                val repository = SettingsRepository(store, ruleScope)
+                val history = LocalHistoryRepository(database, graph.sessions, repository)
+                withTimeout(15_000) { check(repository, LegacyHiveMigrationCoordinator(context, repository, graph.sessions, history)) }
+            } finally {
+                ruleScope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+
+        try {
+            assertTrue(legacyRules.edit().putString("rules", "[").commit())
+            openRules { repository, migrator ->
+                val issues = migrator.migrate()
+                assertEquals("Unable to migrate video danmaku rules", issues.single().reason)
+                assertTrue(repository.preferences.value.bool("historyPause"))
+                assertTrue(files.resolve("legacy-hive-v1.localcache").isFile)
+                assertTrue(repository.videoDanmakuRules.value.isEmpty())
+            }
+            assertTrue(legacyRules.edit().remove("rules").commit())
+            openRules { _, migrator -> assertTrue(migrator.migrate().isEmpty()) }
+            openRules { repository, _ ->
+                repository.ready.first { it }
+                val filter = DanmakuRuleFilter(repository.videoDanmakuRules.value)
+                assertTrue(filter.blocks("/SPAM/"))
+                assertFalse(filter.blocks("SPAM"))
+                repository.resetAll()
+            }
+            openRules { repository, migrator ->
+                assertTrue(migrator.migrate().isEmpty())
+                assertTrue(repository.videoDanmakuRules.value.isEmpty())
+                assertFalse(repository.preferences.value.bool("historyPause"))
+            }
+        } finally {
+            database.close()
+            app.deleteDatabase("$fixture.db")
+            app.deleteSharedPreferences(preferencesName)
         }
     }
 

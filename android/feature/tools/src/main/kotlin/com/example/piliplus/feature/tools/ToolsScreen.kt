@@ -42,7 +42,8 @@ fun ToolsScreen(
         "/musicDetail" -> MusicScreen(args["musicId"].orEmpty(), repository, settings, navigate, onBack)
         "/dlna" -> DlnaScreen(args, repository, settings, onBack)
         "/sponsorBlock" -> SponsorBlockScreen(args, navigate)
-        "/danmakuBlock", "/liveDmBlockPage" -> DanmakuRulesScreen(cookieHeader, route.substringBefore('?') == "/liveDmBlockPage", args, wbiQuery)
+        "/danmakuBlock" -> DanmakuRulesScreen(cookieHeader, false, args, wbiQuery, requireNotNull(settings))
+        "/liveDmBlockPage" -> DanmakuRulesScreen(cookieHeader, true, args, wbiQuery, null)
         "/logs" -> LogsScreen(logs, onBack)
         else -> ToolsHomeScreen(navigate)
     }

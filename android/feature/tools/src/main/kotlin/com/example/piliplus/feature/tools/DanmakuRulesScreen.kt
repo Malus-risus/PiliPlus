@@ -50,6 +50,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleType
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.AlertDialog
 import kotlinx.coroutines.launch
 
@@ -60,10 +63,11 @@ internal fun DanmakuRulesScreen(
     live: Boolean,
     args: Map<String, String>,
     wbiQuery: (suspend (Map<String, String>) -> Map<String, String>)?,
+    settings: SettingsRepository?,
 ) {
     val context = LocalContext.current
-    val factory = remember(context, live, args, cookieHeader, wbiQuery) {
-        DanmakuRulesViewModel.factory(context, live, args, cookieHeader, wbiQuery)
+    val factory = remember(context, live, args, cookieHeader, wbiQuery, settings) {
+        DanmakuRulesViewModel.factory(context, live, args, cookieHeader, wbiQuery, settings)
     }
     val model: DanmakuRulesViewModel = viewModel(
         key = (if (live) "live-danmaku-rules:" else "video-danmaku-rules:") + args["roomId"].orEmpty(),

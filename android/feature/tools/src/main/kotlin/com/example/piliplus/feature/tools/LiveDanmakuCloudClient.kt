@@ -1,5 +1,7 @@
 package com.example.piliplus.feature.tools
 
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleType
 import org.json.JSONArray
 import org.json.JSONObject
 

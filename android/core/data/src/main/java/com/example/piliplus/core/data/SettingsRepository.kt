@@ -41,6 +41,8 @@ private val Context.piliSettings by preferencesDataStore("pili_settings")
 // Older native installs stored these Flutter localCache entries in setting_json.
 private val localCacheKeys = setOf("blackMids", "historyPause")
 private val legacySettingsSources = setOf("setting", "video", "localcache.buvid")
+private const val danmakuRulesSource = "localcache.danmakuFilterRules"
+private const val pendingDanmakuRulesSource = "$danmakuRulesSource.pending"
 
 fun generateBuvid(bytes: ByteArray = ByteArray(16).also(SecureRandom()::nextBytes)): String {
     require(bytes.size == 16) { "buvid 随机字节长度必须为 16" }
@@ -48,7 +50,7 @@ fun generateBuvid(bytes: ByteArray = ByteArray(16).also(SecureRandom()::nextByte
     return "XY${hex[2]}${hex[12]}${hex[22]}$hex"
 }
 
-private fun JsonObject.withoutLocalCache() = JsonObject(this - localCacheKeys)
+private fun JsonObject.withoutLocalCache() = JsonObject(this - localCacheKeys - "danmakuFilterRules")
 
 /** The original Flutter backup shape is preserved, including unknown settings. */
 object SettingsJsonCodec {
@@ -162,6 +164,7 @@ class SettingsRepository(
     private val settingKey = stringPreferencesKey("setting_json")
     private val videoKey = stringPreferencesKey("video_json")
     private val localCacheKey = stringPreferencesKey("local_cache_json")
+    private val videoDanmakuRulesKey = stringPreferencesKey("video_danmaku_rules")
     private val legacyImportsKey = stringSetPreferencesKey("legacy_settings_imports")
     private val webDavPasswordKey = stringPreferencesKey("webdav_password_aes_v1")
     private val unreadableSettings = "读取设置失败，请导入有效的设置备份恢复"
@@ -170,6 +173,10 @@ class SettingsRepository(
     private var pendingPublication: Preferences? = null
     private val _preferences = MutableStateFlow(AppPreferences())
     val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
+    private val _videoDanmakuRules = MutableStateFlow(emptyList<DanmakuRule>())
+    val videoDanmakuRules: StateFlow<List<DanmakuRule>> = _videoDanmakuRules.asStateFlow()
+    @Volatile var videoDanmakuRulesGeneration = 0L
+        private set
     private val _ready = MutableStateFlow(false)
     /** Initial storage read finished; storageError distinguishes failure from success. */
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
@@ -234,12 +241,12 @@ class SettingsRepository(
     suspend fun setAll(entries: Map<String, JsonElement>, box: PreferenceBox = PreferenceBox.SETTING) {
         val values = entries.toMap()
         if (values.isEmpty()) return
-        require(values.keys.none { it in localCacheKeys })
+        require(values.keys.none { it in localCacheKeys || it == "danmakuFilterRules" })
         editBox(box, preservePassword = true) { mergeSettingEntries(it, values) }
     }
 
     suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
-        require(key !in localCacheKeys)
+        require(key !in localCacheKeys && key != "danmakuFilterRules")
         editBox(box, preservePassword = key != "webdavPassword") { JsonObject(it - key) }
     }
 
@@ -313,6 +320,49 @@ class SettingsRepository(
         // buvid moved to the Flutter settings box; the other entries remain independent.
         values["buvid"]?.let { buvid ->
             importLegacyPreferences(JsonObject(mapOf("buvid" to buvid)), PreferenceBox.SETTING, "localcache.buvid")
+        }
+    }
+
+    private fun readVideoDanmakuRules(data: Preferences): List<DanmakuRule>? =
+        data[videoDanmakuRulesKey]?.let { Json.decodeFromString<List<DanmakuRule>>(it) }
+
+    internal suspend fun prepareVideoDanmakuRulesImport(hasUnmarkedHive: Boolean) {
+        if (!hasUnmarkedHive) return
+        publicationMutex.withLock {
+            store.edit { prefs ->
+                val done = prefs[legacyImportsKey].orEmpty()
+                // A historical box receipt can also mean reset. Only reserve a known pending import.
+                if ("localcache" !in done && danmakuRulesSource !in done && prefs[videoDanmakuRulesKey] == null) {
+                    prefs[legacyImportsKey] = done + pendingDanmakuRulesSource
+                }
+            }
+        }
+    }
+
+    internal suspend fun importVideoDanmakuRules(
+        readSources: (canReadHive: Boolean) -> List<DanmakuRule>?,
+    ) = publicationMutex.withLock {
+        val saved = store.edit { prefs ->
+            val done = prefs[legacyImportsKey].orEmpty()
+            if (danmakuRulesSource in done) return@edit
+            if (prefs[videoDanmakuRulesKey] == null) {
+                readSources(pendingDanmakuRulesSource in done)?.let {
+                    prefs[videoDanmakuRulesKey] = Json.encodeToString(it)
+                }
+            }
+            prefs[legacyImportsKey] = done - pendingDanmakuRulesSource + danmakuRulesSource
+        }
+        publishEdited(saved)
+    }
+
+    suspend fun editVideoDanmakuRules(generation: Long, edit: (List<DanmakuRule>) -> List<DanmakuRule>) {
+        publicationMutex.withLock {
+            if (generation != videoDanmakuRulesGeneration) return
+            val saved = store.edit { prefs ->
+                prefs[videoDanmakuRulesKey] = Json.encodeToString(edit(readVideoDanmakuRules(prefs).orEmpty()))
+                prefs[legacyImportsKey] = prefs[legacyImportsKey].orEmpty() - pendingDanmakuRulesSource + danmakuRulesSource
+            }
+            publishEdited(saved)
         }
     }
 
@@ -431,16 +481,20 @@ class SettingsRepository(
                 it.remove(settingKey)
                 it.remove(videoKey)
                 it.remove(localCacheKey)
+                it.remove(videoDanmakuRulesKey)
                 it.remove(webDavPasswordKey)
                 // A reset supersedes even legacy imports that never reached their first commit.
-                it[legacyImportsKey] = legacySettingsSources + "localcache"
+                it[legacyImportsKey] = legacySettingsSources + setOf("localcache", danmakuRulesSource)
             }
+            videoDanmakuRulesGeneration++
             publishEdited(saved)
         }
     }
 
     // Flutter uses case-sensitive matching only until this filter is edited or the app restarts.
     private fun publishSnapshot(data: Preferences, fromSelection: Boolean = false) {
+        try { _videoDanmakuRules.value = readVideoDanmakuRules(data).orEmpty() }
+        catch (_: IllegalArgumentException) { /* Keep the last readable snapshot; unrelated settings can still change. */ }
         val previous = _preferences.value
         val setting = try { readSetting(data) } catch (_: IllegalArgumentException) { null }
         val cache = try { parse(data[localCacheKey], PreferenceBox.VIDEO) }

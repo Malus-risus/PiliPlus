@@ -2,16 +2,15 @@ package com.example.piliplus.feature.tools
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.piliplus.core.data.DanmakuRule
+import com.example.piliplus.core.data.DanmakuRuleFilter
+import com.example.piliplus.core.data.DanmakuRuleType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.util.UUID
 import java.util.zip.CRC32
 import kotlinx.coroutines.flow.asStateFlow
-
-enum class DanmakuRuleType(val label: String) { WORD("关键词"), REGEX("正则"), USER("用户") }
-data class DanmakuRule(val id: String, val type: DanmakuRuleType, val value: String, val enabled: Boolean = true, val cloud: Boolean = false, val displayName: String? = null)
 
 /** The video API accepts CRC32 of the ASCII UID, not the UID itself (or a padded hash). */
 internal fun videoUidHash(uid: String): String {
@@ -19,42 +18,19 @@ internal fun videoUidHash(uid: String): String {
     return CRC32().apply { update(uid.toByteArray(Charsets.US_ASCII)) }.value.toString(16)
 }
 
-/** Equivalent to the original RuleFilter: words are literal; regexes ignore case. */
-class DanmakuRuleFilter(rules: List<DanmakuRule>) {
-    private val words = rules.filter { it.enabled && it.type == DanmakuRuleType.WORD }.map { it.value }
-    private val users = rules.filter { it.enabled && it.type == DanmakuRuleType.USER }.map { it.value }.toSet()
-    private val expressions = rules.filter { it.enabled && it.type == DanmakuRuleType.REGEX }.mapNotNull { rule ->
-        runCatching { Regex(normalizeRegex(rule.value), RegexOption.IGNORE_CASE) }.getOrNull()
-    }
-    fun blocks(content: String, midHash: String = "") = midHash in users || words.any { content.contains(it) } || expressions.any { it.containsMatchIn(content) }
-    companion object {
-        fun normalizeRegex(value: String) = if (value.length >= 2 && value.startsWith('/') && value.endsWith('/')) value.substring(1, value.length - 1) else value
-    }
-}
-
-class DanmakuRuleStore(context: Context, name: String = "compose-danmaku-rules") : AutoCloseable {
-    private val preferences = context.applicationContext.getSharedPreferences(name, Context.MODE_PRIVATE)
+internal class LiveDanmakuRuleStore(context: Context) : AutoCloseable {
+    private val preferences = context.applicationContext.getSharedPreferences("compose-live-danmaku-rules", Context.MODE_PRIVATE)
     private val mutableRules = MutableStateFlow(load())
     val rules: StateFlow<List<DanmakuRule>> = mutableRules.asStateFlow()
     private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == "rules") mutableRules.value = load() }
     init { preferences.registerOnSharedPreferenceChangeListener(listener) }
 
-    fun add(type: DanmakuRuleType, value: String) {
-        val trimmed = value.trim()
-        require(trimmed.isNotEmpty()) { "请输入屏蔽内容" }
-        if (type == DanmakuRuleType.REGEX) Regex(DanmakuRuleFilter.normalizeRegex(trimmed), RegexOption.IGNORE_CASE).let { }
-        save(rules.value + DanmakuRule(UUID.randomUUID().toString(), type, trimmed))
-    }
-    fun remove(id: String) = save(rules.value.filterNot { it.id == id })
-    fun setEnabled(id: String, enabled: Boolean) = save(rules.value.map { if (it.id == id) it.copy(enabled = enabled) else it })
-    fun replaceCloud(cloudRules: List<DanmakuRule>) = save(rules.value.filterNot { it.cloud } + cloudRules)
-    fun filter() = DanmakuRuleFilter(rules.value)
-
-    private fun save(items: List<DanmakuRule>) {
+    fun edit(transform: (List<DanmakuRule>) -> List<DanmakuRule>) {
+        val items = transform(rules.value).distinctBy { it.id }
         val array = JSONArray()
-        items.distinctBy { it.id }.forEach { array.put(JSONObject().put("id", it.id).put("type", it.type.name).put("value", it.value).put("enabled", it.enabled).put("cloud", it.cloud).put("name", it.displayName)) }
+        items.forEach { array.put(JSONObject().put("id", it.id).put("type", it.type.name).put("value", it.value).put("enabled", it.enabled).put("cloud", it.cloud).put("name", it.displayName)) }
         preferences.edit().putString("rules", array.toString()).apply()
-        mutableRules.value = items.distinctBy { it.id }
+        mutableRules.value = items
     }
     private fun load(): List<DanmakuRule> = runCatching {
         val array = JSONArray(preferences.getString("rules", "[]"))

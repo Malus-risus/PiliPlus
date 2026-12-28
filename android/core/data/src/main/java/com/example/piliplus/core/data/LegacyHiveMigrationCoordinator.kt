@@ -32,7 +32,32 @@ class LegacyHiveMigrationCoordinator(
     suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
         settings.ready.first { it }
         sessions.awaitReady()
-        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, rememberCompletion = { name ->
+        val directory = File(app.filesDir, "hive")
+        val cacheFile = File(directory, LegacyHiveImporter.BOX_FILES.getValue("localcache"))
+        var ruleSourcePrepared = false
+        val ruleIssues = try {
+            settings.prepareVideoDanmakuRulesImport(
+                cacheFile.exists() && !File(app.filesDir, "legacy-hive-v1.localcache").exists(),
+            )
+            ruleSourcePrepared = true
+            settings.importVideoDanmakuRules { canReadHive ->
+                val native = app.getSharedPreferences("compose-danmaku-rules", Context.MODE_PRIVATE).getString("rules", null)
+                if (native != null) return@importVideoDanmakuRules Json.decodeFromString<List<DanmakuRule>>(native)
+                if (!canReadHive) return@importVideoDanmakuRules null
+                check(cacheFile.isFile)
+                val cache = LegacyHiveImporter.importDirectory(directory, names = setOf("localcache"))
+                check(cache.issues.isEmpty())
+                val rules = cache.boxes.getValue("localcache").entries["danmakuFilterRules"]
+                require(rules == null || rules is LegacyHiveRuleFilter)
+                (rules as? LegacyHiveRuleFilter)?.toDanmakuRules()
+            }
+            emptyList()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            listOf(LegacyHiveIssue(0, "Unable to migrate video danmaku rules", "localcache"))
+        }
+        val issues = ruleIssues + migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, rememberCompletion = { name ->
             when (name) {
                 "setting", "video", "localcache" -> settings.rememberLegacyImport(name)
                 "account" -> sessions.rememberLegacyAccounts()
@@ -42,7 +67,9 @@ class LegacyHiveMigrationCoordinator(
             }
         }, isComplete = { name ->
             when (name) {
-                "setting", "video", "localcache" -> settings.hasLegacyImport(name)
+                "setting", "video" -> settings.hasLegacyImport(name)
+                // Don't create an ambiguous box receipt if the rule retry boundary could not be recorded.
+                "localcache" -> !ruleSourcePrepared || settings.hasLegacyImport(name)
                 "account" -> sessions.hasHandledLegacyAccounts()
                 "historyword", "reply" -> history.hasLegacyImport(name)
                 "watchprogress" -> OfflinePlaybackProgress.hasLegacyImport(app)
