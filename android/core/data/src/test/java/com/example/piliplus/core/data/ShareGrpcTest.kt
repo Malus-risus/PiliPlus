@@ -4,6 +4,7 @@ import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.NetworkSession
 import com.google.protobuf.UnknownFieldSet
+import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -42,6 +43,7 @@ class ShareGrpcTest {
 
     @Test fun recentRequestsFiveAndPreservesOrderAndDefaults() = runBlocking {
         val api = client("ShareList") { request, bytes ->
+            assertEquals("test-device", request.header("buvid"))
             assertArrayEquals(byteArrayOf(8, 5), bytes)
             request.reply(grpcProto(
                 1 to grpcProto(1 to receiver, 2 to "甲", 3 to "avatar", 4 to 1),
@@ -74,6 +76,7 @@ class ShareGrpcTest {
         fun account(key: String) = object : NetworkSession by AnonymousSession {
             override fun bind(url: String): NetworkSession = this
             override fun accessKeyFor(url: String) = key
+            override suspend fun buvidFor(url: String) = "device-$key"
         }
         val first = account("fixture-a")
         var active: NetworkSession = first
@@ -84,6 +87,12 @@ class ShareGrpcTest {
         val api = client("SendMsg", session) { request, bytes ->
             assertSame(first, request.tag(NetworkSession::class.java))
             assertTrue(request.header("authorization") == "identify_v1 fixture-a")
+            assertEquals("device-fixture-a", request.header("buvid"))
+            for ((header, field) in listOf("x-bili-device-bin" to 3, "x-bili-metadata-bin" to 6)) {
+                val encoded = Base64.getDecoder().decode(request.header(header)!!)
+                val value = UnknownFieldSet.parseFrom(encoded).getField(field).lengthDelimitedList.single()
+                assertEquals("device-fixture-a", value.toStringUtf8())
+            }
             ids += if (ids.isEmpty()) assertSend(bytes, 14, """{"source":"直播","sourceID":"42"}""")
             else assertSend(bytes, 1, """{"content":"  看\"直播\"\n "}""")
             active = account("fixture-b")

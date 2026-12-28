@@ -96,8 +96,8 @@ class BiliGrpc(private val api: BiliApiClient, private val buvid: suspend () -> 
         require(method.isNotEmpty() && method.all { it.isLetterOrDigit() })
         val url = "${BiliHttp.appBaseUrl}/$service/$method"
         val session = api.session.bind(url)
+        val device = session.buvidFor(url) ?: buvid()
         val key = session.accessKeyFor(url)?.takeIf(String::isNotBlank)
-        val device = buvid()
         fun binary(vararg fields: Pair<Int, Any?>) = Base64.getEncoder().encodeToString(grpcProto(*fields))
         val locale = grpcProto(1 to "zh", 2 to "Hans", 3 to "CN")
         val request = Request.Builder().url(url).tag(NetworkSession::class.java, session)

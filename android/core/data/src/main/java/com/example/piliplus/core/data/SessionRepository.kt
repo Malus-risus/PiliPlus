@@ -10,9 +10,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.NetworkSession
 import java.security.KeyStore
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -76,7 +76,7 @@ internal data class StoredAccount(
     val cookies: List<String>,
     val accessKey: String? = null,
     val refresh: String? = null,
-    val buvid: String? = UUID.randomUUID().toString().uppercase(),
+    val buvid: String? = null,
     val needsLogin: Boolean = false,
 ) {
     val id: String get() = mid.toString()
@@ -158,6 +158,7 @@ class SessionRepository(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val store: DataStore<Preferences> = context.applicationContext.piliSessions,
+    private val deviceBuvid: suspend () -> String,
 ) : NetworkSession {
     private val encryptedKey = stringPreferencesKey("encrypted_accounts_v1")
     private val legacyAccountsHandledKey = booleanPreferencesKey("legacy_accounts_v1_handled")
@@ -165,7 +166,7 @@ class SessionRepository(
     private val encryption = AccountEncryption()
     private val mutex = Mutex()
     private val lock = Any()
-    private class AccountToken {
+    internal class AccountToken {
         var deleted = false
         var deletionRevision = 0L
     }
@@ -241,6 +242,7 @@ class SessionRepository(
     }
     override fun csrfFor(url: String): String? = if (trustedBiliUrl(url)) bind(url).csrf else null
     override fun accessKeyFor(url: String): String? = if (trustedBiliUrl(url)) bind(url).accessKey else null
+    override suspend fun buvidFor(url: String): String? = bind(url).buvidFor(url)
 
     override fun onCookies(url: String, cookies: List<Cookie>) {
         bind(url).onCookies(url, cookies)
@@ -260,20 +262,27 @@ class SessionRepository(
         bindAccount(state.accounts.firstOrNull { it.id == accountId })
     }
 
+    private val guestSession = object : NetworkSession by AnonymousSession {
+        override fun bind(url: String): NetworkSession = this
+        override suspend fun buvidFor(url: String): String? =
+            if (trustedBiliUrl(url)) deviceBuvid() else null
+    }
+
     /** A cached client may reuse this account ID, but each request pins its own credentials. */
-    fun requestsForAccount(accountId: String): NetworkSession = object : NetworkSession by GuestSession {
+    fun requestsForAccount(accountId: String): NetworkSession = object : NetworkSession by AnonymousSession {
         override fun bind(url: String): NetworkSession = sessionForAccount(accountId)
         override val csrf: String? get() = sessionForAccount(accountId).csrf
         override val accessKey: String? get() = sessionForAccount(accountId).accessKey
         override fun csrfFor(url: String): String? = bind(url).csrfFor(url)
         override fun accessKeyFor(url: String): String? = bind(url).accessKeyFor(url)
+        override suspend fun buvidFor(url: String): String? = bind(url).buvidFor(url)
         override fun cookieHeader(url: String): String? = bind(url).cookieHeader(url)
     }
 
     private fun bindAccount(bound: StoredAccount?): NetworkSession {
-        if (bound == null || bound.needsLogin) return GuestSession
+        if (bound == null || bound.needsLogin) return guestSession
         val id = bound.id
-        val generation = accountTokens[id]?.takeUnless { it.deleted } ?: return GuestSession
+        val generation = accountTokens[id]?.takeUnless { it.deleted } ?: return guestSession
         return object : AccountBinding {
             override val accountId = id
             override val token = generation
@@ -284,8 +293,12 @@ class SessionRepository(
                 get() = if (isActive(id, token)) bound.accessKey else null
             override fun csrfFor(url: String): String? = csrf.takeIf { trustedBiliUrl(url) }
             override fun accessKeyFor(url: String): String? = accessKey.takeIf { trustedBiliUrl(url) }
+            override suspend fun buvidFor(url: String): String? {
+                if (!trustedBiliUrl(url) || !isActive(id, token)) return null
+                return bound.buvid ?: inheritedBuvid()?.takeIf { isActive(id, token) }
+            }
             override fun cookieHeader(url: String): String? =
-                if (isActive(id, token)) headerFor(cookies, url) else GuestSession.cookieHeader(url)
+                if (isActive(id, token)) headerFor(cookies, url) else null
             override fun onCookies(url: String, cookies: List<Cookie>) {
                 if (!trustedBiliUrl(url) || !isActive(id, token)) return
                 scope.launch {
@@ -325,6 +338,7 @@ class SessionRepository(
             avatarUrl = (profile["face"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
             cookies = login.snapshot().map(::encodeCookie),
             accessKey = accessKey, refresh = refresh,
+            buvid = inheritedBuvid(),
         )
         val committed = update(
             recoverUnreadStorage = true,
@@ -346,9 +360,29 @@ class SessionRepository(
         )
     }
 
-    suspend fun setAccountBuvid(accountId: String, buvid: String?) {
+    /** The settings editor never needs an account export or access to cookies. */
+    class DeviceIds internal constructor(
+        val anonymous: String,
+        val accounts: Map<Long, String?>,
+        internal val tokens: Map<String, AccountToken>,
+    )
+
+    suspend fun deviceIds(): DeviceIds {
         initialized.await()
-        update { current -> current.withAccountBuvid(accountId, buvid) }
+        val anonymous = deviceBuvid()
+        return synchronized(lock) {
+            val tokens = accountTokens.filterValues { !it.deleted }
+            val values = state.accounts.filter { it.id in tokens }.associate { it.mid to it.buvid }
+            DeviceIds(anonymous, values, tokens)
+        }
+    }
+
+    suspend fun setAccountBuvid(source: DeviceIds, mid: Long, buvid: String) {
+        val id = mid.toString()
+        val token = source.tokens[id] ?: return
+        update(expectedAccountId = id, expectedToken = token) { current ->
+            current.withAccountBuvid(id, buvid)
+        }
     }
 
     /** Override a role in memory for the current process without persisting to disk. */
@@ -540,26 +574,27 @@ class SessionRepository(
         initialized.await()
         mutex.withLock {
             currentCoroutineContext().ensureActive()
+            if (hasHandledLegacyAccounts()) return
+            check(data.issues.isEmpty())
+            val existing = synchronized(lock) {
+                check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+                _accounts.value
+            }
+            val missing = data.missingAccounts(existing, buvid)
+            val merged = if (missing.isEmpty()) null else {
+                checkAccountSize(missing.toString())
+                synchronized(lock) { state }.mergeImportedAccounts(parseAccountBackup(missing))
+            }
+            currentCoroutineContext().ensureActive()
             withContext(ioDispatcher + NonCancellable) {
-                var merged: StoredSessions? = null
+                var committed: StoredSessions? = null
                 store.edit { prefs ->
                     if (prefs[legacyAccountsHandledKey] == true) return@edit
-                    val existing = synchronized(lock) {
-                        check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
-                        _accounts.value
-                    }
-                    check(data.issues.isEmpty())
-                    val missing = data.missingAccounts(existing, buvid)
-                    if (missing.isNotEmpty()) {
-                        checkAccountSize(missing.toString())
-                        val imported = parseAccountBackup(missing)
-                        val next = synchronized(lock) { state.mergeImportedAccounts(imported) }
-                        prefs[encryptedKey] = encryption.encrypt(json.encodeToString(next))
-                        merged = next
-                    }
+                    if (merged != null) prefs[encryptedKey] = encryption.encrypt(json.encodeToString(merged))
                     prefs[legacyAccountsHandledKey] = true
+                    committed = merged
                 }
-                merged?.let { next ->
+                committed?.let { next ->
                     synchronized(lock) {
                         // An ordinary deletion can invalidate existing roles while the commit runs.
                         val firstImport = state.accounts.isEmpty()
@@ -578,8 +613,8 @@ class SessionRepository(
         require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "账号文件过大" }
     }
 
-    private fun parseAccountBackup(root: JsonObject): List<Pair<StoredAccount, List<AccountRole>>> {
-        return root.map { (id, element) ->
+    private fun parseAccountBackup(root: JsonObject): List<Pair<StoredAccount, List<AccountRole>>> =
+        root.map { (id, element) ->
             val source = element.jsonObject
             val cookieMap = source["cookies"]?.jsonObject ?: throw IllegalArgumentException("账号缺少 cookies")
             val cookies = cookieMap.map { (name, value) ->
@@ -588,12 +623,32 @@ class SessionRepository(
             val mid = cookies.firstOrNull { it.name == "DedeUserID" }?.value?.toLongOrNull() ?: id.toLongOrNull()
             require(mid != null && mid > 0 && cookies.any { it.name == "SESSDATA" }) { "账号凭据无效" }
             val roleList = (source["type"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content.toIntOrNull()?.let(AccountRole.entries::getOrNull) }.orEmpty()
-            StoredAccount(mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid", source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie), source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull, source["buvid"]?.jsonPrimitive?.contentOrNull ?: UUID.randomUUID().toString()) to roleList
+            val buvid = source["buvid"]?.jsonPrimitive
+            require(buvid == null || buvid.contentOrNull == null || buvid.isString) { "账号 buvid 格式错误" }
+            StoredAccount(
+                mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid",
+                source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie),
+                source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull,
+                buvid?.contentOrNull,
+            ) to roleList
         }
+
+    // A damaged settings store must not block recovery of valid credentials.
+    private suspend fun inheritedBuvid(): String? = try {
+        deviceBuvid()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
-    private fun StoredSessions.mergeImportedAccounts(imported: List<Pair<StoredAccount, List<AccountRole>>>): StoredSessions {
-        val accounts = (accounts + imported.map { it.first }).associateBy { it.id }.values.toList()
+    private suspend fun StoredSessions.mergeImportedAccounts(imported: List<Pair<StoredAccount, List<AccountRole>>>): StoredSessions {
+        // Resolve missing IDs in account write order, before opening the encrypted store's edit.
+        val inherited = if (imported.any { it.first.buvid == null }) inheritedBuvid() else null
+        val restored = imported.map { (account, _) ->
+            if (account.buvid == null) account.copy(buvid = inherited) else account
+        }
+        val accounts = (accounts + restored).associateBy { it.id }.values.toList()
         val roles = roles.toMutableMap()
         imported.forEach { (account, types) -> types.forEach { roles[it] = account.id } }
         return StoredSessions(accounts, roles)
@@ -664,7 +719,7 @@ class SessionRepository(
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
         expectedResetGeneration: Any? = null,
-        transform: (StoredSessions) -> StoredSessions,
+        transform: suspend (StoredSessions) -> StoredSessions,
     ): StoredSessions = mutex.withLock {
         currentCoroutineContext().ensureActive()
         val snapshot = synchronized(lock) {
@@ -778,13 +833,6 @@ class SessionRepository(
         },
     )
 
-}
-
-private object GuestSession : NetworkSession {
-    override val csrf: String? = null
-    override val accessKey: String? = null
-    override fun cookieHeader(url: String): String? = null
-    override fun onCookies(url: String, cookies: List<Cookie>) = Unit
 }
 
 private fun trustedBiliUrl(url: String): Boolean = url.toHttpUrlOrNull()?.let {

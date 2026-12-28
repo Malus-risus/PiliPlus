@@ -65,7 +65,10 @@ class VideoMessageShareTest {
         val accountFile = File(context.cacheDir, "video-share-${UUID.randomUUID()}.preferences_pb")
         val sessionJob = SupervisorJob()
         val scope = CoroutineScope(sessionJob + Dispatchers.IO)
-        val sessions = SessionRepository(context, scope, store = PreferenceDataStoreFactory.create(scope = scope) { accountFile })
+        val sessions = SessionRepository(
+            context, scope, store = PreferenceDataStoreFactory.create(scope = scope) { accountFile },
+            deviceBuvid = { "fixture-device" },
+        )
         val show = mutableStateOf(true)
         var chooser: Intent? = null
         var message: JsonObject? = null

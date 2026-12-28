@@ -235,6 +235,11 @@ fun SettingsScreen(
     }
 
     state.catalog.firstOrNull { settingId(it) == editingId }?.let { descriptor ->
+        // A restored dialog ID alone cannot identify the accounts from the original editor.
+        if (descriptor.key == "buvid" && state.deviceIds == null) {
+            LaunchedEffect(Unit) { editingId = null }
+            return@let
+        }
         SettingEditor(
             descriptor, settingValue(descriptor, preferences),
             onDismiss = { editingId = null },

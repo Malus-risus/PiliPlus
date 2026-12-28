@@ -1,6 +1,5 @@
 package com.example.piliplus.feature.settings
 
-import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.generateBuvid
 import kotlinx.serialization.json.JsonArray
@@ -127,32 +126,28 @@ class SettingOptionsTest {
 
     @Test
     fun buvidTargetsIncludeGlobalAndLoggedInAccountsInOrder() {
-        val accounts = listOf(
-            Account(id = "100", mid = 100L, name = "A"),
-            Account(id = "200", mid = 200L, name = "B"),
-        )
-        val targets = buvidTargets("global", accounts, mapOf("100" to "one"))
+        val targets = buvidTargets("global", mapOf(100L to "one", 200L to ""))
         assertEquals(listOf(null, "100", "200"), targets.map { it.accountId })
         assertEquals(listOf(0L, 100L, 200L), targets.map { it.mid })
         assertEquals(listOf("global", "one", ""), targets.map { it.buvid })
     }
 
     @Test
-    fun accountBuvidExportParsingDropsMissingAndMalformedValues() {
-        val exported = """{"100":{"buvid":"abc","cookies":{"SESSDATA":"secret"}},"200":{"buvid":null},"300":{},"400":{"buvid":""}}"""
-        assertEquals(mapOf("100" to "abc"), parseAccountBuvids(exported))
-        assertEquals(emptyMap<String, String>(), parseAccountBuvids("not json"))
-        assertEquals(emptyMap<String, String>(), parseAccountBuvids("[]"))
+    fun accountWithoutAStoredBuvidInheritsTheAnonymousDevice() {
+        val targets = buvidTargets("global", mapOf(100L to null))
+        assertEquals("global", targets.last().buvid)
     }
 
     @Test
-    fun buvidUpdatesKeepOnlyNonEmptyFieldsLikeFlutter() {
-        val targets = listOf(
+    fun buvidUpdatesSkipEmptyAndUntouchedFields() {
+        val original = buvidTargets("before", mapOf(100L to "retained", 200L to "old", 300L to "same"))
+        val edited = listOf(
             BuvidTarget(null, 0L, "global"),
             BuvidTarget("100", 100L, ""),
             BuvidTarget("200", 200L, "account"),
+            BuvidTarget("300", 300L, "same"),
         )
-        assertEquals(listOf(null, "200"), buvidUpdates(targets).map { it.accountId })
+        assertEquals(listOf(null, "200"), buvidUpdates(original, edited).map { it.accountId })
     }
 
     @Test

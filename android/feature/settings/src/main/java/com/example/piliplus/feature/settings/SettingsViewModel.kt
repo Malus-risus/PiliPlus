@@ -35,8 +35,11 @@ internal data class SettingsUiState(
     val messageId: Long = 0,
     val display: DisplayModeState = DisplayModeState(),
     val quickFavFolders: List<FavoriteFolder>? = null,
-    val buvidTargets: List<BuvidTarget> = emptyList(),
-)
+    val deviceIds: SessionRepository.DeviceIds? = null,
+) {
+    val buvidTargets: List<BuvidTarget>
+        get() = deviceIds?.let { buvidTargets(it.anonymous, it.accounts) }.orEmpty()
+}
 
 internal class SettingsViewModel(
     context: Context,
@@ -46,7 +49,7 @@ internal class SettingsViewModel(
     providedRepository: BiliRepository? = null,
 ) : ViewModel() {
     val operationScope = providedOperationScope ?: viewModelScope
-    val sessions = providedSessions ?: SessionRepository(context.applicationContext, operationScope)
+    val sessions = providedSessions ?: SessionRepository(context.applicationContext, operationScope, deviceBuvid = settings::deviceBuvid)
     val repository = providedRepository ?: BiliRepository(BiliApiClient(session = sessions))
     private val mutableState = MutableStateFlow(SettingsUiState())
     val state = mutableState.asStateFlow()
@@ -97,33 +100,25 @@ internal class SettingsViewModel(
     fun refreshBuvidTargets(onReady: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                sessions.awaitReady()
-                val exported = runCatching { sessions.exportAccounts() }.getOrDefault("{}")
-                val targets = buvidTargets(
-                    globalBuvid = settings.deviceBuvid(),
-                    accounts = sessions.accounts.value,
-                    accountBuvids = parseAccountBuvids(exported),
-                )
-                mutableState.update { it.copy(buvidTargets = targets) }
+                val ids = sessions.deviceIds()
+                mutableState.update { it.copy(deviceIds = ids) }
                 onReady()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 showMessage(error.message ?: "读取 buvid 失败")
-                onReady()
             }
         }
     }
 
     fun saveBuvid(targets: List<BuvidTarget>, onSaved: () -> Unit = {}) {
+        val original = state.value
+        val ids = original.deviceIds ?: return
+        val updates = buvidUpdates(original.buvidTargets, targets)
         save(onSaved) {
-            val updates = buvidUpdates(targets)
-            updates.firstOrNull { it.accountId == null }?.let { target ->
-                settings.set("buvid", JsonPrimitive(target.buvid))
-            }
             updates.forEach { target ->
-                val accountId = target.accountId ?: return@forEach
-                sessions.setAccountBuvid(accountId, target.buvid)
+                if (target.accountId == null) settings.set("buvid", JsonPrimitive(target.buvid))
+                else sessions.setAccountBuvid(ids, target.mid, target.buvid)
             }
         }
     }

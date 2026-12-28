@@ -26,10 +26,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
@@ -42,6 +42,68 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LegacyAccountResetTest {
+    @Test fun resetOrdersAnImportAwaitingTheDeviceIdBeforeNewCredentials() = runBlocking {
+        withFixture { fixture ->
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            fixture.open(deviceBuvid = {
+                entered.complete(Unit)
+                release.await()
+                "account-id"
+            }) { sessions, _, _ ->
+                withTimeout(30_000) {
+                    val pending = async(start = CoroutineStart.UNDISPATCHED) {
+                        sessions.importAccounts(backup(100, "before", 0))
+                    }
+                    try {
+                        entered.await()
+                        val reset = async(start = CoroutineStart.UNDISPATCHED) { sessions.resetAccounts() }
+                        assertFalse(reset.isCompleted)
+                        release.complete(Unit)
+                        pending.await()
+                        reset.await()
+                    } finally {
+                        release.complete(Unit)
+                    }
+                }
+                assertTrue(sessions.accounts.value.isEmpty())
+                sessions.importAccounts(backup(100, "after", 0))
+                val malformed = runCatching {
+                    sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"bad"},"buvid":123,"type":[0]}}""")
+                }
+                assertTrue(malformed.exceptionOrNull() is IllegalArgumentException)
+            }
+            fixture.open { sessions, _, _ ->
+                assertEquals("SESSDATA=after", sessions.cookieHeader(URL))
+                assertEquals("account-id", sessions.buvidFor(URL))
+            }
+        }
+    }
+
+    @Test fun accountDeviceFollowsTheBoundCredentialsAcrossAnEditAndReopen() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(backup(100, "original", 0))
+                val original = sessions.sessionFor(AccountRole.MAIN)
+                assertEquals("fixture-device", original.buvidFor(URL))
+                sessions.setAccountBuvid(sessions.deviceIds(), 100L, "account-device")
+                assertEquals("fixture-device", original.buvidFor(URL))
+                assertEquals("account-device", sessions.requestsForAccount("100").buvidFor(URL))
+                assertNull(sessions.buvidFor("https://example.invalid/"))
+                assertNull(sessions.buvidFor("http://api.bilibili.com/"))
+                assertEquals(mapOf(100L to "account-device"), sessions.deviceIds().accounts)
+            }
+            fixture.open(deviceBuvid = { throw IOException("Settings unavailable") }) { sessions, _, _ ->
+                val old = sessions.sessionFor(AccountRole.MAIN)
+                assertEquals("account-device", old.buvidFor(URL))
+                sessions.importAccounts(backup(100, "restored", 0))
+                assertNull(old.buvidFor(URL))
+                assertNull(sessions.buvidFor(URL))
+                assertEquals("SESSDATA=restored", sessions.cookieHeader(URL))
+            }
+        }
+    }
+
     @Test fun importKeepsNativeCredentialsAndAnonymousRolesAndCannotReplayDeletedAccounts() = runBlocking {
         withFixture { fixture ->
             fixture.open { sessions, migrator, _ ->
@@ -132,6 +194,7 @@ class LegacyAccountResetTest {
                 sessions.importAccounts(backup(200, "other", 3))
                 val old = sessions.sessionForAccount("100")
                 val pending = sessions.newLoginSession().apply { importCookieHeader("SESSDATA=pending") }
+                val editor = sessions.deviceIds()
                 withTimeout(30_000) {
                     val gate = store.pauseNextWrite()
                     val reset = async(start = CoroutineStart.UNDISPATCHED) { sessions.resetAccounts() }
@@ -169,6 +232,8 @@ class LegacyAccountResetTest {
                     }
                 }
                 assertNull(old.cookieHeader(URL))
+                sessions.setAccountBuvid(editor, 100L, "stale-device")
+                assertEquals("fixture-device", sessions.buvidFor(URL))
                 assertEquals("SESSDATA=restored", sessions.sessionFor(AccountRole.MAIN).cookieHeader(URL))
                 assertEquals("SESSDATA=other-restored", sessions.sessionFor(AccountRole.VIDEO).cookieHeader(URL))
                 assertTrue(sessions.accounts.value.none { it.needsLogin })
@@ -178,12 +243,19 @@ class LegacyAccountResetTest {
 
     private suspend fun withFixture(assertions: suspend (Fixture) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
-        val settings = withTimeout(30_000) { app.graph.filterNotNull().first().settings }
         val name = "legacy-account-reset-" + UUID.randomUUID()
         val files = File(app.cacheDir, name).apply { check(mkdir()) }
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
         try {
+            val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
+                File(files, "settings.preferences_pb")
+            }, scope)
+            withTimeout(30_000) { settings.ready.first { it } }
+            settings.set("buvid", JsonPrimitive("fixture-device"))
             assertions(Fixture(app, name, files, settings))
         } finally {
+            job.cancelAndJoin()
             app.deleteDatabase("$name.db")
             files.deleteRecursively()
         }
@@ -193,7 +265,7 @@ class LegacyAccountResetTest {
         private val app: Context,
         private val name: String,
         private val files: File,
-        private val settings: SettingsRepository,
+        val settings: SettingsRepository,
     ) {
         private val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
@@ -204,7 +276,10 @@ class LegacyAccountResetTest {
         }
         val marker = File(files, "legacy-hive-v1.account")
 
-        suspend fun open(assertions: suspend (SessionRepository, LegacyHiveMigrationCoordinator, ControlledStore) -> Unit) {
+        suspend fun open(
+            deviceBuvid: suspend () -> String = settings::deviceBuvid,
+            assertions: suspend (SessionRepository, LegacyHiveMigrationCoordinator, ControlledStore) -> Unit,
+        ) {
             val job = SupervisorJob()
             val scope = CoroutineScope(job + Dispatchers.IO)
             val store = ControlledStore(PreferenceDataStoreFactory.create(scope = scope) {
@@ -213,7 +288,7 @@ class LegacyAccountResetTest {
             val db = PiliDatabase.create(app, "$name.db")
             try {
                 val sessions = SessionRepository(
-                    context, CoroutineScope(job + Dispatchers.Unconfined), Dispatchers.Unconfined, store,
+                    context, CoroutineScope(job + Dispatchers.Unconfined), Dispatchers.Unconfined, store, deviceBuvid,
                 )
                 val history = LocalHistoryRepository(db, sessions, settings)
                 sessions.awaitReady()

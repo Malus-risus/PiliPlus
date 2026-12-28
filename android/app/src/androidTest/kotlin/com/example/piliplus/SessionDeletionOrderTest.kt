@@ -73,6 +73,7 @@ class SessionDeletionOrderTest {
             scope = CoroutineScope(repositoryJob + Dispatchers.Unconfined),
             ioDispatcher = Dispatchers.Unconfined,
             store = controlledStore,
+            deviceBuvid = { "fixture-device" },
         )
     }
 

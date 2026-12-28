@@ -82,6 +82,7 @@ internal class AccountTestFixture {
             scope = CoroutineScope(repositoryJob + Dispatchers.IO),
             ioDispatcher = Dispatchers.IO,
             store = store,
+            deviceBuvid = { "fixture-device" },
         )
         runBlocking {
             withTimeout(TIMEOUT_MS) {
@@ -183,6 +184,7 @@ internal class AccountTestFixture {
             scope = CoroutineScope(repositoryJob + Dispatchers.IO),
             ioDispatcher = Dispatchers.IO,
             store = realStore,
+            deviceBuvid = { "fixture-device" },
         )
         withTimeout(TIMEOUT_MS) { reloaded.awaitReady() }
         assertTrue("Encrypted preferences were read successfully", reloaded.storageError.value == null)

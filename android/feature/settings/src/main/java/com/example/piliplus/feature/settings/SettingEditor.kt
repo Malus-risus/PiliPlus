@@ -1,13 +1,10 @@
 package com.example.piliplus.feature.settings
 
 import androidx.compose.runtime.Composable
-import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingDescriptor
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 internal data class SettingChoice(val value: JsonElement, val label: String, val subtitle: String? = null)
@@ -69,27 +66,14 @@ internal data class BuvidTarget(
 
 internal fun buvidTargets(
     globalBuvid: String,
-    accounts: List<Account>,
-    accountBuvids: Map<String, String>,
+    accountBuvids: Map<Long, String?>,
 ): List<BuvidTarget> =
-    listOf(BuvidTarget(null, 0L, globalBuvid)) + accounts.map { account ->
-        BuvidTarget(account.id, account.mid, accountBuvids[account.id].orEmpty())
+    listOf(BuvidTarget(null, 0L, globalBuvid)) + accountBuvids.map { (mid, buvid) ->
+        BuvidTarget(mid.toString(), mid, buvid ?: globalBuvid)
     }
 
-internal fun parseAccountBuvids(exported: String): Map<String, String> {
-    val root = runCatching { Json.parseToJsonElement(exported) as? JsonObject }.getOrNull() ?: return emptyMap()
-    return root.mapNotNull { (accountId, element) ->
-        val buvid = ((element as? JsonObject)?.get("buvid") as? JsonPrimitive)
-            ?.takeIf { it.isString }
-            ?.content
-            ?.takeIf { it.isNotEmpty() }
-            ?: return@mapNotNull null
-        accountId to buvid
-    }.toMap()
-}
-
-internal fun buvidUpdates(targets: List<BuvidTarget>): List<BuvidTarget> =
-    targets.filter { it.buvid.isNotEmpty() }
+internal fun buvidUpdates(original: List<BuvidTarget>, edited: List<BuvidTarget>): List<BuvidTarget> =
+    edited.filter { it.buvid.isNotEmpty() && it !in original }
 
 internal fun filterBuvidInput(value: String): String =
     value.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
