@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -114,7 +115,7 @@ internal fun effectiveRoleId(
 ): String? = if (role in temporary) temporary[role] else persisted[role]
 
 /** A separate ephemeral jar is mandatory when adding a second account. */
-class LoginSession internal constructor() : NetworkSession {
+class LoginSession internal constructor(internal val resetGeneration: Any = Any()) : NetworkSession {
     private val lock = Any()
     private var cookies: List<Cookie> = emptyList()
     override val csrf: String? get() = synchronized(lock) { cookies.firstOrNull { it.name == "bili_jct" }?.value }
@@ -159,6 +160,7 @@ class SessionRepository(
     private val store: DataStore<Preferences> = context.applicationContext.piliSessions,
 ) : NetworkSession {
     private val encryptedKey = stringPreferencesKey("encrypted_accounts_v1")
+    private val legacyAccountsHandledKey = booleanPreferencesKey("legacy_accounts_v1_handled")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val encryption = AccountEncryption()
     private val mutex = Mutex()
@@ -181,6 +183,7 @@ class SessionRepository(
         val tokens: Map<String, TokenSnapshot>,
     )
     private val accountTokens = mutableMapOf<String, AccountToken>()
+    private var resetGeneration = Any()
     private var visibleMainId: String? = null
     private val temporaryRoles = mutableMapOf<AccountRole, String?>()
     private var state = StoredSessions()
@@ -227,7 +230,7 @@ class SessionRepository(
 
     suspend fun awaitReady() = initialized.await()
     fun accountFor(role: AccountRole): Account? = roleAccounts.value[role]
-    fun newLoginSession(): LoginSession = LoginSession()
+    fun newLoginSession(): LoginSession = synchronized(lock) { LoginSession(resetGeneration) }
 
     override val csrf: String? get() = csrfFor("https://api.bilibili.com/")
     override val accessKey: String? get() = accessKeyFor("https://api.bilibili.com/")
@@ -327,6 +330,7 @@ class SessionRepository(
             recoverUnreadStorage = true,
             renewedAccountIds = setOf(account.id),
             publishMainSelection = true,
+            expectedResetGeneration = login.resetGeneration,
         ) { current ->
                 val isFirstAccount = current.accounts.isEmpty()
                 current.copy(
@@ -390,10 +394,39 @@ class SessionRepository(
     suspend fun removeAccounts(accountIds: Set<String>) {
         val targets = accountIds.toSet()
         initialized.await()
-        if (targets.isEmpty() || !synchronized(lock) { beginRemovalLocked(targets) }) return
+        if (targets.isEmpty()) return
+        val generation = synchronized(lock) {
+            if (beginRemovalLocked(targets)) resetGeneration else null
+        } ?: return
         // Flutter's started deletion Future survives the settings page being popped.
         withContext(NonCancellable) {
-            mutex.withLock { persistRemoval(targets) }
+            mutex.withLock {
+                if (synchronized(lock) { resetGeneration === generation }) persistRemoval(targets)
+            }
+        }
+    }
+
+    /** Clear all sessions and retire the startup Hive snapshot, including on an empty store. */
+    suspend fun resetAccounts() {
+        initialized.await()
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            check(synchronized(lock) { storageLoaded }) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+            withContext(ioDispatcher + NonCancellable) {
+                store.edit {
+                    it.remove(encryptedKey)
+                    it[legacyAccountsHandledKey] = true
+                }
+                synchronized(lock) {
+                    resetGeneration = Any()
+                    state = StoredSessions()
+                    accountTokens.clear()
+                    temporaryRoles.clear()
+                    visibleMainId = null
+                    publish()
+                }
+                _storageError.value = null
+            }
         }
     }
 
@@ -477,10 +510,76 @@ class SessionRepository(
     }
 
     suspend fun importAccounts(text: String) {
+        checkAccountSize(text)
+        importAccounts(json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject, expectedResetGeneration = null)
+    }
+
+    /** A verified login replaces credentials without assigning any roles. */
+    suspend fun saveVerifiedLogin(attempt: LoginSession, mid: Long, identity: JsonObject) {
+        val account = buildJsonObject { put(mid.toString(), JsonObject(identity - "type")) }
+        checkAccountSize(account.toString())
+        importAccounts(account, expectedResetGeneration = attempt.resetGeneration)
+    }
+
+    private suspend fun importAccounts(accounts: JsonObject, expectedResetGeneration: Any?) {
         initialized.await()
+        val imported = parseAccountBackup(accounts)
+        update(
+            recoverUnreadStorage = imported.isNotEmpty(),
+            renewedAccountIds = imported.mapTo(mutableSetOf()) { it.first.id },
+            publishMainSelection = imported.any { AccountRole.MAIN in it.second },
+            expectedResetGeneration = expectedResetGeneration,
+        ) { current -> current.mergeImportedAccounts(imported) }
+        _storageError.value = null
+    }
+
+    internal suspend fun hasHandledLegacyAccounts(): Boolean = store.data.first()[legacyAccountsHandledKey] == true
+
+    /** Import the original Hive snapshot once, even if the external completion marker is lost. */
+    internal suspend fun importLegacyAccounts(data: LegacyHiveImportResult, buvid: String?) {
+        initialized.await()
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            withContext(ioDispatcher + NonCancellable) {
+                var merged: StoredSessions? = null
+                store.edit { prefs ->
+                    if (prefs[legacyAccountsHandledKey] == true) return@edit
+                    val existing = synchronized(lock) {
+                        check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+                        _accounts.value
+                    }
+                    check(data.issues.isEmpty())
+                    val missing = data.missingAccounts(existing, buvid)
+                    if (missing.isNotEmpty()) {
+                        checkAccountSize(missing.toString())
+                        val imported = parseAccountBackup(missing)
+                        val next = synchronized(lock) { state.mergeImportedAccounts(imported) }
+                        prefs[encryptedKey] = encryption.encrypt(json.encodeToString(next))
+                        merged = next
+                    }
+                    prefs[legacyAccountsHandledKey] = true
+                }
+                merged?.let { next ->
+                    synchronized(lock) {
+                        // An ordinary deletion can invalidate existing roles while the commit runs.
+                        val firstImport = state.accounts.isEmpty()
+                        next.accounts.forEach { accountTokens.getOrPut(it.id) { AccountToken() } }
+                        state = withoutDeletedRoles(next, accountTokens)
+                        if (firstImport) visibleMainId = state.roles[AccountRole.MAIN]
+                        publish()
+                    }
+                    _storageError.value = null
+                }
+            }
+        }
+    }
+
+    private fun checkAccountSize(text: String) {
         require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "账号文件过大" }
-        val root = json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject
-        val imported = root.map { (id, element) ->
+    }
+
+    private fun parseAccountBackup(root: JsonObject): List<Pair<StoredAccount, List<AccountRole>>> {
+        return root.map { (id, element) ->
             val source = element.jsonObject
             val cookieMap = source["cookies"]?.jsonObject ?: throw IllegalArgumentException("账号缺少 cookies")
             val cookies = cookieMap.map { (name, value) ->
@@ -491,17 +590,13 @@ class SessionRepository(
             val roleList = (source["type"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content.toIntOrNull()?.let(AccountRole.entries::getOrNull) }.orEmpty()
             StoredAccount(mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid", source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie), source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull, source["buvid"]?.jsonPrimitive?.contentOrNull ?: UUID.randomUUID().toString()) to roleList
         }
-        update(
-            recoverUnreadStorage = imported.isNotEmpty(),
-            renewedAccountIds = imported.mapTo(mutableSetOf()) { it.first.id },
-            publishMainSelection = imported.any { AccountRole.MAIN in it.second },
-        ) { current ->
-                val accounts = (current.accounts + imported.map { it.first }).associateBy { it.id }.values.toList()
-                val roles = current.roles.toMutableMap()
-                imported.forEach { (account, types) -> types.forEach { roles[it] = account.id } }
-                StoredSessions(accounts, roles)
-        }
-        _storageError.value = null
+    }
+
+    private fun StoredSessions.mergeImportedAccounts(imported: List<Pair<StoredAccount, List<AccountRole>>>): StoredSessions {
+        val accounts = (accounts + imported.map { it.first }).associateBy { it.id }.values.toList()
+        val roles = roles.toMutableMap()
+        imported.forEach { (account, types) -> types.forEach { roles[it] = account.id } }
+        return StoredSessions(accounts, roles)
     }
 
     private fun markExpired(role: AccountRole) {
@@ -568,10 +663,14 @@ class SessionRepository(
         clearTemporaryRoles: Set<AccountRole> = emptySet(),
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
+        expectedResetGeneration: Any? = null,
         transform: (StoredSessions) -> StoredSessions,
     ): StoredSessions = mutex.withLock {
         currentCoroutineContext().ensureActive()
         val snapshot = synchronized(lock) {
+            check(expectedResetGeneration == null || expectedResetGeneration === resetGeneration) {
+                "账号数据已重置，请重新登录"
+            }
             if (expectedToken != null &&
                 (expectedAccountId == null || !isActiveLocked(expectedAccountId, expectedToken))) {
                 null

@@ -34,6 +34,7 @@ class LegacyHiveMigrationCoordinator(
         sessions.awaitReady()
         val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, isComplete = { name ->
             when (name) {
+                "account" -> sessions.hasHandledLegacyAccounts()
                 "historyword", "reply" -> history.hasLegacyImport(name)
                 else -> false
             }
@@ -42,12 +43,7 @@ class LegacyHiveMigrationCoordinator(
                 "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
                 "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
                 "localcache" -> settings.importLegacyLocalCache(data.cachedPreferences())
-                "account" -> {
-                    // importAccounts permits recovery of unreadable storage only for explicit imports.
-                    check(sessions.storageError.value == null)
-                    val missing = data.missingAccounts(sessions.accounts.value, settings.preferences.value.buvid)
-                    if (missing.isNotEmpty()) sessions.importAccounts(missing.toString())
-                }
+                "account" -> sessions.importLegacyAccounts(data, settings.preferences.value.buvid)
                 "historyword" -> check(history.importLegacySearches(data.searchHistory))
                 "reply" -> history.importLegacyReplies(data.legacyReplies())
                 "watchprogress" -> OfflinePlaybackProgress.importLegacy(app, data)

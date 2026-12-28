@@ -70,9 +70,9 @@ class AccountViewModel(
         if (_state.value.loading || _actions.value.loading || mutation?.isActive == true) return
         cancelPolling()
         _state.value = LoginUiState(loading = true)
+        val pending = sessions.newLoginSession()
         polling = viewModelScope.launch {
             try {
-                val pending = sessions.newLoginSession()
                 pending.importCookieHeader(cookieHeader)
                 finishLogin(pending, BiliRepository(BiliApiClient(session = pending, client = repository.api.httpClient)))
             } catch (cancelled: CancellationException) { throw cancelled }

@@ -3,6 +3,7 @@ package com.example.piliplus.feature.account
 import android.net.Uri
 import android.util.Base64
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.LoginSession
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.AppSigner
@@ -102,9 +103,10 @@ internal class LoginRepository(
     private val sessions: SessionRepository,
     repository: BiliRepository,
     private val buvid: String,
+    private val attempt: LoginSession,
 ) {
     private val client = repository.api.httpClient.newBuilder().followRedirects(false).build()
-    private val api = BiliApiClient(sessions.newLoginSession(), client)
+    private val api = BiliApiClient(attempt, client)
     private val headers = mapOf(
         "buvid" to buvid, "env" to "prod", "app-key" to "android_hd",
         "User-Agent" to BiliApiClient.APP_USER_AGENT,
@@ -297,7 +299,8 @@ internal class LoginRepository(
             put("face", profile.string("face"))
         }
         currentCoroutineContext().ensureActive()
-        sessions.importAccounts(buildJsonObject { put(mid.toString(), account) }.toString())
+        // The verification jar is new; only the original attempt can authorize the write.
+        sessions.saveVerifiedLogin(attempt, mid, account)
         return sessions.accountFor(AccountRole.MAIN) == null
     }
 }

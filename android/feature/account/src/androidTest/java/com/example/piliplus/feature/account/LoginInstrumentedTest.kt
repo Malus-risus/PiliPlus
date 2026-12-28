@@ -24,6 +24,8 @@ import java.net.URLDecoder
 import java.security.KeyPairGenerator
 import java.time.LocalDateTime
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -31,6 +33,9 @@ import javax.crypto.Cipher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
@@ -50,6 +55,7 @@ class LoginInstrumentedTest {
     private val fixture = AccountTestFixture()
     private val clock = AtomicLong(1000)
     private lateinit var model: LoginViewModel
+    private lateinit var settingsStore: ControlledPreferencesStore
     private val notices = CopyOnWriteArrayList<String>()
     private val closed = AtomicInteger()
     private val keys by lazy { KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair() }
@@ -60,11 +66,13 @@ class LoginInstrumentedTest {
 
     @Before fun setUp() {
         fixture.start()
+        val (settings, store) = fixture.loginSettings()
+        settingsStore = store
         compose.runOnIdle {
             val factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                    LoginViewModel(fixture.sessions, fixture.repository, null, clock::get) as T
+                    LoginViewModel(fixture.sessions, fixture.repository, settings, clock::get) as T
             }
             model = ViewModelProvider(fixture.owner, factory)[LoginViewModel::class.java]
         }
@@ -285,6 +293,83 @@ class LoginInstrumentedTest {
         assertEquals(64, id.length)
         assertEquals(expected, id)
         assertEquals("e9", id.takeLast(2))
+    }
+
+    @Test fun resetWhileCreatingTheDeviceIdRejectsOnlyTheEarlierLogin() {
+        respond { if (it == MEMBER) PROFILE else ERROR }
+        val gate = settingsStore.pauseNextWrite()
+        try {
+            compose.runOnIdle { model.cookie(AccountTestFixture.LOGIN_COOKIE) }
+            runBlocking {
+                withTimeout(AccountTestFixture.TIMEOUT_MS) {
+                    gate.entered.await()
+                    assertEquals(0, fixture.server.requestCount)
+                    fixture.sessions.resetAccounts()
+                }
+            }
+        } finally {
+            gate.release.complete(Unit)
+        }
+        waitFor { !it.busy }
+        assertFalse(model.state.value.done)
+        assertTrue(fixture.sessions.accounts.value.isEmpty())
+
+        compose.runOnIdle { model.cookie(AccountTestFixture.LOGIN_COOKIE) }
+        waitFor { it.done }
+        assertEquals("300", fixture.sessions.accounts.value.single().id)
+        assertTrue(fixture.persistedRoles().values.all { it == null })
+    }
+
+    @Test fun passwordResponseAfterResetCannotSaveThroughANewVerificationJar() {
+        val backup = fixture.sessions.exportAccounts()
+        val releasePassword = CountDownLatch(1)
+        respond {
+            when (it) {
+                PASSWORD -> if (releasePassword.await(AccountTestFixture.TIMEOUT_MS, TimeUnit.MILLISECONDS)) SUCCESS else ERROR
+                else -> ERROR
+            }
+        }
+        val resetPreferences = try {
+            compose.runOnIdle { model.password("synthetic@example.invalid", "synthetic-password") }
+            assertTrue(fixture.takeRequest().requestLine.startsWith("GET $KEY "))
+            assertTrue(fixture.takeRequest().requestLine.startsWith("POST $PASSWORD "))
+            runBlocking { withTimeout(AccountTestFixture.TIMEOUT_MS) { fixture.sessions.resetAccounts() } }
+            fixture.preferences()
+        } finally {
+            releasePassword.countDown()
+        }
+        val lateVerification = fixture.takeRequest()
+        assertTrue(lateVerification.requestLine.startsWith("GET $NAV "))
+        val verificationCookies = lateVerification.headers["Cookie"].orEmpty()
+        assertTrue(verificationCookies.contains("SESSDATA=synthetic-session"))
+        assertTrue(verificationCookies.contains("DedeUserID=300"))
+        waitFor { !it.busy }
+        assertFalse(model.state.value.done)
+        assertTrue(fixture.sessions.accounts.value.isEmpty())
+        assertEquals(resetPreferences, fixture.preferences())
+
+        compose.runOnIdle { model.password("synthetic@example.invalid", "synthetic-password") }
+        waitFor { it.done }
+        assertTrue(model.state.value.chooseRoles)
+        assertTrue(fixture.persistedRoles().values.all { it == null })
+        assertTrue(fixture.takeRequest().requestLine.startsWith("GET $KEY "))
+        val freshPassword = fixture.takeRequest()
+        assertTrue(freshPassword.requestLine.startsWith("POST $PASSWORD "))
+        assertTrue(fixture.takeRequest().requestLine.startsWith("GET $NAV "))
+        val account = fixture.sessions.accounts.value.single()
+        assertEquals("300", account.id)
+        assertEquals("Synthetic", account.name)
+        val session = fixture.sessions.sessionForAccount("300")
+        assertTrue(session.cookieHeader("https://api.bilibili.com/").orEmpty().contains("SESSDATA=synthetic-session"))
+        assertEquals("synthetic-access", session.accessKey)
+        val identity = Json.parseToJsonElement(fixture.sessions.exportAccounts()).jsonObject.getValue("300").jsonObject
+        val buvid = freshPassword.headers["buvid"]
+        assertFalse(buvid.isNullOrEmpty())
+        assertEquals(buvid, identity.getValue("buvid").jsonPrimitive.content)
+        assertEquals("synthetic-refresh", identity.getValue("refresh").jsonPrimitive.content)
+
+        runBlocking { withTimeout(AccountTestFixture.TIMEOUT_MS) { fixture.sessions.importAccounts(backup) } }
+        assertEquals("100", fixture.sessions.currentAccount.value?.id)
     }
 
     @Test fun passwordUsesSaltedRsaAndOnlyRetriesAfterManualVerification() {

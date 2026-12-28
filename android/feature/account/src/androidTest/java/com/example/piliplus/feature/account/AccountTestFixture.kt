@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.SessionRepository
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
@@ -157,6 +158,15 @@ internal class AccountTestFixture {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             model = ViewModelProvider(owner, factory)[AccountViewModel::class.java]
         }
+    }
+
+    fun loginSettings(): Pair<SettingsRepository, ControlledPreferencesStore> {
+        val preferences = ControlledPreferencesStore(
+            PreferenceDataStoreFactory.create(scope = CoroutineScope(storeJob + Dispatchers.IO)) {
+                File(directory, "settings.preferences_pb")
+            },
+        )
+        return SettingsRepository(preferences, CoroutineScope(repositoryJob + Dispatchers.IO)) to preferences
     }
 
     fun roleIds(): Map<AccountRole, String?> = sessions.roleAccounts.value.mapValues { it.value?.id }

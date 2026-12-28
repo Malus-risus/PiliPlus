@@ -758,7 +758,7 @@ private class AboutViewModel(
         awaitReady(AboutBackup.SETTINGS, requireReadable = false)
         awaitReady(AboutBackup.ACCOUNTS)
         history.clearLocalData(context)
-        sessions.removeAccounts(sessions.accounts.value.mapTo(mutableSetOf()) { it.id })
+        sessions.resetAccounts()
         settings.resetAll()
         showMessage("重置成功")
     }

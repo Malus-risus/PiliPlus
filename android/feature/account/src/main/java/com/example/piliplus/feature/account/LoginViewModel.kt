@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.LoginSession
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliRepository
@@ -62,9 +63,15 @@ internal class LoginViewModel(
     private var qrTimer: Job? = null
     private var poll: Job? = null
 
-    private suspend fun attempt(): LoginRepository {
+    private suspend fun attempt(session: LoginSession): LoginRepository {
         val id = buvid ?: loginBuvid(settings).also { buvid = it }
-        return LoginRepository(sessions, repository, id)
+        return LoginRepository(sessions, repository, id, session)
+    }
+
+    private fun startLogin(block: suspend (LoginRepository) -> Unit) {
+        // The first device-id read may suspend across a full reset.
+        val session = sessions.newLoginSession()
+        submit { block(attempt(session)) }
     }
 
     private fun notice(text: String) {
@@ -115,8 +122,7 @@ internal class LoginViewModel(
 
     fun password(username: String, password: String) {
         if (username.isEmpty() || password.isEmpty()) return notice("用户名或密码不能为空")
-        submit {
-            val api = attempt()
+        startLogin { api ->
             var result = api.password(username, password, emptyMap())
             while (result.int("code") == -105) {
                 val proof = api.captcha(result.obj("data").text("url"), false, ::verify)
@@ -171,8 +177,7 @@ internal class LoginViewModel(
     fun sendSms(cid: String, phone: String) {
         if (phone.isEmpty()) return notice("手机号不能为空")
         if (mutable.value.cooldown > 0) return
-        submit {
-            val api = attempt()
+        startLogin { api ->
             var result = api.sendSms(cid, phone, emptyMap())
             while (result.int("code") == -105 ||
                 result.int("code") == 0 && result.obj("data").text("recaptcha_url") != ""
@@ -206,7 +211,7 @@ internal class LoginViewModel(
 
     fun cookie(header: String) {
         if (header.isEmpty()) return notice("cookie不能为空")
-        submit { finish(attempt().save(header), cookie = true) }
+        startLogin { api -> finish(api.save(header), cookie = true) }
     }
 
     private fun finish(chooseRoles: Boolean, cookie: Boolean = false) {
@@ -245,9 +250,10 @@ internal class LoginViewModel(
         if (mutable.value.busy || mutable.value.done) return
         stopQr()
         mutable.value = mutable.value.copy(qr = null, remaining = 180, qrError = null, status = "")
+        val session = sessions.newLoginSession()
         qrTimer = viewModelScope.launch {
             try {
-                val api = attempt()
+                val api = attempt(session)
                 val code = api.newQr()
                 val image = loginQr(code)
                 qrApi = api
