@@ -281,7 +281,7 @@ class BiliApiClient(
 }
 
 private data class TransportResponse(val code: Int, val successful: Boolean, val bytes: ByteArray, val request: Request)
-private data class CookieOrigin(val host: String, val scheme: String, val explicitCookie: String?)
+private data class RequestOrigin(val host: String, val scheme: String, val port: Int, val explicitCookie: String?)
 
 private class SessionBindingInterceptor(private val session: NetworkSession) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -289,7 +289,7 @@ private class SessionBindingInterceptor(private val session: NetworkSession) : I
         val bound = request.tag(NetworkSession::class.java) ?: session.bind(request.url.toString())
         return chain.proceed(request.newBuilder()
             .tag(NetworkSession::class.java, bound)
-            .tag(CookieOrigin::class.java, CookieOrigin(request.url.host, request.url.scheme, request.header("Cookie")))
+            .tag(RequestOrigin::class.java, RequestOrigin(request.url.host, request.url.scheme, request.url.port, request.header("Cookie")))
             .build())
     }
 }
@@ -299,10 +299,13 @@ private object SessionCookieInterceptor : Interceptor {
         val request = chain.request()
         val bound = checkNotNull(request.tag(NetworkSession::class.java))
         val builder = request.newBuilder().removeHeader("Cookie")
-        val origin = request.tag(CookieOrigin::class.java)
-        val explicitCookie = origin?.takeIf {
-            it.host == request.url.host && it.scheme == request.url.scheme
-        }?.explicitCookie
+        val origin = request.tag(RequestOrigin::class.java)?.takeIf {
+            it.host == request.url.host && it.scheme == request.url.scheme && it.port == request.url.port
+        }
+        if (origin == null) {
+            builder.removeHeader("buvid").removeHeader("x-bili-mid").removeHeader("x-bili-aurora-eid")
+        }
+        val explicitCookie = origin?.explicitCookie
         if (explicitCookie != null) builder.header("Cookie", explicitCookie)
         else bound.cookieHeader(request.url.toString())?.takeIf(String::isNotBlank)?.let { builder.header("Cookie", it) }
         val response = chain.proceed(builder.build())

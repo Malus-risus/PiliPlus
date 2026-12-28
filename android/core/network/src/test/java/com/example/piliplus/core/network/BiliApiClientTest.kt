@@ -351,7 +351,7 @@ class BiliApiClientTest {
         }
     }
 
-    @Test fun explicitCookiesAreNotForwardedToAnotherHostOnRedirect() = runBlocking {
+    @Test fun explicitCookiesAndAccountHeadersAreNotForwardedToAnotherHostOnRedirect() = runBlocking {
         val destination = MockWebServer()
         destination.start(InetAddress.getByName("127.0.0.1"), 0)
         try {
@@ -366,9 +366,15 @@ class BiliApiClientTest {
                 override fun onCookies(url: String, cookies: List<Cookie>) = Unit
             }
             val origin = server.url("/redirect").newBuilder().host("localhost").build()
-            api(session).get(origin.toString(), headers = mapOf("Cookie" to "explicit=origin"))
-            assertEquals("explicit=origin", server.takeRequest(5, TimeUnit.SECONDS)!!.headers["Cookie"])
-            assertNull(destination.takeRequest(5, TimeUnit.SECONDS)!!.headers["Cookie"])
+            val headers = mapOf("Cookie" to "explicit=origin", "buvid" to "device",
+                "x-bili-mid" to "100", "x-bili-aurora-eid" to "account")
+            api(session).get(origin.toString(), headers = headers)
+            val initial = server.takeRequest(5, TimeUnit.SECONDS)!!.headers
+            val redirected = destination.takeRequest(5, TimeUnit.SECONDS)!!.headers
+            headers.forEach { (name, value) ->
+                assertEquals(value, initial[name])
+                assertNull(redirected[name])
+            }
         } finally {
             destination.close()
         }
@@ -486,8 +492,12 @@ class BiliApiClientTest {
             .addHeader("Set-Cookie", "bili_jct=fresh; Path=/").build())
         server.enqueue(response("""{"code":0,"data":{}}"""))
         val session = SnapshotSession("bound")
-        api(session).get("/redirect", headers = mapOf("Cookie" to "explicit=origin"))
-        repeat(2) { assertEquals("explicit=origin", server.takeRequest(5, TimeUnit.SECONDS)!!.headers["Cookie"]) }
+        api(session).get("/redirect", headers = mapOf("Cookie" to "explicit=origin", "buvid" to "device"))
+        repeat(2) {
+            val headers = server.takeRequest(5, TimeUnit.SECONDS)!!.headers
+            assertEquals("explicit=origin", headers["Cookie"])
+            assertEquals("device", headers["buvid"])
+        }
         assertEquals("fresh", session.received.single().value)
     }
 
