@@ -49,9 +49,7 @@ internal data class DownloadGroup(val parts: List<OfflineDownload>) {
         .takeIf { it.size == first.partCount && it.all { duration -> duration > 0 } }?.sum() ?: 0
     val removing = parts.any { it.state == Download.STATE_REMOVING }
     val downloading = parts.any { it.state == Download.STATE_DOWNLOADING && !it.globallyPaused }
-    val complete: Boolean = parts.size == first.partCount && parts.sortedBy(OfflineDownload::partIndex).withIndex().all { (index, part) ->
-        part.complete && part.partIndex == index && part.partCount == first.partCount && part.cid == first.cid && part.bvid == first.bvid
-    }
+    val complete: Boolean = first.isCompleteGroup(parts)
     val bytes: Long get() = parts.sumOf(OfflineDownload::bytes)
     val totalBytes: Long get() = if (parts.size == first.partCount && parts.all { it.totalBytes > 0 })
         parts.sumOf(OfflineDownload::totalBytes) else -1
@@ -408,7 +406,6 @@ internal class DownloadViewModel private constructor(
                 withContext(Dispatchers.IO) {
                     for (group in groups) {
                         OfflineDownloads.removeGroup(context, group.parts)
-                        OfflinePlaybackProgress.delete(context, group.first.cid)
                         submitted += group.id
                     }
                 }

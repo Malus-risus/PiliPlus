@@ -101,9 +101,6 @@ internal fun offlineManifest(root: File, path: String, id: String, quality: Int)
         it.nameWithoutExtension.removePrefix(prefix).toLongOrNull() != null }
 }
 
-internal fun offlineProgressKey(cid: Long, completed: Boolean, remaining: Collection<Long>): String? =
-    cid.takeIf { completed && it > 0 && it !in remaining }?.toString()
-
 fun offlineClipMetadata(response: JsonObject): JsonObject = buildJsonObject {
     val data = response["video_info"] as? JsonObject ?: response
     (data["volume"] as? JsonObject)?.takeIf { it.isNotEmpty() }?.let { put("volume", it) }
@@ -206,6 +203,10 @@ data class OfflineDownload(
         startTimeMs == other.startTimeMs && cid == other.cid && bvid == other.bvid && partCount == other.partCount &&
         partIndex == other.partIndex && episodeId == other.episodeId && pugvAid == other.pugvAid
     val complete: Boolean get() = state == Download.STATE_COMPLETED
+    fun isCompleteGroup(parts: List<OfflineDownload>): Boolean =
+        completeOfflineParts(parts.map(OfflineDownload::partIndex), partCount) &&
+            parts.all { it.complete && it.cid == cid && it.bvid == bvid && it.partCount == partCount && it.groupId == groupId }
+
     val failed: Boolean get() = state == Download.STATE_FAILED
     val paused: Boolean get() = state == Download.STATE_STOPPED || globallyPaused &&
         (state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING)
@@ -228,7 +229,6 @@ object OfflineDownloads {
 
     private val anonymous by lazy { BiliApiClient() }
     private val sidecars = mutableMapOf<String, JsonObject>()
-    private val removingCompleted = mutableMapOf<String, Long>()
     private fun directory(context: Context, id: String) = offlineSidecarDirectory(File(context.filesDir, "offline-sidecars"), id)
 
     private fun sidecar(context: Context, id: String): JsonObject = sidecars.getOrPut(id) {
@@ -337,23 +337,22 @@ object OfflineDownloads {
             part.cid == first.cid && part.bvid == first.bvid && part.state != Download.STATE_REMOVING &&
                 expected.any { it.sameRequest(part) && it.complete == part.complete }
         }) { "下载记录已变化，请重新选择" }
-        val completed = current.all { it.complete } && completeOfflineParts(current.map { it.partIndex }, first.partCount)
+        val completed = first.isCompleteGroup(current)
         for (part in current) {
-            remove(context, part.id)
-            if (completed) removingCompleted[part.id] = part.cid
+            DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, part.id, false)
         }
+        // Flutter clears progress for cached entries, not when cancelling the download queue.
+        if (completed) OfflinePlaybackProgress.delete(context, first.cid)
     }
 
     @Synchronized
     private fun onRemoved(context: Context, download: Download) {
         val request = download.request
-        val completedCid = removingCompleted.remove(request.id)
         val metadata = runCatching { Json.parseToJsonElement(request.data.decodeToString()).jsonObject }.getOrNull() ?: return
         val group = metadata.text("group", request.id)
         val cid = metadata.number("cid")
         val remaining = entries.value
         if (remaining.any { it.id == request.id || it.groupId == group }) return
-        if (offlineProgressKey(cid, completedCid == cid, remaining.map { it.cid }) != null) OfflinePlaybackProgress.delete(context, cid)
         if (request.id == group && request.mimeType == MimeTypes.APPLICATION_MPD && request.uri.scheme == "file" &&
             request.uri.authority.isNullOrEmpty() && remaining.none { it.uri?.path == request.uri.path }) {
             val root = File(context.filesDir, "playback-manifests")
@@ -525,7 +524,6 @@ object OfflineDownloads {
         if (previous?.state == Download.STATE_FAILED) DownloadService.sendAddDownload(context, BiliDownloadService::class.java, previous.request, true)
         else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, id, Download.STOP_REASON_NONE, true)
     }
-    fun remove(context: Context, id: String) { DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, id, false) }
     fun pauseAll(context: Context) { DownloadService.sendPauseDownloads(context, BiliDownloadService::class.java, false) }
     fun resumeAll(context: Context) { DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true) }
 
@@ -546,8 +544,7 @@ object OfflineDownloads {
 
     fun playlist(download: OfflineDownload): List<MediaItem> {
         val parts = entries.value.filter { it.groupId == download.groupId }.sortedBy(OfflineDownload::partIndex)
-        require(completeOfflineParts(parts.map(OfflineDownload::partIndex), download.partCount) &&
-            parts.all { it.complete && it.cid == download.cid && it.bvid == download.bvid && it.partCount == download.partCount }) { "此视频的全部分段尚未下载完成" }
+        require(download.isCompleteGroup(parts)) { "此视频的全部分段尚未下载完成" }
         return parts.map(::item)
     }
 }
