@@ -46,16 +46,19 @@ class BiliBrowseDataSourceTest {
             private set
         var mainExpirations = 0
             private set
+        var recommendBuvid = if (recommendLoggedIn) "recommend-buvid" else "guest-buvid"
         val recommendSession = object : NetworkSession by AnonymousSession {
             override val accessKey: String? = recommendAccessKey
             override fun accessKeyFor(url: String): String? = accessKey
+            override suspend fun buvidFor(url: String) = recommendBuvid
             override fun cookieHeader(url: String): String? =
-                if (recommendLoggedIn) "DedeUserID=9001; SESSDATA=recommend-cookie" else null
+                if (recommendLoggedIn) "DedeUserID=9001; SESSDATA=recommend-cookie; buvid=web; buvid3=other" else null
             override fun onAuthenticationExpired() { recommendExpirations++ }
         }
         val mainSession = object : NetworkSession by AnonymousSession {
             override val accessKey: String = "main-access-key"
             override fun accessKeyFor(url: String): String = accessKey
+            override suspend fun buvidFor(url: String) = "main-buvid"
             override val csrf: String = "main-csrf"
             override fun csrfFor(url: String): String = csrf
             override fun cookieHeader(url: String): String? = if (mainLoggedIn) "DedeUserID=42; SESSDATA=main-cookie" else null
@@ -86,12 +89,7 @@ class BiliBrowseDataSourceTest {
         }.build()
         val source = BiliBrowseDataSource(BiliRepository(BiliApiClient(
             session = session, client = client, clock = { 1702204169L },
-        )), preferenceProvider = { preferences }, accountMetadata = { bound, _ ->
-            if (bound === recommendSession) BrowseAccountMetadata("recommend-buvid",
-                if (recommendLoggedIn) 9001L else null, recommendLoggedIn)
-            else if (bound === heartbeatSession) BrowseAccountMetadata("heartbeat-buvid", 81L, true)
-            else BrowseAccountMetadata("main-buvid", if (mainLoggedIn) 42L else null, mainLoggedIn)
-        }, clockSeconds = { 1702204169L })
+        )), preferenceProvider = { preferences }, clockSeconds = { 1702204169L })
 
         fun readerRequests() = requests.filter { it.url.encodedPath != "/x/web-interface/nav" }
     }
@@ -130,6 +128,7 @@ class BiliBrowseDataSourceTest {
         assertNotNull(sent.url.queryParameter("w_rid"))
         assertEquals("1702204169", sent.url.queryParameter("wts"))
         assertEquals(PC_USER_AGENT, sent.header("User-Agent"))
+        assertEquals(null, sent.header("buvid"))
         assertEquals("https://www.bilibili.com", sent.header("Origin"))
         assertEquals("https://www.bilibili.com/v/popular/history", sent.header("Referer"))
         assertSame(fixture.recommendSession, sent.tag(NetworkSession::class.java))
@@ -328,7 +327,18 @@ class BiliBrowseDataSourceTest {
         val sent = fixture.readerRequests().single()
         assertEquals(null, sent.url.queryParameter("access_key"))
         assertEquals(null, sent.header("x-bili-mid"))
+        assertEquals("guest-buvid", sent.header("buvid"))
         assertSame(fixture.recommendSession, sent.tag(BrowseRequestAccount::class.java)?.session)
+    }
+
+    @Test fun appRecommendationReadsEditsAndPreservesAnExplicitEmptyDeviceId() = runBlocking {
+        val response = """{"code":0,"data":{"items":[]}}"""
+        val fixture = Fixture(response, response, recommendLoggedIn = true)
+        fixture.recommendBuvid = ""
+        fixture.source.load(homeRequest("home"))
+        fixture.recommendBuvid = "edited"
+        fixture.source.load(homeRequest("home", page = 2))
+        assertEquals(listOf("", "edited"), fixture.readerRequests().map { it.header("buvid") })
     }
 
     @Test fun emptyAccessKeyIsOmittedForAppRecommendationButRetainedByTheLiveReader() = runBlocking {
@@ -415,12 +425,13 @@ class BiliBrowseDataSourceTest {
             assertQuery(sent, liveParameters(1) + if (loggedIn) mapOf("relation_page" to "1") else emptyMap(), "sign")
             assertEquals(if (loggedIn) "recommend-access-key" else null, sent.url.queryParameter("access_key"))
             assertEquals(LIVE_USER_AGENT, sent.header("User-Agent"))
-            assertEquals("recommend-buvid", sent.header("buvid"))
+            assertEquals(if (loggedIn) "recommend-buvid" else "guest-buvid", sent.header("buvid"))
             assertEquals(if (loggedIn) "WFQBRw" else "", sent.header("x-bili-aurora-eid"))
             assertAppHeaders(sent)
             assertAppSignature(sent)
             assertEquals(null, sent.header("Origin"))
-            assertEquals(if (loggedIn) "DedeUserID=9001; SESSDATA=recommend-cookie" else "", sent.header("Cookie"))
+            val expectedCookie = if (loggedIn) "DedeUserID=9001; SESSDATA=recommend-cookie; buvid=web; buvid3=other" else ""
+            assertEquals(expectedCookie, sent.header("Cookie"))
             assertSame(fixture.recommendSession, sent.tag(NetworkSession::class.java))
             assertFalse(page.hasMore)
             assertEquals("11", page.items.single().arguments["roomId"])
@@ -436,6 +447,7 @@ class BiliBrowseDataSourceTest {
         val next = fixture.source.load(homeRequest("liveHome", page = 2, filters = filters, cursor = first.cursor))
         val sent = fixture.readerRequests().first()
         assertEquals("/xlive/app-interface/v2/second/getList", sent.url.encodedPath)
+        assertEquals("recommend-buvid", sent.header("buvid"))
         assertQuery(sent, liveParameters(1) + mapOf(
             "area_id" to "86", "parent_area_id" to "2", "module_select" to "0", "page_size" to "20",
             "qn" to "0", "sort_type" to "online", "tag_version" to "1",

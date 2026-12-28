@@ -25,7 +25,6 @@ import kotlinx.serialization.json.longOrNull
 class BiliBrowseDataSource(
     private val repository: BiliRepository,
     private val preferenceProvider: () -> BrowsePreferences = { BrowsePreferences() },
-    private val accountMetadata: (NetworkSession, String) -> BrowseAccountMetadata = ::browseAccountMetadata,
     clockSeconds: () -> Long = { System.currentTimeMillis() / 1000 },
     replyGrpc: com.example.piliplus.core.data.ReplyGrpc? = null,
     replyContext: android.content.Context? = null,
@@ -114,7 +113,7 @@ class BiliBrowseDataSource(
         if (args["cid"]?.toLongOrNull()?.takeIf { it > 0 } == null) {
             val envelope = reader.get(BiliEndpoints.ab2c,
                 parameters = { _, _ -> mapOf("aid" to aid.takeUnless { chatVideo }, "bvid" to bvid) },
-                headers = { bound, url -> headers(accountMetadata(bound, url)) })
+                headers = { bound, url -> headers(browseAccountMetadata(bound, url)) })
             if (chatVideo && envelope.int("code") != 0) {
                 throw ApiException(envelope.int("code"), "ab2c error: ${envelope.str("message")}", envelope)
             }
@@ -155,7 +154,7 @@ class BiliBrowseDataSource(
         require(aid != null || bvid != null) { "视频标识缺失" }
         val envelope = reader.post(BiliEndpoints.toViewLater,
             parameters = { bound, url -> mapOf("aid" to aid, "bvid" to bvid, "csrf" to bound.csrfFor(url).orEmpty()) },
-            headers = { bound, url -> headers(accountMetadata(bound, url)) })
+            headers = { bound, url -> headers(browseAccountMetadata(bound, url)) })
         checkCode(envelope)
         return BrowseActionResult("yeah！稍后再看", refresh = false)
     }
@@ -269,7 +268,7 @@ class BiliBrowseDataSource(
                     "platform" to "android", "player_net" to 1, "pull" to (freshIndex == 0).toString(),
                     "qn" to 32, "recsys_mode" to 0, "s_locale" to "zh_CN", "splash_id" to "",
                     "statistics" to STATISTICS_APP, "voice_balance" to 0,
-                ), appSigned = true, appHeaders = true))
+                ), appSigned = true))
                 BrowseParsers.recommendApp(data, preferences)
             }
             BrowseRecommendSource.WEB, BrowseRecommendSource.DESKTOP -> {
@@ -334,7 +333,7 @@ class BiliBrowseDataSource(
     private fun hasMainAccount(request: BrowseRequest): Boolean {
         val mid = request.currentMid?.takeIf { it > 0 } ?: return false
         val url = BiliHttp.apiBaseUrl + BiliEndpoints.favPgc
-        val account = accountMetadata(repository.api.session.bind(url), url)
+        val account = browseAccountMetadata(repository.api.session.bind(url), url)
         return account.loggedIn && (account.mid == null || account.mid == mid)
     }
 
@@ -357,7 +356,7 @@ class BiliBrowseDataSource(
             request.parameters["sort_type"]?.takeIf(String::isNotEmpty)?.let { put("sort_type", it) }
         }
         val data = requireNotNull(readData(BiliEndpoints.liveSecondList, parameters,
-            appSigned = true, appHeaders = true, live = true))
+            appSigned = true, live = true))
         return BrowseParsers.liveSecond(data, preferences, request)
     }
 
@@ -366,7 +365,7 @@ class BiliBrowseDataSource(
             if (moduleSelect) put("module_select", 1)
         }
         val data = requireNotNull(readData(BiliEndpoints.liveFeedIndex, parameters,
-            appSigned = true, appHeaders = true, live = true, relationPage = true))
+            appSigned = true, live = true, relationPage = true))
         return BrowseParsers.liveIndex(data, preferences, page)
     }
 
@@ -381,7 +380,7 @@ class BiliBrowseDataSource(
     private suspend fun timeline(type: Int): List<BrowseTimelineDay>? = try {
         val envelope = reader.get(BiliEndpoints.pgcTimeline,
             parameters = { _, _ -> mapOf("types" to type, "before" to 6, "after" to 6) },
-            headers = { bound, url -> headers(accountMetadata(bound, url)) })
+            headers = { bound, url -> headers(browseAccountMetadata(bound, url)) })
         checkCode(envelope)
         val result = envelope["result"]
         if (result == null || result == JsonNull) null
@@ -396,21 +395,24 @@ class BiliBrowseDataSource(
 
     private suspend fun readData(
         path: String, parameters: Map<String, Any?>, wbi: Boolean = false, appSigned: Boolean = false,
-        appHeaders: Boolean = false, live: Boolean = false, field: String = "data", nullable: Boolean = false,
+        live: Boolean = false, field: String = "data", nullable: Boolean = false,
         relationPage: Boolean = false,
         accountMid: Long? = null,
         extraHeaders: Map<String, String> = emptyMap(),
     ): JsonObject? {
         val envelope = reader.get(path, parameters = { bound, url ->
             if (accountMid != null) {
-                val account = accountMetadata(bound, url)
+                val account = browseAccountMetadata(bound, url)
                 require(account.loggedIn && (account.mid == null || account.mid == accountMid)) { "账号未登录" }
             }
             val values = if (appSigned && live) parameters + ("access_key" to bound.accessKeyFor(url)) else parameters
-            if (relationPage && accountMetadata(bound, url).loggedIn) values + ("relation_page" to 1)
+            if (relationPage && browseAccountMetadata(bound, url).loggedIn) values + ("relation_page" to 1)
             else values
         }, wbi = wbi, appSigned = appSigned,
-            headers = { bound, url -> headers(accountMetadata(bound, url), app = appHeaders, live = live) + extraHeaders })
+            headers = { bound, url ->
+                val buvid = if (appSigned) bound.buvidFor(url).orEmpty() else null
+                headers(browseAccountMetadata(bound, url), buvid, live) + extraHeaders
+            })
         checkCode(envelope)
         val data = envelope[field]
         if (nullable && (data == null || data == JsonNull)) return null
@@ -510,7 +512,7 @@ class BiliBrowseDataSource(
         val envelope = reader.get(
             path, parameters = { _, _ -> parameters },
             wbi = true,
-            headers = { bound, url -> headers(accountMetadata(bound, url)) + mapOf(
+            headers = { bound, url -> headers(browseAccountMetadata(bound, url)) + mapOf(
                 "User-Agent" to PC_USER_AGENT,
                 "Origin" to BiliHttp.baseUrl,
                 "Referer" to "${BiliHttp.baseUrl}/v/popular/$referer",
@@ -571,12 +573,12 @@ class BiliBrowseDataSource(
             if (code != 0) throw ApiException(code, firstText(envelope.str("message"), envelope.str("msg")), envelope)
         }
 
-        fun headers(account: BrowseAccountMetadata, app: Boolean = false, live: Boolean = false): Map<String, String> {
+        fun headers(account: BrowseAccountMetadata, appBuvid: String? = null, live: Boolean = false): Map<String, String> {
             return buildMap {
-                put("User-Agent", when { live -> LIVE_USER_AGENT; app -> APP_USER_AGENT; else -> DART_USER_AGENT })
+                put("User-Agent", when { live -> LIVE_USER_AGENT; appBuvid != null -> APP_USER_AGENT; else -> DART_USER_AGENT })
                 put("Referer", BiliHttp.baseUrl)
-                if (app) {
-                    put("buvid", account.buvid)
+                if (appBuvid != null) {
+                    put("buvid", appBuvid)
                     put("fp_local", "1".repeat(64))
                     put("fp_remote", "1".repeat(64))
                     put("session_id", "11111111")
@@ -614,8 +616,6 @@ internal fun browseAccountMetadata(session: NetworkSession, url: String): Browse
     }.toMap()
     val mid = cookies["DedeUserID"]?.toLongOrNull()
     return BrowseAccountMetadata(
-        // The app buvid is a separate account field; hosts can supply it through accountMetadata.
-        buvid = cookies["buvid"].orEmpty(),
         mid = mid,
         loggedIn = mid != null && mid > 0 && !cookies["SESSDATA"].isNullOrEmpty(),
     )

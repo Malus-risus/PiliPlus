@@ -13,6 +13,10 @@ import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.browse.BiliBrowseDataSource
+import com.example.piliplus.feature.browse.BrowseRequest
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -33,6 +37,11 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -42,6 +51,59 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LegacyAccountResetTest {
+    @Test fun recommendationAndLiveRequestsBindTheSelectedDeviceAndCredentialsTogether() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts("""{
+                    "100":{"cookies":{"DedeUserID":"100","SESSDATA":"main"},"buvid":"main-id","type":[0]},
+                    "200":{"cookies":{"DedeUserID":"200","SESSDATA":"recommend","buvid":"web","buvid3":"other"},
+                        "accessKey":"recommend-key","buvid":"","type":[2]}
+                }""".trimIndent())
+                val requests = mutableListOf<Request>()
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    requests.add(request)
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":0,"data":{"items":[],"card_list":[],"list":[]}}""".toResponseBody()).build()
+                }.build()
+                val source = BiliBrowseDataSource(BiliRepository(BiliApiClient(sessions, client)))
+                suspend fun request(route: String, area: Boolean = false): Request {
+                    val filters = if (area) mapOf("area_id" to "86") else emptyMap()
+                    source.load(BrowseRequest(route, emptyMap(), filters, 1, emptyMap(), 100L))
+                    return requests.single().also { requests.clear() }
+                }
+                val first = request("home")
+                assertEquals("", first.header("buvid"))
+                assertEquals("200", first.header("x-bili-mid"))
+                assertEquals("recommend-key", first.url.queryParameter("access_key"))
+                assertNull(first.header("Cookie"))
+                sessions.setAccountBuvid(sessions.deviceIds(), 200L, "edited")
+                val live = request("liveHome")
+                assertEquals("edited", live.header("buvid"))
+                assertEquals("200", live.header("x-bili-mid"))
+                assertEquals("1", live.url.queryParameter("relation_page"))
+                assertTrue(live.header("Cookie").orEmpty().contains("buvid=web"))
+                sessions.selectTemporarily("100", AccountRole.RECOMMEND)
+                val second = request("liveHome", area = true)
+                assertEquals("/xlive/app-interface/v2/second/getList", second.url.encodedPath)
+                assertEquals("main-id", second.header("buvid"))
+                assertEquals("100", second.header("x-bili-mid"))
+                sessions.selectTemporarily(null, AccountRole.RECOMMEND)
+                val guest = request("home")
+                assertEquals("fixture-device", guest.header("buvid"))
+                assertNull(guest.header("x-bili-mid"))
+                assertNull(guest.url.queryParameter("access_key"))
+                fixture.settings.set("buvid", JsonPrimitive("new-guest"))
+                assertEquals("new-guest", request("liveHome").header("buvid"))
+                assertEquals("main-id", sessions.buvidFor(URL))
+            }
+            fixture.open { sessions, _, _ ->
+                assertEquals("edited", sessions.sessionFor(AccountRole.RECOMMEND).buvidFor(URL))
+                assertEquals("main-id", sessions.sessionFor(AccountRole.MAIN).buvidFor(URL))
+            }
+        }
+    }
+
     @Test fun resetOrdersAnImportAwaitingTheDeviceIdBeforeNewCredentials() = runBlocking {
         withFixture { fixture ->
             val entered = CompletableDeferred<Unit>()

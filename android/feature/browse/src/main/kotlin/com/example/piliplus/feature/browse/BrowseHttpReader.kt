@@ -41,7 +41,7 @@ internal class BrowseHttpReader(private val api: BiliApiClient, private val cloc
         parameters: (NetworkSession, String) -> Map<String, Any?>,
         wbi: Boolean = false,
         appSigned: Boolean = false,
-        headers: (NetworkSession, String) -> Map<String, String>,
+        headers: suspend (NetworkSession, String) -> Map<String, String>,
     ): JsonObject {
         val endpoint = (if (path.startsWith("https://")) path else BiliHttp.apiBaseUrl + path).toHttpUrl()
         val url = endpoint.toString()

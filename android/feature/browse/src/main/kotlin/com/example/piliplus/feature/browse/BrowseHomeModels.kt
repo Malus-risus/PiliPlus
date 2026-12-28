@@ -60,9 +60,7 @@ data class BrowsePreferences(
     val exemptFollowed: Boolean = true,
 )
 
-/** The host can supply the account's app buvid, which NetworkSession does not expose. */
-data class BrowseAccountMetadata(
-    val buvid: String = "",
+internal data class BrowseAccountMetadata(
     val mid: Long? = null,
     val loggedIn: Boolean = false,
 )
