@@ -172,6 +172,36 @@ class OfflineRemovalTest {
         awaitText("没有数据")
     }
 
+    @Test fun cachedRemovalCancellationKeepsTheCollectionAndItsPages() {
+        val first = seed("上篇", videoTitle = "上下篇", collection = true)
+        val second = seed("下篇", bvid = first.single().bvid, videoTitle = "上下篇", collection = true)
+        val other = seed("番外", collection = true)
+        awaitText("3个视频")
+        tap("缓存合集")
+        awaitText("2个视频")
+        tap("上下篇")
+        awaitText("上篇")
+        removeSingle("上篇", confirm = false)
+        awaitText("上篇")
+        pressBack()
+        awaitText("番外")
+        compose.onNodeWithContentDescription("返回").performClick()
+        awaitText("离线缓存")
+        awaitText("3个视频")
+        for (group in listOf(first, second, other)) {
+            val entry = group.single()
+            assertEquals(4_000L, OfflinePlaybackProgress.read(context, entry.cid))
+            assertEquals(Download.STATE_COMPLETED, manager.downloadIndex.getDownload(entry.id)?.state)
+            assertTrue(File(directories.getValue(entry.cid), "entry.json").isFile)
+        }
+        removeSingle("缓存合集", prompt = "确定删除？")
+        for (group in listOf(first, second, other)) {
+            awaitCleanup(group)
+            assertNull(OfflinePlaybackProgress.read(context, group.single().cid))
+        }
+        awaitText("没有数据")
+    }
+
     private fun tap(title: String) {
         compose.onNodeWithText(title).performTouchInput { click() }
     }
@@ -183,11 +213,11 @@ class OfflineRemovalTest {
         compose.onNodeWithText(title).assertIsDisplayed()
     }
 
-    private fun removeSingle(title: String) {
+    private fun removeSingle(title: String, confirm: Boolean = true, prompt: String = "确定删除该视频？") {
         compose.onNodeWithText(title).performTouchInput { longClick() }
         compose.onNodeWithText("删除").performClick()
-        awaitText("确定删除该视频？")
-        compose.onNodeWithText("确认").performClick()
+        awaitText(prompt)
+        compose.onNodeWithText(if (confirm) "确认" else "取消").performClick()
     }
 
     private fun removeBoth(queue: Boolean) {
@@ -203,7 +233,7 @@ class OfflineRemovalTest {
 
     private fun seed(
         title: String, parts: Int = 1, present: Int = parts, stoppedPart: Int? = null,
-        bvid: String = "BVoffline$nextCid", videoTitle: String = title,
+        bvid: String = "BVoffline$nextCid", videoTitle: String = title, collection: Boolean = false,
     ): List<OfflineDownload> {
         val cid = nextCid++
         val group = "$bvid-$cid"
@@ -211,8 +241,9 @@ class OfflineRemovalTest {
         check(dir.mkdirs())
         directories[cid] = dir
         File(dir, "danmaku.pb").writeBytes(byteArrayOf(1))
+        val season = if (collection) ""","season_info":{"id":42,"title":"缓存合集"}""" else ""
         File(dir, "entry.json").writeText(
-            """{"format":"piliplus-media3-v1","group":"$group","bvid":"$bvid","cid":$cid,"files":["danmaku.pb"]}""",
+            """{"format":"piliplus-media3-v1","group":"$group","bvid":"$bvid","cid":$cid,"files":["danmaku.pb"]$season}""",
         )
         OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
         repeat(present) { index ->
