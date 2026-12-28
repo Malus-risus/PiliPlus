@@ -104,6 +104,7 @@ class VideoMessageShareTest {
                 }
                 server.start()
                 val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
+                val settings = awaitTestAppGraph().settings
                 compose.setContent {
                     PiliPlusTheme {
                         if (show.value) {
@@ -116,7 +117,7 @@ class VideoMessageShareTest {
                                 }
                             }
                             CompositionLocalProvider(LocalContext provides shareContext) {
-                                VideoScreen(repository, "", onHome = {}, episodeId = 10, seasonId = 88, pugv = false,
+                                VideoScreen(repository, "", settings, onHome = {}, episodeId = 10, seasonId = 88, pugv = false,
                                     replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
                                     accountId = account?.id,
                                     seasonAccounts = SeasonAccounts(

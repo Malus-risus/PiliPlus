@@ -93,6 +93,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import coil3.compose.AsyncImage
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.BindModalSheetFeedback
 import com.example.piliplus.core.designsystem.PiliDarkColors
@@ -115,7 +116,8 @@ internal fun runOnMain(block: () -> Unit) {
 @UnstableApi
 @Composable
 fun LiveRoomScreen(
-    repository: BiliRepository, roomId: Long, onBack: () -> Unit = {}, onUploader: (Long) -> Unit = {},
+    repository: BiliRepository, roomId: Long, settingsRepository: SettingsRepository,
+    onBack: () -> Unit = {}, onUploader: (Long) -> Unit = {},
     preferences: PlayerPreferences = PlayerPreferences(), modifier: Modifier = Modifier, onNotice: (String) -> Unit = {},
     mainAccountId: String? = null, mainMid: Long = 0, heartbeatAccountId: String? = null,
     apiForAccount: (String?) -> BiliApiClient = { repository.api },
@@ -126,7 +128,7 @@ fun LiveRoomScreen(
     medalPicker: @Composable (BiliRepository, (Long?) -> Unit, () -> Unit, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
+    val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(settingsRepository))
     val saved by settings.state.collectAsStateWithLifecycle()
     val ready by settings.ready.collectAsStateWithLifecycle()
     val settingsError by settings.error.collectAsStateWithLifecycle()

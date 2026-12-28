@@ -59,6 +59,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import com.example.piliplus.core.data.PreferenceBox
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -72,6 +73,7 @@ import kotlinx.serialization.json.*
 fun VideoScreen(
     repository: BiliRepository,
     bvid: String,
+    settingsRepository: SettingsRepository,
     onBack: () -> Unit = {},
     onHome: () -> Unit,
     onVideo: (String) -> Unit = {},
@@ -107,7 +109,7 @@ fun VideoScreen(
     },
 ) {
     val context = LocalContext.current
-    val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(context))
+    val settingsModel: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(settingsRepository))
     val savedSettings by settingsModel.state.collectAsStateWithLifecycle()
     val settingsReady by settingsModel.ready.collectAsStateWithLifecycle()
     val savedVoiceBalance = (savedSettings.value("audioNormalization") as? JsonPrimitive)?.contentOrNull?.let { it != "0" }

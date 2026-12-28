@@ -689,6 +689,7 @@ private fun AppDestination(
                 PageNotice("视频", "此视频链接缺少受支持的视频编号", onBack)
             } else VideoScreen(
                 repository = graph.repository,
+                settingsRepository = graph.settings,
                 mediaArguments = args,
                 mediaCover = { raw, addLater, dismiss ->
                     com.example.piliplus.feature.browse.MediaListCoverDialog(raw, graph.api, addLater, dismiss)
@@ -763,7 +764,7 @@ private fun AppDestination(
             val writeImage = rememberImageWriter("live-sc")
             if (roomId == null || roomId <= 0) PageNotice("直播", "此链接缺少直播间编号", onBack)
             else LiveRoomScreen(
-                graph.repository, roomId, onBack,
+                graph.repository, roomId, graph.settings, onBack,
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 preferences = playerPreferences.copy(showDanmaku = preferences.showLiveDanmaku),
                 onNotice = feedback::showNotice,

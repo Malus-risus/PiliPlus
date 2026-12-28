@@ -50,21 +50,42 @@ internal fun PlayerPreferences.withSettings(saved: AppPreferences, live: Boolean
     danmakuDurationMs = (saved.double("danmakuDuration", danmakuDurationMs / 1000.0) * 1000).toLong(),
     danmakuStaticDurationMs = (saved.double("danmakuStaticDuration", danmakuStaticDurationMs / 1000.0) * 1000).toLong(),
     danmakuLineHeight = saved.double("danmakuLineHeight", danmakuLineHeight.toDouble()).toFloat(),
-    danmakuStrokeWidth = saved.double("danmakuStrokeWidth", danmakuStrokeWidth.toDouble()).toFloat(),
+    danmakuStrokeWidth = saved.double(
+        "strokeWidth", saved.double("danmakuStrokeWidth", danmakuStrokeWidth.toDouble()),
+    ).toFloat(),
     danmakuBlockTypes = saved.indexList("danmakuBlockType", 8)?.toSet() ?: danmakuBlockTypes,
     danmakuWeight = saved.int("danmakuWeight", danmakuWeight).coerceIn(0, 11),
-    danmakuFontWeight = saved.int("danmakuFontWeight", danmakuFontWeight).coerceIn(0, 8),
+    danmakuFontWeight = saved.int("fontWeight", saved.int("danmakuFontWeight", danmakuFontWeight)).coerceIn(0, 8),
     danmakuStaticToScroll = saved.bool("danmakuStatic2Scroll", danmakuStaticToScroll),
     danmakuFixedVelocity = saved.bool("danmakuFixedV", danmakuFixedVelocity),
     danmakuMassive = saved.bool("danmakuMassiveMode", danmakuMassive),
 )
 
-/** Uses the data layer's shared DataStore; no second settings format is introduced. */
-internal class PlayerSettingsViewModel(context: Context) : ViewModel() {
-    private val settings = SettingsRepository(context.applicationContext, viewModelScope)
+private fun PlayerPreferences.danmakuEntries(): Map<String, JsonElement> = mapOf(
+    "danmakuOpacity" to JsonPrimitive(danmakuOpacity),
+    "danmakuShowArea" to JsonPrimitive(danmakuArea),
+    "danmakuFontScale" to JsonPrimitive(danmakuFontScale),
+    "danmakuFontScaleFS" to JsonPrimitive(danmakuFullscreenFontScale),
+    "danmakuDuration" to JsonPrimitive(danmakuDurationMs / 1000.0),
+    "danmakuStaticDuration" to JsonPrimitive(danmakuStaticDurationMs / 1000.0),
+    "danmakuLineHeight" to JsonPrimitive(danmakuLineHeight),
+    "strokeWidth" to JsonPrimitive(danmakuStrokeWidth),
+    "danmakuBlockType" to JsonArray(danmakuBlockTypes.sorted().map(::JsonPrimitive)),
+    "danmakuWeight" to JsonPrimitive(danmakuWeight),
+    "fontWeight" to JsonPrimitive(danmakuFontWeight),
+    "danmakuStatic2Scroll" to JsonPrimitive(danmakuStaticToScroll),
+    "danmakuFixedV" to JsonPrimitive(danmakuFixedVelocity),
+    "danmakuMassiveMode" to JsonPrimitive(danmakuMassive),
+)
+
+internal fun PlayerPreferences.danmakuChangesFrom(original: PlayerPreferences): Map<String, JsonElement> {
+    val before = original.danmakuEntries()
+    return danmakuEntries().filter { (key, value) -> before[key] != value }
+}
+
+internal class PlayerSettingsViewModel(private val settings: SettingsRepository) : ViewModel() {
     val state = settings.preferences
     val ready = settings.ready
-    suspend fun audioBuvid() = settings.deviceBuvid()
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
 
@@ -72,26 +93,8 @@ internal class PlayerSettingsViewModel(context: Context) : ViewModel() {
         save { settings.set(key, value, box) }
     }
 
-    fun clearQuickFavorite() = save { settings.reset("quickFavId") }
-
-    fun saveDanmaku(value: PlayerPreferences) = save {
-        val values = mapOf(
-            "danmakuOpacity" to JsonPrimitive(value.danmakuOpacity),
-            "danmakuShowArea" to JsonPrimitive(value.danmakuArea),
-            "danmakuFontScale" to JsonPrimitive(value.danmakuFontScale),
-            "danmakuFontScaleFS" to JsonPrimitive(value.danmakuFullscreenFontScale),
-            "danmakuDuration" to JsonPrimitive(value.danmakuDurationMs / 1000.0),
-            "danmakuStaticDuration" to JsonPrimitive(value.danmakuStaticDurationMs / 1000.0),
-            "danmakuLineHeight" to JsonPrimitive(value.danmakuLineHeight),
-            "danmakuStrokeWidth" to JsonPrimitive(value.danmakuStrokeWidth),
-            "danmakuBlockType" to JsonArray(value.danmakuBlockTypes.sorted().map(::JsonPrimitive)),
-            "danmakuWeight" to JsonPrimitive(value.danmakuWeight),
-            "danmakuFontWeight" to JsonPrimitive(value.danmakuFontWeight),
-            "danmakuStatic2Scroll" to JsonPrimitive(value.danmakuStaticToScroll),
-            "danmakuFixedV" to JsonPrimitive(value.danmakuFixedVelocity),
-            "danmakuMassiveMode" to JsonPrimitive(value.danmakuMassive),
-        )
-        values.forEach { (key, entry) -> settings.set(key, entry) }
+    fun saveDanmaku(original: PlayerPreferences, value: PlayerPreferences) = save {
+        settings.setAll(value.danmakuChangesFrom(original))
     }
 
     private fun save(block: suspend () -> Unit) {
@@ -105,9 +108,9 @@ internal class PlayerSettingsViewModel(context: Context) : ViewModel() {
     fun clearError() { mutableError.value = null }
 
     companion object {
-        fun factory(context: Context): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        fun factory(settings: SettingsRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = PlayerSettingsViewModel(context) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = PlayerSettingsViewModel(settings) as T
         }
     }
 }

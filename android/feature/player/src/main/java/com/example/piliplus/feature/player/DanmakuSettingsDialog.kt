@@ -20,8 +20,14 @@ import androidx.compose.ui.unit.dp
 import com.example.piliplus.core.designsystem.AlertDialog
 
 @Composable
-internal fun DanmakuSettingsDialog(preferences: PlayerPreferences, onDismiss: () -> Unit, onSave: (PlayerPreferences) -> Unit, live: Boolean = false) {
-    var draft by remember { mutableStateOf(preferences) }
+internal fun DanmakuSettingsDialog(
+    preferences: PlayerPreferences,
+    onDismiss: () -> Unit,
+    onSave: (original: PlayerPreferences, value: PlayerPreferences) -> Unit,
+    live: Boolean = false,
+) {
+    val original = remember { preferences }
+    var draft by remember { mutableStateOf(original) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("弹幕设置") },
@@ -71,7 +77,7 @@ internal fun DanmakuSettingsDialog(preferences: PlayerPreferences, onDismiss: ()
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(draft); onDismiss() }) { Text("确定") } },
+        confirmButton = { TextButton(onClick = { onSave(original, draft); onDismiss() }) { Text("确定") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

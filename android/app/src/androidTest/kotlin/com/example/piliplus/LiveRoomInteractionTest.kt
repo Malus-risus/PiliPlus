@@ -44,9 +44,10 @@ class LiveRoomInteractionTest {
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun show(loggedIn: Boolean, onShare: (JsonObject) -> Unit = { error("Unexpected share") }) {
         val repository = BiliRepository(BiliApiClient(client = client))
+        val settings = awaitTestAppGraph().settings
         compose.setContent {
             PiliPlusTheme {
-                LiveRoomScreen(repository, 1, mainAccountId = if (loggedIn) "fixture" else null, mainMid = if (loggedIn) 66L else 0L,
+                LiveRoomScreen(repository, 1, settings, mainAccountId = if (loggedIn) "fixture" else null, mainMid = if (loggedIn) 66L else 0L,
                     onNotice = { notices.add(it) }, onSaveImage = { _, _ -> error("Unexpected export") },
                     navigate = { _, _ -> error("Unexpected navigation") },
                     shareToMessage = { content, dismiss ->
