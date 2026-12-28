@@ -160,14 +160,15 @@ internal class AccountTestFixture {
         }
     }
 
-    fun loginSettings(): Pair<SettingsRepository, ControlledPreferencesStore> {
-        val preferences = ControlledPreferencesStore(
+    val settingsStore by lazy {
+        ControlledPreferencesStore(
             PreferenceDataStoreFactory.create(scope = CoroutineScope(storeJob + Dispatchers.IO)) {
                 File(directory, "settings.preferences_pb")
             },
         )
-        return SettingsRepository(preferences, CoroutineScope(repositoryJob + Dispatchers.IO)) to preferences
     }
+
+    val settings by lazy { SettingsRepository(settingsStore, CoroutineScope(repositoryJob + Dispatchers.IO)) }
 
     fun roleIds(): Map<AccountRole, String?> = sessions.roleAccounts.value.mapValues { it.value?.id }
 

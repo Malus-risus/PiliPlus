@@ -39,14 +39,13 @@ internal data class LoginState(
 internal class LoginViewModel(
     private val sessions: SessionRepository,
     private val repository: BiliRepository,
-    private val settings: SettingsRepository?,
+    private val settings: SettingsRepository,
     private val now: () -> Long = SystemClock::elapsedRealtime,
 ) : ViewModel() {
     private val mutable = MutableStateFlow(LoginState())
     val state = mutable.asStateFlow()
     private val messages = Channel<String>(Channel.BUFFERED)
     val notices = messages.receiveAsFlow()
-    private var buvid: String? = null
     private var request: Job? = null
     private var challenge: CompletableDeferred<CaptchaAnswer>? = null
     private var check: PhoneCheck? = null
@@ -64,7 +63,14 @@ internal class LoginViewModel(
     private var poll: Job? = null
 
     private suspend fun attempt(session: LoginSession): LoginRepository {
-        val id = buvid ?: loginBuvid(settings).also { buvid = it }
+        val id = try {
+            settings.deviceBuvid()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: IllegalStateException) {
+            settings.storageError.value?.let { throw LoginFailure(it) }
+            throw error
+        }
         return LoginRepository(sessions, repository, id, session)
     }
 

@@ -96,7 +96,7 @@ fun AccountScreen(
     onNotice: (String) -> Unit,
     onRemoteLoading: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    settings: SettingsRepository? = null,
+    settings: SettingsRepository,
     onOpenWebView: ((Map<String, String>) -> Unit)? = null,
 ) {
     val model = rememberAccountModel(sessions, repository)

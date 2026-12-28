@@ -5,7 +5,6 @@ import android.util.Base64
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LoginSession
 import com.example.piliplus.core.data.SessionRepository
-import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -27,10 +26,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
@@ -49,7 +46,6 @@ private const val DEVICE_CHARS = "0123456789abcdefghijklmnopqrstuvwxyz"
 private val random = SecureRandom()
 
 private fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
-private fun randomHex(size: Int) = ByteArray(size).also(random::nextBytes).hex()
 private fun Int.bcd(): Byte = (((this / 10) shl 4) or (this % 10)).toByte()
 
 internal fun genDeviceId(time: LocalDateTime, randomBytes: (Int) -> ByteArray): String {
@@ -63,19 +59,6 @@ internal fun genDeviceId(time: LocalDateTime, randomBytes: (Int) -> ByteArray): 
 
 private val deviceId by lazy {
     genDeviceId(LocalDateTime.now()) { size -> ByteArray(size).also(random::nextBytes) }
-}
-
-internal suspend fun loginBuvid(settings: SettingsRepository?): String {
-    if (settings != null) {
-        settings.ready.first { it }
-        settings.storageError.value?.let { throw LoginFailure(it) }
-        val saved = settings.preferences.value.string("buvid")
-        if (saved.isNotEmpty()) return saved
-    }
-    val hex = randomHex(16).uppercase()
-    val value = "XY${hex[2]}${hex[12]}${hex[22]}$hex"
-    settings?.set("buvid", JsonPrimitive(value))
-    return value
 }
 
 internal fun JsonObject.dataOrFail(reason: String? = null): JsonObject {

@@ -2,6 +2,7 @@ package com.example.piliplus.feature.settings
 
 import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.generateBuvid
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -158,12 +159,12 @@ class SettingOptionsTest {
     fun buvidInputFilterAndGeneratorMatchFlutter() {
         assertEquals("Abc-09_x", filterBuvidInput(" Abc-09_x中文! "))
         val bytes = ByteArray(16) { it.toByte() }
-        val generated = buvidFromRandomBytes(bytes)
+        val generated = generateBuvid(bytes)
         val hex = "000102030405060708090A0B0C0D0E0F"
         assertEquals("XY${hex[2]}${hex[12]}${hex[22]}$hex", generated)
         assertEquals(37, generated.length)
         assertTrue(generated.all { it in '0'..'9' || it in 'A'..'F' || it == 'X' || it == 'Y' })
-        assertEquals("XY" + "0".repeat(35), buvidFromRandomBytes(ByteArray(16)))
-        assertThrows(IllegalArgumentException::class.java) { buvidFromRandomBytes(ByteArray(15)) }
+        assertEquals("XY" + "0".repeat(35), generateBuvid(ByteArray(16)))
+        assertThrows(IllegalArgumentException::class.java) { generateBuvid(ByteArray(15)) }
     }
 }

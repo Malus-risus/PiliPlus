@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingDescriptor
 import com.example.piliplus.core.data.SettingKind
+import com.example.piliplus.core.data.generateBuvid
 import com.example.piliplus.core.designsystem.AlertDialog
 import java.math.BigDecimal
 import java.util.Locale

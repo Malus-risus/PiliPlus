@@ -6,7 +6,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -34,7 +36,8 @@ class SettingsRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val store = PreferenceDataStoreFactory.create(scope = scope) {
+    private val store = openStore(scope)
+    private fun openStore(scope: CoroutineScope) = PreferenceDataStoreFactory.create(scope = scope) {
         temporary.root.resolve("settings.preferences_pb")
     }
     private val settings by lazy { SettingsRepository(store, scope) }
@@ -56,6 +59,61 @@ class SettingsRepositoryTest {
             assertEquals(1.5f, repository.preferences.value.playbackSpeed, 0f)
             repository.reset("playSpeedDefault", PreferenceBox.VIDEO)
             assertTrue(repository.preferences.value.video.isEmpty())
+        }
+    }
+
+    @Test fun concurrentFirstReadsPersistOneDeviceBuvid() = runBlocking {
+        withTimeout(10_000) {
+            val start = CompletableDeferred<Unit>()
+            val reads = listOf(settings, SettingsRepository(store, scope)).map { repository ->
+                async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                    start.await()
+                    repository.deviceBuvid()
+                }
+            }
+            start.complete(Unit)
+            val (first, second) = reads.awaitAll()
+            assertEquals(first, second)
+            assertTrue(first.matches(Regex("XY[0-9A-F]{35}")))
+            val digest = first.takeLast(32)
+            assertEquals("XY${digest[2]}${digest[12]}${digest[22]}$digest", first)
+
+            scope.coroutineContext.job.cancelAndJoin()
+            val reopenedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val reloaded = SettingsRepository(openStore(reopenedScope), reopenedScope)
+                reloaded.ready.first { it }
+                assertEquals(first, reloaded.preferences.value.buvid)
+                assertEquals(first, reloaded.deviceBuvid())
+            } finally {
+                reopenedScope.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
+    @Test fun deviceBuvidPublishesBeforeReturningWithoutAnObserver() = runBlocking {
+        withTimeout(10_000) {
+            val observer = SupervisorJob(scope.coroutineContext.job)
+            val repository = SettingsRepository(store, CoroutineScope(scope.coroutineContext + observer))
+            repository.ready.first { it }
+            observer.cancelAndJoin()
+
+            val buvid = repository.deviceBuvid()
+            assertEquals(buvid, repository.preferences.value.buvid)
+            settings.set("buvid", JsonPrimitive("edited-by-another-repository"))
+            assertEquals("edited-by-another-repository", repository.deviceBuvid())
+        }
+    }
+
+    @Test fun deviceBuvidPreservesEmptyAndCustomValues() = runBlocking {
+        withTimeout(10_000) {
+            for (value in listOf("", "custom-device")) {
+                settings.set("buvid", JsonPrimitive(value))
+                assertEquals(value, settings.deviceBuvid())
+                val reloaded = SettingsRepository(store, scope)
+                reloaded.ready.first { it }
+                assertEquals(value, reloaded.preferences.value.buvid)
+            }
         }
     }
 

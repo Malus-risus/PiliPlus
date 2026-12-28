@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingDescriptor
-import java.security.SecureRandom
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -94,17 +93,6 @@ internal fun buvidUpdates(targets: List<BuvidTarget>): List<BuvidTarget> =
 
 internal fun filterBuvidInput(value: String): String =
     value.filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
-
-internal fun buvidFromRandomBytes(bytes: ByteArray): String {
-    require(bytes.size == 16) { "buvid 随机字节长度必须为 16" }
-    val hex = bytes.joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }.uppercase()
-    return "XY${hex[2]}${hex[12]}${hex[22]}$hex"
-}
-
-private val buvidRandom = SecureRandom()
-
-internal fun generateBuvid(): String =
-    buvidFromRandomBytes(ByteArray(16).also(buvidRandom::nextBytes))
 
 @Composable
 internal fun SettingEditor(

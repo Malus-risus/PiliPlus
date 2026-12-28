@@ -64,7 +64,7 @@ internal class PlayerSettingsViewModel(context: Context) : ViewModel() {
     private val settings = SettingsRepository(context.applicationContext, viewModelScope)
     val state = settings.preferences
     val ready = settings.ready
-    suspend fun audioBuvid() = settings.grpcBuvid()
+    suspend fun audioBuvid() = settings.deviceBuvid()
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
 

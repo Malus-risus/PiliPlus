@@ -123,7 +123,7 @@ internal fun ReplySearchPicker(
     onDismiss: () -> Unit, onChoose: (title: String, url: String) -> Unit,
 ) {
     val model: ReplySearchPickerViewModel = viewModel(key = "reply-search-$type-$oid-${System.identityHashCode(api)}") {
-        ReplySearchPickerViewModel(ReplyGrpc(api, settings::grpcBuvid)::search, oid, type)
+        ReplySearchPickerViewModel(ReplyGrpc(api, settings::deviceBuvid)::search, oid, type)
     }
     val states by model.state.collectAsStateWithLifecycle()
     val preferences by settings.preferences.collectAsStateWithLifecycle()

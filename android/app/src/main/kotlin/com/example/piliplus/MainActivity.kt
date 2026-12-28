@@ -547,7 +547,7 @@ private fun rememberReplySource(graph: AppGraph): BiliBrowseDataSource {
     val context = LocalContext.current.applicationContext
     return remember(graph) {
         BiliBrowseDataSource(graph.repository,
-            replyGrpc = com.example.piliplus.core.data.ReplyGrpc(graph.api, graph.settings::grpcBuvid),
+            replyGrpc = com.example.piliplus.core.data.ReplyGrpc(graph.api, graph.settings::deviceBuvid),
             replyContext = context,
             replyPreferences = { graph.settings.preferences.value })
     }
@@ -983,7 +983,7 @@ private fun MainAccountMessageShare(
     val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
     val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
     val repository = remember(graph, main?.id) { BiliRepository(graph.apiForAccount(main?.id)) }
-    MessageShareSheet(repository, main?.mid ?: 0L, graph.settings::grpcBuvid, content,
+    MessageShareSheet(repository, main?.mid ?: 0L, graph.settings::deviceBuvid, content,
         feedback::showNotice, feedback::setRemoteLoading, onDismiss)
 }
 

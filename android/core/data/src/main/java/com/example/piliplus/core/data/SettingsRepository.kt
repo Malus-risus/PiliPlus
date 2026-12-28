@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
+import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,12 @@ private val Context.piliSettings by preferencesDataStore("pili_settings")
 // Older native installs stored these Flutter localCache entries in setting_json.
 private val localCacheKeys = setOf("blackMids", "historyPause")
 private val legacySettingsSources = setOf("setting", "video", "localcache.buvid")
+
+fun generateBuvid(bytes: ByteArray = ByteArray(16).also(SecureRandom()::nextBytes)): String {
+    require(bytes.size == 16) { "buvid 随机字节长度必须为 16" }
+    val hex = bytes.joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }.uppercase()
+    return "XY${hex[2]}${hex[12]}${hex[22]}$hex"
+}
 
 private fun JsonObject.withoutLocalCache() = JsonObject(this - localCacheKeys)
 
@@ -209,20 +216,16 @@ class SettingsRepository(
         }
     }
 
-    suspend fun grpcBuvid(): String {
+    suspend fun deviceBuvid(): String {
         ready.first { it }
         storageError.value?.let { throw IllegalStateException(it) }
-        preferences.value.buvid?.takeIf(String::isNotBlank)?.let { return it }
-        // Player and browse may initialize at the same time through separate repository instances.
-        val saved = store.edit { prefs ->
-            val current = settingForEdit(prefs)
-            if (!AppPreferences(current).buvid.isNullOrBlank()) return@edit
-            val hex = ByteArray(16).also(java.security.SecureRandom()::nextBytes)
-                .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }.uppercase()
-            val value = "XY${hex[2]}${hex[12]}${hex[22]}$hex"
-            writeSetting(prefs, JsonObject(current + ("buvid" to JsonPrimitive(value))), preservePassword = true)
+        // The player may have a separate observer. Prefer the latest committed setting, even if empty.
+        AppPreferences(settingForEdit(store.data.first())).buvid?.let { return it }
+        val saved = editBox(PreferenceBox.SETTING, preservePassword = true) { current ->
+            if (AppPreferences(current).buvid != null) current
+            else JsonObject(current + ("buvid" to JsonPrimitive(generateBuvid())))
         }
-        return checkNotNull(AppPreferences(settingForEdit(saved)).buvid)
+        return checkNotNull(saved.buvid)
     }
 
     suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) =
@@ -240,9 +243,9 @@ class SettingsRepository(
         editBox(box, preservePassword = key != "webdavPassword") { JsonObject(it - key) }
     }
 
-    private suspend fun editBox(box: PreferenceBox, preservePassword: Boolean, edit: (JsonObject) -> JsonObject) {
+    private suspend fun editBox(box: PreferenceBox, preservePassword: Boolean, edit: (JsonObject) -> JsonObject): AppPreferences {
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             publicationMutex.withLock {
                 val saved = store.edit { prefs ->
                     val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
@@ -251,6 +254,7 @@ class SettingsRepository(
                     else prefs[target] = updated.toString()
                 }
                 publishEdited(saved)
+                preferences.value
             }
         }
     }

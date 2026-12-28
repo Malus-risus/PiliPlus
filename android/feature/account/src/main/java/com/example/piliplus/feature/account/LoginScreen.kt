@@ -68,7 +68,7 @@ fun LoginScreen(
     onBack: () -> Unit,
     onNotice: (String) -> Unit,
     modifier: Modifier = Modifier,
-    settings: SettingsRepository? = null,
+    settings: SettingsRepository,
     onOpenWebView: ((Map<String, String>) -> Unit)? = null,
     initialPage: Int = 0,
 ) {

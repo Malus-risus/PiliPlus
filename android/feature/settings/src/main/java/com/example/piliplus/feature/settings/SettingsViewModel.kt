@@ -97,11 +97,10 @@ internal class SettingsViewModel(
     fun refreshBuvidTargets(onReady: () -> Unit = {}) {
         viewModelScope.launch {
             try {
-                settings.ready.first { it }
                 sessions.awaitReady()
                 val exported = runCatching { sessions.exportAccounts() }.getOrDefault("{}")
                 val targets = buvidTargets(
-                    globalBuvid = settings.preferences.value.string("buvid"),
+                    globalBuvid = settings.deviceBuvid(),
                     accounts = sessions.accounts.value,
                     accountBuvids = parseAccountBuvids(exported),
                 )

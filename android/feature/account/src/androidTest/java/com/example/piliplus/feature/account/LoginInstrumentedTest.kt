@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.Dispatcher
@@ -55,7 +56,6 @@ class LoginInstrumentedTest {
     private val fixture = AccountTestFixture()
     private val clock = AtomicLong(1000)
     private lateinit var model: LoginViewModel
-    private lateinit var settingsStore: ControlledPreferencesStore
     private val notices = CopyOnWriteArrayList<String>()
     private val closed = AtomicInteger()
     private val keys by lazy { KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair() }
@@ -66,13 +66,11 @@ class LoginInstrumentedTest {
 
     @Before fun setUp() {
         fixture.start()
-        val (settings, store) = fixture.loginSettings()
-        settingsStore = store
         compose.runOnIdle {
             val factory = object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                    LoginViewModel(fixture.sessions, fixture.repository, settings, clock::get) as T
+                    LoginViewModel(fixture.sessions, fixture.repository, fixture.settings, clock::get) as T
             }
             model = ViewModelProvider(fixture.owner, factory)[LoginViewModel::class.java]
         }
@@ -95,7 +93,7 @@ class LoginInstrumentedTest {
             CompositionLocalProvider(LocalViewModelStoreOwner provides fixture.owner) {
                 MaterialTheme {
                     LoginScreen(fixture.sessions, fixture.repository, onBack = { closed.incrementAndGet() },
-                        onNotice = { notices.add(it) }, initialPage = page, onOpenWebView = onWeb)
+                        onNotice = { notices.add(it) }, settings = fixture.settings, initialPage = page, onOpenWebView = onWeb)
                 }
             }
         }
@@ -297,7 +295,7 @@ class LoginInstrumentedTest {
 
     @Test fun resetWhileCreatingTheDeviceIdRejectsOnlyTheEarlierLogin() {
         respond { if (it == MEMBER) PROFILE else ERROR }
-        val gate = settingsStore.pauseNextWrite()
+        val gate = fixture.settingsStore.pauseNextWrite()
         try {
             compose.runOnIdle { model.cookie(AccountTestFixture.LOGIN_COOKIE) }
             runBlocking {
@@ -348,6 +346,11 @@ class LoginInstrumentedTest {
         assertTrue(fixture.sessions.accounts.value.isEmpty())
         assertEquals(resetPreferences, fixture.preferences())
 
+        runBlocking {
+            withTimeout(AccountTestFixture.TIMEOUT_MS) {
+                fixture.settings.set("buvid", JsonPrimitive("edited-device"))
+            }
+        }
         compose.runOnIdle { model.password("synthetic@example.invalid", "synthetic-password") }
         waitFor { it.done }
         assertTrue(model.state.value.chooseRoles)
@@ -364,7 +367,8 @@ class LoginInstrumentedTest {
         assertEquals("synthetic-access", session.accessKey)
         val identity = Json.parseToJsonElement(fixture.sessions.exportAccounts()).jsonObject.getValue("300").jsonObject
         val buvid = freshPassword.headers["buvid"]
-        assertFalse(buvid.isNullOrEmpty())
+        assertEquals("edited-device", buvid)
+        assertEquals(buvid, form(freshPassword)["local_id"])
         assertEquals(buvid, identity.getValue("buvid").jsonPrimitive.content)
         assertEquals("synthetic-refresh", identity.getValue("refresh").jsonPrimitive.content)
 

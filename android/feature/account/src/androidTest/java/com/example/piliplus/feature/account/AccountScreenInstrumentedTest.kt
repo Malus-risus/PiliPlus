@@ -349,6 +349,7 @@ class AccountScreenInstrumentedTest {
                 AccountScreen(
                     sessions = fixture.sessions,
                     repository = fixture.repository,
+                    settings = fixture.settings,
                     onBack = {},
                     onNotice = { notices.add(it) },
                     onRemoteLoading = { remoteLoading.add(it) },
