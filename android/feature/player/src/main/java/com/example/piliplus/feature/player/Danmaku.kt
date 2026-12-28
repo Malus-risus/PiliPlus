@@ -7,9 +7,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
-import org.xmlpull.v1.XmlPullParser
-import org.xmlpull.v1.XmlPullParserFactory
-import java.io.StringReader
+
+data class DanmakuSegment(val entries: List<Danmaku>, val sendingClosed: Boolean)
 
 /** Wire fields mirror lib/grpc/bilibili/community/service/dm/v1.pb.dart. Unknown fields are skipped. */
 internal object DanmakuCodec {
@@ -37,13 +36,18 @@ internal object DanmakuCodec {
             require(position <= bytes.size) { "截断的弹幕字段" }
         }
     }
-    fun protobuf(bytes: ByteArray): List<Danmaku> {
+    fun protobuf(bytes: ByteArray): List<Danmaku> = segment(bytes).entries
+
+    fun segment(bytes: ByteArray, onElement: (ByteArray) -> Unit = {}): DanmakuSegment {
         val reply = Reader(bytes)
         val entries = ArrayList<Danmaku>()
+        var sendingClosed = false
         while (!reply.finished) {
             val tag = reply.varint().toInt()
-            if (tag ushr 3 != 1 || tag and 7 != 2) { reply.skip(tag and 7); continue }
-            val element = Reader(reply.bytes())
+            if (tag == 16) { sendingClosed = reply.varint() == 1L; continue }
+            if (tag != 10) { reply.skip(tag and 7); continue }
+            val raw = reply.bytes()
+            val element = Reader(raw)
             var id = 0L; var progress = 0L; var mode = 1; var size = 25; var color = 0xffffff; var content = ""; var weight = 0
             var midHash = ""
             while (!element.finished) {
@@ -62,29 +66,9 @@ internal object DanmakuCodec {
             }
             if (content.isNotBlank() && mode in 1..7) entries += Danmaku(id, progress, mode, color, content, size, weight, midHash)
             require(entries.size <= 100_000) { "弹幕分段过大" }
+            onElement(raw)
         }
-        return entries
-    }
-    fun xml(bytes: ByteArray): List<Danmaku> {
-        val parser = XmlPullParserFactory.newInstance().newPullParser().apply { setInput(StringReader(bytes.decodeToString())) }
-        val entries = ArrayList<Danmaku>()
-        while (parser.eventType != XmlPullParser.END_DOCUMENT) {
-            if (parser.eventType == XmlPullParser.START_TAG && parser.name == "d") {
-                val fields = parser.getAttributeValue(null, "p").orEmpty().split(',')
-                val text = parser.nextText()
-                val mode = fields.getOrNull(1)?.toIntOrNull() ?: 1
-                if (text.isNotBlank() && mode in 1..7) entries += Danmaku(
-                    fields.getOrNull(7)?.toLongOrNull() ?: entries.size.toLong(),
-                    ((fields.firstOrNull()?.toDoubleOrNull() ?: 0.0) * 1000).toLong(), mode,
-                    fields.getOrNull(3)?.toIntOrNull() ?: 0xffffff, text, fields.getOrNull(2)?.toIntOrNull() ?: 25,
-                    fields.getOrNull(8)?.toIntOrNull() ?: 0,
-                    midHash = fields.getOrNull(6).orEmpty(),
-                )
-            }
-            parser.next()
-            require(entries.size <= 100_000) { "弹幕文件过大" }
-        }
-        return entries
+        return DanmakuSegment(entries, sendingClosed)
     }
 }
 

@@ -5,14 +5,17 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -66,6 +69,52 @@ class VideoPlaybackViewModelTest {
         model.viewModelScope.cancel()
         server.close()
         Dispatchers.resetMain()
+    }
+
+    @Test fun danmakuRetriesFailedSegmentsAndDoesNotReloadEmptySuccesses() {
+        val asked = mutableListOf<Long>()
+        val fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment = { _, cid, segment ->
+            assertEquals(42L, cid)
+            asked += segment
+            when (asked.size) {
+                1 -> error("temporary failure")
+                2 -> DanmakuSegment(emptyList(), true)
+                else -> DanmakuSegment(listOf(Danmaku(1, 1, 1, 0, "existing", 25)), false)
+            }
+        }
+        model.bindDanmakuSource(42)
+        model.requestDanmaku(42, 1, fetch)
+        assertFalse(model.state.value.danmakuSendingClosed)
+        model.requestDanmaku(42, 1, fetch)
+        assertTrue(model.state.value.danmakuSendingClosed)
+        model.requestDanmaku(42, 1, fetch)
+        model.requestDanmaku(42, 2, fetch)
+        assertEquals(listOf(1L, 1L, 2L), asked)
+        assertTrue(model.state.value.danmakuSendingClosed)
+        assertEquals(listOf("existing"), model.state.value.danmaku.map { it.text })
+        model.bindDanmakuSource(84)
+        assertFalse(model.state.value.danmakuSendingClosed)
+        assertTrue(model.state.value.danmaku.isEmpty())
+        model.bindDanmakuSource(42)
+        assertTrue(model.state.value.danmakuSendingClosed)
+    }
+
+    @Test fun danmakuResumeOfAnOldRequestCannotOverwriteTheSameCidAfterSwitchingAwayAndBack() {
+        val oldReply = CompletableDeferred<DanmakuSegment>()
+        val started = CompletableDeferred<Unit>()
+        model.bindDanmakuSource(42)
+        model.requestDanmaku(42, 1) { _, _, _ ->
+            withContext(NonCancellable) { started.complete(Unit); oldReply.await() }
+        }
+        assertTrue(started.isCompleted)
+        model.requestDanmaku(42, 1) { _, _, _ -> error("in-flight segment must not be requested twice") }
+        model.bindDanmakuSource(84)
+        model.bindDanmakuSource(42)
+        val fresh = Danmaku(2, 1, 1, 0, "current", 25)
+        model.requestDanmaku(42, 1) { _, _, _ -> DanmakuSegment(listOf(fresh), false) }
+        oldReply.complete(DanmakuSegment(listOf(fresh.copy(id = 1, text = "old")), true))
+        assertEquals(listOf(fresh), model.state.value.danmaku)
+        assertFalse(model.state.value.danmakuSendingClosed)
     }
 
     @Test fun avReferenceResolvesPartAndStreamUsingTheReturnedBvId() = runBlocking {

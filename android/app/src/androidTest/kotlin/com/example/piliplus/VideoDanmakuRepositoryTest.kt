@@ -11,12 +11,15 @@ import com.example.piliplus.core.data.DanmakuRule
 import com.example.piliplus.core.data.DanmakuRuleType
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.grpcFrame
+import com.example.piliplus.core.data.grpcPayload
 import com.example.piliplus.core.data.grpcProto
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.VideoDanmakuRepository
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,7 +32,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -41,7 +47,7 @@ import org.junit.runner.RunWith
 class VideoDanmakuRepositoryTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    @Test fun videoRulesApplyToOnlineXmlFallbackAndOfflineProtobufWithTheActualMainAccount() = runBlocking {
+    @Test fun mobileSegmentsAndOfflineProtobufUseTheActualMainAccountAndRules() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             withTimeout(20_000) {
@@ -70,18 +76,23 @@ class VideoDanmakuRepositoryTest {
                     1 to grpcProto(1 to index + 1, 2 to 1000, 3 to 1, 6 to hash.takeIf { it.isNotEmpty() }, 7 to text)
                 }.toTypedArray())
                 val file = File(directory, "danmaku.pb").apply { writeBytes(protobuf) }
-                val xml = rows.mapIndexed { index, (hash, text) ->
-                    val sender = if (hash.isEmpty()) "" else ",0,0,$hash,${index + 1}"
-                    """<d p="1,1,25,16777215$sender">$text</d>"""
-                }.joinToString("", "<i>", "</i>").encodeToByteArray()
-                val requests = mutableListOf<String>()
+                val first = protobuf + grpcProto(2 to 1, 22 to "first-only")
+                val second = grpcProto(1 to grpcProto(1 to 7, 2 to 1001, 7 to "second"))
+                val third = grpcProto(1 to grpcProto(1 to 8, 2 to 1002, 7 to "third"))
+                val replies = mapOf(1 to first, 2 to byteArrayOf(), 3 to (second + grpcProto(22 to "discard")), 4 to third)
+                val requests = CopyOnWriteArrayList<Pair<Int, String?>>()
                 val transport = OkHttpClient.Builder().addInterceptor { chain ->
                     val request = chain.request()
-                    requests.add(request.url.encodedPath)
-                    val fallback = request.url.queryParameter("segment_index") == "2"
-                    val bytes = if (request.url.host == "comment.bilibili.com") xml else protobuf
+                    assertEquals("app.bilibili.com", request.url.host)
+                    assertEquals("/bilibili.community.service.dm.v1.DM/DmSegMobile", request.url.encodedPath)
+                    assertEquals("POST", request.method)
+                    val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
+                    val payload = grpcPayload(body.readByteArray())
+                    val index = (1..5).single { payload.contentEquals(grpcProto(2 to 42, 3 to 1, 4 to it)) }
+                    requests.add(index to request.header("authorization"))
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                        .code(if (fallback) 503 else 200).message("fixture").body(bytes.toResponseBody()).build()
+                        .code(200).message("fixture").header("grpc-status", if (index == 5) "14" else "0")
+                        .body(grpcFrame(replies[index] ?: byteArrayOf()).toResponseBody()).build()
                 }.build()
                 val repository = BiliRepository(BiliApiClient(sessions, transport))
                 settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) {
@@ -92,13 +103,16 @@ class VideoDanmakuRepositoryTest {
                         DanmakuRule("4", DanmakuRuleType.USER, "a6216d9"),
                     )
                 }
-                suspend fun verify(loggedIn: Boolean) {
+                suspend fun verify(loggedIn: Boolean, authorization: String? = null) {
                     requests.clear()
                     val online = source.segment(repository, 42, 1)
-                    val fallback = source.segment(repository, 42, 2)
+                    val empty = source.segment(repository, 42, 2)
                     val cached = source.offline(context, entry)
-                    assertEquals(listOf("/x/v2/dm/web/seg.so", "/x/v2/dm/web/seg.so", "/42.xml"), requests)
-                    for (items in listOf(online, fallback, cached)) {
+                    assertEquals(listOf(1 to authorization, 2 to authorization), requests.toList())
+                    assertTrue(online.sendingClosed)
+                    assertFalse(empty.sendingClosed)
+                    assertTrue(empty.entries.isEmpty())
+                    for (items in listOf(online.entries, cached)) {
                         assertEquals(if (loggedIn) listOf("hide", "Hide", "absent") else listOf("Hide", "absent"),
                             items.map { it.text })
                         assertEquals("", items.last().midHash)
@@ -107,10 +121,20 @@ class VideoDanmakuRepositoryTest {
                     }
                 }
                 verify(false)
-                sessions.importAccounts("""{"33":{"cookies":{"SESSDATA":"fixture","DedeUserID":"33"},"type":[0]}}""")
-                verify(true)
-                sessions.importAccounts("""{"44":{"cookies":{"SESSDATA":"fixture","DedeUserID":"44"},"type":[0]}}""")
-                verify(false)
+                sessions.importAccounts("""{"33":{"cookies":{"SESSDATA":"fixture","DedeUserID":"33"},"accessKey":"main-key","type":[0]},"55":{"cookies":{"SESSDATA":"fixture","DedeUserID":"55"},"accessKey":"video-key","type":[3]}}""")
+                verify(true, "identify_v1 main-key")
+                sessions.importAccounts("""{"44":{"cookies":{"SESSDATA":"fixture","DedeUserID":"44"},"accessKey":"updated-main","type":[0]}}""")
+                verify(false, "identify_v1 updated-main")
+                requests.clear()
+                val download = source.download(repository, 42, 1_440_000)
+                assertArrayEquals(first + second + third, download)
+                assertEquals(1, requests.first().first)
+                assertEquals(listOf(1, 2, 3, 4), requests.map { it.first }.sorted())
+                assertTrue(requests.all { it.second == "identify_v1 updated-main" })
+                file.writeBytes(download)
+                val failure = runCatching { source.download(repository, 42, 1_440_001) }.exceptionOrNull()
+                assertEquals("grpc: 14", failure?.message)
+                assertEquals(listOf("Hide", "absent", "second", "third"), source.offline(context, entry).map { it.text })
                 assertTrue(source.offline(context, entry.copy(cid = 43)).isEmpty())
                 assertTrue(source.offline(context, entry.copy(bvid = "other")).isEmpty())
                 assertTrue(source.offline(context, entry.copy(state = Download.STATE_DOWNLOADING)).isEmpty())

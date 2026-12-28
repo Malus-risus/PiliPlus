@@ -19,6 +19,7 @@ import com.example.piliplus.core.network.obj
 import com.example.piliplus.core.network.string
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
+import com.example.piliplus.feature.player.VideoDanmakuRepository
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.ceil
@@ -256,6 +257,7 @@ internal data class DownloadUiState(
 internal class DownloadViewModel private constructor(
     private val context: Context,
     private val repository: BiliRepository,
+    private val videoDanmaku: VideoDanmakuRepository,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(DownloadUiState(
@@ -442,7 +444,7 @@ internal class DownloadViewModel private constructor(
             try {
                 val success = withContext(Dispatchers.IO) {
                     val updated = updateDownloads(
-                        groups, action, context, repository, settings.preferences.value.sponsorBlockServer, dismissed::get,
+                        groups, action, context, repository, settings.preferences.value.sponsorBlockServer, videoDanmaku, dismissed::get,
                     )
                     OfflineDownloads.refresh(context)
                     updated
@@ -514,12 +516,12 @@ internal class DownloadViewModel private constructor(
         private const val QUERY = "download_query"
         private const val SEARCH_TEXT = "download_search_text"
         private const val QUEUE = "download_queue"
-        fun factory(context: Context, repository: BiliRepository): ViewModelProvider.Factory =
+        fun factory(context: Context, repository: BiliRepository, videoDanmaku: VideoDanmakuRepository): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
                 override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
                     require(modelClass.isAssignableFrom(DownloadViewModel::class.java))
-                    return DownloadViewModel(context.applicationContext, repository, extras.createSavedStateHandle()) as T
+                    return DownloadViewModel(context.applicationContext, repository, videoDanmaku, extras.createSavedStateHandle()) as T
                 }
             }
     }

@@ -13,12 +13,13 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class BiliGrpcTest {
-    @Test fun sharingDoesNotOpenOtherImMethodsOrServices() {
+    @Test fun sharingAndDanmakuDoNotOpenOtherMethodsOrServices() {
         val client = OkHttpClient.Builder().addInterceptor { error("Unexpected request") }.build()
         val grpc = BiliGrpc(BiliApiClient(client = client)) { error("Unexpected device lookup") }
         for ((service, method) in listOf(
             "bilibili.im.interface.v1.ImInterface" to "RemoveSession",
             "bilibili.im.interface.v1.Other" to "SendMsg",
+            "bilibili.community.service.dm.v1.DM" to "DmView",
         )) {
             assertThrows(IllegalArgumentException::class.java) {
                 runBlocking { grpc.request(service, method, byteArrayOf()) }

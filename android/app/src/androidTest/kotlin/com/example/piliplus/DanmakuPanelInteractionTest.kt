@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.DanmakuRule
 import com.example.piliplus.core.data.DanmakuRuleType
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.data.grpcProto
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
@@ -55,11 +56,11 @@ class DanmakuPanelInteractionTest {
     // Both real screens connect to MediaController. Media URLs are loopback only.
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
-        if (request.url.encodedPath == "/x/v2/dm/web/seg.so") {
+        if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
             // Paused at position zero. A fixed top row stays above the portrait sheet.
             val entry = grpcProto(1 to 0, 2 to 0, 3 to 5, 5 to 0xff00ff, 6 to "other", 7 to "PREVIEW", 9 to 10)
             return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
-                .message("OK").body(grpcProto(1 to entry).toResponseBody()).build()
+                .message("OK").header("grpc-status", "0").body(grpcFrame(grpcProto(1 to entry, 2 to 1)).toResponseBody()).build()
         }
         val data = when (request.url.encodedPath) {
             BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"视频测试","pages":[{"page":1,"cid":42}]}"""
@@ -159,6 +160,9 @@ class DanmakuPanelInteractionTest {
             pressBack()
             compose.waitUntil(5_000) { settings.preferences.value.int("danmakuWeight", -1) == 8 }
             assertEquals(listOf(5), settings.preferences.value.indexList("danmakuBlockType", 8))
+            compose.onNodeWithText("发弹幕").assertIsDisplayed().performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("UP主已关闭弹幕").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("发送弹幕").assertDoesNotExist()
 
             compose.runOnIdle { live.value = true }
             openPanel()

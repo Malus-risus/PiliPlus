@@ -83,7 +83,7 @@ fun DownloadScreen(
 ) {
     val context = LocalContext.current
     val model: DownloadViewModel = viewModel(
-        factory = remember(context, repository) { DownloadViewModel.factory(context, repository) },
+        factory = remember(context, repository, videoDanmaku) { DownloadViewModel.factory(context, repository, videoDanmaku) },
     )
     val state by model.state.collectAsStateWithLifecycle()
     var play by rememberSaveable { mutableStateOf<String?>(null) }

@@ -29,7 +29,11 @@ internal data class VideoDownloadState(
 )
 
 @androidx.annotation.OptIn(UnstableApi::class)
-internal class VideoDownloadViewModel(private val context: Context, private val repository: BiliRepository) : ViewModel() {
+internal class VideoDownloadViewModel(
+    private val context: Context,
+    private val repository: BiliRepository,
+    private val videoDanmaku: VideoDanmakuRepository,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(VideoDownloadState())
     val state = mutableState.asStateFlow()
     private var template: PlaybackSource? = null
@@ -80,7 +84,7 @@ internal class VideoDownloadViewModel(private val context: Context, private val 
                         sortKey = options.items.indexOf(item), ownerName = metadata?.obj("owner")?.text("name") ?: source.ownerName,
                         collectionId = source.collectionId, collectionTitle = source.collectionTitle, collectionCover = source.collectionCover,
                     )
-                    OfflineDownloads.enqueue(context, repository, media, options.quality, options.audioQuality, selectedCodecs)
+                    OfflineDownloads.enqueue(context, repository, videoDanmaku, media, options.quality, options.audioQuality, selectedCodecs)
                     mutableState.update { it.copy(cachedCids = it.cachedCids + item.cid) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -91,9 +95,9 @@ internal class VideoDownloadViewModel(private val context: Context, private val 
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
 
     companion object {
-        fun factory(context: Context, repository: BiliRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        fun factory(context: Context, repository: BiliRepository, videoDanmaku: VideoDanmakuRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = VideoDownloadViewModel(context.applicationContext, repository) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = VideoDownloadViewModel(context.applicationContext, repository, videoDanmaku) as T
         }
     }
 }

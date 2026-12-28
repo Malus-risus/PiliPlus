@@ -66,6 +66,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -122,7 +123,7 @@ fun VideoScreen(
     val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
     val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$accountId-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoActionsViewModel.factory(repository))
     val actions by actionsModel.state.collectAsStateWithLifecycle()
-    val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoDownloadViewModel.factory(context, repository))
+    val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoDownloadViewModel.factory(context, repository, videoDanmaku))
     val downloadState by downloadModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
     var ownsCurrentMedia by remember(model) { mutableStateOf(model.lastOwnershipToken != null && PlaybackTransport.ownerToken == model.lastOwnershipToken) }
@@ -151,7 +152,6 @@ fun VideoScreen(
     fun toggleDanmaku() = settingsModel.setDanmakuVisibility(!showDanmaku, live = false)
     var tripling by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0) }
-    val segment by remember { derivedStateOf { position / 360_000 + 1 } }
     var selectedSubtitle by remember(selectedCid) { mutableIntStateOf(-1) }
     var qualityMenu by remember { mutableStateOf(false) }
     var audioMenu by remember { mutableStateOf(false) }
@@ -463,9 +463,9 @@ fun VideoScreen(
                 "缺少分段时长，无法定位到指定时间，将从首段加载"
             } else null
             player.setPlaybackSpeed(resolvedPreferences.speed); player.repeatMode = Player.REPEAT_MODE_OFF
+            model.onMediaConfigured(media, configuration, positionAccepted = seekPosition != null, playWhenReady = shouldPlay)
             source = media
             ownsCurrentMedia = true
-            model.onMediaConfigured(media, configuration, positionAccepted = seekPosition != null, playWhenReady = shouldPlay)
             player.playWhenReady = shouldPlay
             player.prepare()
             warning?.let { text -> scope.launch { snackbar.showSnackbar(text) } }
@@ -473,8 +473,11 @@ fun VideoScreen(
         finally { loading = false }
         }
     }
-    LaunchedEffect(source?.cid, segment, showDanmaku) {
-        source?.takeIf { showDanmaku }?.let { model.requestDanmaku(videoDanmaku, it.cid, segment) }
+    LaunchedEffect(model, source?.cid, showDanmaku) {
+        val cid = source?.cid ?: return@LaunchedEffect
+        if (!showDanmaku) return@LaunchedEffect
+        snapshotFlow { position / 360_000 to if (playing) position / 100 else 0L }
+            .collect { (segment, _) -> model.requestDanmaku(cid, segment + 1, videoDanmaku::segment) }
     }
     LaunchedEffect(selectedSubtitle, source?.cid) { model.requestSubtitle(source?.subtitles?.getOrNull(selectedSubtitle)) }
     LaunchedEffect(source?.cid, resolvedPreferences.showSeekPreview) {
@@ -489,6 +492,11 @@ fun VideoScreen(
     LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
     LaunchedEffect(actions.sentDanmaku) {
         actions.sentDanmaku?.let { shootDanmaku = false; model.addSentDanmaku(it) }
+    }
+    fun sendingDanmakuClosed(): Boolean {
+        if (!ui.danmakuSendingClosed) return false
+        scope.launch { snackbar.showSnackbar("UP主已关闭弹幕") }
+        return true
     }
     LaunchedEffect(downloadState.notice) { downloadState.notice?.let { snackbar.showSnackbar(it); downloadModel.clearNotice() } }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settingsModel.clearError() } }
@@ -737,7 +745,7 @@ fun VideoScreen(
                                     }
                                 }
                             },
-                            onShoot = { shootDanmaku = true },
+                            onShoot = { if (!sendingDanmakuClosed()) shootDanmaku = true },
                             onToggle = ::toggleDanmaku,
                         )
                         if (tabLabels.isNotEmpty()) HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.Top) { tab ->
@@ -825,7 +833,7 @@ fun VideoScreen(
         Row(Modifier.fillMaxWidth().imePadding().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(value = actions.message, onValueChange = actionsModel::setMessage, placeholder = { Text("发送弹幕") }, singleLine = true, modifier = Modifier.weight(1f))
             TextButton(onClick = { sendOptions = !sendOptions }) { Text("样式") }
-            TextButton(onClick = { source?.let { actionsModel.sendDanmaku(it.cid, position, it.bvid) } },
+            TextButton(onClick = { if (!sendingDanmakuClosed()) source?.let { actionsModel.sendDanmaku(it.cid, position, it.bvid) } },
                 enabled = actions.message.isNotBlank() && source?.bvid?.isNotBlank() == true && !actions.busy) { Text("发送") }
         }
         if (sendOptions) DanmakuSendOptions(actions, actionsModel::setDanmakuMode, actionsModel::setDanmakuFontSize, actionsModel::setDanmakuColor)

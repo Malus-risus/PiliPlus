@@ -8,9 +8,11 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.avToBv
 import com.example.piliplus.core.network.findEpisode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -137,6 +139,7 @@ internal data class VideoPlaybackState(
     val loading: Boolean = true,
     val error: String? = null,
     val danmaku: List<Danmaku> = emptyList(),
+    val danmakuSendingClosed: Boolean = false,
     val subtitleCues: List<SubtitleCue> = emptyList(),
     val seekPreview: SeekPreviewData? = null,
     val notice: String? = null,
@@ -152,8 +155,8 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
     private var relatedRequest: Job? = null
     private val initialPosition = VideoStartPosition()
     private var danmakuCid = 0L
-    private val loadedSegments = mutableSetOf<Long>()
-    private var danmakuRequest: Job? = null
+    private val danmakuRequests = mutableMapOf<Long, Job>()
+    private val closedDanmakuCids = mutableSetOf<Long>()
     private var subtitleRequest: Job? = null
     private var previewRequest: Job? = null
     private var previewKey = ""
@@ -301,28 +304,39 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
     /** Configuration commands returned normally; this does not assert READY or actual playback. */
     fun onMediaConfigured(media: PlaybackSource, configuration: VideoPlaybackConfiguration, positionAccepted: Boolean, playWhenReady: Boolean) {
         initialPosition.consumeIfConfigured(media.cid, positionAccepted)
+        bindDanmakuSource(media.cid)
         configuredSource = media
         playbackIntent.onConfigured(configuration, playWhenReady)
     }
 
-    fun requestDanmaku(videoDanmaku: VideoDanmakuRepository, cid: Long, segment: Long) {
-        if (cid != danmakuCid) {
-            danmakuRequest?.cancel()
-            danmakuCid = cid
-            loadedSegments.clear()
-            mutableState.update { it.copy(danmaku = emptyList()) }
-        }
-        if (segment in loadedSegments) return
-        danmakuRequest?.cancel()
-        danmakuRequest = viewModelScope.launch {
+    internal fun bindDanmakuSource(cid: Long) {
+        if (cid == danmakuCid) return
+        danmakuCid = cid
+        danmakuRequests.values.forEach { it.cancel() }
+        danmakuRequests.clear()
+        mutableState.update { it.copy(danmaku = emptyList(), danmakuSendingClosed = cid in closedDanmakuCids) }
+    }
+
+    fun requestDanmaku(cid: Long, segment: Long, fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment) {
+        if (cid <= 0 || cid != danmakuCid || segment in danmakuRequests) return
+        val request = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
-                val entries = videoDanmaku.segment(repository, cid, segment)
-                if (danmakuCid != cid) return@launch
-                mutableState.update { it.copy(danmaku = (it.danmaku + entries).distinctBy { dm -> Triple(dm.id, dm.timeMs, dm.text) }.sortedBy(Danmaku::timeMs).takeLast(100_000)) }
-                loadedSegments += segment
+                val reply = fetch(repository, cid, segment)
+                ensureActive()
+                if (reply.sendingClosed) closedDanmakuCids += cid
+                mutableState.update {
+                    val entries = (it.danmaku + reply.entries).distinctBy { dm -> Triple(dm.id, dm.timeMs, dm.text) }
+                        .sortedBy(Danmaku::timeMs).takeLast(100_000)
+                    it.copy(danmaku = entries, danmakuSendingClosed = cid in closedDanmakuCids)
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { mutableState.update { it.copy(notice = "弹幕暂时不可用：" + failure.message.orEmpty()) } }
+            catch (_: Exception) {
+                ensureActive()
+                danmakuRequests.remove(segment)
+            }
         }
+        danmakuRequests[segment] = request
+        request.start()
     }
 
     fun requestSubtitle(track: SubtitleTrack?) {

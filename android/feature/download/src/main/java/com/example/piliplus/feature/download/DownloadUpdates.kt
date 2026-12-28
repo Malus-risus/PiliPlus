@@ -8,6 +8,7 @@ import com.example.piliplus.core.network.long
 import com.example.piliplus.core.network.obj
 import com.example.piliplus.core.network.string
 import com.example.piliplus.feature.player.OfflineDownloads
+import com.example.piliplus.feature.player.VideoDanmakuRepository
 import com.example.piliplus.feature.player.offlineClipMetadata
 import com.example.piliplus.feature.tools.SponsorBlockClient
 import com.example.piliplus.feature.tools.SponsorSegment
@@ -58,6 +59,7 @@ internal fun segmentChanges(segments: List<SponsorSegment>): JsonObject = buildJ
 @UnstableApi
 internal suspend fun updateDownloads(
     groups: List<DownloadGroup>, action: DownloadUpdate, context: Context, repository: BiliRepository, sponsorServer: String,
+    videoDanmaku: VideoDanmakuRepository,
     isDismissed: () -> Boolean,
 ): Boolean = updateDownloadBatches(groups, isDismissed) { group ->
     val entry = group.first
@@ -65,14 +67,15 @@ internal suspend fun updateDownloads(
     val quality = entry.videoQuality ?: 80
     try {
         when (action) {
-            DownloadUpdate.DANMAKU -> OfflineDownloads.updateSidecar(context, repository, entry, updateDanmaku = true)
+            DownloadUpdate.DANMAKU -> OfflineDownloads.updateSidecar(context, entry,
+                danmaku = videoDanmaku.download(repository, entry.cid, group.durationMs))
             DownloadUpdate.PLAY_INFO -> if (episode == null) {
                 val info = repository.playerInfo(entry.bvid, entry.cid)
-                OfflineDownloads.updateSidecar(context, repository, entry, playInfo = info)
+                OfflineDownloads.updateSidecar(context, entry, playInfo = info)
             }
             DownloadUpdate.SEASON -> if (episode == null) {
                 val changes = seasonChanges(repository.video(entry.bvid), entry.bvid)
-                OfflineDownloads.updateSidecar(context, repository, entry, changes)
+                OfflineDownloads.updateSidecar(context, entry, changes)
             }
             DownloadUpdate.SEGMENTS, DownloadUpdate.VOLUME -> {
                 val changes = when {
@@ -85,7 +88,7 @@ internal suspend fun updateDownloads(
                     )
                     else -> offlineClipMetadata(repository.playUrl(entry.bvid, entry.cid, quality, voiceBalance = true))
                 }
-                OfflineDownloads.updateSidecar(context, repository, entry, changes)
+                OfflineDownloads.updateSidecar(context, entry, changes)
             }
         }
         true

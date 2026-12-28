@@ -27,7 +27,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
-import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -274,19 +273,6 @@ object OfflineDownloads {
         return anonymous.raw(uri.toString()).also { require(it.isNotEmpty()) }
     }
 
-    private suspend fun danmaku(repository: BiliRepository, cid: Long, durationMs: Long): ByteArray {
-        require(cid > 0 && durationMs > 0) { "获取弹幕失败" }
-        val bytes = ByteArrayOutputStream()
-        val segments = (durationMs - 1) / 360_000 + 1
-        for (index in 1L..segments) {
-            val part = repository.api.raw("https://api.bilibili.com/x/v2/dm/web/seg.so",
-                mapOf("type" to 1, "oid" to cid, "segment_index" to index))
-            DanmakuCodec.protobuf(part)
-            bytes.write(part)
-        }
-        return bytes.toByteArray()
-    }
-
     @Synchronized
     private fun saveSidecar(context: Context, id: String, data: JsonObject, files: Map<String, ByteArray>) {
         val dir = requireNotNull(directory(context, id)) { "无效的缓存路径" }
@@ -298,11 +284,11 @@ object OfflineDownloads {
     }
 
     suspend fun updateSidecar(
-        context: Context, repository: BiliRepository, entry: OfflineDownload,
-        changes: JsonObject = JsonObject(emptyMap()), playInfo: JsonObject? = null, updateDanmaku: Boolean = false,
+        context: Context, entry: OfflineDownload,
+        changes: JsonObject = JsonObject(emptyMap()), playInfo: JsonObject? = null, danmaku: ByteArray? = null,
     ) = withContext(Dispatchers.IO) {
         val files = mutableMapOf<String, ByteArray>()
-        if (updateDanmaku) files["danmaku.pb"] = danmaku(repository, entry.cid, entry.durationMs)
+        if (danmaku != null) files["danmaku.pb"] = danmaku
         val data = if (playInfo == null) changes else JsonObject(changes + downloadSubtitles(playInfo, files))
         synchronized(this@OfflineDownloads) {
             check(entries.value.any { it.sameRequest(entry) && it.state != Download.STATE_REMOVING }) { "下载记录不存在" }
@@ -314,7 +300,8 @@ object OfflineDownloads {
     }
 
     private suspend fun prepareSidecar(
-        context: Context, repository: BiliRepository, source: PlaybackSource, playInfo: JsonObject?, playUrl: JsonObject?,
+        context: Context, repository: BiliRepository, videoDanmaku: VideoDanmakuRepository,
+        source: PlaybackSource, playInfo: JsonObject?, playUrl: JsonObject?,
     ) {
         val files = mutableMapOf<String, ByteArray>()
         val changes = buildJsonObject {
@@ -328,7 +315,7 @@ object OfflineDownloads {
             catch (_: Exception) { /* Network cover remains available. */ }
         }
         if (source.durationMs > 0) {
-            try { files["danmaku.pb"] = danmaku(repository, source.cid, source.durationMs) }
+            try { files["danmaku.pb"] = videoDanmaku.download(repository, source.cid, source.durationMs) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { throw IllegalStateException("获取弹幕失败", failure) }
         }
@@ -453,7 +440,8 @@ object OfflineDownloads {
         mutableEntries.value = values
     }
 
-    internal suspend fun enqueue(context: Context, repository: BiliRepository, source: PlaybackSource, quality: Int, audioQuality: Int = 30280, preferredCodecs: List<String> = emptyList(),
+    internal suspend fun enqueue(context: Context, repository: BiliRepository, videoDanmaku: VideoDanmakuRepository,
+        source: PlaybackSource, quality: Int, audioQuality: Int = 30280, preferredCodecs: List<String> = emptyList(),
         playInfo: JsonObject? = null, playUrl: JsonObject? = null,
     ) {
         val activeManager = withContext(Dispatchers.Main.immediate) { manager(context) }
@@ -461,7 +449,7 @@ object OfflineDownloads {
             require(source.cid > 0 && directory(context, source.downloadId) != null) { "下载记录缺少视频信息" }
             refresh(context)
             if (entries.value.any { it.cid == source.cid }) return@withContext emptyList()
-            prepareSidecar(context, repository, source, playInfo, playUrl)
+            prepareSidecar(context, repository, videoDanmaku, source, playInfo, playUrl)
             requests(context, repository, source, quality, audioQuality, preferredCodecs)
         }
         withContext(Dispatchers.Main.immediate) {

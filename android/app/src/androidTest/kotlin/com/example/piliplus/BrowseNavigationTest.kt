@@ -32,6 +32,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.media3.common.util.UnstableApi
 import androidx.test.espresso.Espresso.pressBack
+import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
@@ -51,6 +52,10 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -423,7 +428,14 @@ class BrowseNavigationTest {
                 }
             }
             server.start()
-            val api = BiliApiClient(baseUrl = server.url("/").toString())
+            val client = OkHttpClient.Builder().addInterceptor { chain ->
+                val request = chain.request()
+                if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                        .message("OK").header("grpc-status", "0").body(grpcFrame(byteArrayOf()).toResponseBody()).build()
+                } else chain.proceed(request)
+            }.build()
+            val api = BiliApiClient(client = client, baseUrl = server.url("/").toString())
             val repository = BiliRepository(api)
             val graph = awaitTestAppGraph()
             compose.setContent {
