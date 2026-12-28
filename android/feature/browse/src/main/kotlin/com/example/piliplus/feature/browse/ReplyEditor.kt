@@ -54,7 +54,7 @@ import com.yalantis.ucrop.UCrop
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
-private enum class ReplyPanel { None, Keyboard, Emote, More, Mention, Search }
+private enum class ReplyPanel { Keyboard, Emote, More, Mention, Search }
 internal const val REPLY_IMAGE_PLACEHOLDER = "\uFFFC"
 
 @Composable
@@ -65,7 +65,7 @@ internal fun ReplyEditor(
     frame: (suspend () -> android.graphics.Bitmap?)? = null,
 ) {
     val context = LocalContext.current.applicationContext
-    var panel by remember { mutableStateOf(ReplyPanel.None) }
+    var panel by remember { mutableStateOf(ReplyPanel.Keyboard) }
     val focus = remember { FocusRequester() }
     val colors = MaterialTheme.colorScheme
     val item = draft.item
@@ -94,7 +94,7 @@ internal fun ReplyEditor(
                 delay(300)
                 focus.requestFocus()
                 keyboard?.show()
-            } else if (panel != ReplyPanel.None) keyboard?.hide()
+            } else keyboard?.hide()
         }
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
             vm.closeReplyEditor()

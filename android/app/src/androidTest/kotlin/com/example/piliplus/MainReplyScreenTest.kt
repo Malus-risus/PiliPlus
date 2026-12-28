@@ -5,9 +5,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -65,7 +65,9 @@ class MainReplyScreenTest {
         show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
             frame = { Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888) }) { BrowsePage(emptyList()) }
         compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
-        compose.onNode(hasSetTextAction()).assertIsNotFocused()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithText("发送").assertIsNotEnabled()
         compose.onNodeWithContentDescription("更多").performClick()
         compose.onNodeWithText("视频截图").performClick()
