@@ -98,16 +98,17 @@ class PiliPlaybackService : MediaSessionService() {
                     startedMediaId = playbackId; ticks = 0
                 }
                 val progress = item.progressForPersistence(current.currentPosition, current.duration) ?: continue
-                val playingAtSnapshot = current.isPlaying
                 val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
+                val heartbeat = if (++ticks % 6 == 0 && current.isPlaying) PlaybackTransport.repository else null
                 try {
-                    PlaybackTransport.progressStore?.let { PlaybackProgressSaves.write(it, position) }
-                    if (++ticks % 6 == 0 && playingAtSnapshot) PlaybackTransport.repository?.heartbeat(
-                        bvid, cid, position.positionMs / 1000,
-                        epId = extras.getLong("episodeId").takeIf { it > 0 },
-                        seasonId = extras.getLong("seasonId").takeIf { it > 0 },
-                        pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },
-                    )
+                    persistPlaybackSample(PlaybackTransport.progressStore, position) {
+                        heartbeat?.heartbeat(
+                            bvid, cid, position.positionMs / 1000,
+                            epId = extras.getLong("episodeId").takeIf { it > 0 },
+                            seasonId = extras.getLong("seasonId").takeIf { it > 0 },
+                            pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },
+                        )
+                    }
                 } catch (error: Exception) { if (error is kotlinx.coroutines.CancellationException) throw error }
             }
         }

@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.player
 
 import java.util.IdentityHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -8,6 +9,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+
+internal suspend fun persistPlaybackSample(
+    store: PlaybackProgressStore?, position: PlaybackPosition, sendHeartbeat: suspend () -> Unit,
+) {
+    val save = store?.let { PlaybackProgressSaves.save(it, position) }
+    // Bind the heartbeat before a slow local write can move this sample to a different account.
+    val heartbeatFailure = try {
+        sendHeartbeat()
+        null
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        failure
+    }
+    save?.await()
+    if (heartbeatFailure != null) throw heartbeatFailure
+}
 
 /** Register snapshots immediately so final saves survive screen disposal and precede later reads. */
 internal object PlaybackProgressSaves {

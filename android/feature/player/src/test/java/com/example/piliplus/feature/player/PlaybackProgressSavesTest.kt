@@ -1,13 +1,21 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +35,43 @@ class PlaybackProgressSavesTest {
             beforeWrite(progress)
             writes += progress.positionMs
             positionMs = progress.positionMs
+        }
+    }
+
+    @Test fun heartbeatStartsWhileLocalSaveIsBlockedAndDoesNotMoveToTheNextAccount() = runTest {
+        val releaseSave = CompletableDeferred<Unit>()
+        val writing = CompletableDeferred<Unit>()
+        val account = AtomicReference("A")
+        val store = FakeStore { writing.complete(Unit); releaseSave.await() }
+        MockWebServer().use { server ->
+            server.start()
+            repeat(2) { server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{}}""").build()) }
+            val session = object : NetworkSession by AnonymousSession {
+                override fun bind(url: String): NetworkSession {
+                    val sampledAccount = account.get()
+                    return object : NetworkSession by AnonymousSession {
+                        override fun cookieHeader(url: String) = "SESSDATA=$sampledAccount"
+                    }
+                }
+            }
+            val repository = BiliRepository(BiliApiClient(session, baseUrl = server.url("/").toString()))
+            val oldSample = async(start = CoroutineStart.UNDISPATCHED) {
+                persistPlaybackSample(store, position(12_500)) {
+                    repository.heartbeat("BV17x411w7KC", 42, 12)
+                }
+            }
+            writing.await()
+            try {
+                val oldRequest = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)) { "Heartbeat waited for the local save" }
+                assertEquals(BiliEndpoints.heartBeat, oldRequest.url.encodedPath)
+                assertEquals("SESSDATA=A", oldRequest.headers["Cookie"])
+                assertFalse(oldSample.isCompleted)
+                account.set("B")
+            } finally { releaseSave.complete(Unit) }
+            oldSample.await()
+            persistPlaybackSample(store, position(15_000)) { repository.heartbeat("BV17x411w7KC", 42, 15) }
+            assertEquals("SESSDATA=B", requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).headers["Cookie"])
+            assertEquals(listOf(12_500L, 15_000L), store.writes)
         }
     }
 
