@@ -219,7 +219,7 @@ private fun OptionSlider(
     val dragging by source.collectIsDraggedAsState()
     val current = value.coerceIn(range)
     val steps = (divisions - 1).coerceAtLeast(0)
-    val sliderState = remember(range, steps) { SliderState(value = current, steps = steps, valueRange = range) }
+    val sliderState = remember(range, steps) { SliderState(value = current, steps = steps, trackRange = range) }
     SideEffect { sliderState.value = current }
     Slider(
         state = sliderState,
