@@ -218,11 +218,12 @@ private fun OptionSlider(
     val source = remember { MutableInteractionSource() }
     val dragging by source.collectIsDraggedAsState()
     val current = value.coerceIn(range)
+    val steps = (divisions - 1).coerceAtLeast(0)
+    val sliderState = remember(range, steps) { SliderState(value = current, steps = steps, valueRange = range) }
+    SideEffect { sliderState.value = current }
     Slider(
-        value = current,
+        state = sliderState,
         onValueChange = change,
-        valueRange = range,
-        steps = (divisions - 1).coerceAtLeast(0),
         modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp).height(12.dp)
             .semantics { contentDescription = title },
         interactionSource = source,
