@@ -14,10 +14,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
@@ -32,6 +33,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.printToString
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -52,6 +54,7 @@ import java.io.File
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -96,6 +99,7 @@ class SearchArchiveRestoreTest {
             try {
                 val history = LocalHistoryRepository(database, graph.sessions, graph.settings)
                 runBlocking { withTimeout(10_000) { assertTrue(history.replaceSearches(seed)) } }
+                assertEquals(seed, searchTerms(database))
                 val owner = object : ViewModelStoreOwner {
                     override val viewModelStore = ViewModelStore()
                 }
@@ -113,7 +117,7 @@ class SearchArchiveRestoreTest {
                                     Box(Modifier.fillMaxSize()) {
                                         // Keep the search composition and its collector mounted under About.
                                         Box(Modifier.fillMaxSize().testTag("archive-search")) {
-                                            CompositionLocalProvider(LocalSoftwareKeyboardController provides null) {
+                                            InterceptPlatformTextInput(interceptor = { _, _ -> awaitCancellation() }) {
                                                 BrowseScreen(
                                                     route = "search", args = emptyMap(), api = api, dataSource = source,
                                                     navigate = { route, _ -> error("Unexpected navigation to $route") },
@@ -167,7 +171,8 @@ class SearchArchiveRestoreTest {
 
                     assertSearchTerms(imported)
                     // Press the later duplicate. Flutter removes the first match for that term.
-                    compose.onAllNodes(historyChip and hasText("same"))[1].performTouchInput { longClick() }
+                    compose.onAllNodes(historyChip and hasText("same"), useUnmergedTree = true)[1]
+                        .performTouchInput { longClick() }
                     assertSearchTerms(edited)
                 } finally {
                     compose.runOnUiThread {
@@ -196,10 +201,15 @@ class SearchArchiveRestoreTest {
         SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)
 
     private fun assertSearchTerms(expected: List<String>) {
-        val chips = compose.onAllNodes(historyChip)
-        compose.waitUntil(10_000) {
-            chips.fetchSemanticsNodes(atLeastOneRootRequired = false)
-                .map { it.config[SemanticsProperties.Text].single().text } == expected
+        val chips = compose.onAllNodes(historyChip, useUnmergedTree = true)
+        try {
+            compose.waitUntil(10_000) {
+                chips.fetchSemanticsNodes(atLeastOneRootRequired = false)
+                    .map { it.config[SemanticsProperties.Text].single().text } == expected
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val search = compose.onNode(hasTestTag("archive-search"), useUnmergedTree = true).printToString()
+            throw AssertionError("Expected search history $expected. Search semantics:\n$search", timeout)
         }
         expected.indices.forEach { chips[it].assertIsDisplayed() }
     }
