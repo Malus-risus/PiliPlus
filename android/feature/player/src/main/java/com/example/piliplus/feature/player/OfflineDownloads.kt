@@ -165,7 +165,8 @@ internal fun saveOfflineSidecar(directory: File, changes: JsonObject, files: Map
         target.parentFile!!.mkdirs()
         target.writeOfflineFile(files.getValue(name))
     }
-    entry.writeOfflineFile(next.toString().encodeToByteArray())
+    // A file-only replacement must not report failure after replacing the owned bytes.
+    if (next != previous) entry.writeOfflineFile(next.toString().encodeToByteArray())
 }
 
 internal fun deleteOfflineSidecar(directory: File) {

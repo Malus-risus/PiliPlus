@@ -1,10 +1,31 @@
 package com.example.piliplus.feature.player
 
+import java.io.File
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class OfflineDownloadMetadataTest {
+    @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun replacingOwnedDanmakuDoesNotRewriteItsRegistration() {
+        val dir = File(temporary.root, "BV1fixture-42")
+        val identity = buildJsonObject { put("cid", 42L); put("bvid", "BV1fixture") }
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to byteArrayOf(1)))
+        val entry = File(dir, "entry.json")
+        val registered = entry.readText()
+        assertTrue(entry.setLastModified(1_700_000_000_000L))
+        val originalTime = entry.lastModified()
+
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to byteArrayOf(2)))
+
+        assertArrayEquals(byteArrayOf(2), File(dir, "danmaku.pb").readBytes())
+        assertEquals(registered, entry.readText())
+        assertEquals(originalTime, entry.lastModified())
+    }
+
     @Test fun separatePagesKeepTheirMediaTitlePageTitleAndCollectionIdentity() {
         val source = PlaybackSource("BV1fixture", 42, title = "视频标题", durationMs = 20_000, video = emptyList(), audio = emptyList(),
             progressive = listOf("https://media.invalid/1.mp4", "https://media.invalid/2.mp4"), progressiveDurationsMs = listOf(8000, 12000),

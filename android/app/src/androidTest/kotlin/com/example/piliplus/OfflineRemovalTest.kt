@@ -2,6 +2,8 @@ package com.example.piliplus
 
 import android.content.Intent
 import android.net.Uri
+import android.system.Os
+import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -21,10 +23,27 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.OfflinePlaybackProgress
+import com.example.piliplus.core.data.grpcFrame
+import com.example.piliplus.core.data.grpcPayload
+import com.example.piliplus.core.data.grpcProto
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.RootFeedbackHost
+import com.example.piliplus.core.designsystem.rememberRootFeedbackState
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.download.DownloadScreen
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
+import com.example.piliplus.feature.player.VideoDanmakuRepository
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -202,6 +221,64 @@ class OfflineRemovalTest {
         awaitText("没有数据")
     }
 
+    @Test fun updateDanmakuReplacesBytesWithoutRewritingTheRegistration() = updateDanmaku()
+
+    @Test fun updateDanmakuKeepsTheOldFileAfterGrpcFailure() = updateDanmaku(grpcStatus = "14")
+
+    @Test fun updateDanmakuKeepsTheOldFileAfterMalformedProtobuf() = updateDanmaku(malformed = true)
+
+    @Test fun updateDanmakuKeepsTheOldFileWhenTheDirectoryRejectsTheWrite() = updateDanmaku(readOnly = true)
+
+    private fun updateDanmaku(grpcStatus: String = "0", malformed: Boolean = false, readOnly: Boolean = false) {
+        val title = "更新侧车夹具"
+        val entry = seed(title, durationMs = 360_000).single()
+        val dir = directories.getValue(entry.cid)
+        val metadata = File(dir, "entry.json")
+        val registered = metadata.readBytes()
+        assertTrue(metadata.setLastModified(1_700_000_000_000L))
+        val registeredAt = metadata.lastModified()
+        val file = File(dir, "danmaku.pb")
+        val previous = grpcProto(1 to grpcProto(1 to 1, 7 to "previous"))
+        file.writeBytes(previous)
+        val reply = if (malformed) byteArrayOf(10, 127) else grpcProto(1 to grpcProto(1 to 2, 7 to "replacement"))
+        val requests = CopyOnWriteArrayList<Pair<String, ByteArray>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
+            requests.add(request.url.encodedPath to grpcPayload(body.readByteArray()))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .header("grpc-status", grpcStatus).body(grpcFrame(reply).toResponseBody()).build()
+        }.build()
+        val graph = awaitTestAppGraph()
+        val repository = BiliRepository(BiliApiClient(client = client))
+        val danmaku = VideoDanmakuRepository(graph.settings, graph.sessions)
+        activity.scenario.onActivity {
+            it.setContent {
+                PiliPlusTheme {
+                    val feedback = rememberRootFeedbackState()
+                    RootFeedbackHost(feedback) { DownloadScreen(repository, danmaku, feedback = feedback) }
+                }
+            }
+        }
+
+        if (readOnly) Os.chmod(dir.path, 320) // 0500: keep existing files readable, reject temporary-file creation.
+        try {
+            awaitText(title)
+            compose.onNodeWithText(title).performTouchInput { longClick() }
+            compose.onNodeWithText("更新弹幕").performClick()
+            val success = grpcStatus == "0" && !malformed && !readOnly
+            awaitText(if (success) "更新成功" else "更新失败")
+            val request = requests.single()
+            assertEquals("/bilibili.community.service.dm.v1.DM/DmSegMobile", request.first)
+            assertArrayEquals(grpcProto(2 to entry.cid, 3 to 1, 4 to 1), request.second)
+            assertArrayEquals(if (success) reply else previous, file.readBytes())
+            assertArrayEquals(registered, metadata.readBytes())
+            assertEquals(registeredAt, metadata.lastModified())
+        } finally {
+            if (readOnly) Os.chmod(dir.path, 448) // 0700, so fixture cleanup can remove the files.
+        }
+    }
+
     private fun tap(title: String) {
         compose.onNodeWithText(title).performTouchInput { click() }
     }
@@ -234,6 +311,7 @@ class OfflineRemovalTest {
     private fun seed(
         title: String, parts: Int = 1, present: Int = parts, stoppedPart: Int? = null,
         bvid: String = "BVoffline$nextCid", videoTitle: String = title, collection: Boolean = false,
+        durationMs: Long = 0,
     ): List<OfflineDownload> {
         val cid = nextCid++
         val group = "$bvid-$cid"
@@ -251,7 +329,7 @@ class OfflineRemovalTest {
             val source = File.createTempFile("offline-removal-", ".mp4", context.cacheDir)
             sources[id] = source
             source.writeBytes(ByteArray(4096))
-            val metadata = """{"group":"$group","bvid":"$bvid","cid":$cid,"title":"$title","videoTitle":"$videoTitle","part":$index,"parts":$parts}"""
+            val metadata = """{"group":"$group","bvid":"$bvid","cid":$cid,"title":"$title","videoTitle":"$videoTitle","part":$index,"parts":$parts,"durationMs":$durationMs}"""
             val request = DownloadRequest.Builder(id, Uri.fromFile(source)).setData(metadata.encodeToByteArray()).build()
             activity.scenario.onActivity { manager.addDownload(request, if (index == stoppedPart) 1 else Download.STOP_REASON_NONE) }
         }
