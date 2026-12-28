@@ -104,17 +104,53 @@ class PlaybackProgressResetTest {
         }
     }
 
-    @Test fun fullResetClearsBothProgressStoresWithoutReplayingLegacyOrStaleWrites() = runBlocking {
+    @Test fun oldProgressCompletionPreventsADeletedCidFromReturningAfterMarkerLoss() = runBlocking {
         val application = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val graph = withTimeout(30_000) { application.graph.filterNotNull().first() }
-        val fixture = "progress-reset-${UUID.randomUUID()}"
+        val fixture = "progress-upgrade-${UUID.randomUUID()}"
         val directory = File(application.cacheDir, fixture).apply { check(mkdir()) }
-        val context = object : ContextWrapper(application) {
+        val context = progressContext(application, fixture, directory)
+        val database = PiliDatabase.create(application, "$fixture.db")
+        try {
+            val history = LocalHistoryRepository(database, graph.sessions, graph.settings)
+            val source = File(File(directory, "hive").apply { check(mkdir()) }, "watchprogress.hive")
+            source.writeBytes(watchProgressFrame())
+            val marker = File(directory, "legacy-hive-v1.watchprogress").apply { check(createNewFile()) }
+            OfflinePlaybackProgress.save(context, CID, 9_000, OfflinePlaybackProgress.generation)
+            assertTrue(LegacyHiveMigrationCoordinator(context, graph.settings, graph.sessions, history).migrate().isEmpty())
+            assertEquals(9_000L, OfflinePlaybackProgress.read(context, CID))
+            OfflinePlaybackProgress.delete(context, CID)
+            assertTrue(marker.delete())
+            val reopened = progressContext(application, fixture, directory)
+            val migrator = LegacyHiveMigrationCoordinator(reopened, graph.settings, graph.sessions, history)
+            assertTrue(migrator.migrate().isEmpty())
+            assertNull(OfflinePlaybackProgress.read(reopened, CID))
+            source.writeBytes(byteArrayOf(1, 2, 3))
+            assertTrue(migrator.migrate().isEmpty())
+            OfflinePlaybackProgress.save(reopened, CID, 2_000, OfflinePlaybackProgress.generation)
+            assertEquals(2_000L, OfflinePlaybackProgress.read(reopened, CID))
+        } finally {
+            database.close()
+            application.deleteDatabase("$fixture.db")
+            application.deleteSharedPreferences("$fixture-playback-progress")
+            directory.deleteRecursively()
+        }
+    }
+
+    private fun progressContext(application: Context, fixture: String, directory: File): Context =
+        object : ContextWrapper(application) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir(): File = directory
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
                 application.getSharedPreferences("$fixture-$name", mode)
         }
+
+    @Test fun fullResetClearsBothProgressStoresWithoutReplayingLegacyOrStaleWrites() = runBlocking {
+        val application = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { application.graph.filterNotNull().first() }
+        val fixture = "progress-reset-${UUID.randomUUID()}"
+        val directory = File(application.cacheDir, fixture).apply { check(mkdir()) }
+        val context = progressContext(application, fixture, directory)
         val database = PiliDatabase.create(application, "$fixture.db")
         try {
             val history = LocalHistoryRepository(database, graph.sessions, graph.settings)
@@ -128,6 +164,8 @@ class PlaybackProgressResetTest {
             OfflinePlaybackProgress.delete(context, CID)
             assertTrue(migrator.migrate().isEmpty())
             assertNull(OfflinePlaybackProgress.read(context, CID))
+            // The persisted receipt skipped the original file. Recreate the old marker for the reset case below.
+            assertTrue(marker.createNewFile())
             val offlineGeneration = OfflinePlaybackProgress.generation
             OfflinePlaybackProgress.save(context, CID, 7_500, offlineGeneration)
             val queued = history.bindPlaybackProgress()

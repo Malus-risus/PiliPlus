@@ -569,6 +569,10 @@ class SessionRepository(
 
     internal suspend fun hasHandledLegacyAccounts(): Boolean = store.data.first()[legacyAccountsHandledKey] == true
 
+    internal suspend fun rememberLegacyAccounts() {
+        mutex.withLock { store.edit { it[legacyAccountsHandledKey] = true } }
+    }
+
     /** Import the original Hive snapshot once, even if the external completion marker is lost. */
     internal suspend fun importLegacyAccounts(data: LegacyHiveImportResult, buvid: String?) {
         initialized.await()

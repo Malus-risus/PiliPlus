@@ -154,6 +154,35 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test fun historicalCompletionRetiresEachSettingsSourceWithoutReplacingTheStoredValues() = runBlocking {
+        withTimeout(10_000) {
+            settings.set("themeMode", JsonPrimitive(1))
+            settings.rememberLegacyImport("setting")
+            settings.rememberLegacyImport("video")
+            settings.rememberLegacyImport("localcache")
+            scope.coroutineContext.job.cancelAndJoin()
+            val reopened = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val repository = SettingsRepository(openStore(reopened), reopened)
+                repository.ready.first { it }
+                assertEquals(ThemeMode.DARK, repository.preferences.value.themeMode)
+                repository.importLegacyPreferences(JsonObject(mapOf("extra" to JsonPrimitive(42))), PreferenceBox.SETTING)
+                repository.importLegacyPreferences(JsonObject(mapOf("playSpeedDefault" to JsonPrimitive(2))), PreferenceBox.VIDEO)
+                repository.importLegacyLocalCache(JsonObject(mapOf(
+                    "historyPause" to JsonPrimitive(true), "buvid" to JsonPrimitive("retired"),
+                )))
+                assertEquals(setOf("themeMode"), repository.preferences.value.setting.keys)
+                assertTrue(repository.preferences.value.video.isEmpty())
+                assertTrue(repository.hasLegacyImport("localcache"))
+                repository.importJson("""{"setting":{"buvid":"fresh"},"video":{"playSpeedDefault":1.5}}""")
+                assertEquals("fresh", repository.deviceBuvid())
+                assertEquals(1.5f, repository.preferences.value.playbackSpeed, 0f)
+            } finally {
+                reopened.coroutineContext.job.cancelAndJoin()
+            }
+        }
+    }
+
     @Test fun fullResetSupersedesCommittedAndPendingLegacySettingsWithoutBlockingNewData() = runBlocking {
         withTimeout(10_000) {
             val old = Json.parseToJsonElement("""{"blackMids":[42],"historyPause":true,"buvid":"old"}""").jsonObject

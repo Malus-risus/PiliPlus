@@ -51,6 +51,43 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LegacyAccountResetTest {
+    @Test fun oldCompletionMarkersSurviveRetryAndLossOfTheExternalFiles() = runBlocking {
+        withFixture { fixture ->
+            val preferenceMarkers = listOf("setting", "video", "localcache").map { box ->
+                File(fixture.marker.parentFile, "legacy-hive-v1.$box").apply { check(createNewFile()) }
+            }
+            check(fixture.marker.createNewFile())
+            fixture.open { sessions, migrator, store ->
+                sessions.importAccounts(backup(100, "native", 0))
+                store.failNextWrite = true
+                assertEquals("account", migrator.migrate().single().box)
+                assertTrue(fixture.marker.isFile)
+                assertEquals("SESSDATA=native", sessions.cookieHeader(URL))
+                assertEquals(listOf("100"), sessions.accounts.value.map { it.id })
+            }
+            fixture.open { sessions, migrator, _ ->
+                assertTrue(migrator.migrate().isEmpty())
+                assertEquals("SESSDATA=native", sessions.cookieHeader(URL))
+                sessions.removeAccounts(setOf("100"))
+                assertTrue(fixture.marker.delete())
+                preferenceMarkers.forEach { marker ->
+                    assertTrue(marker.delete())
+                    val box = marker.name.substringAfterLast('.')
+                    // Retired files must be skipped even when their contents later become unreadable.
+                    File(fixture.source.parentFile, "$box.hive").writeBytes(byteArrayOf(1, 2, 3))
+                }
+            }
+            fixture.open { sessions, migrator, _ ->
+                assertTrue(fixture.source.isFile)
+                assertTrue(migrator.migrate().isEmpty())
+                assertTrue(sessions.accounts.value.isEmpty())
+                assertEquals("fixture-device", fixture.settings.deviceBuvid())
+                sessions.importAccounts(backup(100, "fresh", 0))
+                assertEquals("SESSDATA=fresh", sessions.cookieHeader(URL))
+            }
+        }
+    }
+
     @Test fun recommendationAndLiveRequestsBindTheSelectedDeviceAndCredentialsTogether() = runBlocking {
         withFixture { fixture ->
             fixture.open { sessions, _, _ ->

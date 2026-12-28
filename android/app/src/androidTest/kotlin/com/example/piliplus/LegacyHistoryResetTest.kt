@@ -156,8 +156,16 @@ class LegacyHistoryResetTest {
                 frame("cacheList", byteArrayOf(9) + int(3) + int(native.size) + native + int(old.size) + old + int(old.size) + old),
             )
             val done = File(files, "legacy-hive-v1.historyword")
+            val repliesDone = File(files, "legacy-hive-v1.reply")
             if (version == 1) check(File(files, "legacy-hive-v1.historyword.pending").createNewFile())
-            if (version == 2) check(done.createNewFile())
+            if (version == 2) {
+                check(done.createNewFile())
+                check(repliesDone.createNewFile())
+                settings.setBoolean("saveReply", false)
+                File(files, "hive/reply.hive").writeBytes(
+                    frame("43", byteArrayOf(5) + int(4) + byteArrayOf(16, 43, 80, 1)),
+                )
+            }
             try {
                 app.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { old ->
                     // Recreate the first Compose database and the table added by the v1-to-v2 migration.
@@ -199,6 +207,10 @@ class LegacyHistoryResetTest {
                     val expected = if (version == 1) migratedSearches + listOf("old", "old") else migratedSearches
                     assertEquals(expected, history.searches.first().map { it.term })
                     assertTrue(upgraded.legacyImportDao().completed("historyword"))
+                    if (version == 2) {
+                        assertFalse(history.replyHistoryEnabled)
+                        assertTrue(upgraded.legacyImportDao().completed("reply"))
+                    }
                     if (version == 1) {
                         // Simulate the filesystem marker missing after Room has committed the import.
                         assertTrue(done.delete())
@@ -211,11 +223,15 @@ class LegacyHistoryResetTest {
                 if (version == 2) {
                     // The legacy Hive file still contains a term the user had already removed.
                     assertTrue(done.delete())
+                    assertTrue(repliesDone.delete())
+                    settings.setBoolean("saveReply", true)
                     val reopened = PiliDatabase.create(app, name)
                     try {
                         val history = LocalHistoryRepository(reopened, graph.sessions, settings)
                         assertTrue(LegacyHiveMigrationCoordinator(context, settings, graph.sessions, history).migrate().isEmpty())
                         assertEquals(listOf("native term"), history.searches.first().map { it.term })
+                        assertTrue(history.replyHistoryEnabled)
+                        assertEquals(listOf("42"), reopened.localDataDao().savedReplies().map { it.storageKey })
                     } finally {
                         reopened.close()
                     }

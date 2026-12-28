@@ -33,11 +33,19 @@ class LegacyHiveMigrationCoordinator(
         settings.ready.first { it }
         sessions.awaitReady()
         val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, rememberCompletion = { name ->
-            if (name == "historyword" || name == "reply") history.rememberLegacyImport(name)
+            when (name) {
+                "setting", "video", "localcache" -> settings.rememberLegacyImport(name)
+                "account" -> sessions.rememberLegacyAccounts()
+                "historyword", "reply" -> history.rememberLegacyImport(name)
+                "watchprogress" -> OfflinePlaybackProgress.rememberLegacyImport(app)
+                else -> error("Unknown migration target")
+            }
         }, isComplete = { name ->
             when (name) {
+                "setting", "video", "localcache" -> settings.hasLegacyImport(name)
                 "account" -> sessions.hasHandledLegacyAccounts()
                 "historyword", "reply" -> history.hasLegacyImport(name)
+                "watchprogress" -> OfflinePlaybackProgress.hasLegacyImport(app)
                 else -> false
             }
         }) { name, data ->
@@ -179,16 +187,17 @@ internal suspend fun migrateLegacyHive(
     for (name in listOf("setting", "video", "localcache", "account", "historyword", "watchprogress", "reply")) {
         currentCoroutineContext().ensureActive()
         try {
-            // Read the effective preference after importing settings; a skipped box must remain retryable.
-            if (name == "reply" && (issues.any { it.box == "setting" } || !saveReply())) continue
+            // A closed reply box still has a migration history. Only open unmarked data when enabled.
+            val enabled = name != "reply" || (issues.none { it.box == "setting" } && saveReply())
             val done = File(filesDir, "legacy-hive-v1.$name")
-            if (done.isFile) {
+            val marked = done.isFile
+            if (!marked && (!enabled || !File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists())) continue
+            if (isComplete(name)) continue
+            if (marked) {
                 // Older installs recorded a successful write only in this file.
                 rememberCompletion(name)
                 continue
             }
-            if (!File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
-            if (isComplete(name)) continue
             val names = if (name == "account") setOf(name, "userinfo") else setOf(name)
             val data = LegacyHiveImporter.importDirectory(directory, names = names)
             // A damaged suffix can contain a newer value or a tombstone, including logout.

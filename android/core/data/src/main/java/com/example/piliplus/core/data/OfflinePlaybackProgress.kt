@@ -40,6 +40,14 @@ object OfflinePlaybackProgress {
     }
 
     @Synchronized
+    internal fun hasLegacyImport(context: Context): Boolean = preferences(context).getBoolean(LEGACY_HANDLED, false)
+
+    @Synchronized
+    internal fun rememberLegacyImport(context: Context) {
+        check(preferences(context).edit().putBoolean(LEGACY_HANDLED, true).commit())
+    }
+
+    @Synchronized
     internal fun importLegacy(context: Context, data: LegacyHiveImportResult) {
         val store = preferences(context)
         if (store.getBoolean(LEGACY_HANDLED, false)) return

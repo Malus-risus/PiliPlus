@@ -291,6 +291,19 @@ class SettingsRepository(
         editLocalCache { JsonObject(it + ("blackMids" to JsonArray(ids.map(::JsonPrimitive)))) }
     }
 
+    // One historical localcache marker covers both the cache and the older device ID fallback.
+    private fun sourcesForHiveBox(box: String) =
+        if (box == "localcache") setOf("localcache", "localcache.buvid") else setOf(box)
+
+    internal suspend fun hasLegacyImport(box: String): Boolean =
+        store.data.first()[legacyImportsKey].orEmpty().containsAll(sourcesForHiveBox(box))
+
+    internal suspend fun rememberLegacyImport(box: String) {
+        publicationMutex.withLock {
+            store.edit { it[legacyImportsKey] = it[legacyImportsKey].orEmpty() + sourcesForHiveBox(box) }
+        }
+    }
+
     internal suspend fun importLegacyLocalCache(values: JsonObject) {
         val cache = values.filterKeys { it in localCacheKeys }
         if (cache.isNotEmpty()) editLegacy("localcache") { prefs ->
