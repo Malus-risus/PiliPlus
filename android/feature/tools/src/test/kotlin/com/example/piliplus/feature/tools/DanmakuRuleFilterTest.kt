@@ -10,6 +10,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DanmakuRuleFilterTest {
+    @Test fun playerCountIncludesOnlyEffectiveRulesAndDistinctSenders() {
+        val filter = DanmakuRuleFilter(listOf(
+            DanmakuRule("a", DanmakuRuleType.WORD, "word"),
+            DanmakuRule("b", DanmakuRuleType.WORD, "word"),
+            DanmakuRule("c", DanmakuRuleType.USER, "sender"),
+            DanmakuRule("d", DanmakuRuleType.USER, "sender"),
+            DanmakuRule("e", DanmakuRuleType.REGEX, "/abc/"),
+            DanmakuRule("f", DanmakuRuleType.REGEX, "["),
+            DanmakuRule("g", DanmakuRuleType.USER, "off", enabled = false),
+        ))
+        assertEquals(4, filter.count)
+    }
+
     @Test fun literalWordsStayCaseSensitive() {
         val filter = DanmakuRuleFilter(listOf(DanmakuRule("1", DanmakuRuleType.WORD, "ABC")))
         assertTrue(filter.blocks("xABCx"))

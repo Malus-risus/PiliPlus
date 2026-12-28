@@ -256,7 +256,8 @@ class BrowseNavigationTest {
             val graph = awaitTestAppGraph()
             compose.setContent {
                 MaterialTheme {
-                    if (show.value) VideoScreen(repository, "", graph.settings, graph.videoDanmaku, onHome = {}, episodeId = 10, seasonId = 88, pugv = true,
+                    if (show.value) VideoScreen(repository, "", graph.settings, graph.videoDanmaku, onManageDanmaku = { error("Unexpected manager") },
+                        onHome = {}, episodeId = 10, seasonId = 88, pugv = true,
                         replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
                         onNotice = { notices += it })
                 }
@@ -427,7 +428,8 @@ class BrowseNavigationTest {
             val graph = awaitTestAppGraph()
             compose.setContent {
                 MaterialTheme {
-                    if (show.value) VideoScreen(repository, "BV17x411w7KC", graph.settings, graph.videoDanmaku, onHome = {}, onBack = { backs++ },
+                    if (show.value) VideoScreen(repository, "BV17x411w7KC", graph.settings, graph.videoDanmaku,
+                        onManageDanmaku = { error("Unexpected manager") }, onHome = {}, onBack = { backs++ },
                         replies = { args, list, _, _, _, openThread ->
                             commentList = list
                             BrowseScreen("reply", args, { _, _ -> }, api, dataSource = source,

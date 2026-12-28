@@ -30,7 +30,13 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -76,6 +82,7 @@ internal fun PlayerSurface(
     onBack: (() -> Unit)? = null,
     onHome: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
+    danmakuControls: @Composable () -> Unit = {},
     extraControls: @Composable RowScope.() -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -200,7 +207,7 @@ internal fun PlayerSurface(
         if (gestureMessage.isNotEmpty() && !dragging && temporarySpeed == null) { delay(200); gestureMessage = "" }
     }
 
-    Box(modifier.background(Color.Black)
+    Box(modifier.testTag("player-surface").background(Color.Black)
         .pointerInput(player, live, locked, preferences) {
             detectTapGestures(
                 onPress = {
@@ -363,11 +370,32 @@ internal fun PlayerSurface(
                     }
                 }
                 if (video) {
+                    danmakuControls()
                     IconButton(onClick = onPip, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.PictureInPictureAlt, "画中画", tint = Color.White) }
                     IconButton(onClick = { setFullscreen(!fullscreen); showControls() }, modifier = Modifier.size(36.dp)) { Icon(if (fullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, if (fullscreen) "退出全屏" else "全屏", tint = Color.White) }
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically, content = extraControls)
         }
+    }
+}
+
+@Composable
+internal fun PlayerDanmakuControls(
+    enabled: Boolean,
+    onToggle: (() -> Unit)?,
+    onSettings: () -> Unit,
+    live: Boolean = false,
+) {
+    val icons = remember { FontFamily(Font(com.example.piliplus.core.designsystem.R.font.custom_icon)) }
+    val size = if (live) Modifier.size(34.dp, 30.dp) else Modifier.size(42.dp, 34.dp)
+    val fontSize = if (live) 18.sp else 20.sp
+    if (onToggle != null) {
+        IconButton(onToggle, size.semantics { contentDescription = if (enabled) "关闭弹幕" else "开启弹幕" }) {
+            Text(if (enabled) "\ue802" else "\ue801", fontFamily = icons, fontSize = fontSize, color = Color.White)
+        }
+    }
+    IconButton(onSettings, size.semantics { contentDescription = "弹幕设置" }) {
+        Text("\ue803", fontFamily = icons, fontSize = fontSize, color = Color.White)
     }
 }

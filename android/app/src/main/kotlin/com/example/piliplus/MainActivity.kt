@@ -588,11 +588,6 @@ private fun AppDestination(
             preferredCodecs = preferences.preferredCodecs,
             backgroundPlay = preferences.continuePlayInBackground,
             autoPip = preferences.autoPiP,
-            showDanmaku = preferences.showDanmaku,
-            danmakuOpacity = preferences.danmakuOpacity,
-            danmakuArea = preferences.danmakuArea,
-            danmakuFontScale = preferences.danmakuFontScale,
-            danmakuDurationMs = (preferences.danmakuDurationSeconds.coerceIn(1.0, 30.0) * 1000).toLong(),
             repeatMode = preferences.playRepeat,
             autoPlay = preferences.autoPlay,
         )
@@ -692,6 +687,7 @@ private fun AppDestination(
                 repository = graph.repository,
                 settingsRepository = graph.settings,
                 videoDanmaku = graph.videoDanmaku,
+                onManageDanmaku = { navigate("danmakuBlock", emptyMap()) },
                 mediaArguments = args,
                 mediaCover = { raw, addLater, dismiss ->
                     com.example.piliplus.feature.browse.MediaListCoverDialog(raw, graph.api, addLater, dismiss)
@@ -768,7 +764,7 @@ private fun AppDestination(
             else LiveRoomScreen(
                 graph.repository, roomId, graph.settings, onBack,
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
-                preferences = playerPreferences.copy(showDanmaku = preferences.showLiveDanmaku),
+                preferences = playerPreferences,
                 onNotice = feedback::showNotice,
                 mainAccountId = main?.id,
                 mainMid = main?.mid ?: 0L,

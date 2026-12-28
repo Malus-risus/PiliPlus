@@ -10,6 +10,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DanmakuSettingsTest {
+    @Test fun previewOnlyOverlaysEditsAndTracksCurrentSettingsThroughDismissal() {
+        val initial = PlayerPreferences(danmakuWeight = 8, danmakuArea = 0.4f)
+        val preview = initial.copy(danmakuArea = 0.7f, danmakuDurationMs = 50000L, danmakuBlockTypes = setOf(4, 6))
+        val panel = DanmakuPanel(0L, preview.danmakuChangesFrom(initial))
+        val newer = initial.copy(danmakuWeight = 10, showDanmaku = false, danmakuStrokeWidth = 4.5f)
+        for (state in listOf(panel, panel.copy(visible = false))) {
+            assertEquals(newer.copy(danmakuArea = 0.7f, danmakuDurationMs = 50000L, danmakuBlockTypes = setOf(4, 6)),
+                state.preview(newer))
+        }
+        assertEquals(newer, DanmakuPanel(0L).preview(newer))
+    }
+
     @Test fun flutterKeysWinInVideoAndLiveWithSeparateSwitches() {
         val saved = AppPreferences(setting = JsonObject(mapOf(
             "fontWeight" to JsonPrimitive(0),

@@ -5,14 +5,21 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.DanmakuRuleFilter
 import com.example.piliplus.core.data.PreferenceBox
 import com.example.piliplus.core.data.SettingsRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.floatOrNull
 
@@ -20,6 +27,8 @@ internal fun Context.playerOnWifi(): Boolean {
     val connectivity = getSystemService(android.net.ConnectivityManager::class.java) ?: return false
     return connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true
 }
+
+private fun danmakuSwitch(live: Boolean) = if (live) "enableShowLiveDanmaku" else "enableShowDanmaku"
 
 internal fun PlayerPreferences.withSettings(saved: AppPreferences, live: Boolean = false): PlayerPreferences = copy(
     speed = saved.double("playSpeedDefault", speed.toDouble(), PreferenceBox.VIDEO).coerceIn(0.25, 4.0).toFloat(),
@@ -42,7 +51,10 @@ internal fun PlayerPreferences.withSettings(saved: AppPreferences, live: Boolean
     showSeekPreview = saved.bool("showSeekPreview", showSeekPreview),
     backgroundPlay = saved.bool("continuePlayInBackground", backgroundPlay),
     coinWithLike = saved.bool("coinWithLike", coinWithLike),
-    showDanmaku = saved.bool(if (live) "enableShowLiveDanmaku" else "enableShowDanmaku", showDanmaku),
+    showDanmaku = saved.bool(danmakuSwitch(live), showDanmaku),
+).withDanmakuSettings(saved)
+
+private fun PlayerPreferences.withDanmakuSettings(saved: AppPreferences): PlayerPreferences = copy(
     danmakuOpacity = saved.double("danmakuOpacity", danmakuOpacity.toDouble()).toFloat(),
     danmakuArea = saved.double("danmakuShowArea", danmakuArea.toDouble()).toFloat(),
     danmakuFontScale = saved.double("danmakuFontScale", danmakuFontScale.toDouble()).toFloat(),
@@ -83,9 +95,34 @@ internal fun PlayerPreferences.danmakuChangesFrom(original: PlayerPreferences): 
     return danmakuEntries().filter { (key, value) -> before[key] != value }
 }
 
+internal data class DanmakuPanel(
+    val generation: Long,
+    val changes: Map<String, JsonElement> = emptyMap(),
+    val visible: Boolean = true,
+) {
+    fun preview(saved: PlayerPreferences): PlayerPreferences =
+        if (changes.isEmpty()) saved else saved.withDanmakuSettings(AppPreferences(JsonObject(changes)))
+}
+
 internal class PlayerSettingsViewModel(private val settings: SettingsRepository) : ViewModel() {
     val state = settings.preferences
     val ready = settings.ready
+    private val mutablePanel = MutableStateFlow<DanmakuPanel?>(null)
+    val panel = mutablePanel.asStateFlow()
+    private var visibilityEdit = 0L
+    private val mutableVisibility = MutableStateFlow<Boolean?>(null)
+    val danmakuVisibility = mutableVisibility.asStateFlow()
+    val ruleCount = settings.videoDanmakuRules.map { DanmakuRuleFilter(it).count }.flowOn(Dispatchers.Default)
+
+    init {
+        viewModelScope.launch {
+            settings.settingsGeneration.collect { generation ->
+                if (mutablePanel.value?.generation != generation) mutablePanel.value = null
+                mutableVisibility.value = null
+            }
+        }
+    }
+
     private val mutableError = MutableStateFlow<String?>(null)
     val error = mutableError.asStateFlow()
 
@@ -95,8 +132,50 @@ internal class PlayerSettingsViewModel(private val settings: SettingsRepository)
 
     fun clearQuickFavorite() = save { settings.reset("quickFavId") }
 
-    fun saveDanmaku(original: PlayerPreferences, value: PlayerPreferences) = save {
-        settings.setAll(value.danmakuChangesFrom(original))
+    fun setDanmakuVisibility(enabled: Boolean, live: Boolean, fromLiveInput: Boolean = false) {
+        val edit = ++visibilityEdit
+        mutableVisibility.value = enabled
+        // Flutter's live input bar always persists its switch, even in temporary player mode.
+        if (!fromLiveInput && state.value.bool("tempPlayerConf")) return
+        val generation = settings.settingsGeneration.value
+        save {
+            try {
+                withContext(NonCancellable) {
+                    settings.setAll(mapOf(danmakuSwitch(live) to JsonPrimitive(enabled)), generation = generation)
+                }
+            } finally {
+                if (visibilityEdit == edit) mutableVisibility.value = null
+            }
+        }
+    }
+
+    fun openDanmaku() {
+        val generation = settings.settingsGeneration.value
+        mutablePanel.value = mutablePanel.value?.takeIf { it.generation == generation }?.copy(visible = true)
+            ?: DanmakuPanel(generation)
+    }
+
+    fun previewDanmaku(saved: PlayerPreferences, value: PlayerPreferences) {
+        val current = mutablePanel.value?.takeIf { it.visible } ?: return
+        mutablePanel.value = current.copy(changes = value.danmakuChangesFrom(saved))
+    }
+
+    fun closeDanmaku() {
+        val current = mutablePanel.value?.takeIf { it.visible } ?: return
+        if (current.changes.isEmpty()) {
+            mutablePanel.value = null
+            return
+        }
+        val closing = current.copy(visible = false)
+        mutablePanel.value = closing
+        save {
+            try {
+                // Opening the manager or leaving the player must not cancel an accepted dismissal.
+                withContext(NonCancellable) { settings.setAll(closing.changes, generation = closing.generation) }
+            } finally {
+                if (mutablePanel.value === closing) mutablePanel.value = null
+            }
+        }
     }
 
     private fun save(block: suspend () -> Unit) {

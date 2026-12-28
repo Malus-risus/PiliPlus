@@ -132,7 +132,9 @@ fun LiveRoomScreen(
     val saved by settings.state.collectAsStateWithLifecycle()
     val ready by settings.ready.collectAsStateWithLifecycle()
     val settingsError by settings.error.collectAsStateWithLifecycle()
-    val resolvedPreferences = preferences.withSettings(saved, live = true)
+    val savedPreferences = preferences.withSettings(saved, live = true)
+    val panel by settings.panel.collectAsStateWithLifecycle()
+    val resolvedPreferences = remember(savedPreferences, panel) { panel?.preview(savedPreferences) ?: savedPreferences }
     val wifi = remember(context) { context.playerOnWifi() }
     val defaultQuality = saved.int(if (wifi) "liveQuality" else "liveQualityCellular", if (wifi) 10000 else 400)
     val preferredStream = (saved.value("liveStream") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
@@ -153,12 +155,12 @@ fun LiveRoomScreen(
     var appliedReload by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var background by remember { mutableStateOf(resolvedPreferences.backgroundPlay) }
-    var showDanmaku by remember { mutableStateOf(resolvedPreferences.showDanmaku) }
+    val visibility by settings.danmakuVisibility.collectAsStateWithLifecycle()
+    val showDanmaku = visibility ?: resolvedPreferences.showDanmaku
     var onlyAudio by rememberSaveable(roomId) { mutableStateOf(false) }
     var qualityMenu by remember { mutableStateOf(false) }
     var streamMenu by remember { mutableStateOf(false) }
     var cdnMenu by remember { mutableStateOf(false) }
-    var danmakuSettings by remember { mutableStateOf(false) }
     var showErrorDialog by remember { mutableStateOf(true) }
     val available = ui.streams
     val stream = available.getOrNull(cdn)
@@ -245,7 +247,6 @@ fun LiveRoomScreen(
     LaunchedEffect(defaultQuality) { quality = defaultQuality }
     LaunchedEffect(available) { cdn = 0 }
     LaunchedEffect(resolvedPreferences.backgroundPlay) { background = resolvedPreferences.backgroundPlay }
-    LaunchedEffect(resolvedPreferences.showDanmaku) { showDanmaku = resolvedPreferences.showDanmaku }
     LaunchedEffect(controller, stream, ui.loading) {
         val player = controller ?: return@LaunchedEffect
         val selected = stream ?: return@LaunchedEffect
@@ -274,10 +275,6 @@ fun LiveRoomScreen(
     }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settings.clearError() } }
     fun changeFullscreen(value: Boolean) { expanded = value; landscapeExited = !value && landscape }
-    fun toggleDanmaku() {
-        showDanmaku = !showDanmaku
-        settings.set("enableShowLiveDanmaku", JsonPrimitive(showDanmaku))
-    }
     BackHandler(fullPlayer && !pip) {
         changeFullscreen(false)
         fullscreenExitOrientation(resolvedPreferences.fullscreenMode)?.let { context.activity()?.requestedOrientation = it }
@@ -313,8 +310,6 @@ fun LiveRoomScreen(
                 }
             }
         }
-        if (fullPlayer) FilterChip(showDanmaku, ::toggleDanmaku, label = { Text("弹幕") })
-        TextButton(onClick = { danmakuSettings = true }) { Text("弹幕设置") }
         FilterChip(background, { background = !background; settings.set("continuePlayInBackground", JsonPrimitive(background)) }, label = { Text("后台") })
         FilterChip(onlyAudio, { onlyAudio = !onlyAudio }, label = { Text("仅播放音频") })
         if (fullPlayer) TextButton(onClick = { model.openEditor() }) { Text("发弹幕") }
@@ -361,7 +356,12 @@ fun LiveRoomScreen(
                         fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen, error = error ?: ui.error,
                         onRetry = { reload++ }, ownershipToken = ownershipToken,
                         onPip = { if (enterPlayerPip(context)) background = true else scope.launch { snackbar.showSnackbar("此设备无法进入画中画") } },
-                        preferences = resolvedPreferences.copy(danmakuWeight = 0), extraControls = { streamControls() })
+                        preferences = resolvedPreferences.copy(danmakuWeight = 0),
+                        danmakuControls = {
+                            PlayerDanmakuControls(showDanmaku, { settings.setDanmakuVisibility(!showDanmaku, live = true) },
+                                settings::openDanmaku, live = true)
+                        },
+                        extraControls = { streamControls() })
                     else {
                         val failure = error ?: ui.error
                         if (failure == null) CircularProgressIndicator(color = Color.White)
@@ -472,7 +472,8 @@ fun LiveRoomScreen(
                             }
                         }
                     }
-                    LiveInputBar(ui, model, showDanmaku, ::toggleDanmaku, pager.currentPage == 0,
+                    LiveInputBar(ui, model, showDanmaku,
+                        { settings.setDanmakuVisibility(!showDanmaku, live = true, fromLiveInput = true) }, pager.currentPage == 0,
                         Modifier.align(AbsoluteAlignment.BottomLeft).absoluteOffset(x = panelX).size(panelWidth, inputHeight))
                 }
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
@@ -481,7 +482,11 @@ fun LiveRoomScreen(
                 }
             }
         }
-        if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settings::saveDanmaku, live = true)
+        DanmakuSettingsDialog(
+            panel?.visible == true, resolvedPreferences, saved.feedBackEnable,
+            onPreview = { settings.previewDanmaku(savedPreferences, it) },
+            onDismiss = settings::closeDanmaku,
+        )
         if (ui.editorOpen && !pip) LiveMessageEditor(ui, model, saved)
         if (ranking && !pip) {
             CompositionLocalProvider(LocalLiveEmotePreferences provides saved) {

@@ -32,6 +32,8 @@ class DanmakuRuleFilter(rules: List<DanmakuRule>) {
         runCatching { Regex(if (rule.regexIsPattern) rule.value else normalizeRegex(rule.value), RegexOption.IGNORE_CASE) }.getOrNull()
     }
 
+    val count: Int get() = words.size + users.size + expressions.size
+
     fun blocks(content: String, midHash: String = "") = midHash in users ||
         words.any { content.contains(it) } || expressions.any { it.containsMatchIn(content) }
 

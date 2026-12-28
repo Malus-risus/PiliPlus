@@ -60,6 +60,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import com.example.piliplus.core.data.PreferenceBox
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.designsystem.PiliDarkColors
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -75,6 +76,7 @@ fun VideoScreen(
     bvid: String,
     settingsRepository: SettingsRepository,
     videoDanmaku: VideoDanmakuRepository,
+    onManageDanmaku: () -> Unit,
     onBack: () -> Unit = {},
     onHome: () -> Unit,
     onVideo: (String) -> Unit = {},
@@ -113,7 +115,9 @@ fun VideoScreen(
     val savedSettings by settingsModel.state.collectAsStateWithLifecycle()
     val settingsReady by settingsModel.ready.collectAsStateWithLifecycle()
     val savedVoiceBalance = (savedSettings.value("audioNormalization") as? JsonPrimitive)?.contentOrNull?.let { it != "0" }
-    val resolvedPreferences = preferences.withSettings(savedSettings).copy(voiceBalance = savedVoiceBalance ?: preferences.voiceBalance)
+    val savedPreferences = preferences.withSettings(savedSettings).copy(voiceBalance = savedVoiceBalance ?: preferences.voiceBalance)
+    val panel by settingsModel.panel.collectAsStateWithLifecycle()
+    val resolvedPreferences = remember(savedPreferences, panel) { panel?.preview(savedPreferences) ?: savedPreferences }
     val settingsError by settingsModel.error.collectAsStateWithLifecycle()
     val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
     val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$accountId-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoActionsViewModel.factory(repository))
@@ -142,8 +146,9 @@ fun VideoScreen(
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var background by remember { mutableStateOf(resolvedPreferences.backgroundPlay) }
-    var showDanmaku by remember { mutableStateOf(resolvedPreferences.showDanmaku) }
-    var danmakuSettings by remember { mutableStateOf(false) }
+    val visibility by settingsModel.danmakuVisibility.collectAsStateWithLifecycle()
+    val showDanmaku = visibility ?: resolvedPreferences.showDanmaku
+    fun toggleDanmaku() = settingsModel.setDanmakuVisibility(!showDanmaku, live = false)
     var tripling by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0) }
     val segment by remember { derivedStateOf { position / 360_000 + 1 } }
@@ -409,7 +414,6 @@ fun VideoScreen(
     LaunchedEffect(resolvedPreferences.audioQuality) { audioQuality = resolvedPreferences.audioQuality }
     LaunchedEffect(resolvedPreferences.preferredCodecs) { preferredCodecs = resolvedPreferences.preferredCodecs }
     LaunchedEffect(resolvedPreferences.backgroundPlay) { background = resolvedPreferences.backgroundPlay }
-    LaunchedEffect(resolvedPreferences.showDanmaku) { showDanmaku = resolvedPreferences.showDanmaku }
     LaunchedEffect(controller, resolvedPreferences.speed, resolvedPreferences.repeatMode) {
         withContext(Dispatchers.Main.immediate) {
             val media = source ?: model.configuredSource
@@ -553,8 +557,7 @@ fun VideoScreen(
                 source?.subtitles?.forEachIndexed { i, track -> DropdownMenuItem(text = { Text(track.name) }, onClick = { selectedSubtitle = i; subtitleMenu = false }) }
             }
         }
-        if (fullPlayer) FilterChip(selected = showDanmaku, onClick = { showDanmaku = !showDanmaku; settingsModel.set("enableShowDanmaku", JsonPrimitive(showDanmaku)) }, label = { Text("弹幕") })
-        TextButton(onClick = { danmakuSettings = true }) { Text("弹幕设置") }
+        if (!fullPlayer) TextButton(onClick = settingsModel::openDanmaku) { Text("弹幕设置") }
         FilterChip(selected = background, onClick = { background = !background; settingsModel.set("continuePlayInBackground", JsonPrimitive(background)) }, label = { Text("后台播放") })
         TextButton(onClick = { source?.let { downloadModel.show(it, playlist, resolvedPreferences, savedSettings.bool("cachePlayInfo", true)) } }, enabled = source != null) { Text("缓存") }
         TextButton(onClick = {
@@ -693,6 +696,10 @@ fun VideoScreen(
                 onNext = if (playback.size > 1) ({ movePlayback(1) }) else null,
                 interactionActive = tripling, onBack = backFromPane, onHome = onHome,
                 onShare = openShare.takeIf { share != null && savedSettings.bool("showFSActionItem", true) },
+                danmakuControls = {
+                    val showSwitch = fullPlayer || configuration.screenWidthDp > configuration.screenHeightDp
+                    PlayerDanmakuControls(showDanmaku, if (showSwitch) ::toggleDanmaku else null, settingsModel::openDanmaku)
+                },
                 extraControls = { if (fullPlayer) streamControls() })
             else Box(playerModifier, contentAlignment = Alignment.Center) {
                 if (!pip) IconButton(backFromPane, Modifier.align(Alignment.TopStart)) {
@@ -731,10 +738,7 @@ fun VideoScreen(
                                 }
                             },
                             onShoot = { shootDanmaku = true },
-                            onToggle = {
-                                showDanmaku = !showDanmaku
-                                settingsModel.set("enableShowDanmaku", JsonPrimitive(showDanmaku))
-                            },
+                            onToggle = ::toggleDanmaku,
                         )
                         if (tabLabels.isNotEmpty()) HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.Top) { tab ->
                             if (!landscapePanels && tab == 0) {
@@ -830,7 +834,21 @@ fun VideoScreen(
         onCreateFavoriteFolder, folderResult, onFolderResultConsumed) {
         settingsModel.set("coinWithLike", JsonPrimitive(it))
     }
-    if (danmakuSettings) DanmakuSettingsDialog(resolvedPreferences, { danmakuSettings = false }, settingsModel::saveDanmaku)
+    @Composable
+    fun danmakuOptions() {
+        val ruleCount = if (panel != null) settingsModel.ruleCount.collectAsStateWithLifecycle(0).value else 0
+        DanmakuSettingsDialog(
+            panel?.visible == true, resolvedPreferences, savedSettings.feedBackEnable,
+            onPreview = { settingsModel.previewDanmaku(savedPreferences, it) },
+            onDismiss = settingsModel::closeDanmaku,
+            ruleCount = ruleCount,
+            onManage = { settingsModel.closeDanmaku(); onManageDanmaku() },
+        )
+    }
+    if (savedSettings.darkVideoPage) {
+        PiliDarkColors(savedSettings.dynamicColor, savedSettings.customColor,
+            savedSettings.int("schemeVariant", 10).takeIf { it in 0..20 } ?: 10, savedSettings.pureBlack) { danmakuOptions() }
+    } else danmakuOptions()
     if (showQueue) queue?.let { list ->
         MediaQueueSheet(list, actionBvid, queueModel, onNotice, mediaCover, onDismiss = { showQueue = false },
             onSelect = { showQueue = false; selectPlayback(it) })
