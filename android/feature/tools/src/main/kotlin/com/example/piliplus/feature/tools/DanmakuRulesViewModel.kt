@@ -59,7 +59,7 @@ internal class VideoDanmakuRules(
         // The navigation entry's scope has already been cancelled by onCleared.
         operationScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                settings.editVideoDanmakuRules(generation) { snapshot }
+                settings.replaceVideoDanmakuRules(generation, snapshot)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -277,14 +277,14 @@ class SettingsRepositoryTest {
             val generation = settings.videoDanmakuRulesGeneration
 
             settings.resetAll()
-            settings.editVideoDanmakuRules(generation) { error("An old edit must not run") }
+            settings.replaceVideoDanmakuRules(generation, old)
             val reopened = SettingsRepository(store, scope)
             reopened.ready.first { it }
             reopened.importVideoDanmakuRules { error("Reset must prevent both old sources from replaying") }
             assertTrue(reopened.videoDanmakuRules.value.isEmpty())
 
             val fresh = DanmakuRule("fresh", DanmakuRuleType.USER, "abcd")
-            reopened.editVideoDanmakuRules(reopened.videoDanmakuRulesGeneration) { it + fresh }
+            reopened.replaceVideoDanmakuRules(reopened.videoDanmakuRulesGeneration, listOf(fresh))
             assertEquals(listOf(fresh), reopened.videoDanmakuRules.value)
         }
     }
@@ -309,6 +309,31 @@ class SettingsRepositoryTest {
             reopened.ready.first { it }
             reopened.importVideoDanmakuRules { error("A valid empty snapshot is not a missing value") }
             assertTrue(reopened.videoDanmakuRules.value.isEmpty())
+        }
+    }
+
+    @Test fun replacingCorruptVideoRulesPersistsAnAuthoritativeSnapshot() = runBlocking {
+        withTimeout(10_000) {
+            val key = stringPreferencesKey("video_danmaku_rules")
+            settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            val rule = DanmakuRule("cloud:7", DanmakuRuleType.WORD, "keep", cloud = true)
+            for (snapshot in listOf(listOf(rule), emptyList())) {
+                store.edit { it[key] = "{" }
+                settings.replaceVideoDanmakuRules(settings.videoDanmakuRulesGeneration, snapshot)
+                assertEquals(snapshot, settings.videoDanmakuRules.value)
+                assertEquals(Json.encodeToString(snapshot), store.data.first()[key])
+            }
+
+            scope.coroutineContext.job.cancelAndJoin()
+            val reopened = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val repository = SettingsRepository(openStore(reopened), reopened)
+                repository.ready.first { it }
+                repository.importVideoDanmakuRules { error("An authoritative empty snapshot must not seed from legacy") }
+                assertTrue(repository.videoDanmakuRules.value.isEmpty())
+            } finally {
+                reopened.coroutineContext.job.cancelAndJoin()
+            }
         }
     }
 

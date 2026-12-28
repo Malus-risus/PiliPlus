@@ -123,9 +123,9 @@ class DanmakuPanelInteractionTest {
                         "tempPlayerConf" to JsonPrimitive(true),
                         "enableLongShowControl" to JsonPrimitive(true),
                     ))
-                    settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) {
-                        listOf(DanmakuRule("1", DanmakuRuleType.WORD, "abc"))
-                    }
+                    settings.replaceVideoDanmakuRules(
+                        settings.videoDanmakuRulesGeneration, listOf(DanmakuRule("1", DanmakuRuleType.WORD, "abc")),
+                    )
                 }
             }
             val repository = BiliRepository(BiliApiClient(client = client))

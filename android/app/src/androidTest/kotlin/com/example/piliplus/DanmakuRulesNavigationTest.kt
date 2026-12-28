@@ -39,7 +39,7 @@ class DanmakuRulesNavigationTest {
         val original = settings.videoDanmakuRules.value
         val prior = listOf(DanmakuRule("local", DanmakuRuleType.WORD, "previous"))
         fun save(value: List<DanmakuRule>) = runBlocking {
-            settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) { value }
+            settings.replaceVideoDanmakuRules(settings.videoDanmakuRulesGeneration, value)
         }
         try {
             save(prior)

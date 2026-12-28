@@ -95,14 +95,15 @@ class VideoDanmakuRepositoryTest {
                         .body(grpcFrame(replies[index] ?: byteArrayOf()).toResponseBody()).build()
                 }.build()
                 val repository = BiliRepository(BiliApiClient(sessions, transport))
-                settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) {
+                settings.replaceVideoDanmakuRules(
+                    settings.videoDanmakuRulesGeneration,
                     listOf(
                         DanmakuRule("1", DanmakuRuleType.USER, "blocked"),
                         DanmakuRule("2", DanmakuRuleType.REGEX, "/^spam$/"),
                         DanmakuRule("3", DanmakuRuleType.WORD, "hide"),
                         DanmakuRule("4", DanmakuRuleType.USER, "a6216d9"),
-                    )
-                }
+                    ),
+                )
                 suspend fun verify(loggedIn: Boolean, authorization: String? = null) {
                     requests.clear()
                     val online = source.segment(repository, 42, 1)

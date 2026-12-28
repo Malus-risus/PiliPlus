@@ -368,11 +368,11 @@ class SettingsRepository(
         publishEdited(saved)
     }
 
-    suspend fun editVideoDanmakuRules(generation: Long, edit: (List<DanmakuRule>) -> List<DanmakuRule>) {
+    suspend fun replaceVideoDanmakuRules(generation: Long, rules: List<DanmakuRule>) {
         publicationMutex.withLock {
             if (generation != videoDanmakuRulesGeneration) return
             val saved = store.edit { prefs ->
-                prefs[videoDanmakuRulesKey] = Json.encodeToString(edit(readVideoDanmakuRules(prefs).orEmpty()))
+                prefs[videoDanmakuRulesKey] = Json.encodeToString(rules)
                 prefs[legacyImportsKey] = prefs[legacyImportsKey].orEmpty() - pendingDanmakuRulesSource + danmakuRulesSource
             }
             publishEdited(saved)

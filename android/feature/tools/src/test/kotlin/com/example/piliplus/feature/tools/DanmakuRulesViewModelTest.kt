@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -38,6 +39,7 @@ class DanmakuRulesViewModelTest {
     private val server = MockWebServer()
     private val store = ViewModelStore()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val operationScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext.job))
     private lateinit var settings: SettingsRepository
     private val saved = listOf(DanmakuRule("legacy", DanmakuRuleType.WORD, "saved", enabled = false))
     private val old = DanmakuRule("cloud:7", DanmakuRuleType.WORD, "old", cloud = true)
@@ -49,7 +51,7 @@ class DanmakuRulesViewModelTest {
         settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
             temporary.root.resolve("video.preferences_pb")
         }, scope)
-        runBlocking { settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) { saved } }
+        runBlocking { settings.replaceVideoDanmakuRules(settings.videoDanmakuRulesGeneration, saved) }
     }
 
     @After fun cleanup() {
@@ -63,7 +65,7 @@ class DanmakuRulesViewModelTest {
     private fun nextRequest() = checkNotNull(server.takeRequest(5, TimeUnit.SECONDS)).requestLine
 
     private fun session() = VideoDanmakuRules(
-        DanmakuCloudClient({ "bili_jct=test" }, server.url("/").toString()), settings, scope,
+        DanmakuCloudClient({ "bili_jct=test" }, server.url("/").toString()), settings, operationScope,
     )
 
     private suspend fun open(): DanmakuRulesViewModel {
@@ -111,7 +113,7 @@ class DanmakuRulesViewModelTest {
     @Test fun editCommitsEachSuccessfulStepAndNeverRefetches() = runBlocking {
         withTimeout(20_000) {
             for (deleted in listOf(true, false)) for (accepted in listOf(true, false)) {
-                settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) { saved }
+                settings.replaceVideoDanmakuRules(settings.videoDanmakuRulesGeneration, saved)
                 reply("""{"code":0,"data":{"rule":[{"id":7,"type":0,"filter":"old"}]}}""")
                 val model = open()
                 assertEquals(listOf(old), model.rules.value)
@@ -138,7 +140,7 @@ class DanmakuRulesViewModelTest {
     @Test fun cancelledDeleteDoesNotStartAnAddOrRemoveTheDisabledRow() = runBlocking {
         withTimeout(10_000) {
             val disabled = old.copy(enabled = false)
-            settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) { listOf(disabled, added) }
+            settings.replaceVideoDanmakuRules(settings.videoDanmakuRulesGeneration, listOf(disabled, added))
             reply("""{"code":0,"data":{"rule":[{"id":7,"type":0,"filter":"old"}]}}""")
             val model = open()
             assertEquals("GET /x/dm/filter/user HTTP/1.1", nextRequest())
@@ -169,12 +171,10 @@ class DanmakuRulesViewModelTest {
             reply("""{"code":0,"data":{"rule":[{"id":7,"type":0,"filter":"old"}]}}""")
             assertEquals(listOf(old), open().rules.value)
             settings.resetAll()
-            settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) { listOf(added) }
+            settings.replaceVideoDanmakuRules(settings.videoDanmakuRulesGeneration, listOf(added))
             store.clear()
-            settings.editVideoDanmakuRules(settings.videoDanmakuRulesGeneration) {
-                assertEquals(listOf(added), it)
-                it
-            }
+            operationScope.coroutineContext.job.children.toList().joinAll()
+            assertEquals(listOf(added), settings.videoDanmakuRules.value)
         }
     }
 }
