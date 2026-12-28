@@ -1,6 +1,5 @@
 package com.example.piliplus.feature.settings
 
-import com.example.piliplus.core.data.SettingsJsonCodec
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -24,13 +23,14 @@ internal object SettingsArchiveCodec {
     const val MAX_BYTES = 64 * 1024 * 1024
     const val FONT_FILE = "customFont.otf"
     val fileNames = setOf("meta.json", "setting.json", "account.json", "blacklist.json", "reply.json", "search.json", FONT_FILE, "local_data.json")
+    private const val SEARCH_TABLE = "search_history"
     val tableColumns = mapOf(
         "watch_history" to listOf("accountId", "bvid", "cid", "title", "cover", "positionMs", "durationMs", "watchedAt"),
-        "search_history" to listOf("term", "searchedAt"),
+        SEARCH_TABLE to listOf("term", "searchedAt"),
         "reply_drafts" to listOf("accountId", "oid", "parentId", "text", "updatedAt"),
         "local_cache" to listOf("accountId", "key", "json", "expiresAt"),
     )
-    private val stringColumns = setOf("accountId", "bvid", "title", "cover", "term", "text", "key", "json")
+    private val stringColumns = setOf("accountId", "bvid", "title", "cover", "text", "key", "json")
 
     fun decode(input: InputStream): SettingsArchiveContents {
         val files = mutableMapOf<String, ByteArray>()
@@ -60,18 +60,7 @@ internal object SettingsArchiveCodec {
         val version = (meta["formatVersion"] as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
             ?: error("不是有效的数据包（缺少合法的 formatVersion）")
         require(version >= 0 && (version ushr 16) <= 1) { "数据包格式过新，请升级应用后再导入" }
-        val contents = SettingsArchiveContents(files.toMap(), meta)
-        files["setting.json"]?.let { SettingsJsonCodec.decode(utf8(it)) }
-        contents.json("account.json")?.let { require(it is JsonObject) { "账号数据格式不正确" } }
-        contents.json("blacklist.json")?.let {
-            require(it is JsonArray && it.all { value -> (value as? JsonPrimitive)?.takeUnless { item -> item.isString }?.longOrNull != null }) { "黑名单数据格式不正确" }
-        }
-        contents.json("reply.json")?.let { require(it is JsonArray) { "历史评论数据格式不正确" } }
-        contents.json("search.json")?.let {
-            require(it is JsonArray && it.all { value -> (value as? JsonPrimitive)?.isString == true }) { "搜索记录数据格式不正确" }
-        }
-        contents.json("local_data.json")?.let { validateLocalData(it as? JsonObject ?: error("本地数据格式不正确")) }
-        return contents
+        return SettingsArchiveContents(files.toMap(), meta)
     }
 
     fun encode(files: Map<String, ByteArray>, output: OutputStream) {
@@ -90,9 +79,35 @@ internal object SettingsArchiveCodec {
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
 
-    fun validateLocalData(data: JsonObject) {
-        require(data.keys == tableColumns.keys) { "本地数据格式不正确" }
-        tableColumns.forEach { (table, columns) ->
+    fun searchTerms(contents: SettingsArchiveContents): List<String>? {
+        contents.json("search.json")?.let { searches ->
+            require(searches is JsonArray) { "搜索记录数据格式不正确" }
+            return searches.map { value ->
+                val term = (value as? JsonPrimitive)?.takeIf { it.isString }
+                require(term != null) { "搜索记录数据格式不正确" }
+                term.content
+            }
+        }
+
+        val data = contents.json("local_data.json") ?: return null
+        require(data is JsonObject) { "本地数据格式不正确" }
+        val searches = data[SEARCH_TABLE] ?: return null
+        require(searches is JsonArray) { "搜索记录数据格式不正确" }
+        val columns = tableColumns.getValue(SEARCH_TABLE).toSet()
+        return searches.map { value ->
+            val row = value as? JsonObject
+            require(row != null && row.keys == columns) { "搜索记录数据格式不正确" }
+            val term = (row["term"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val searchedAt = (row["searchedAt"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
+            require(term != null && searchedAt != null) { "搜索记录数据格式不正确" }
+            term to searchedAt
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    fun validateNativeTables(data: JsonObject) {
+        require(data.keys - SEARCH_TABLE == tableColumns.keys - SEARCH_TABLE) { "本地数据格式不正确" }
+        for ((table, columns) in tableColumns) {
+            if (table == SEARCH_TABLE) continue
             val rows = data[table] as? JsonArray ?: error("本地数据格式不正确")
             rows.forEach { element ->
                 val row = element as? JsonObject ?: error("本地数据格式不正确")

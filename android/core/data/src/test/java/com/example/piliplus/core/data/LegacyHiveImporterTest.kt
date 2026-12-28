@@ -654,11 +654,11 @@ class LegacyHiveImporterTest {
         assertNull(AppPreferences().buvid)
     }
 
-    @Test fun historyKeepsFullTermsAndNewestOccurrenceBelowAllNativeRows() {
+    @Test fun historyKeepsFullTermsIncludingDuplicatesBelowAllNativeRows() {
         val original = "  " + "搜索".repeat(150) + " "
         val terms = listOf(original, "重复", "旧词", "重复") + List(60) { "term-$it" }
         val imported = legacySearchRecords(terms, 1000)
-        assertEquals(terms.distinct(), imported.map { it.term })
+        assertEquals(terms, imported.map { it.term })
         assertEquals(999L, imported.first().searchedAt)
         assertTrue(imported.zipWithNext().all { (first, second) -> first.searchedAt > second.searchedAt })
     }

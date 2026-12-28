@@ -20,16 +20,11 @@ class SavedReplyCodecTest {
 
     @get:org.junit.Rule val temporary = org.junit.rules.TemporaryFolder()
 
-    @Test fun resetOnlyClearsRepliesWhenTheirBoxOpenedAtStartup() = runBlocking {
+    @Test fun resetRemovesBothPreservedArchiveFiles() {
         val directory = temporary.newFolder("legacy-data-archive")
         val files = listOf("reply.json", "reply.json.migrated").map { directory.resolve(it) }
         files.forEach { it.writeText("[]") }
-        var cleared = false
-        resetSavedReplies(temporary.root, false) { cleared = true }
-        assertEquals(false, cleared)
-        assertEquals(listOf("[]", "[]"), files.map { it.readText() })
-        resetSavedReplies(temporary.root, true) { cleared = true }
-        assertEquals(true, cleared)
+        deletePreservedReplies(temporary.root)
         assertFalse(files.any { it.exists() })
     }
 

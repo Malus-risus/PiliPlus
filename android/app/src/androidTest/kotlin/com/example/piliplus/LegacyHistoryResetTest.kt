@@ -1,0 +1,297 @@
+package com.example.piliplus
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.data.LocalHistoryRepository
+import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.SettingsRepository
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import java.util.zip.CRC32
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class LegacyHistoryResetTest {
+    @get:Rule val temporary = TemporaryFolder(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var settings: SettingsRepository
+
+    @Before fun openSettings() = runBlocking {
+        val store = PreferenceDataStoreFactory.create(scope = scope) { temporary.root.resolve("history.preferences_pb") }
+        settings = SettingsRepository(store, scope)
+        withTimeout(10_000) { settings.ready.first { it } }
+        check(settings.storageError.value == null)
+    }
+
+    @After fun closeSettings() = runBlocking { scope.coroutineContext.job.cancelAndJoin() }
+
+    @Test fun replacingSearchesRefreshesAnAlreadyOpenObserverAndItsNextEdit() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val name = "search-history-archive-${UUID.randomUUID()}.db"
+        val database = PiliDatabase.create(app, name)
+        val history = LocalHistoryRepository(database, graph.sessions, settings)
+        val observed = Channel<List<String>>(Channel.CONFLATED)
+        val observer = launch { history.searches.collect { rows -> observed.send(rows.map { it.term }) } }
+        try {
+            assertEquals(emptyList<String>(), withTimeout(10_000) { observed.receive() })
+            assertTrue(history.replaceSearches(listOf("restored", "keep", "restored")))
+            assertEquals(listOf("restored", "keep", "restored"), withTimeout(10_000) { observed.receive() })
+            val pendingRestore = history.acceptSearchOperation()
+            assertTrue(history.deleteSearch("restored"))
+            assertFalse(history.replaceSearches(listOf("stale"), pendingRestore))
+            assertEquals(listOf("keep", "restored"), withTimeout(10_000) { observed.receive() })
+            val reopened = PiliDatabase.create(app, name)
+            try {
+                assertEquals(listOf("keep", "restored"), reopened.historyDao().listSearches().map { it.term })
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            observer.cancelAndJoin()
+            observed.close()
+            database.close()
+            app.deleteDatabase(name)
+        }
+    }
+
+    @Test fun submittingAnImportedSearchMovesOneOccurrenceWithoutCreatingAnother() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val name = "search-history-submit-${UUID.randomUUID()}.db"
+        val database = PiliDatabase.create(app, name)
+        val history = LocalHistoryRepository(database, graph.sessions, settings)
+        try {
+            assertTrue(history.replaceSearches(listOf("other", "same", "middle", "same")))
+            settings.setBoolean("recordSearchHistory", false)
+            history.addSearch("private")
+            assertEquals(listOf("other", "same", "middle", "same"), history.searches.first().map { it.term })
+            settings.setBoolean("recordSearchHistory", true)
+            history.addSearch("same")
+            assertEquals(listOf("same", "other", "middle", "same"), history.searches.first().map { it.term })
+        } finally {
+            database.close()
+            app.deleteDatabase(name)
+        }
+    }
+
+    @Test fun removingAnImportedTermDeletesItsFirstOccurrenceAndResetRejectsAnOldReplacement() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val name = "search-history-operations-${UUID.randomUUID()}.db"
+        val database = PiliDatabase.create(app, name)
+        val history = LocalHistoryRepository(database, graph.sessions, settings)
+        try {
+            assertTrue(history.replaceSearches(listOf("same", "middle", "same")))
+            val entries = history.searches.first()
+            assertEquals(listOf("same", "middle", "same"), entries.map { it.term })
+            assertTrue(history.deleteSearch(entries.last().term))
+            assertEquals(listOf("middle", "same"), history.searches.first().map { it.term })
+
+            val acceptedBeforeReset = history.acceptSearchOperation()
+            val files = File(app.cacheDir, "search-history-reset-${UUID.randomUUID()}").apply { check(mkdir()) }
+            try {
+                history.clearLocalData(object : ContextWrapper(app) {
+                    override fun getApplicationContext(): Context = this
+                    override fun getFilesDir(): File = files
+                    override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                        app.getSharedPreferences("$name-${files.name}", mode)
+                })
+                assertFalse(history.replaceSearches(listOf("late"), acceptedBeforeReset))
+                assertTrue(history.searches.first().isEmpty())
+                assertTrue(history.replaceSearches(listOf("new")))
+                assertEquals(listOf("new"), history.searches.first().map { it.term })
+            } finally {
+                app.deleteSharedPreferences("playback-progress-${files.name}")
+                files.deleteRecursively()
+            }
+        } finally {
+            database.close()
+            app.deleteDatabase(name)
+        }
+    }
+
+    @Test fun upgradingHistoricalRoomSchemasPreservesNativeRows() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        for (version in 1..3) {
+            val name = "legacy-history-v$version-${UUID.randomUUID()}.db"
+            val files = File(app.cacheDir, name).apply { check(mkdir()) }
+            val context = object : ContextWrapper(app) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = files
+            }
+            val hive = File(files, "hive").apply { check(mkdir()) }
+            val native = "native term".encodeToByteArray()
+            val old = "old".encodeToByteArray()
+            File(hive, "historyword.hive").writeBytes(
+                frame("cacheList", byteArrayOf(9) + int(3) + int(native.size) + native + int(old.size) + old + int(old.size) + old),
+            )
+            val done = File(files, "legacy-hive-v1.historyword")
+            if (version == 1) check(File(files, "legacy-hive-v1.historyword.pending").createNewFile())
+            if (version == 2) check(done.createNewFile())
+            try {
+                app.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { old ->
+                    // Recreate the first Compose database and the table added by the v1-to-v2 migration.
+                    old.execSQL("CREATE TABLE watch_history (accountId TEXT NOT NULL, bvid TEXT NOT NULL, cid INTEGER NOT NULL, title TEXT NOT NULL, cover TEXT NOT NULL, positionMs INTEGER NOT NULL, durationMs INTEGER NOT NULL, watchedAt INTEGER NOT NULL, PRIMARY KEY (accountId, bvid, cid))")
+                    old.execSQL("CREATE TABLE search_history (term TEXT NOT NULL PRIMARY KEY, searchedAt INTEGER NOT NULL)")
+                    old.execSQL("CREATE TABLE reply_drafts (accountId TEXT NOT NULL, oid INTEGER NOT NULL, parentId INTEGER NOT NULL, text TEXT NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY (accountId, oid, parentId))")
+                    old.execSQL("CREATE TABLE local_cache (accountId TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, expiresAt INTEGER NOT NULL, PRIMARY KEY (accountId, key))")
+                    old.execSQL("INSERT INTO search_history VALUES ('native term', 12)")
+                    if (version == 3) {
+                        old.execSQL("INSERT INTO search_history VALUES ('tie older', 12)")
+                        old.execSQL("INSERT INTO search_history VALUES ('tie newest', 12)")
+                    }
+                    old.execSQL("INSERT INTO watch_history VALUES ('guest', 'BV1', 42, 'Title', '', 123, 456, 12)")
+                    old.execSQL("INSERT INTO reply_drafts VALUES ('guest', 42, 0, 'draft', 12)")
+                    old.execSQL("INSERT INTO local_cache VALUES ('guest', 'example', '{}', 13)")
+                    if (version >= 2) {
+                        old.execSQL("CREATE TABLE saved_replies (storageKey TEXT NOT NULL PRIMARY KEY, proto BLOB NOT NULL, ctime INTEGER NOT NULL)")
+                        old.execSQL("INSERT INTO saved_replies VALUES ('42', X'102A5001', 1)")
+                    }
+                    if (version >= 3) {
+                        old.execSQL("CREATE TABLE legacy_imports (source TEXT NOT NULL PRIMARY KEY)")
+                        old.execSQL("INSERT INTO legacy_imports VALUES ('historyword')")
+                    }
+                    old.version = version
+                }
+                val upgraded = PiliDatabase.create(app, name)
+                try {
+                    val migratedSearches = upgraded.historyDao().searchHistory().first().map { it.term }
+                    if (version == 3) assertEquals(listOf("tie newest", "tie older", "native term"), migratedSearches)
+                    else assertEquals(listOf("native term"), migratedSearches)
+                    assertEquals(123L, upgraded.historyDao().progress("guest", "BV1", 42)?.positionMs)
+                    assertEquals("draft", upgraded.localDataDao().draft("guest", 42, 0)?.text)
+                    assertEquals("{}", upgraded.localDataDao().cache("guest", "example", 12)?.json)
+                    assertEquals(if (version >= 2) listOf("42") else emptyList<String>(), upgraded.localDataDao().savedReplies().map { it.storageKey })
+                    assertEquals(version == 3, upgraded.legacyImportDao().completed("historyword"))
+                    val history = LocalHistoryRepository(upgraded, graph.sessions, settings)
+                    val coordinator = LegacyHiveMigrationCoordinator(context, settings, graph.sessions, history)
+                    assertTrue(coordinator.migrate().isEmpty())
+                    val expected = if (version == 1) migratedSearches + listOf("old", "old") else migratedSearches
+                    assertEquals(expected, history.searches.first().map { it.term })
+                    if (version == 1) {
+                        assertTrue(upgraded.legacyImportDao().completed("historyword"))
+                        // Simulate the filesystem marker missing after Room has committed the import.
+                        assertTrue(done.delete())
+                        assertTrue(coordinator.migrate().isEmpty())
+                        assertEquals(expected, history.searches.first().map { it.term })
+                    }
+                } finally {
+                    upgraded.close()
+                }
+            } finally {
+                app.deleteDatabase(name)
+                files.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun reopeningAfterResetCannotReplaySearchOrSavedReplies() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val fixture = "legacy-history-reset-${UUID.randomUUID()}"
+        val files = File(app.cacheDir, fixture).apply { check(mkdir()) }
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                app.getSharedPreferences("$fixture-$name", mode)
+        }
+        val hive = File(files, "hive").apply { check(mkdir()) }
+        val search = File(hive, "historyword.hive").apply {
+            writeBytes(frame("cacheList", byteArrayOf(9) + int(1) + int(3) + "old".encodeToByteArray()))
+        }
+        val reply = File(hive, "reply.hive").apply {
+            writeBytes(frame("42", byteArrayOf(5) + int(4) + byteArrayOf(16, 42, 80, 1)))
+        }
+        val archive = File(files, "legacy-data-archive/reply.json").apply {
+            check(parentFile!!.mkdir())
+            writeText("""[{"id":"52","ctime":"2","content":{"message":"old archive"}}]""")
+        }
+        val oldArchive = archive.readText()
+
+        suspend fun withHistory(check: suspend (LocalHistoryRepository, LegacyHiveMigrationCoordinator, PiliDatabase) -> Unit) {
+            val db = PiliDatabase.create(app, "$fixture.db")
+            try {
+                val history = LocalHistoryRepository(db, graph.sessions, settings)
+                check(history, LegacyHiveMigrationCoordinator(context, settings, graph.sessions, history), db)
+            } finally {
+                db.close()
+            }
+        }
+
+        try {
+            withHistory { history, migrator, db ->
+                assertTrue(migrator.migrate().isEmpty())
+                assertEquals(listOf("old"), history.searches.first().map { it.term })
+                assertEquals(listOf("52", "42"), db.localDataDao().savedReplies().map { it.storageKey })
+            }
+            withHistory { history, _, db ->
+                assertFalse(history.replyHistoryEnabled)
+                history.clearLocalData(context)
+                assertTrue(history.searches.first().isEmpty())
+                assertEquals(listOf("52", "42"), db.localDataDao().savedReplies().map { it.storageKey })
+                assertTrue(archive.resolveSibling("reply.json.migrated").isFile)
+            }
+            withHistory { history, migrator, db ->
+                assertTrue(migrator.migrate().isEmpty())
+                history.clearLocalData(context)
+                assertTrue(db.localDataDao().savedReplies().isEmpty())
+            }
+            assertTrue(File(files, "legacy-hive-v1.historyword").delete())
+            assertTrue(File(files, "legacy-hive-v1.reply").delete())
+            archive.writeText(oldArchive)
+            assertTrue(search.isFile && reply.isFile)
+            withHistory { history, migrator, db ->
+                assertTrue(migrator.migrate().isEmpty())
+                assertTrue(history.searches.first().isEmpty())
+                assertTrue(db.localDataDao().savedReplies().isEmpty())
+                history.addSearch("new")
+                history.importSavedReplies(Json.parseToJsonElement("""[{"id":"42","ctime":"3"}]""").jsonArray)
+                assertEquals(listOf("new"), history.searches.first().map { it.term })
+                assertEquals(3L, db.localDataDao().savedReplies().single().ctime)
+            }
+        } finally {
+            app.deleteDatabase("$fixture.db")
+            app.deleteSharedPreferences("$fixture-playback-progress")
+            files.deleteRecursively()
+        }
+    }
+
+    private fun int(value: Int) = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(value).array()
+
+    private fun frame(key: String, value: ByteArray): ByteArray {
+        val payload = byteArrayOf(1, key.length.toByte()) + key.encodeToByteArray() + value
+        val frame = int(payload.size + 8) + payload
+        return frame + int(CRC32().apply { update(frame) }.value.toInt())
+    }
+}

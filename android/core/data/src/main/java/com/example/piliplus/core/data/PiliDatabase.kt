@@ -6,6 +6,7 @@ import androidx.room.Database
 import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -27,8 +28,12 @@ data class WatchHistory(
 
 data class PlaybackProgress(val positionMs: Long, val durationMs: Long)
 
-@Entity(tableName = "search_history", primaryKeys = ["term"])
-data class SearchHistory(val term: String, val searchedAt: Long)
+@Entity(tableName = "search_history")
+data class SearchHistory(
+    val term: String,
+    val searchedAt: Long,
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+)
 
 @Entity(tableName = "reply_drafts", primaryKeys = ["accountId", "oid", "parentId"])
 data class ReplyDraft(val accountId: String, val oid: Long, val parentId: Long, val text: String, val updatedAt: Long)
@@ -39,6 +44,9 @@ class SavedReply(val storageKey: String, val proto: ByteArray, val ctime: Long)
 
 @Entity(tableName = "local_cache", primaryKeys = ["accountId", "key"])
 data class LocalCacheEntry(val accountId: String, val key: String, val json: String, val expiresAt: Long)
+
+@Entity(tableName = "legacy_imports")
+data class LegacyImport(@PrimaryKey val source: String)
 
 @Dao
 interface HistoryDao {
@@ -54,16 +62,18 @@ interface HistoryDao {
     suspend fun clear(accountId: String)
     @Query("DELETE FROM watch_history")
     suspend fun clearAll()
-    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC")
+    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC, id DESC")
     fun searchHistory(): Flow<List<SearchHistory>>
-    @Query("SELECT MIN(searchedAt) FROM search_history")
-    suspend fun oldestSearchTime(): Long?
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC, id DESC")
+    suspend fun listSearches(): List<SearchHistory>
+    @Query("SELECT * FROM search_history ORDER BY searchedAt DESC, id DESC LIMIT 1")
+    suspend fun newestSearch(): SearchHistory?
+    @Insert
     suspend fun importSearches(records: List<SearchHistory>)
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun saveSearch(record: SearchHistory)
-    @Query("DELETE FROM search_history WHERE term = :term")
-    suspend fun deleteSearch(term: String)
+    @Query("DELETE FROM search_history WHERE id = (SELECT id FROM search_history WHERE term = :term ORDER BY searchedAt DESC, id DESC LIMIT 1)")
+    suspend fun deleteSearch(term: String): Int
     @Query("DELETE FROM search_history")
     suspend fun clearSearch()
 }
@@ -98,10 +108,20 @@ interface LocalDataDao {
     suspend fun clearAllDrafts()
 }
 
-@Database(entities = [WatchHistory::class, SearchHistory::class, ReplyDraft::class, SavedReply::class, LocalCacheEntry::class], version = 2, exportSchema = true)
+@Dao
+interface LegacyImportDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM legacy_imports WHERE source = :source)")
+    suspend fun completed(source: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun complete(vararg imports: LegacyImport)
+}
+
+@Database(entities = [WatchHistory::class, SearchHistory::class, ReplyDraft::class, SavedReply::class, LocalCacheEntry::class, LegacyImport::class], version = 4, exportSchema = true)
 abstract class PiliDatabase : RoomDatabase() {
     abstract fun historyDao(): HistoryDao
     abstract fun localDataDao(): LocalDataDao
+    abstract fun legacyImportDao(): LegacyImportDao
 
     companion object {
         private val migration1To2 = object : Migration(1, 2) {
@@ -109,9 +129,23 @@ abstract class PiliDatabase : RoomDatabase() {
                 db.execSQL("CREATE TABLE saved_replies (storageKey TEXT NOT NULL PRIMARY KEY, proto BLOB NOT NULL, ctime INTEGER NOT NULL)")
             }
         }
+        private val migration2To3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE legacy_imports (source TEXT NOT NULL PRIMARY KEY)")
+            }
+        }
+        private val migration3To4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE TABLE search_history_new (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, term TEXT NOT NULL, searchedAt INTEGER NOT NULL)")
+                // Older queries had no tiebreaker. Use the newest rowid first when timestamps match.
+                db.execSQL("INSERT INTO search_history_new (term, searchedAt) SELECT term, searchedAt FROM search_history ORDER BY searchedAt DESC, rowid ASC")
+                db.execSQL("DROP TABLE search_history")
+                db.execSQL("ALTER TABLE search_history_new RENAME TO search_history")
+            }
+        }
 
         fun create(context: Context, name: String = "piliplus.db"): PiliDatabase = Room.databaseBuilder(
             context.applicationContext, PiliDatabase::class.java, name,
-        ).addMigrations(migration1To2).build()
+        ).addMigrations(migration1To2, migration2To3, migration3To4).build()
     }
 }

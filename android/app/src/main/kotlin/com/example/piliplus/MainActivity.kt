@@ -938,7 +938,7 @@ private fun AppDestination(
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),
                         searchSettings = graph.settings,
-                        searchDatabase = graph.database,
+                        searchHistory = graph.history,
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
                         smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat(),

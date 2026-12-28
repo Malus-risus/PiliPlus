@@ -4,9 +4,12 @@ import android.content.Context
 import androidx.room.withTransaction
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -25,8 +28,29 @@ class LocalHistoryRepository(
 ) {
     private val dao = database.historyDao()
     private val local = database.localDataDao()
+    private val legacy = database.legacyImportDao()
     private val progressWrites = Mutex()
+    private val searchGate = SearchHistoryOperationGate()
     @Volatile private var progressGeneration = 0L
+
+    /** Capture this when a UI/user operation is accepted, before parsing or other asynchronous work. */
+    class SearchOperation internal constructor(internal val ticket: SearchHistoryOperationGate.Ticket)
+
+    fun acceptSearchOperation(): SearchOperation = SearchOperation(searchGate.accept())
+
+    suspend fun <T> withArchiveTransaction(operation: SearchOperation, action: suspend (PiliDatabase) -> T): T? =
+        searchGate.run(operation.ticket) { database.withTransaction { action(database) } }
+
+    suspend fun <T> replaceArchiveSnapshot(operation: SearchOperation, write: suspend (PiliDatabase) -> T): T? =
+        progressWrites.withLock {
+            searchGate.run(operation.ticket) {
+                currentCoroutineContext().ensureActive()
+                // A committed archive supersedes playback samples bound before this replacement.
+                withContext(NonCancellable) {
+                    database.withTransaction { write(database) }.also { progressGeneration++ }
+                }
+            }
+        }
 
     private fun playbackAccountId(): String {
         val roles = sessions.roleAccounts.value
@@ -60,15 +84,21 @@ class LocalHistoryRepository(
         progressWrites.withLock {
             // Once Room commits, old queued samples must stay invalid even if another store fails.
             withContext(NonCancellable) {
-                database.withTransaction {
-                    dao.clearAll()
-                    dao.clearSearch()
-                    local.clearAllDrafts()
-                    local.clearCache()
-                    resetSavedReplies(context.filesDir, replyHistoryEnabled, local::clearSavedReplies)
+                // Flutter's GStorage.clear only touches the reply box if it opened at startup.
+                val clearReplies = replyHistoryEnabled
+                searchGate.reset {
+                    database.withTransaction {
+                        dao.clearAll()
+                        dao.clearSearch()
+                        legacy.complete(LegacyImport("historyword"))
+                        local.clearAllDrafts()
+                        local.clearCache()
+                        if (clearReplies) clearSavedRepliesInTransaction()
+                    }
                 }
                 progressGeneration++
                 OfflinePlaybackProgress.clear(context)
+                if (clearReplies) deletePreservedReplies(context.filesDir)
             }
         }
     }
@@ -76,24 +106,84 @@ class LocalHistoryRepository(
     suspend fun delete(bvid: String, cid: Long) = dao.delete(playbackAccountId(), bvid, cid)
     suspend fun clear() = dao.clear(playbackAccountId())
 
-    internal suspend fun importLegacySearches(terms: List<String>) {
-        if (terms.isEmpty()) return
+    internal suspend fun importLegacySearches(
+        terms: List<String>,
+        operation: SearchOperation = acceptSearchOperation(),
+    ): Boolean = searchGate.run(operation.ticket) {
         database.withTransaction {
-            dao.importSearches(legacySearchRecords(terms, dao.oldestSearchTime() ?: System.currentTimeMillis()))
+            if (!legacy.completed("historyword")) {
+                if (terms.isNotEmpty()) {
+                    val existing = dao.listSearches()
+                    val existingTerms = existing.mapTo(mutableSetOf()) { it.term }
+                    // Older Room used a term key with INSERT IGNORE: a retried import must not duplicate existing rows.
+                    val missing = terms.filterNot(existingTerms::contains)
+                    if (missing.isNotEmpty()) {
+                        dao.importSearches(legacySearchRecords(missing, existing.lastOrNull()?.searchedAt ?: System.currentTimeMillis()))
+                    }
+                }
+                legacy.complete(LegacyImport("historyword"))
+            }
+            true
         }
-    }
+    } ?: false
 
-    suspend fun addSearch(term: String) {
+    suspend fun addSearch(
+        term: String,
+        operation: SearchOperation = acceptSearchOperation(),
+    ): Boolean = writeSearch(operation) {
         if (settings.preferences.value.recordSearchHistory && term.isNotEmpty()) {
-            dao.saveSearch(SearchHistory(term, System.currentTimeMillis()))
+            database.withTransaction {
+                val first = dao.newestSearch()
+                if (first?.term == term) false else {
+                    // Like long press, move only the first match; imports can contain duplicates.
+                    dao.deleteSearch(term)
+                    val now = System.currentTimeMillis()
+                    val newest = first?.searchedAt
+                    val searchedAt = newest?.let { if (it == Long.MAX_VALUE) it else maxOf(now, it + 1) } ?: now
+                    dao.saveSearch(SearchHistory(term, searchedAt))
+                    true
+                }
+            }
+        } else false
+    }
+
+    /** Flutter removes the first matching term, even when a later duplicate was pressed. */
+    suspend fun deleteSearch(
+        term: String,
+        operation: SearchOperation = acceptSearchOperation(),
+    ): Boolean = writeSearch(operation) { dao.deleteSearch(term) > 0 }
+
+    suspend fun replaceSearches(
+        terms: List<String>,
+        operation: SearchOperation = acceptSearchOperation(),
+    ): Boolean = writeSearch(operation, replaces = true) {
+        database.withTransaction {
+            dao.clearSearch()
+            if (terms.isNotEmpty()) dao.importSearches(searchRecords(terms, System.currentTimeMillis()))
+        }
+        true
+    }
+
+    private suspend fun writeSearch(
+        operation: SearchOperation,
+        replaces: Boolean = false,
+        write: suspend () -> Boolean,
+    ): Boolean = searchGate.write(operation.ticket, replaces) {
+        currentCoroutineContext().ensureActive()
+        // Once the DAO starts, account for its commit even if the caller goes away.
+        withContext(NonCancellable) { write() }
+    }
+
+    internal suspend fun importLegacyReplies(records: List<SavedReply>, source: String = "reply") {
+        database.withTransaction {
+            if (!legacy.completed(source)) {
+                if (records.isNotEmpty()) local.importReplies(records)
+                legacy.complete(LegacyImport(source))
+            }
         }
     }
-    suspend fun deleteSearch(term: String) = dao.deleteSearch(term)
-    suspend fun clearSearch() = dao.clearSearch()
 
-    internal suspend fun importLegacyReplies(records: List<SavedReply>) {
-        if (records.isNotEmpty()) local.importReplies(records)
-    }
+    internal suspend fun hasLegacyImport(source: String): Boolean = legacy.completed(source)
 
     var replyHistoryEnabled: Boolean = false
         private set
@@ -109,7 +199,12 @@ class LocalHistoryRepository(
     }
 
     suspend fun clearSavedReplies() {
-        if (replyHistoryEnabled) local.clearSavedReplies()
+        if (replyHistoryEnabled) database.withTransaction { clearSavedRepliesInTransaction() }
+    }
+
+    private suspend fun clearSavedRepliesInTransaction() {
+        local.clearSavedReplies()
+        legacy.complete(LegacyImport("reply"), LegacyImport(PRESERVED_REPLIES_SOURCE))
     }
 
     suspend fun exportSavedReplies(): JsonArray? {
@@ -151,17 +246,66 @@ class LocalHistoryRepository(
     suspend fun clearCache() = local.clearCache()
 }
 
-internal suspend fun resetSavedReplies(filesDir: File, enabled: Boolean, clear: suspend () -> Unit) {
-    // Flutter's GStorage.clear only touches the reply box if it opened at startup.
-    if (!enabled) return
+/** Rejects late replacements without reserving a queue slot for work that may be cancelled. */
+internal class SearchHistoryOperationGate {
+    class Ticket internal constructor(internal val owner: Any, internal val sequence: Long)
+
+    private val mutex = Mutex()
+    private val resets = Mutex()
+    private val acceptance = Any()
+    private val owner = Any()
+    private var next = 0L
+    private var pendingReset: CompletableDeferred<Unit>? = null
+    private var clearedThrough = 0L
+    private var latestEdit = 0L
+    private var latestReplacement = 0L
+
+    fun accept(): Ticket = synchronized(acceptance) { Ticket(owner, ++next) }
+
+    suspend fun <T> run(ticket: Ticket, action: suspend () -> T): T? {
+        if (ticket.owner !== owner) return null
+        while (true) {
+            val barrier = mutex.withLock {
+                synchronized(acceptance) { pendingReset }
+                    ?: return if (ticket.sequence <= clearedThrough) null else action()
+            }
+            barrier.await()
+        }
+    }
+
+    suspend fun write(ticket: Ticket, replaces: Boolean = false, action: suspend () -> Boolean): Boolean = run(ticket) {
+        val supersededBy = if (replaces) latestEdit else latestReplacement
+        if (ticket.sequence <= supersededBy) return@run false
+        if (action()) {
+            latestEdit = maxOf(latestEdit, ticket.sequence)
+            if (replaces) latestReplacement = ticket.sequence
+        }
+        true
+    } ?: false
+
+    suspend fun <T> reset(action: suspend () -> T): T = resets.withLock {
+        val barrier = CompletableDeferred<Unit>()
+        val cutoff = synchronized(acceptance) { pendingReset = barrier; next }
+        try {
+            mutex.withLock { action().also { clearedThrough = cutoff } }
+        } finally {
+            synchronized(acceptance) { pendingReset = null }
+            barrier.complete(Unit)
+        }
+    }
+}
+
+internal fun deletePreservedReplies(filesDir: File) {
     val directory = File(filesDir, "legacy-data-archive")
     require(!Files.isSymbolicLink(directory.toPath()))
-    clear()
     Files.deleteIfExists(File(directory, "reply.json").toPath())
     Files.deleteIfExists(File(directory, "reply.json.migrated").toPath())
 }
 
 internal fun legacySearchRecords(terms: List<String>, before: Long): List<SearchHistory> =
-    terms.distinct().mapIndexed { index, term ->
+    terms.mapIndexed { index, term ->
         SearchHistory(term, Math.subtractExact(before, index + 1L))
     }
+
+internal fun searchRecords(terms: List<String>, newestAt: Long): List<SearchHistory> =
+    terms.mapIndexed { index, term -> SearchHistory(term, Math.subtractExact(newestAt, index.toLong())) }

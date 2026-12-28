@@ -57,7 +57,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
@@ -67,7 +67,8 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun BrowseSearchScreen(
     route: String, args: Map<String, String>, navigate: SearchNavigate, api: BiliApiClient, mid: Long?,
-    supplied: BrowseDataSource, modifier: Modifier, settings: SettingsRepository?, database: PiliDatabase?,
+    supplied: BrowseDataSource, modifier: Modifier, settings: SettingsRepository?,
+    history: LocalHistoryRepository?,
     feedback: RootFeedbackState?,
 ) {
     val context = LocalContext.current.applicationContext
@@ -92,7 +93,7 @@ internal fun BrowseSearchScreen(
             when (route) {
                 "search" -> {
                     val vm: SearchViewModel = viewModel(key = key) {
-                        SearchViewModel(source, SearchHistoryRepository(context, database ?: SearchDefaults.database(context), prefs),
+                        SearchViewModel(source, SearchHistoryRepository(context, checkNotNull(history), prefs),
                             sessions, args, mid)
                     }
                     SearchInput(vm, navigate, back, notice)

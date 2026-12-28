@@ -5,10 +5,12 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.WatchHistory
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -17,20 +19,91 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class PlaybackProgressResetTest {
+    @Test fun nativeArchiveSnapshotInvalidatesOldProgressWritesOnlyOnCommit() = runBlocking {
+        val application = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { application.graph.filterNotNull().first() }
+        val name = "archive-progress-${UUID.randomUUID()}.db"
+        val roles = graph.sessions.roleAccounts.value
+        val accountId = roles[AccountRole.HEARTBEAT]?.id ?: roles[AccountRole.MAIN]?.id ?: "guest"
+        // Flutter ZIPs omit watch_history. Older native snapshots can contain it.
+        val restored = WatchHistory(accountId, BVID, CID, "Restored video", "", 20_000, 60_000, 1)
+        try {
+            val database = PiliDatabase.create(application, name)
+            try {
+                val history = LocalHistoryRepository(database, graph.sessions, graph.settings)
+                val old = history.bindPlaybackProgress()
+                old.save(BVID, CID, 5_000, 60_000, "Video", "")
+                assertEquals(5_000L, database.historyDao().progress(accountId, BVID, CID)?.positionMs)
+
+                coroutineScope {
+                    val snapshotWritten = CompletableDeferred<Unit>()
+                    val allowCommit = CompletableDeferred<Unit>()
+                    val operation = history.acceptSearchOperation()
+                    val restore = async {
+                        history.replaceArchiveSnapshot(operation) { db ->
+                            db.historyDao().clearAll()
+                            db.historyDao().save(restored)
+                            snapshotWritten.complete(Unit)
+                            allowCommit.await()
+                        }
+                    }
+                    val queuedWrite = try {
+                        withTimeout(10_000) { snapshotWritten.await() }
+                        async(start = CoroutineStart.UNDISPATCHED) {
+                            old.save(BVID, CID, 40_000, 60_000, "Stale video", "")
+                        }
+                    } finally {
+                        allowCommit.complete(Unit)
+                    }
+                    assertEquals(Unit, restore.await())
+                    queuedWrite.await()
+                }
+                assertEquals(listOf(restored), database.historyDao().history(accountId).first())
+
+                val fresh = history.bindPlaybackProgress()
+                val failure = IOException("Interrupt native snapshot restore after writing")
+                val failedRestore = runCatching {
+                    history.replaceArchiveSnapshot<Unit>(history.acceptSearchOperation()) { db ->
+                        db.historyDao().clearAll()
+                        db.historyDao().save(restored.copy(positionMs = 10_000))
+                        throw failure
+                    }
+                }
+                assertSame(failure, failedRestore.exceptionOrNull())
+                assertEquals(listOf(restored), database.historyDao().history(accountId).first())
+                fresh.save(BVID, CID, 25_000, 60_000, "Fresh video", "")
+                assertEquals(25_000L, fresh.read(BVID, CID)?.positionMs)
+            } finally {
+                database.close()
+            }
+            val reopened = PiliDatabase.create(application, name)
+            try {
+                assertEquals(25_000L, reopened.historyDao().progress(accountId, BVID, CID)?.positionMs)
+            } finally {
+                reopened.close()
+            }
+        } finally {
+            application.deleteDatabase(name)
+        }
+    }
+
     @Test fun fullResetClearsBothProgressStoresWithoutReplayingLegacyOrStaleWrites() = runBlocking {
         val application = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val graph = withTimeout(30_000) { application.graph.filterNotNull().first() }

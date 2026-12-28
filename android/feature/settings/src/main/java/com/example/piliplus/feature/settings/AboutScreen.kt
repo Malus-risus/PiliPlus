@@ -769,14 +769,17 @@ private class AboutViewModel(
         archive.export(uri, isTablet)
     }
 
-    fun prepareArchiveImport(uri: Uri) = runOperation("导入失败") {
-        val contents = archive.read(uri)
-        val version = mutableUiState.value.version
-        val warning = SettingsArchiveCodec.warning(contents, version.substringAfterLast('+').toLongOrNull() ?: 0, version.substringBeforeLast('+'))
-        if (warning == null) applyArchive(contents)
-        else {
-            pendingArchive = contents
-            mutableUiState.update { it.copy(archiveWarning = warning) }
+    fun prepareArchiveImport(uri: Uri) {
+        val operation = history.acceptSearchOperation()
+        runOperation("导入失败") {
+            val contents = archive.read(uri)
+            val version = mutableUiState.value.version
+            val warning = SettingsArchiveCodec.warning(contents, version.substringAfterLast('+').toLongOrNull() ?: 0, version.substringBeforeLast('+'))
+            if (warning == null) applyArchive(contents, operation)
+            else {
+                pendingArchive = contents
+                mutableUiState.update { it.copy(archiveWarning = warning) }
+            }
         }
     }
 
@@ -787,14 +790,15 @@ private class AboutViewModel(
 
     fun confirmArchiveImport() {
         val contents = pendingArchive ?: return
+        val operation = history.acceptSearchOperation()
         dismissArchiveImport()
-        runOperation("导入失败") { applyArchive(contents) }
+        runOperation("导入失败") { applyArchive(contents, operation) }
     }
 
-    private suspend fun applyArchive(contents: SettingsArchiveContents) {
+    private suspend fun applyArchive(contents: SettingsArchiveContents, operation: LocalHistoryRepository.SearchOperation) {
         awaitReady(AboutBackup.SETTINGS, requireReadable = false)
         awaitReady(AboutBackup.ACCOUNTS, requireReadable = false)
-        showMessage(archive.importArchive(contents))
+        showMessage(archive.importArchive(contents, operation))
     }
 
     fun clearNetworkCache() = runOperation("清除失败", clearingCache = true) {
@@ -876,11 +880,6 @@ private class AboutViewModel(
                 mutableUiState.update { it.copy(busy = false, clearingCache = false) }
             }
         }
-    }
-
-    override fun onCleared() {
-        archive.close()
-        super.onCleared()
     }
 
     class Factory(

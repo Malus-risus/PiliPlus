@@ -149,7 +149,7 @@ fun BrowseScreen(
     scrollActions: Flow<BrowseScrollAction> = emptyFlow(),
     showHomeTabs: Boolean = showRouteLinks,
     searchSettings: com.example.piliplus.core.data.SettingsRepository? = null,
-    searchDatabase: com.example.piliplus.core.data.PiliDatabase? = null,
+    searchHistory: com.example.piliplus.core.data.LocalHistoryRepository? = null,
     searchFeedback: com.example.piliplus.core.designsystem.RootFeedbackState? = null,
     enablePlayAll: Boolean = true,
     videoReplies: Boolean = false,
@@ -173,7 +173,7 @@ fun BrowseScreen(
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
         BrowseSearchScreen(normalized, args, navigate, api, currentMid, dataSource, modifier,
-            searchSettings, searchDatabase, searchFeedback)
+            searchSettings, searchHistory, searchFeedback)
         return
     }
     if (normalized == "favorite") {

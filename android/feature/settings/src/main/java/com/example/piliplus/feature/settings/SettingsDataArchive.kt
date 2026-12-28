@@ -4,7 +4,6 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
-import androidx.room.withTransaction
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
@@ -36,9 +35,7 @@ internal class SettingsDataArchive(
     private val settings: SettingsRepository,
     private val sessions: SessionRepository,
     private val history: LocalHistoryRepository,
-) : AutoCloseable {
-    private val databaseDelegate = lazy { PiliDatabase.create(context) }
-    private val database by databaseDelegate
+) {
     private val prettyJson = Json { prettyPrint = true }
 
     suspend fun read(uri: Uri): SettingsArchiveContents = withContext(Dispatchers.IO) {
@@ -48,14 +45,15 @@ internal class SettingsDataArchive(
 
     @Suppress("DEPRECATION")
     suspend fun export(uri: Uri, isTablet: Boolean) = withContext(Dispatchers.IO) {
-        val snapshot = snapshot()
+        val searchOperation = history.acceptSearchOperation()
+        val (snapshot, searches) = checkNotNull(history.withArchiveTransaction(searchOperation) { database ->
+            snapshot(database) to database.historyDao().listSearches()
+        }) { "搜索记录已因清除操作而取消导出" }
         val files = linkedMapOf(
             "setting.json" to settings.exportJson().toByteArray(Charsets.UTF_8),
             "account.json" to sessions.exportAccounts().toByteArray(Charsets.UTF_8),
             "blacklist.json" to jsonBytes(settings.preferences.value.value("blackMids") as? JsonArray ?: JsonArray(emptyList())),
-            "search.json" to jsonBytes(JsonArray((snapshot.getValue("search_history") as JsonArray)
-                .map { it as JsonObject }.sortedByDescending { (it["searchedAt"] as JsonPrimitive).longOrNull }
-                .map { it.getValue("term") })),
+            "search.json" to jsonBytes(JsonArray(searches.map { JsonPrimitive(it.term) })),
             "local_data.json" to jsonBytes(snapshot),
         )
         history.exportSavedReplies()?.let { files["reply.json"] = jsonBytes(it) }
@@ -81,7 +79,10 @@ internal class SettingsDataArchive(
         output.use { SettingsArchiveCodec.encode(files, it) }
     }
 
-    suspend fun importArchive(contents: SettingsArchiveContents): String = withContext(Dispatchers.IO) {
+    suspend fun importArchive(
+        contents: SettingsArchiveContents,
+        operation: LocalHistoryRepository.SearchOperation,
+    ): String = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
         suspend fun restore(name: String, action: suspend () -> Unit) {
             if (name !in contents.files) return
@@ -91,22 +92,20 @@ internal class SettingsDataArchive(
         }
         restore("setting.json") { settings.importJson(SettingsArchiveCodec.utf8(contents.files.getValue("setting.json"))) }
         restore("account.json") { sessions.importAccounts(SettingsArchiveCodec.utf8(contents.files.getValue("account.json"))) }
-        restore("blacklist.json") { settings.restoreBlockedUsers(contents.json("blacklist.json") as JsonArray) }
-        restore("local_data.json") { restoreSnapshot(contents.json("local_data.json") as JsonObject) }
-        if ("local_data.json" !in contents.files) {
-            restore("search.json") {
-                val searches = contents.json("search.json") as JsonArray
-                database.withTransaction {
-                    val sql = database.openHelper.writableDatabase
-                    sql.execSQL("DELETE FROM search_history")
-                    searches.forEachIndexed { index, term ->
-                        sql.execSQL("INSERT OR REPLACE INTO search_history (term, searchedAt) VALUES (?, ?)",
-                            arrayOf<Any>((term as JsonPrimitive).content, System.currentTimeMillis() - index))
-                    }
-                }
+        restore("blacklist.json") {
+            val mids = requireNotNull(contents.json("blacklist.json") as? JsonArray) { "黑名单数据格式不正确" }
+            settings.restoreBlockedUsers(mids)
+        }
+        restore("reply.json") {
+            val replies = requireNotNull(contents.json("reply.json") as? JsonArray) { "历史评论数据格式不正确" }
+            history.importSavedReplies(replies)
+        }
+        restore(if ("search.json" in contents.files) "search.json" else "local_data.json") {
+            SettingsArchiveCodec.searchTerms(contents)?.let { terms ->
+                check(history.replaceSearches(terms, operation)) { "搜索记录已更改，已取消导入" }
             }
         }
-        restore("reply.json") { history.importSavedReplies(contents.json("reply.json") as JsonArray) }
+        restore("local_data.json") { restoreSnapshot(contents.json("local_data.json") as JsonObject, operation) }
         restore(SettingsArchiveCodec.FONT_FILE) {
             require(settings.preferences.value.string("appFont").contains('/')) { "无法获取字体名" }
             writeFile(File(context.filesDir, SettingsArchiveCodec.FONT_FILE), contents.files.getValue(SettingsArchiveCodec.FONT_FILE))
@@ -114,10 +113,13 @@ internal class SettingsDataArchive(
         if (errors.isEmpty()) "导入成功" else "导入成功，但${errors.joinToString("\n")}"
     }
 
-    private suspend fun snapshot(): JsonObject = database.withTransaction {
+    private fun snapshot(database: PiliDatabase): JsonObject {
         val tables = SettingsArchiveCodec.tableColumns.mapValues { (table, columns) ->
             val rows = mutableListOf<JsonElement>()
-            database.openHelper.readableDatabase.query("SELECT ${columns.joinToString(",") { "\"$it\"" }} FROM \"$table\"").use { cursor ->
+            val order = if (table == "search_history") " ORDER BY searchedAt DESC, id DESC" else ""
+            database.openHelper.readableDatabase.query(
+                "SELECT ${columns.joinToString(",") { "\"$it\"" }} FROM \"$table\"$order",
+            ).use { cursor ->
                 while (cursor.moveToNext()) rows += JsonObject(columns.mapIndexed { index, column ->
                     column to when (cursor.getType(index)) {
                         Cursor.FIELD_TYPE_NULL -> JsonNull
@@ -130,16 +132,18 @@ internal class SettingsDataArchive(
             }
             JsonArray(rows.toList())
         }
-        JsonObject(tables)
+        return JsonObject(tables)
     }
 
-    private suspend fun restoreSnapshot(data: JsonObject) {
-        SettingsArchiveCodec.validateLocalData(data)
-        database.withTransaction {
+    private suspend fun restoreSnapshot(data: JsonObject, operation: LocalHistoryRepository.SearchOperation) {
+        SettingsArchiveCodec.validateNativeTables(data)
+        checkNotNull(history.replaceArchiveSnapshot(operation) { database ->
             val sql = database.openHelper.writableDatabase
             SettingsArchiveCodec.tableColumns.forEach { (table, columns) ->
+                if (table == "search_history") return@forEach
                 sql.execSQL("DELETE FROM \"$table\"")
-                (data.getValue(table) as JsonArray).forEach { element ->
+                val rows = data.getValue(table) as JsonArray
+                rows.forEach { element ->
                     val row = element as JsonObject
                     val values = columns.map { column ->
                         val value = row.getValue(column) as JsonPrimitive
@@ -148,7 +152,7 @@ internal class SettingsDataArchive(
                     sql.execSQL("INSERT OR REPLACE INTO \"$table\" (${columns.joinToString(",") { "\"$it\"" }}) VALUES (${columns.joinToString(",") { "?" }})", values)
                 }
             }
-        }
+        }) { "本地数据已因清除操作而取消导入" }
     }
 
     private fun writeFile(file: File, bytes: ByteArray) {
@@ -164,8 +168,6 @@ internal class SettingsDataArchive(
 
     private fun jsonBytes(element: JsonElement): ByteArray =
         prettyJson.encodeToString(JsonElement.serializer(), element).toByteArray(Charsets.UTF_8)
-
-    override fun close() { if (databaseDelegate.isInitialized()) database.close() }
 }
 
 private class BoundedArchiveInput(input: InputStream) : FilterInputStream(input) {

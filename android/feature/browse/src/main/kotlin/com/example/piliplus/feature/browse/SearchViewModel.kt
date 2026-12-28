@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,6 +86,12 @@ internal class SearchViewModel(
 
     init {
         sessions.inputs[tag] = this
+        viewModelScope.launch {
+            history.words.catch { failure ->
+                if (failure !is Exception || failure is CancellationException) throw failure
+                notice(failure.message ?: "操作失败，请重试")
+            }.collect { words -> mutable.update { it.copy(history = words.toList()) } }
+        }
         resume()
     }
 
@@ -111,12 +119,6 @@ internal class SearchViewModel(
         if (options.discovery && previous?.discovery != true) refresh(false)
         if (!options.suggestions) clearSuggestions()
         else if (previous?.suggestions != true) suggest(immediate = true)
-        reloadHistory()
-    }
-
-    private suspend fun reloadHistory() {
-        val words = history.words().toList()
-        mutable.update { it.copy(history = words) }
     }
 
     fun refresh(trending: Boolean) {
@@ -186,13 +188,11 @@ internal class SearchViewModel(
             mutable.update { it.copy(navigation = target) }
             return
         }
+        val operation = history.acceptOperation()
         submitting = true
         edit {
             try {
-                if (state.value.options?.record == true && state.value.history.firstOrNull() != text) {
-                    history.add(text)
-                    reloadHistory()
-                }
+                operation.add(text)
                 val args = mapOf("tag" to tag, "keyword" to text, "initIndex" to initIndex.toString(), "fromSearch" to "true")
                 mutable.update { it.copy(navigation = "searchResult" to args) }
             } finally {
@@ -207,38 +207,54 @@ internal class SearchViewModel(
         mutable.update { it.copy(options = options.copy(record = !options.record)) }
     }
 
-    fun remove(word: String) = edit { history.remove(word); reloadHistory() }
-    fun clearHistory() = edit { history.replace(emptyList()); reloadHistory() }
+    fun remove(word: String) {
+        val operation = history.acceptOperation()
+        edit { operation.remove(word) }
+    }
+    fun clearHistory() {
+        val operation = history.acceptOperation()
+        edit { operation.replace(emptyList()) }
+    }
     fun notice(message: String?) = mutable.update { it.copy(notice = message) }
     fun navigated() = mutable.update { it.copy(navigation = null) }
     fun showInput(show: Boolean) = mutable.update { it.copy(entering = show, inputError = null, preview = null) }
 
-    fun importText(text: String, preview: Boolean = false) = edit {
+    fun importText(text: String, preview: Boolean = false) {
+        val operation = history.acceptOperation()
+        edit { importText(text, preview, operation) }
+    }
+
+    private suspend fun importText(text: String, preview: Boolean, operation: SearchHistoryOperation) {
         val words = try {
             decodeSearchHistory(text)
         } catch (failure: Exception) {
             val error = "解析json失败：${failure.message}"
             if (state.value.entering) mutable.update { it.copy(inputError = error) } else notice(error)
-            return@edit
+            return
         }
-        if (preview) mutable.update { it.copy(preview = words) } else replace(words)
+        if (preview) mutable.update { it.copy(preview = words) } else replace(words, operation)
     }
 
-    fun importFile(uri: Uri) = edit {
-        val text = history.read(uri)
-        importText(text)
+    fun importFile(uri: Uri) {
+        val operation = history.acceptOperation()
+        edit {
+            val text = history.read(uri)
+            importText(text, false, operation)
+        }
     }
 
     fun exportFile(uri: Uri) = edit {
-        history.write(uri, encodeSearchHistory(state.value.history))
+        history.write(uri, encodeSearchHistory(history.words.first()))
         notice("已保存")
     }
 
-    fun confirmPreview() = edit { state.value.preview?.let { replace(it) } }
+    fun confirmPreview() {
+        val operation = history.acceptOperation()
+        edit { state.value.preview?.let { replace(it, operation) } }
+    }
 
-    private suspend fun replace(words: List<String>) {
-        history.replace(words)
-        reloadHistory()
+    private suspend fun replace(words: List<String>, operation: SearchHistoryOperation) {
+        operation.replace(words)
         showInput(false)
         notice("导入成功")
     }

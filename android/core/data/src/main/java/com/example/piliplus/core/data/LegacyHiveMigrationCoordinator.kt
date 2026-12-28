@@ -32,7 +32,12 @@ class LegacyHiveMigrationCoordinator(
     suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
         settings.ready.first { it }
         sessions.awaitReady()
-        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory) { name, data ->
+        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, isComplete = { name ->
+            when (name) {
+                "historyword", "reply" -> history.hasLegacyImport(name)
+                else -> false
+            }
+        }) { name, data ->
             when (name) {
                 "setting" -> settings.importLegacyPreferences(data.preferences.setting, PreferenceBox.SETTING)
                 "video" -> settings.importLegacyPreferences(data.preferences.video, PreferenceBox.VIDEO)
@@ -43,7 +48,7 @@ class LegacyHiveMigrationCoordinator(
                     val missing = data.missingAccounts(sessions.accounts.value, settings.preferences.value.buvid)
                     if (missing.isNotEmpty()) sessions.importAccounts(missing.toString())
                 }
-                "historyword" -> history.importLegacySearches(data.searchHistory)
+                "historyword" -> check(history.importLegacySearches(data.searchHistory))
                 "reply" -> history.importLegacyReplies(data.legacyReplies())
                 "watchprogress" -> OfflinePlaybackProgress.importLegacy(app, data)
                 else -> error("Unknown migration target")
@@ -51,7 +56,9 @@ class LegacyHiveMigrationCoordinator(
         }
         if (history.replyHistoryEnabled) {
             try {
-                migratePreservedReplies(app.filesDir, history::importLegacyReplies)
+                if (!history.hasLegacyImport(PRESERVED_REPLIES_SOURCE)) {
+                    migratePreservedReplies(app.filesDir) { history.importLegacyReplies(it, PRESERVED_REPLIES_SOURCE) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -96,6 +103,8 @@ internal fun LegacyHiveImportResult.missingAccounts(existing: List<Account>, buv
 }
 
 // Older native versions kept Flutter archives as a file instead of merging them into Room.
+internal const val PRESERVED_REPLIES_SOURCE = "reply.json"
+
 internal suspend fun migratePreservedReplies(filesDir: File, write: suspend (List<SavedReply>) -> Unit) {
     val file = File(filesDir, "legacy-data-archive/reply.json")
     if (!file.exists()) return
@@ -163,6 +172,7 @@ private val migrationMutex = Mutex()
 internal suspend fun migrateLegacyHive(
     filesDir: File,
     saveReply: () -> Boolean = { true },
+    isComplete: suspend (String) -> Boolean = { false },
     write: suspend (String, LegacyHiveImportResult) -> Unit,
 ): List<LegacyHiveIssue> = migrationMutex.withLock {
     val directory = File(filesDir, "hive")
@@ -174,6 +184,7 @@ internal suspend fun migrateLegacyHive(
             if (name == "reply" && (issues.any { it.box == "setting" } || !saveReply())) continue
             val done = File(filesDir, "legacy-hive-v1.$name")
             if (done.isFile || !File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
+            if (isComplete(name)) continue
             val names = if (name == "account") setOf(name, "userinfo") else setOf(name)
             val data = LegacyHiveImporter.importDirectory(directory, names = names)
             // A damaged suffix can contain a newer value or a tombstone, including logout.
