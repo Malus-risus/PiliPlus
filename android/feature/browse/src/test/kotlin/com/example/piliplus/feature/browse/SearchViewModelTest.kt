@@ -15,9 +15,17 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SearchViewModelTest {
+    @Test fun webSearchWithoutAKeywordStaysInTheInputWhenSelfHandled() {
+        assertNull(searchLink("https://search.bilibili.com/all"))
+        assertNull(searchLink("https://www.bilibili.com/search?keyword=test"))
+        assertEquals("search" to emptyMap<String, String>(), searchLink("bilibili://search"))
+        assertEquals("searchResult" to mapOf("keyword" to ""), searchLink("https://search.bilibili.com/all?keyword="))
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun submittingVisibleFirstHistoryWordWithRecordingOffInTheUiStillChecksTheCurrentStore() = runTest {
         val added = mutableListOf<String>()

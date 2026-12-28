@@ -107,7 +107,9 @@ object DeepLinkParser {
             if (path.firstOrNull() == "vote") return vote(query)
             return path.firstOrNull()?.numeric()?.let { dynamic(it, query) }
         }
-        if (host == "search.bilibili.com") return search(query)
+        if (host == "search.bilibili.com") {
+            return searchResult(query) ?: DeepLinkTarget("/webview", mapOf("url" to normalized))
+        }
         if (host == "music.bilibili.com") {
             if (path.none { it.contains("music-detail") }) return null
             return query["music_id"]?.takeIf { it.isMusicId() }?.let {
@@ -136,7 +138,6 @@ object DeepLinkParser {
                 } ?: target
             }
             "space" -> space(parts.drop(1), query)
-            "search" -> search(query)
             "audio" -> parts.getOrNull(1)?.let { audio(it) }
             "comment" -> comment(query)
             "vote" -> vote(query)
@@ -187,7 +188,7 @@ object DeepLinkParser {
         "album" -> path.firstNotNullOfOrNull { it.numeric() }?.let { DeepLinkTarget("/dynamicDetail", anchors(query) + mapOf("rid" to it)) }
         "article", "read" -> path.firstOrNull()?.let { article(it, query) }
         "audio" -> path.lastOrNull()?.let { audio(it) }
-        "search" -> search(query)
+        "search" -> searchResult(query) ?: DeepLinkTarget("/search")
         "history" -> DeepLinkTarget("/history")
         "medialist" -> favorite(path.lastOrNull())
         "main" -> if (path.firstOrNull() == "favorite") DeepLinkTarget("/fav", favoriteArgs(query)) else null
@@ -279,8 +280,8 @@ object DeepLinkParser {
         return DeepLinkTarget("/articlePage", anchors(query) + mapOf("id" to number, "cvid" to number, "type" to "read"))
     }
 
-    private fun search(query: Map<String, String>) = query["keyword"]?.takeIf(String::isNotBlank)
-        ?.let { DeepLinkTarget("/searchResult", mapOf("keyword" to it)) } ?: DeepLinkTarget("/search")
+    private fun searchResult(query: Map<String, String>) = query["keyword"]
+        ?.let { DeepLinkTarget("/searchResult", mapOf("keyword" to it)) }
 
     private fun comment(query: Map<String, String>, appLink: Boolean = false): DeepLinkTarget? {
         val oid = query["oid"]?.numeric() ?: return null

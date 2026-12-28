@@ -94,6 +94,18 @@ class DeepLinkParserTest {
     @Test fun searchDecodesUnicodeExactlyOnce() {
         assertEquals("初音+test", DeepLinkParser.parse("bilibili://search?keyword=%E5%88%9D%E9%9F%B3%2Btest")!!.arguments["keyword"])
     }
+    @Test fun searchDistinguishesAnAbsentKeywordFromAnEmptyOne() {
+        assertEquals(DeepLinkTarget("/search"), DeepLinkParser.parse("bilibili://search"))
+        for (url in listOf("https://search.bilibili.com/all?from=home#top", "https://www.bilibili.com/search?keyword=test")) {
+            assertEquals(DeepLinkTarget("/webview", mapOf("url" to url)), DeepLinkParser.parse(url))
+        }
+        for (base in listOf("bilibili://search", "https://search.bilibili.com/all")) {
+            for ((encoded, keyword) in listOf("" to "", "%20" to " ", "%E6%90%9C%2B" to "搜+")) {
+                assertEquals(DeepLinkTarget("/searchResult", mapOf("keyword" to keyword)),
+                    DeepLinkParser.parse("$base?keyword=$encoded"))
+            }
+        }
+    }
     @Test fun dynamicIdsKeepLongPrecision() {
         assertEquals("832703053858603029", DeepLinkParser.parse("https://t.bilibili.com/832703053858603029")!!.arguments["dynId"])
     }
