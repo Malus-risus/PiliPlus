@@ -1,7 +1,6 @@
 package com.example.piliplus.feature.settings
 
 import android.content.Context
-import android.os.Build
 import android.view.Window
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -11,6 +10,7 @@ import com.example.piliplus.core.data.SettingDescriptor
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsCatalog
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.designsystem.PiliDynamicColors
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
@@ -50,9 +50,9 @@ internal class SettingsViewModel(
     val repository = providedRepository ?: BiliRepository(BiliApiClient(session = sessions))
     private val mutableState = MutableStateFlow(SettingsUiState())
     val state = mutableState.asStateFlow()
+    private val applicationContext = context.applicationContext
 
     init {
-        val applicationContext = context.applicationContext
         viewModelScope.launch {
             try {
                 val catalog = withContext(Dispatchers.IO) { SettingsCatalog.read(applicationContext) }
@@ -133,11 +133,9 @@ internal class SettingsViewModel(
     }
 
     fun dynamicColor(enabled: Boolean) {
-        if (enabled && Build.VERSION.SDK_INT < 31) {
-            showMessage("设备可能不支持动态取色")
-            if (!BuildConfig.DEBUG) return
-        }
-        save { settings.setBoolean("dynamicColor", enabled) }
+        val available = enabled && PiliDynamicColors.initialize(applicationContext)
+        if (enabled && !available) showMessage("设备可能不支持动态取色")
+        save { settings.setBoolean("dynamicColor", available || (enabled && BuildConfig.DEBUG)) }
     }
 
     fun changeSpeed(change: SpeedChange, onSaved: () -> Unit = {}) {

@@ -1,7 +1,6 @@
 package com.example.piliplus.core.designsystem
 
 import android.content.res.Configuration
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ColorScheme
@@ -12,7 +11,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -86,13 +84,9 @@ fun PiliDarkColors(dynamicColor: Boolean, customColor: Long, schemeVariant: Int,
 
 @Composable
 private fun rememberPiliBaseColors(darkTheme: Boolean, dynamicColor: Boolean, customColor: Long, schemeVariant: Int): ColorScheme {
-    val context = LocalContext.current
-    return remember(context, darkTheme, dynamicColor, customColor, schemeVariant) {
-        if (dynamicColor && Build.VERSION.SDK_INT >= 31) {
-            piliDynamicColorScheme(context, darkTheme)
-        } else {
-            piliSeedColorScheme(resolveCustomColor(customColor), darkTheme, schemeVariant)
-        }
+    if (dynamicColor) PiliDynamicColors.scheme(darkTheme)?.let { return it }
+    return remember(darkTheme, customColor, schemeVariant) {
+        piliSeedColorScheme(resolveCustomColor(customColor), darkTheme, schemeVariant)
     }
 }
 

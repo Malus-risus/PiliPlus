@@ -7,6 +7,7 @@ import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.designsystem.PiliDynamicColors
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliRepository
@@ -46,6 +47,7 @@ class PiliPlusApplication : Application() {
                     created.sessions,
                     created.history,
                 ).migrate()
+                created.settings.initializeDynamicColor(this@PiliPlusApplication)
                 _graph.value = created
             } catch (error: CancellationException) {
                 throw error
@@ -53,6 +55,12 @@ class PiliPlusApplication : Application() {
                 _startupError.value = "无法初始化本地数据，请重试"
             }
         }
+    }
+}
+
+internal suspend fun SettingsRepository.initializeDynamicColor(app: Application) {
+    if (preferences.value.dynamicColor && !PiliDynamicColors.initialize(app) && storageError.value == null) {
+        setBoolean("dynamicColor", false)
     }
 }
 

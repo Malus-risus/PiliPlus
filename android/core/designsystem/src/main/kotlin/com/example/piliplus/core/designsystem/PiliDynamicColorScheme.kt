@@ -1,16 +1,40 @@
 package com.example.piliplus.core.designsystem
 
 import android.content.Context
+import android.content.res.Resources
+import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.material3.ColorScheme
 import androidx.compose.ui.graphics.Color
+import com.google.android.material.color.DynamicColors
 import com.materialkolor.hct.Hct
 import com.materialkolor.palettes.TonalPalette
 import com.materialkolor.scheme.DynamicScheme
 import com.materialkolor.scheme.Variant
 
+// Flutter keeps the first successful light/dark pair for the lifetime of the process.
+object PiliDynamicColors {
+    @Volatile private var schemes: Pair<ColorScheme, ColorScheme>? = null
+
+    @Synchronized
+    fun initialize(context: Context): Boolean {
+        if (schemes != null) return true
+        if (Build.VERSION.SDK_INT < 31 || !DynamicColors.isDynamicColorAvailable()) return false
+        val palettes = try {
+            systemPalettes(context.applicationContext.resources)
+        } catch (_: Resources.NotFoundException) {
+            return false
+        }
+        schemes = piliPlatformColorScheme(palettes, darkTheme = false) to
+            piliPlatformColorScheme(palettes, darkTheme = true)
+        return true
+    }
+
+    internal fun scheme(darkTheme: Boolean): ColorScheme? = if (darkTheme) schemes?.second else schemes?.first
+}
+
 @RequiresApi(31)
-internal fun piliDynamicColorScheme(context: Context, darkTheme: Boolean): ColorScheme {
+private fun systemPalettes(system: Resources): List<List<Int>> {
     val resources = listOf(
         intArrayOf(
             android.R.color.system_accent1_1000,
@@ -88,10 +112,7 @@ internal fun piliDynamicColorScheme(context: Context, darkTheme: Boolean): Color
             android.R.color.system_neutral2_0,
         ),
     )
-    return piliPlatformColorScheme(
-        resources.map { ids -> ids.map(context::getColor) },
-        darkTheme,
-    )
+    return resources.map { ids -> ids.map { system.getColor(it, null) } }
 }
 
 // dynamic_color 2.1.0 provides five 13-tone system palettes, not Android's complete scheme.
