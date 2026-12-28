@@ -137,6 +137,34 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test fun pendingPlayerEditsExpireOnlyAfterSuccessfulReplacement() = runBlocking {
+        withTimeout(10_000) {
+            val pending = mapOf("danmakuOpacity" to JsonPrimitive(0.3))
+            val initial = settings.settingsGeneration.value
+            assertTrue(runCatching { settings.importJson("{") }.isFailure)
+            settings.setAll(pending, generation = initial)
+            assertEquals(0.3, settings.preferences.value.double("danmakuOpacity", -1.0), 0.0)
+
+            settings.importJson("""{"setting":{"danmakuOpacity":0.7},"video":{}}""")
+            settings.setAll(pending, generation = initial)
+            assertEquals(0.7, settings.preferences.value.double("danmakuOpacity", -1.0), 0.0)
+            for (full in listOf(false, true)) {
+                val generation = settings.settingsGeneration.value
+                val dismiss = CompletableDeferred<Unit>()
+                val queued = async(start = CoroutineStart.UNDISPATCHED) {
+                    dismiss.await()
+                    settings.setAll(pending, generation = generation)
+                }
+                if (full) settings.resetAll() else settings.resetSettings()
+                dismiss.complete(Unit)
+                queued.await()
+                assertNull(settings.preferences.value.value("danmakuOpacity"))
+                settings.setAll(pending)
+                assertEquals(0.3, settings.preferences.value.double("danmakuOpacity", -1.0), 0.0)
+            }
+        }
+    }
+
     @Test fun settingsResetPreservesCacheAndFullResetRemovesIt() = runBlocking {
         withTimeout(10_000) {
             seedSettings()

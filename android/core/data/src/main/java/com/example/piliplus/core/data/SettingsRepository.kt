@@ -173,6 +173,9 @@ class SettingsRepository(
     private var pendingPublication: Preferences? = null
     private val _preferences = MutableStateFlow(AppPreferences())
     val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
+    // A successful restore or reset retires drafts, even when the new values equal the old ones.
+    private val _settingsGeneration = MutableStateFlow(0L)
+    val settingsGeneration: StateFlow<Long> = _settingsGeneration.asStateFlow()
     private val _videoDanmakuRules = MutableStateFlow(emptyList<DanmakuRule>())
     val videoDanmakuRules: StateFlow<List<DanmakuRule>> = _videoDanmakuRules.asStateFlow()
     @Volatile var videoDanmakuRulesGeneration = 0L
@@ -238,22 +241,32 @@ class SettingsRepository(
     suspend fun set(key: String, value: JsonElement, box: PreferenceBox = PreferenceBox.SETTING) =
         setAll(mapOf(key to value), box)
 
-    suspend fun setAll(entries: Map<String, JsonElement>, box: PreferenceBox = PreferenceBox.SETTING) {
+    suspend fun setAll(
+        entries: Map<String, JsonElement>,
+        box: PreferenceBox = PreferenceBox.SETTING,
+        generation: Long = settingsGeneration.value,
+    ) {
         val values = entries.toMap()
         if (values.isEmpty()) return
         require(values.keys.none { it in localCacheKeys || it == "danmakuFilterRules" })
-        editBox(box, preservePassword = true) { mergeSettingEntries(it, values) }
+        editBox(box, preservePassword = true, generation = generation) { mergeSettingEntries(it, values) }
     }
 
     suspend fun reset(key: String, box: PreferenceBox = PreferenceBox.SETTING) {
         require(key !in localCacheKeys && key != "danmakuFilterRules")
-        editBox(box, preservePassword = key != "webdavPassword") { JsonObject(it - key) }
+        editBox(box, preservePassword = key != "webdavPassword", generation = settingsGeneration.value) { JsonObject(it - key) }
     }
 
-    private suspend fun editBox(box: PreferenceBox, preservePassword: Boolean, edit: (JsonObject) -> JsonObject): AppPreferences {
+    private suspend fun editBox(
+        box: PreferenceBox,
+        preservePassword: Boolean,
+        generation: Long? = null,
+        edit: (JsonObject) -> JsonObject,
+    ): AppPreferences {
         val target = if (box == PreferenceBox.SETTING) settingKey else videoKey
-        return withContext(Dispatchers.IO) {
-            publicationMutex.withLock {
+        return publicationMutex.withLock {
+            if (generation != null && generation != settingsGeneration.value) return@withLock preferences.value
+            withContext(Dispatchers.IO) {
                 val saved = store.edit { prefs ->
                     val source = if (box == PreferenceBox.SETTING) settingForEdit(prefs) else parse(prefs[target], box)
                     val updated = edit(source)
@@ -451,6 +464,7 @@ class SettingsRepository(
                 prefs[videoKey] = imported.video.toString()
                 if (reset) prefs[legacyImportsKey] = prefs[legacyImportsKey].orEmpty() + legacySettingsSources
             }
+            _settingsGeneration.value++
             publishEdited(saved)
         }
     }
@@ -487,6 +501,7 @@ class SettingsRepository(
                 it[legacyImportsKey] = legacySettingsSources + setOf("localcache", danmakuRulesSource)
             }
             videoDanmakuRulesGeneration++
+            _settingsGeneration.value++
             publishEdited(saved)
         }
     }
