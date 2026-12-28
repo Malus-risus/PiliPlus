@@ -185,6 +185,8 @@ class LocalHistoryRepository(
 
     internal suspend fun hasLegacyImport(source: String): Boolean = legacy.completed(source)
 
+    internal suspend fun rememberLegacyImport(source: String) = legacy.complete(LegacyImport(source))
+
     var replyHistoryEnabled: Boolean = false
         private set
 

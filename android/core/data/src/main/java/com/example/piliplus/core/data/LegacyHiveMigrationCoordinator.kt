@@ -32,7 +32,9 @@ class LegacyHiveMigrationCoordinator(
     suspend fun migrate(): List<LegacyHiveIssue> = withContext(Dispatchers.IO) {
         settings.ready.first { it }
         sessions.awaitReady()
-        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, isComplete = { name ->
+        val issues = migrateLegacyHive(app.filesDir, saveReply = history::openReplyHistory, rememberCompletion = { name ->
+            if (name == "historyword" || name == "reply") history.rememberLegacyImport(name)
+        }, isComplete = { name ->
             when (name) {
                 "account" -> sessions.hasHandledLegacyAccounts()
                 "historyword", "reply" -> history.hasLegacyImport(name)
@@ -168,6 +170,7 @@ private val migrationMutex = Mutex()
 internal suspend fun migrateLegacyHive(
     filesDir: File,
     saveReply: () -> Boolean = { true },
+    rememberCompletion: suspend (String) -> Unit = {},
     isComplete: suspend (String) -> Boolean = { false },
     write: suspend (String, LegacyHiveImportResult) -> Unit,
 ): List<LegacyHiveIssue> = migrationMutex.withLock {
@@ -179,7 +182,12 @@ internal suspend fun migrateLegacyHive(
             // Read the effective preference after importing settings; a skipped box must remain retryable.
             if (name == "reply" && (issues.any { it.box == "setting" } || !saveReply())) continue
             val done = File(filesDir, "legacy-hive-v1.$name")
-            if (done.isFile || !File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
+            if (done.isFile) {
+                // Older installs recorded a successful write only in this file.
+                rememberCompletion(name)
+                continue
+            }
+            if (!File(directory, LegacyHiveImporter.BOX_FILES.getValue(name)).exists()) continue
             if (isComplete(name)) continue
             val names = if (name == "account") setOf(name, "userinfo") else setOf(name)
             val data = LegacyHiveImporter.importDirectory(directory, names = names)

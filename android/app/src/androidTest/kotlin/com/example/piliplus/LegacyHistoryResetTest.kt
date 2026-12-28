@@ -198,8 +198,8 @@ class LegacyHistoryResetTest {
                     assertTrue(coordinator.migrate().isEmpty())
                     val expected = if (version == 1) migratedSearches + listOf("old", "old") else migratedSearches
                     assertEquals(expected, history.searches.first().map { it.term })
+                    assertTrue(upgraded.legacyImportDao().completed("historyword"))
                     if (version == 1) {
-                        assertTrue(upgraded.legacyImportDao().completed("historyword"))
                         // Simulate the filesystem marker missing after Room has committed the import.
                         assertTrue(done.delete())
                         assertTrue(coordinator.migrate().isEmpty())
@@ -207,6 +207,18 @@ class LegacyHistoryResetTest {
                     }
                 } finally {
                     upgraded.close()
+                }
+                if (version == 2) {
+                    // The legacy Hive file still contains a term the user had already removed.
+                    assertTrue(done.delete())
+                    val reopened = PiliDatabase.create(app, name)
+                    try {
+                        val history = LocalHistoryRepository(reopened, graph.sessions, settings)
+                        assertTrue(LegacyHiveMigrationCoordinator(context, settings, graph.sessions, history).migrate().isEmpty())
+                        assertEquals(listOf("native term"), history.searches.first().map { it.term })
+                    } finally {
+                        reopened.close()
+                    }
                 }
             } finally {
                 app.deleteDatabase(name)
