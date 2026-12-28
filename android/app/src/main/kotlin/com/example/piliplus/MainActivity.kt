@@ -78,6 +78,8 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
+import androidx.savedstate.serialization.decodeFromSavedState
+import androidx.savedstate.serialization.encodeToSavedState
 import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.AppPreferences
@@ -142,13 +144,16 @@ import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import kotlinx.serialization.modules.subclass
 
+private const val PENDING_ROUTES = "pendingRoutes"
+
 class MainActivity : ComponentActivity() {
-    private val incomingRoute = MutableStateFlow<AppRoute?>(null)
+    private val pendingRoutes = MutableStateFlow<List<AppRoute>>(emptyList())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) incomingRoute.value = routeFromIntent(intent)
+        pendingRoutes.value = if (savedInstanceState == null) listOfNotNull(routeFromIntent(intent))
+        else savedInstanceState.getBundle(PENDING_ROUTES)?.let { decodeFromSavedState<List<AppRoute>>(it) }.orEmpty()
         val piliApplication = application as PiliPlusApplication
         setContent {
             val graph by piliApplication.graph.collectAsStateWithLifecycle()
@@ -160,7 +165,7 @@ class MainActivity : ComponentActivity() {
                 val preferences by appGraph.settings.preferences.collectAsStateWithLifecycle()
                 val settingsReady by appGraph.settings.ready.collectAsStateWithLifecycle()
                 val sessionsReady by appGraph.sessions.ready.collectAsStateWithLifecycle()
-                val requestedRoute by incomingRoute.collectAsStateWithLifecycle()
+                val requests by pendingRoutes.collectAsStateWithLifecycle()
                 val dark = when (preferences.themeMode) {
                     ThemeMode.LIGHT -> false
                     ThemeMode.DARK -> true
@@ -192,8 +197,9 @@ class MainActivity : ComponentActivity() {
                         val navigation = appGraph.launchNavigation
                         // Pager and back stack positions belong to this startup's tab order.
                         key(navigation.rootIds, navigation.homeIds, navigation.initialRootId) {
-                            PiliPlusApp(appGraph, preferences, requestedRoute) { instanceId ->
-                                if (incomingRoute.value?.instanceId == instanceId) incomingRoute.value = null
+                            PiliPlusApp(appGraph, preferences, requests.firstOrNull()) { instanceId ->
+                                val pending = pendingRoutes.value
+                                if (pending.firstOrNull()?.instanceId == instanceId) pendingRoutes.value = pending.drop(1)
                             }
                         }
                     }
@@ -202,10 +208,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        // Consumed routes are already in the saved navigation stacks.
+        val pending = pendingRoutes.value
+        if (pending.isNotEmpty()) outState.putBundle(PENDING_ROUTES, encodeToSavedState(pending))
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        incomingRoute.value = routeFromIntent(intent)
+        routeFromIntent(intent)?.let { pendingRoutes.value += it }
     }
 }
 
