@@ -13,14 +13,19 @@ import javax.xml.parsers.DocumentBuilderFactory
 class PlaybackCodecTest {
     private fun hex(value: String): ByteArray = value.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-    @Test fun segmentedDanmakuPreservesUnicodeTimingColorAndSkipsFutureFields() {
+    @Test fun segmentedDanmakuPreservesSenderUnicodeTimingColorAndSkipsFutureFields() {
         // DmSegMobileReply containing one DanmakuElem and unknown field 22.
-        val result = DanmakuCodec.protobuf(hex("0a1a087b10d20918012019288080fc073a06e4bda0e5a5bdb201012a")).single()
+        val result = DanmakuCodec.protobuf(hex("0a23087b10d20918012019288080fc073207613632313664393a06e4bda0e5a5bdb201012a")).single()
         assertEquals(123, result.id)
         assertEquals(1234, result.timeMs)
         assertEquals(0xff0000, result.color)
         assertEquals("你好", result.text)
         assertEquals(25, result.fontSize)
+        assertEquals("a6216d9", result.midHash)
+    }
+    @Test fun segmentedDanmakuWithoutSenderDoesNotBorrowThePreviousSender() {
+        val entries = DanmakuCodec.protobuf(hex("0a0832036162633a01610a033a0162"))
+        assertEquals(listOf("abc", ""), entries.map(Danmaku::midHash))
     }
     @Test fun truncatedDanmakuIsRejectedInsteadOfReadingPastBuffer() {
         assertThrows(IllegalArgumentException::class.java) { DanmakuCodec.protobuf(hex("0a7f08")) }

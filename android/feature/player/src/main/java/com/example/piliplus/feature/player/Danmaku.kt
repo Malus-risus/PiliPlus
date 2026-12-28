@@ -48,6 +48,7 @@ internal object DanmakuCodec {
             if (tag ushr 3 != 1 || tag and 7 != 2) { reply.skip(tag and 7); continue }
             val element = Reader(reply.bytes())
             var id = 0L; var progress = 0L; var mode = 1; var size = 25; var color = 0xffffff; var content = ""; var weight = 0
+            var midHash = ""
             while (!element.finished) {
                 val field = element.varint().toInt()
                 when {
@@ -56,12 +57,13 @@ internal object DanmakuCodec {
                     field == 24 -> mode = element.varint().toInt()
                     field == 32 -> size = element.varint().toInt()
                     field == 40 -> color = element.varint().toInt()
+                    field == 50 -> midHash = element.bytes().decodeToString()
                     field == 58 -> content = element.bytes().decodeToString()
                     field == 72 -> weight = element.varint().toInt()
                     else -> element.skip(field and 7)
                 }
             }
-            if (content.isNotBlank() && mode in 1..7) entries += Danmaku(id, progress, mode, color, content, size, weight)
+            if (content.isNotBlank() && mode in 1..7) entries += Danmaku(id, progress, mode, color, content, size, weight, midHash)
             require(entries.size <= 100_000) { "弹幕分段过大" }
         }
         return entries.sortedBy(Danmaku::timeMs)
@@ -79,6 +81,7 @@ internal object DanmakuCodec {
                     ((fields.firstOrNull()?.toDoubleOrNull() ?: 0.0) * 1000).toLong(), mode,
                     fields.getOrNull(3)?.toIntOrNull() ?: 0xffffff, text, fields.getOrNull(2)?.toIntOrNull() ?: 25,
                     fields.getOrNull(8)?.toIntOrNull() ?: 0,
+                    midHash = fields.getOrNull(6).orEmpty(),
                 )
             }
             parser.next()

@@ -54,7 +54,7 @@ internal data class DashTrack(
 
 internal data class SubtitleTrack(val name: String, val language: String, val url: String)
 internal data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
-internal data class Danmaku(val id: Long, val timeMs: Long, val mode: Int, val color: Int, val text: String, val fontSize: Int = 25, val weight: Int = 0)
+internal data class Danmaku(val id: Long, val timeMs: Long, val mode: Int, val color: Int, val text: String, val fontSize: Int = 25, val weight: Int = 0, val midHash: String = "")
 
 internal data class PlaybackSource(
     val bvid: String, val cid: Long, val episodeId: Long? = null, val title: String,
