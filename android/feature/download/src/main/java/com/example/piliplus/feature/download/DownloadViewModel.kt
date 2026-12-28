@@ -195,6 +195,7 @@ internal data class DownloadUiState(
     val searchText: String = query.orEmpty(),
     val selectionMode: Boolean = false,
     val selectedIds: Set<String> = emptySet(),
+    val homeSelection: Set<String>? = null,
     val busyIds: Set<String> = emptySet(),
     val deletingIds: Set<String> = emptySet(),
     val pendingRemoval: List<DownloadGroup> = emptyList(),
@@ -324,7 +325,7 @@ internal class DownloadViewModel private constructor(
     }
     fun openQueue() {
         mutableState.update {
-            it.copy(queue = true, mediaId = null, pageId = null, query = null, searchText = "",
+            it.copy(queue = true, homeSelection = if (it.selectionMode) it.selectedIds else null,
                 selectionMode = false, selectedIds = emptySet())
         }
         rememberPage()
@@ -361,7 +362,9 @@ internal class DownloadViewModel private constructor(
             when {
                 old.selectionMode -> old.copy(selectionMode = false, selectedIds = emptySet())
                 old.pageId != null -> old.copy(pageId = null)
-                old.mediaId != null || old.queue -> old.copy(mediaId = null, queue = false)
+                old.mediaId != null -> old.copy(mediaId = null)
+                old.queue -> old.copy(queue = false, homeSelection = null, selectionMode = old.homeSelection != null,
+                    selectedIds = old.homeSelection.orEmpty()).pruneSelection()
                 else -> old.copy(query = null, searchText = "")
             }
         }

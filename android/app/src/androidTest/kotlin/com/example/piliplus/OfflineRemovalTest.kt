@@ -2,12 +2,21 @@ package com.example.piliplus
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.scheduler.Requirements
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -96,9 +105,105 @@ class OfflineRemovalTest {
         assertEquals(9_000L, OfflinePlaybackProgress.read(context, cid))
     }
 
+    @Test fun queueCardOpensWithoutResumingAndCancellationPreservesProgress() {
+        val stopped = seed("已暂停的任务", stoppedPart = 0)
+        awaitText("正在缓存 (1)")
+        compose.onNodeWithText("没有数据").assertDoesNotExist()
+        tap("已暂停的任务")
+        awaitText("正在缓存")
+        compose.onNodeWithText("暂停中").assertIsDisplayed()
+        assertEquals(Download.STATE_STOPPED, manager.downloadIndex.getDownload(stopped.single().id)?.state)
+        pressBack()
+        awaitText("离线缓存")
+
+        val saved = seed("保留的缓存")
+        awaitText("保留的缓存")
+        compose.onNodeWithContentDescription("多选").performClick()
+        tap("保留的缓存")
+        awaitText("已选: 1")
+        tap("已暂停的任务")
+        awaitText("正在缓存")
+        compose.onNodeWithContentDescription("返回").performClick()
+        awaitText("已选: 1")
+        pressBack()
+        tap("已暂停的任务")
+        awaitText("正在缓存")
+        removeSingle("已暂停的任务")
+        awaitCleanup(stopped)
+        assertEquals(4_000L, OfflinePlaybackProgress.read(context, stopped.single().cid))
+        awaitText("没有数据")
+
+        val mixed = seed("混合任务", parts = 2, stoppedPart = 1)
+        val missing = seed("缺段任务", parts = 2, present = 1)
+        awaitText("混合任务")
+        awaitText("缺段任务")
+        removeBoth(queue = true)
+        for (group in listOf(mixed, missing)) {
+            awaitCleanup(group)
+            assertEquals(4_000L, OfflinePlaybackProgress.read(context, group.first().cid))
+        }
+        awaitText("没有数据")
+        pressBack()
+        awaitText("保留的缓存")
+        assertEquals(4_000L, OfflinePlaybackProgress.read(context, saved.single().cid))
+    }
+
+    @Test fun cachedRemovalOpensPageDetailsAndClearsOnlyConfirmedCids() {
+        val first = seed("第一集", videoTitle = "分集缓存")
+        val second = seed("第二集", bvid = first.single().bvid, videoTitle = "分集缓存")
+        val third = seed("第三集", bvid = first.single().bvid, videoTitle = "分集缓存")
+        awaitText("3个视频")
+        tap("分集缓存")
+        awaitText("第一集")
+        removeSingle("第一集")
+        awaitCleanup(first)
+        assertNull(OfflinePlaybackProgress.read(context, first.single().cid))
+        for (group in listOf(second, third)) {
+            assertEquals(4_000L, OfflinePlaybackProgress.read(context, group.single().cid))
+        }
+        awaitText("第二集")
+        awaitText("第三集")
+        removeBoth(queue = false)
+        for (group in listOf(second, third)) {
+            awaitCleanup(group)
+            assertNull(OfflinePlaybackProgress.read(context, group.single().cid))
+        }
+        awaitText("离线缓存")
+        awaitText("没有数据")
+    }
+
+    private fun tap(title: String) {
+        compose.onNodeWithText(title).performTouchInput { click() }
+    }
+
+    private fun awaitText(title: String) {
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText(title).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
+        }
+        compose.onNodeWithText(title).assertIsDisplayed()
+    }
+
+    private fun removeSingle(title: String) {
+        compose.onNodeWithText(title).performTouchInput { longClick() }
+        compose.onNodeWithText("删除").performClick()
+        awaitText("确定删除该视频？")
+        compose.onNodeWithText("确认").performClick()
+    }
+
+    private fun removeBoth(queue: Boolean) {
+        compose.onNodeWithContentDescription("多选").performClick()
+        if (queue) compose.onNodeWithText("更新").assertDoesNotExist()
+        else compose.onNodeWithText("更新").assertIsDisplayed()
+        compose.onNodeWithText("全选").performClick()
+        awaitText("已选: 2")
+        compose.onNodeWithText("移除").performClick()
+        awaitText("确定删除选中视频？")
+        compose.onNodeWithText("确认").performClick()
+    }
+
     private fun seed(
         title: String, parts: Int = 1, present: Int = parts, stoppedPart: Int? = null,
-        bvid: String = "BVoffline$nextCid",
+        bvid: String = "BVoffline$nextCid", videoTitle: String = title,
     ): List<OfflineDownload> {
         val cid = nextCid++
         val group = "$bvid-$cid"
@@ -115,7 +220,7 @@ class OfflineRemovalTest {
             val source = File.createTempFile("offline-removal-", ".mp4", context.cacheDir)
             sources[id] = source
             source.writeBytes(ByteArray(4096))
-            val metadata = """{"group":"$group","bvid":"$bvid","cid":$cid,"title":"$title","part":$index,"parts":$parts}"""
+            val metadata = """{"group":"$group","bvid":"$bvid","cid":$cid,"title":"$title","videoTitle":"$videoTitle","part":$index,"parts":$parts}"""
             val request = DownloadRequest.Builder(id, Uri.fromFile(source)).setData(metadata.encodeToByteArray()).build()
             activity.scenario.onActivity { manager.addDownload(request, if (index == stoppedPart) 1 else Download.STOP_REASON_NONE) }
         }

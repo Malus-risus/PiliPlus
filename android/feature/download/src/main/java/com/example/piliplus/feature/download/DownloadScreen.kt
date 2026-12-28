@@ -111,8 +111,7 @@ fun DownloadScreen(
     }
     BackHandler(state.selectionMode) { model.back() }
     BackHandler(state.query != null && !state.selectionMode) { model.closeSearch(); searchVisible = false }
-    BackHandler(!state.selectionMode && state.pageId != null) { model.back() }
-    BackHandler(!state.selectionMode && state.mediaId != null) { model.back() }
+    BackHandler(!state.selectionMode && !state.home && state.query == null) { model.back() }
 
     fun playGroup(group: DownloadGroup) {
         if (onPlay != null) onPlay(group.first.id) else play = group.first.id
@@ -178,25 +177,25 @@ fun DownloadScreen(
     }
     @Composable
     fun groupCard(group: DownloadGroup, showVideoTitle: Boolean) {
+        val queueLink = state.home && !group.complete
         DownloadCard(
             group = group,
             selected = group.id in state.selectedIds,
-            selectionMode = state.selectionMode,
+            selectionMode = state.selectionMode && !queueLink,
             busy = group.id in state.busyIds || group.removing,
             deleting = group.id in state.deletingIds,
-            positionMs = state.progress[group.id],
+            positionMs = if (state.queue) null else state.progress[group.id],
             showVideoTitle = showVideoTitle,
             onClick = {
                 when {
+                    queueLink -> model.openQueue()
                     state.selectionMode -> model.toggle(DownloadRow(listOf(group)))
                     group.complete -> playGroup(group)
                     group.downloading -> model.pause(group.id)
                     else -> model.resume(group.id)
                 }
             },
-            onLongPress = {
-                if (state.selectionMode) model.toggle(DownloadRow(listOf(group))) else actionGroups = listOf(group)
-            },
+            onLongPress = if (queueLink || state.selectionMode) null else { -> actionGroups = listOf(group) },
             onMore = { moreGroup = group },
         )
     }
@@ -209,16 +208,8 @@ fun DownloadScreen(
             selected = state.selectionMode && state.selectedIds.containsAll(row.ids),
             selectionMode = state.selectionMode,
             busy = row.ids.any { it in state.busyIds || it in state.deletingIds },
-            onClick = {
-                when {
-                    state.selectionMode -> model.toggle(row)
-                    row.collection -> model.open(row)
-                    else -> playGroup(row.groups.first())
-                }
-            },
-            onLongPress = {
-                if (state.selectionMode) model.toggle(row) else actionGroups = row.groups
-            },
+            onClick = { if (state.selectionMode) model.toggle(row) else model.open(row) },
+            onLongPress = if (state.selectionMode) null else { -> actionGroups = row.groups },
         )
     }
 
@@ -257,16 +248,14 @@ fun DownloadScreen(
             DownloadTopBar(
                 title = if (state.selectionMode) "已选: ${state.selectedRows.size}" else state.title,
                 selectionMode = state.selectionMode,
-                canSelect = state.selectable.isNotEmpty(),
                 canUpdate = state.selectedGroups.isNotEmpty() && !state.updating && !state.removing,
                 canRemove = state.selectedIds.isNotEmpty() && !state.removing && !state.updating,
                 showSearch = state.home,
-                showMultiSelect = state.home || state.pageId != null || state.mediaId != null,
-                onBack = { if (state.selectionMode || state.pageId != null || state.mediaId != null) model.back() else onBack() },
+                onBack = if (state.selectionMode || !state.home) model::back else onBack,
                 onSelectAll = model::selectAll,
                 onStartSelection = model::startSelection,
                 onSearch = { model.openSearch(); searchVisible = true },
-                onUpdate = { model.update(state.selectedGroups, it) },
+                onUpdate = if (state.queue) null else { action -> model.update(state.selectedGroups, action) },
                 onRemove = { model.requestRemoval(state.selectedGroups) },
             )
         }
@@ -283,14 +272,10 @@ fun DownloadScreen(
                 if (state.home && state.active != null) {
                     val active = state.active!!
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Text("正在缓存 (${state.waiting.size})", Modifier.padding(start = 12.dp, top = 12.dp, bottom = 7.dp))
+                        Text("正在缓存 (${state.waiting.size})", Modifier.padding(start = 12.dp, bottom = 7.dp))
                     }
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        DownloadQueueCard(
-                            group = active,
-                            busy = active.id in state.busyIds || active.removing,
-                            onClick = { if (active.downloading) model.pause(active.id) else model.resume(active.id) },
-                        )
+                        groupCard(active, showVideoTitle = true)
                     }
                 }
                 if (state.home && state.completedRows.isNotEmpty()) {
@@ -300,7 +285,7 @@ fun DownloadScreen(
                     }
                 }
                 val rows = state.rows
-                if (rows.isEmpty()) {
+                if (rows.isEmpty() && (!state.home || state.active == null)) {
                     item(span = { GridItemSpan(maxLineSpan) }) { DownloadEmpty() }
                 } else {
                     items(rows, key = { it.ids.sorted().joinToString() }) { row ->
@@ -347,9 +332,9 @@ fun DownloadScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DownloadTopBar(
-    title: String, selectionMode: Boolean, canSelect: Boolean, canUpdate: Boolean, canRemove: Boolean,
-    showSearch: Boolean, showMultiSelect: Boolean, onBack: () -> Unit, onSelectAll: () -> Unit,
-    onStartSelection: () -> Unit, onSearch: () -> Unit, onUpdate: (DownloadUpdate) -> Unit, onRemove: () -> Unit,
+    title: String, selectionMode: Boolean, canUpdate: Boolean, canRemove: Boolean,
+    showSearch: Boolean, onBack: () -> Unit, onSelectAll: () -> Unit,
+    onStartSelection: () -> Unit, onSearch: () -> Unit, onUpdate: ((DownloadUpdate) -> Unit)?, onRemove: () -> Unit,
 ) {
     var updateMenu by remember { mutableStateOf(false) }
     TopAppBar(
@@ -363,7 +348,7 @@ private fun DownloadTopBar(
         actions = {
             if (selectionMode) {
                 TextButton(onClick = onSelectAll) { Text("全选") }
-                Box {
+                if (onUpdate != null) Box {
                     TextButton(onClick = { updateMenu = true }, enabled = canUpdate) { Text("更新", color = MaterialTheme.colorScheme.onSurface) }
                     DropdownMenu(expanded = updateMenu, onDismissRequest = { updateMenu = false }) {
                         DownloadUpdate.entries.forEach { action ->
@@ -375,7 +360,7 @@ private fun DownloadTopBar(
                 Spacer(Modifier.width(6.dp))
             } else {
                 if (showSearch) IconButton(onClick = onSearch) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
-                if (showMultiSelect) IconButton(onClick = onStartSelection, enabled = canSelect) {
+                IconButton(onClick = onStartSelection) {
                     Icon(Icons.Default.EditNote, "多选", Modifier.size(24.dp))
                 }
                 Spacer(Modifier.width(6.dp))
@@ -394,8 +379,8 @@ private fun DownloadSearchBar(
 ) {
     if (multiSelect) {
         DownloadTopBar(
-            title = "已选: $selectionCount", selectionMode = true, canSelect = canSelect, canUpdate = canUpdate,
-            canRemove = canRemove, showSearch = false, showMultiSelect = false, onBack = onCancelSelection,
+            title = "已选: $selectionCount", selectionMode = true, canUpdate = canUpdate,
+            canRemove = canRemove, showSearch = false, onBack = onCancelSelection,
             onSelectAll = onSelectAll, onStartSelection = onStartSelection, onSearch = {}, onUpdate = onUpdate, onRemove = onRemove,
         )
         return
@@ -435,9 +420,9 @@ private fun DownloadSearchBar(
 @Composable
 private fun DownloadCard(
     group: DownloadGroup, selected: Boolean, selectionMode: Boolean, busy: Boolean, deleting: Boolean,
-    positionMs: Long?, showVideoTitle: Boolean, onClick: () -> Unit, onLongPress: () -> Unit, onMore: () -> Unit,
+    positionMs: Long?, showVideoTitle: Boolean, onClick: () -> Unit, onLongPress: (() -> Unit)?, onMore: () -> Unit,
 ) {
-    val progress = downloadWatchProgress(positionMs, group.durationMs)
+    val progress = positionMs?.let { downloadWatchProgress(it, group.durationMs) }
     Row(
         Modifier.fillMaxWidth().semantics { this.selected = selected }
             .combinedClickable(enabled = !busy, role = if (selectionMode) Role.Checkbox else Role.Button,
@@ -490,34 +475,6 @@ private fun DownloadGroup.subtitle(): String =
 
 @UnstableApi
 @Composable
-private fun DownloadQueueCard(group: DownloadGroup, busy: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().combinedClickable(enabled = !busy, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 5.dp).height(110.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(Modifier.width(160.dp).height(100.dp)) {
-            DownloadCover(group.cover)
-            downloadQualityLabel(group.first.videoQuality, group.first.qualityName).takeIf(String::isNotBlank)?.let {
-                Badge(it, Modifier.align(Alignment.TopEnd).padding(6.dp), bold = true)
-            }
-            if (group.first.durationMs > 0) Badge(downloadTimeText(group.durationMs),
-                Modifier.align(Alignment.BottomEnd).padding(6.dp), bold = false)
-        }
-        Column(Modifier.weight(1f).fillMaxHeight()) {
-            Text(group.first.videoTitle.ifBlank { group.title }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (group.title != group.first.videoTitle && group.title.isNotBlank()) Text(group.title, maxLines = 1,
-                fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.weight(1f))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { DownloadProgress(group, busy, false) }
-            }
-        }
-    }
-}
-
-@UnstableApi
-@Composable
 private fun DownloadProgress(group: DownloadGroup, busy: Boolean, deleting: Boolean) {
     val status = downloadStatus(group.parts.map { it.state }, group.complete, group.parts.any { it.globallyPaused }, busy, deleting)
     val progress = (group.percent / 100f).coerceIn(0f, 1f)
@@ -538,7 +495,7 @@ private fun DownloadProgress(group: DownloadGroup, busy: Boolean, deleting: Bool
 @UnstableApi
 @Composable
 private fun DownloadSummaryCard(
-    row: DownloadRow, selected: Boolean, selectionMode: Boolean, busy: Boolean, onClick: () -> Unit, onLongPress: () -> Unit,
+    row: DownloadRow, selected: Boolean, selectionMode: Boolean, busy: Boolean, onClick: () -> Unit, onLongPress: (() -> Unit)?,
 ) {
     val count = row.groups.size
     val season = row.collection
