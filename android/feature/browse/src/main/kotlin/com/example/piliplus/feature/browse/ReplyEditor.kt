@@ -143,7 +143,7 @@ internal fun ReplyEditor(
                             }
                         }
                         FilledTonalButton(onClick = { vm.perform("sendReply", item) },
-                            enabled = !state.busy && (draft.message.isNotBlank() || draft.pictures.isNotEmpty()),
+                            enabled = !state.busy && draft.message.isNotBlank(),
                             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) { Text("发送") }
                     }
                     ReplyPicturePreview(draft.pictures, onCrop = { index ->

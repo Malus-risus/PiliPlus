@@ -563,22 +563,6 @@ class RootFeedbackHostTest {
         })
     }
 
-    private fun <T> withInteractiveWindows(block: (UiAutomation) -> T): T {
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val info = checkNotNull(automation.serviceInfo)
-        val originalFlags = info.flags
-        info.flags = originalFlags or
-            AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        automation.serviceInfo = info
-        return try {
-            block(automation)
-        } finally {
-            val restored = checkNotNull(automation.serviceInfo)
-            restored.flags = originalFlags
-            automation.serviceInfo = restored
-        }
-    }
-
     private fun feedbackBackgroundSamplePoint(message: String, expected: Int): Point {
         // The feedback window fills the screen, including the system bar areas.
         val bounds = compose.onNodeWithText(message).fetchSemanticsNode().boundsInWindow
@@ -638,6 +622,21 @@ class RootFeedbackHostTest {
 
     private companion object {
         val DialogColor = Color(0xFF20A020)
+    }
+}
+
+internal fun <T> withInteractiveWindows(block: (UiAutomation) -> T): T {
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val info = checkNotNull(automation.serviceInfo)
+    val originalFlags = info.flags
+    info.flags = originalFlags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+    automation.serviceInfo = info
+    return try {
+        block(automation)
+    } finally {
+        val restored = checkNotNull(automation.serviceInfo)
+        restored.flags = originalFlags
+        automation.serviceInfo = restored
     }
 }
 

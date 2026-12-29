@@ -174,7 +174,7 @@ internal class BrowseMessageSource(
     }
     private suspend fun sendReply(action: BrowseAction): BrowseActionResult {
         val message = action.values["message"] ?: action.arguments["message"].orEmpty()
-        require(message.isNotBlank() || action.pictureUris.isNotEmpty()) { "评论内容不能为空" }
+        require(message.isNotBlank()) { "评论内容不能为空" }
         val detail = BrowseRoutes.normalize(action.route) == "replyDetail"
         val item = action.item
         val itemRoot = item?.arguments?.get("root").orEmpty()

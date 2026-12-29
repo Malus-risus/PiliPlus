@@ -369,6 +369,15 @@ class BrowseMessageSourceTest {
         assertTrue(fixture.requests.isEmpty())
     }
 
+    @Test fun pictureOnlyReplyIsRejectedBeforeUpload() = runBlocking {
+        val fixture = Fixture()
+        val action = BrowseAction("sendReply", "reply", mapOf("oid" to "123"),
+            values = mapOf("message" to "  "), pictureUris = listOf("content://fixture/preview.png"))
+        val failure = runCatching { fixture.source.perform(action) }.exceptionOrNull()
+        assertEquals("评论内容不能为空", failure?.message)
+        assertTrue(fixture.requests.isEmpty())
+    }
+
     @Test fun addReplySerializesMentionsSyncAndUploadedPicturesAndStopsOnUploadFailure() = runBlocking {
         val fixture = Fixture(OK)
         fixture.repository.addReply(123, "正文", type = 1, mentions = mapOf("甲" to 42L),

@@ -1,10 +1,13 @@
 package com.example.piliplus
 
 import android.graphics.Bitmap
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
@@ -14,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -25,6 +29,7 @@ import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -59,23 +64,13 @@ class MainReplyScreenTest {
         }
     }
 
-    @Test fun framePreviewReturnsToDraftAndRemovingTheOnlyPictureDisablesSend() {
-        val cache = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "browse-covers")
-        val existing = cache.listFiles().orEmpty().toSet()
-        show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
-            frame = { Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888) }) { BrowsePage(emptyList()) }
-        compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
+    private fun awaitKeyboard(visible: Boolean) = withInteractiveWindows { automation ->
         compose.waitUntil(timeoutMillis = 5_000) {
-            compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1
+            automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } == visible
         }
-        compose.onNodeWithText("发送").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("更多").performClick()
-        compose.onNodeWithText("视频截图").performClick()
-        compose.waitUntil(timeoutMillis = 5_000) {
-            compose.onAllNodesWithContentDescription("已选图片 1").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("发送").assertIsEnabled()
-        val screenshot = cache.listFiles().orEmpty().single { it !in existing && it.name.startsWith("reply-") }
+    }
+
+    private fun openAndCloseScreenshot() {
         // Tap exposed image pixels, away from both buttons overlaid on the right.
         compose.onNodeWithContentDescription("已选图片 1").performTouchInput {
             click(Offset(width / 8f, height * .96f))
@@ -83,6 +78,55 @@ class MainReplyScreenTest {
         compose.onNodeWithText("1/1").assertIsDisplayed()
         compose.onNodeWithContentDescription("图片 1/1").assertIsDisplayed().performClick()
         compose.onNodeWithText("1/1").assertDoesNotExist()
+    }
+
+    @Test fun framePreviewKeepsDraftAndOnlyTextEnablesSend() {
+        val cache = File(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir, "browse-covers")
+        val existing = cache.listFiles().orEmpty().toSet()
+        val captured = AtomicInteger()
+        show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
+            frame = { Bitmap.createBitmap(80, 60, Bitmap.Config.ARGB_8888).also { captured.incrementAndGet() } }
+        ) { BrowsePage(emptyList()) }
+        compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1
+        }
+        awaitKeyboard(true)
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("更多").performClick()
+        awaitKeyboard(false)
+        compose.onNodeWithText("视频截图").performClick()
+        try {
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onAllNodesWithContentDescription("已选图片 1").fetchSemanticsNodes().isNotEmpty()
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val newFileSizes = cache.listFiles().orEmpty()
+                .filter { it !in existing && it.name.startsWith("reply-") }.map { it.length() }
+            throw AssertionError("Screenshot bitmap count=${captured.get()}, current new cache file sizes=$newFileSizes", timeout)
+        }
+        assertEquals(1, captured.get())
+        val screenshot = cache.listFiles().orEmpty().single { it !in existing && it.name.startsWith("reply-") }
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+        openAndCloseScreenshot()
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("输入").performClick()
+        awaitKeyboard(true)
+        val input = compose.onNode(hasSetTextAction())
+        input.performTextReplacement("  ")
+        compose.onNodeWithText("发送").assertIsNotEnabled()
+        input.performTextReplacement("保留草稿")
+        compose.onNodeWithText("发送").assertIsEnabled()
+        compose.onNodeWithContentDescription("更多").performClick()
+        awaitKeyboard(false)
+        openAndCloseScreenshot()
+        input.assertTextEquals("保留草稿")
+        compose.onNodeWithText("发送").assertIsEnabled()
+        compose.onNodeWithContentDescription("输入").performClick()
+        awaitKeyboard(true)
+        input.performTextReplacement("")
+        compose.onNodeWithContentDescription("已选图片 1").assertExists()
+        compose.onNodeWithText("发送").assertIsNotEnabled()
         compose.onNodeWithContentDescription("删除图片 1").performClick()
         compose.onNodeWithContentDescription("已选图片 1").assertDoesNotExist()
         assertFalse(screenshot.exists())
