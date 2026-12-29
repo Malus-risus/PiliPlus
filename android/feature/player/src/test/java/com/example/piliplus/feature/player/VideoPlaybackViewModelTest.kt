@@ -71,6 +71,13 @@ class VideoPlaybackViewModelTest {
         Dispatchers.resetMain()
     }
 
+    @Test fun danmakuSegmentsStartAtEachSixMinuteBoundary() {
+        assertEquals(1L, danmakuSegmentIndex(0))
+        assertEquals(1L, danmakuSegmentIndex(359_999))
+        assertEquals(2L, danmakuSegmentIndex(360_000))
+        assertEquals(3L, danmakuSegmentIndex(720_000))
+    }
+
     @Test fun danmakuRetriesFailedSegmentsAndDoesNotReloadEmptySuccesses() {
         val asked = mutableListOf<Long>()
         val fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment = { _, cid, segment ->
@@ -102,17 +109,22 @@ class VideoPlaybackViewModelTest {
     @Test fun danmakuResumeOfAnOldRequestCannotOverwriteTheSameCidAfterSwitchingAwayAndBack() {
         val oldReply = CompletableDeferred<DanmakuSegment>()
         val started = CompletableDeferred<Unit>()
+        var duplicateRequests = 0
         model.bindDanmakuSource(42)
         model.requestDanmaku(42, 1) { _, _, _ ->
             withContext(NonCancellable) { started.complete(Unit); oldReply.await() }
         }
         assertTrue(started.isCompleted)
-        model.requestDanmaku(42, 1) { _, _, _ -> error("in-flight segment must not be requested twice") }
+        model.requestDanmaku(42, 1) { _, _, _ ->
+            duplicateRequests++
+            DanmakuSegment(emptyList(), false)
+        }
         model.bindDanmakuSource(84)
         model.bindDanmakuSource(42)
         val fresh = Danmaku(2, 1, 1, 0, "current", 25)
         model.requestDanmaku(42, 1) { _, _, _ -> DanmakuSegment(listOf(fresh), false) }
         oldReply.complete(DanmakuSegment(listOf(fresh.copy(id = 1, text = "old")), true))
+        assertEquals(0, duplicateRequests)
         assertEquals(listOf(fresh), model.state.value.danmaku)
         assertFalse(model.state.value.danmakuSendingClosed)
     }

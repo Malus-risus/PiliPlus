@@ -464,6 +464,8 @@ fun VideoScreen(
             } else null
             player.setPlaybackSpeed(resolvedPreferences.speed); player.repeatMode = Player.REPEAT_MODE_OFF
             model.onMediaConfigured(media, configuration, positionAccepted = seekPosition != null, playWhenReady = shouldPlay)
+            // The first segment request can precede the next PlayerSurface sample.
+            position = seekPosition?.let { media.globalPositionMs(it.mediaItemIndex, it.positionMs) } ?: 0L
             source = media
             ownsCurrentMedia = true
             player.playWhenReady = shouldPlay
@@ -476,8 +478,8 @@ fun VideoScreen(
     LaunchedEffect(model, source?.cid, showDanmaku) {
         val cid = source?.cid ?: return@LaunchedEffect
         if (!showDanmaku) return@LaunchedEffect
-        snapshotFlow { position / 360_000 to if (playing) position / 100 else 0L }
-            .collect { (segment, _) -> model.requestDanmaku(cid, segment + 1, videoDanmaku::segment) }
+        snapshotFlow { danmakuSegmentIndex(position) to if (playing) position / 100 else 0L }
+            .collect { (segment, _) -> model.requestDanmaku(cid, segment, videoDanmaku::segment) }
     }
     LaunchedEffect(selectedSubtitle, source?.cid) { model.requestSubtitle(source?.subtitles?.getOrNull(selectedSubtitle)) }
     LaunchedEffect(source?.cid, resolvedPreferences.showSeekPreview) {
@@ -696,7 +698,11 @@ fun VideoScreen(
                 modifier = playerModifier
                     .onGloballyPositioned { playerBounds = it.boundsInWindow() },
                 danmaku = ui.danmaku, showDanmaku = showDanmaku, subtitles = ui.subtitleCues, preferences = resolvedPreferences, ownershipToken = ownershipToken,
-                onPosition = { position = it }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen,
+                onPosition = { sample ->
+                    val media = source
+                    if (media != null && PlaybackTransport.ownerToken == ownershipToken &&
+                        isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) position = sample
+                }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen,
                 fullscreenVideoIsVertical = ratio < 1f, error = error ?: ui.error, onRetry = { reload++ },
                 onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } },
                 seekPreview = ui.seekPreview, onSpeed = { settingsModel.set("playSpeedDefault", JsonPrimitive(it), PreferenceBox.VIDEO) },

@@ -19,6 +19,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 
+internal fun danmakuSegmentIndex(positionMs: Long): Long = positionMs / 360_000 + 1
+
 /** Apply the current player filter once per incoming segment or downloaded file. */
 class VideoDanmakuRepository(
     private val settings: SettingsRepository,
@@ -34,7 +36,7 @@ class VideoDanmakuRepository(
     suspend fun download(repository: BiliRepository, cid: Long, durationMs: Long): ByteArray = withContext(Dispatchers.IO) {
         require(cid > 0 && durationMs > 0) { "获取弹幕失败" }
         val grpc = grpc(repository)
-        val last = (durationMs - 1) / 360_000 + 1
+        val last = danmakuSegmentIndex(durationMs - 1)
         val first = grpc.dmSegment(cid, 1)
         DanmakuCodec.segment(first)
         val output = ByteArrayOutputStream().apply { write(first) }

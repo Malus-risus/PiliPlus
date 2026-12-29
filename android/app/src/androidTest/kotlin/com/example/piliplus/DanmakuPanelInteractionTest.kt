@@ -21,6 +21,7 @@ import com.example.piliplus.core.data.DanmakuRule
 import com.example.piliplus.core.data.DanmakuRuleType
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.data.grpcFrame
+import com.example.piliplus.core.data.grpcPayload
 import com.example.piliplus.core.data.grpcProto
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
@@ -29,6 +30,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.LiveRoomScreen
 import com.example.piliplus.feature.player.VideoDanmakuRepository
 import com.example.piliplus.feature.player.VideoScreen
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +45,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -54,17 +57,23 @@ class DanmakuPanelInteractionTest {
     @get:Rule val temporary = TemporaryFolder()
 
     // Both real screens connect to MediaController. Media URLs are loopback only.
-    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+    private fun client(
+        pages: String = """[{"page":1,"cid":42}]""",
+        durationMs: Long = 40_000,
+        onSegment: (ByteArray) -> Unit = {},
+    ) = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
+            val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
+            onSegment(grpcPayload(body.readByteArray()))
             // Paused at position zero. A fixed top row stays above the portrait sheet.
             val entry = grpcProto(1 to 0, 2 to 0, 3 to 5, 5 to 0xff00ff, 6 to "other", 7 to "PREVIEW", 9 to 10)
             return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
                 .message("OK").header("grpc-status", "0").body(grpcFrame(grpcProto(1 to entry, 2 to 1)).toResponseBody()).build()
         }
         val data = when (request.url.encodedPath) {
-            BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"视频测试","pages":[{"page":1,"cid":42}]}"""
-            BiliEndpoints.ugcUrl -> """{"timelength":40000,"durl":[{"length":40000,"url":"https://127.0.0.1:1/video.mp4"}]}"""
+            BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"视频测试","pages":$pages}"""
+            BiliEndpoints.ugcUrl -> """{"timelength":$durationMs,"durl":[{"length":$durationMs,"url":"https://127.0.0.1:1/video.mp4"}]}"""
             else -> when (request.url.encodedPath.substringAfterLast('/')) {
                 "nav" -> """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
                 "getH5InfoByRoom" -> """{"room_info":{"room_id":99,"uid":71,"title":"直播测试"},"anchor_info":{"base_info":{"uname":"测试主播"}}}"""
@@ -93,17 +102,75 @@ class DanmakuPanelInteractionTest {
         }
     }
 
-    private fun openPanel() {
+    private fun playerControl(description: String): SemanticsNodeInteraction {
         compose.waitUntil(20_000) { compose.onAllNodesWithTag("player-surface").fetchSemanticsNodes().size == 1 }
-        val icon = hasContentDescription("弹幕设置")
+        val icon = hasContentDescription(description)
         if (compose.onAllNodes(icon).fetchSemanticsNodes().isEmpty()) {
             compose.onNodeWithTag("player-surface").performTouchInput { click(Offset(width * 0.7f, height * 0.23f)) }
         }
         compose.waitUntil(5_000) { compose.onAllNodes(icon).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(icon).assertIsDisplayed().performClick()
+        return compose.onNode(icon).assertIsDisplayed()
+    }
+
+    private fun openPanel() {
+        playerControl("弹幕设置").performClick()
         compose.onNodeWithText("按类型屏蔽").assertIsDisplayed()
         compose.onNode(hasText("确定") and hasAnyAncestor(isDialog())).assertDoesNotExist()
         compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).assertDoesNotExist()
+    }
+
+    private fun playerSettings(scope: CoroutineScope): SettingsRepository {
+        val store = PreferenceDataStoreFactory.create(scope = scope) { temporary.root.resolve("panel.preferences_pb") }
+        val settings = SettingsRepository(store, scope)
+        runBlocking {
+            withTimeout(10_000) {
+                settings.ready.first { it }
+                settings.setAll(mapOf(
+                    "enableShowDanmaku" to JsonPrimitive(true),
+                    "enableShowLiveDanmaku" to JsonPrimitive(false),
+                    "tempPlayerConf" to JsonPrimitive(true),
+                    "enableLongShowControl" to JsonPrimitive(true),
+                ))
+            }
+        }
+        return settings
+    }
+
+    @Test fun initialSeekAndNextPageRequestOnlyTheCurrentDanmakuSegment() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val mounted = mutableStateOf(true)
+        try {
+            val settings = playerSettings(scope)
+            val requests = CopyOnWriteArrayList<ByteArray>()
+            val client = client(
+                pages = """[{"page":1,"cid":42,"part":"P1"},{"page":2,"cid":84,"part":"P2"}]""",
+                durationMs = 480_000,
+            ) { requests.add(it) }
+            val repository = BiliRepository(BiliApiClient(client = client))
+            val video = VideoDanmakuRepository(settings, awaitTestAppGraph().sessions)
+            compose.setContent {
+                PiliPlusTheme {
+                    if (mounted.value) VideoScreen(repository, "BV17x411w7KC", settings, video,
+                        startMs = 360_000L, onManageDanmaku = {}, onHome = {},
+                        replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> })
+                }
+            }
+            val next = playerControl("下一集")
+            compose.waitUntil(10_000) {
+                requests.isNotEmpty() && compose.onAllNodesWithText("06:00 /", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertArrayEquals(grpcProto(2 to 42L, 3 to 1, 4 to 2), requests.single())
+            next.performClick()
+            compose.waitUntil(10_000) {
+                requests.size >= 2 && compose.onAllNodesWithText("00:00 /", substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertEquals(2, requests.size)
+            assertArrayEquals(grpcProto(2 to 84L, 3 to 1, 4 to 1), requests.last())
+        } finally {
+            compose.runOnIdle { mounted.value = false }
+            compose.waitForIdle()
+            runBlocking { scope.coroutineContext.job.cancelAndJoin() }
+        }
     }
 
     @Test fun videoAndLivePreviewUntilDismissalThenReopenEachOthersEdits() {
@@ -112,23 +179,15 @@ class DanmakuPanelInteractionTest {
         val mounted = mutableStateOf(true)
         val manage = AtomicInteger()
         try {
-            val store = PreferenceDataStoreFactory.create(scope = scope) { temporary.root.resolve("panel.preferences_pb") }
-            val settings = SettingsRepository(store, scope)
+            val settings = playerSettings(scope)
             runBlocking {
                 withTimeout(10_000) {
-                    settings.ready.first { it }
-                    settings.setAll(mapOf(
-                        "enableShowDanmaku" to JsonPrimitive(true),
-                        "enableShowLiveDanmaku" to JsonPrimitive(false),
-                        "tempPlayerConf" to JsonPrimitive(true),
-                        "enableLongShowControl" to JsonPrimitive(true),
-                    ))
                     settings.replaceVideoDanmakuRules(
                         settings.videoDanmakuRulesGeneration, listOf(DanmakuRule("1", DanmakuRuleType.WORD, "abc")),
                     )
                 }
             }
-            val repository = BiliRepository(BiliApiClient(client = client))
+            val repository = BiliRepository(BiliApiClient(client = client()))
             val video = VideoDanmakuRepository(settings, awaitTestAppGraph().sessions)
             compose.setContent {
                 PiliPlusTheme {
