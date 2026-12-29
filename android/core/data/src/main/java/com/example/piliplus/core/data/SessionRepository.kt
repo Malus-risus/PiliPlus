@@ -159,6 +159,7 @@ class SessionRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val store: DataStore<Preferences> = context.applicationContext.piliSessions,
     private val deviceBuvid: suspend () -> String,
+    private val profileCache: LocalDataDao? = null,
 ) : NetworkSession {
     private val encryptedKey = stringPreferencesKey("encrypted_accounts_v1")
     private val legacyAccountsHandledKey = booleanPreferencesKey("legacy_accounts_v1_handled")
@@ -518,6 +519,8 @@ class SessionRepository(
             if (visibleMainId in targets) visibleMainId = null
             publish()
         }
+        // Keep re-import behind this removal. A failed credential commit must leave the profile intact.
+        profileCache?.deleteProfiles(targets)
         _storageError.value = null
     }
 
@@ -789,6 +792,10 @@ class SessionRepository(
                 }
                 publish()
                 state
+            }
+            val previousMain = snapshot.state.roles[AccountRole.MAIN]
+            if (publishMainSelection && previousMain != null && next.roles[AccountRole.MAIN] == null) {
+                profileCache?.deleteProfiles(setOf(previousMain))
             }
             _storageError.value = null
             committed

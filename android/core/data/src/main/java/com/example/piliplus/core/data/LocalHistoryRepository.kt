@@ -32,6 +32,7 @@ class LocalHistoryRepository(
     private val snapshotWrites = Mutex()
     private val searchGate = SearchHistoryOperationGate()
     @Volatile private var progressGeneration = 0L
+    @Volatile private var profileGeneration = 0L
     @Volatile private var snapshotClearedThrough = 0L
 
     /** Capture this when a UI/user operation is accepted, before parsing or other asynchronous work. */
@@ -53,7 +54,10 @@ class LocalHistoryRepository(
             currentCoroutineContext().ensureActive()
             // A committed archive supersedes playback samples bound before this replacement.
             withContext(NonCancellable) {
-                database.withTransaction { write(database) }.also { progressGeneration++ }
+                database.withTransaction { write(database) }.also {
+                    progressGeneration++
+                    profileGeneration++
+                }
             }
         }
 
@@ -109,6 +113,7 @@ class LocalHistoryRepository(
                 },
                 {
                     local.clearCache()
+                    profileGeneration++
                     snapshotClearedThrough = cutoff
                 },
                 {
@@ -261,11 +266,32 @@ class LocalHistoryRepository(
         }
     }
     suspend fun deleteDraft(oid: Long, parentId: Long = 0) = local.deleteDraft(mainAccountId(), oid, parentId)
-    suspend fun cache(key: String): String? = local.cache(mainAccountId(), key, System.currentTimeMillis())?.json
-    suspend fun putCache(key: String, json: String, ttlMs: Long = 60 * 60 * 1000) = local.saveCache(
-        LocalCacheEntry(mainAccountId(), key, json, System.currentTimeMillis() + ttlMs),
-    )
-    suspend fun clearCache() = local.clearCache()
+
+    fun bindProfile(mid: Long) = BoundProfile(mid)
+
+    inner class BoundProfile internal constructor(val mid: Long) {
+        private val generation = profileGeneration
+        private val id = mid.toString()
+        private val key = "userInfoCache:$mid"
+        val session = sessions.sessionForAccount(id)
+
+        fun isCurrent() = generation == profileGeneration && sessions.isCurrent(session, AccountRole.MAIN) &&
+            sessions.accountFor(AccountRole.MAIN)?.needsLogin == false
+
+        suspend fun read(): String? {
+            if (!isCurrent()) return null
+            return local.cache(id, key, System.currentTimeMillis())?.json?.takeIf { isCurrent() }
+        }
+
+        suspend fun save(json: String) = snapshotWrites.withLock {
+            // Serialize the credential check with logout's DELETE in the same Room database.
+            database.withTransaction {
+                if (isCurrent()) local.saveCache(LocalCacheEntry(id, key, json, Long.MAX_VALUE))
+            }
+        }
+    }
+
+    suspend fun clearCache() = local.clearNetworkCache()
 }
 
 /** Rejects late replacements without reserving a queue slot for work that may be cancelled. */

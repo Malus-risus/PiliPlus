@@ -846,7 +846,7 @@ private fun AppDestination(
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             EditProfileScreen(
                 graph.repository, onBack, onNotice = feedback::showNotice,
-                onIdentity = graph.mine::updateIdentity,
+                onIdentity = remember(graph.mine) { graph.mine.bindProfileEditor() },
                 onOpenWeb = { url ->
                     if (preferences.bool("openInBrowser")) {
                         try {

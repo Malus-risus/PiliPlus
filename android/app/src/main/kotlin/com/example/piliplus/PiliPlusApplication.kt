@@ -69,9 +69,10 @@ class AppGraph(context: Application, val operationScope: CoroutineScope) {
     val settings = SettingsRepository(context, operationScope)
     // First read after startup data is ready. Activity recreation is not an app restart.
     internal val launchNavigation by lazy { LaunchNavigation(settings.preferences.value) }
-    val sessions = SessionRepository(context, operationScope, deviceBuvid = settings::deviceBuvid)
-    val videoDanmaku = VideoDanmakuRepository(settings, sessions)
     val database = PiliDatabase.create(context)
+    val sessions = SessionRepository(context, operationScope, deviceBuvid = settings::deviceBuvid,
+        profileCache = database.localDataDao())
+    val videoDanmaku = VideoDanmakuRepository(settings, sessions)
     val history = LocalHistoryRepository(database, sessions, settings)
     val api = BiliApiClient(sessions)
     internal fun apiForAccount(id: String?) =

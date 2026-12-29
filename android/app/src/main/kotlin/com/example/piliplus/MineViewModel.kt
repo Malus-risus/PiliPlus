@@ -94,26 +94,27 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
 
     private fun loadProfile(readCache: Boolean = false) {
         val main = accounts?.main ?: return
+        val owner = repository.bindProfile(main.mid)
         profileJob?.cancel()
         profileJob = viewModelScope.launch {
-            if (readCache) repository.cachedProfile(main.mid)?.let { cached ->
-                if (repository.current().main?.id == main.id) mutable.update { it.copy(profile = cached) }
+            if (readCache) repository.cachedProfile(owner)?.let { cached ->
+                if (owner.isCurrent()) mutable.update { it.copy(profile = cached) }
             }
             try {
-                val profile = repository.profile(main) ?: return@launch
-                if (main.id != repository.current().main?.id) return@launch
+                val profile = repository.profile(owner) ?: return@launch
+                if (!owner.isCurrent()) return@launch
                 val changed = mutable.value.profile != profile
                 mutable.update { it.copy(profile = profile) }
-                if (changed) repository.cache(profile)
+                if (changed) repository.cache(owner, profile)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 messages.trySend(error.message ?: "请求失败")
             }
-            if (main.id != repository.current().main?.id) return@launch
+            if (!owner.isCurrent()) return@launch
             try {
                 val stats = repository.stats()
-                if (main.id == repository.current().main?.id) mutable.update { it.copy(stats = stats) }
+                if (owner.isCurrent()) mutable.update { it.copy(stats = stats) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

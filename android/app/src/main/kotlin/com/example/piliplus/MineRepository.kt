@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.LocalHistoryRepository.BoundProfile
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
@@ -56,9 +57,11 @@ internal class MineRepository(private val graph: AppGraph) {
         sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
     }
 
-    suspend fun cachedProfile(mid: Long): MineProfile? = try {
-        graph.history.cache("userInfoCache:$mid")?.let {
-            Json.decodeFromString<MineProfile>(it).takeIf { profile -> profile.mid == mid }
+    fun bindProfile(mid: Long) = graph.history.bindProfile(mid)
+
+    suspend fun cachedProfile(owner: BoundProfile): MineProfile? = try {
+        owner.read()?.let {
+            Json.decodeFromString<MineProfile>(it).takeIf { profile -> profile.mid == owner.mid }
         }
     } catch (cancelled: CancellationException) {
         throw cancelled
@@ -66,43 +69,43 @@ internal class MineRepository(private val graph: AppGraph) {
         null
     }
 
-    suspend fun profile(account: Account): MineProfile? {
-        val binding = sessions.sessionForAccount(account.id)
-        if (!sessions.isCurrent(binding, AccountRole.MAIN)) return null
+    suspend fun profile(owner: BoundProfile): MineProfile? {
+        val binding = owner.session
+        if (!owner.isCurrent()) return null
         val data = try {
             BiliApiClient(session = binding, client = api.httpClient).get(BiliEndpoints.userInfo)
         } catch (failure: ApiException) {
-            if (!sessions.isCurrent(binding, AccountRole.MAIN)) return null
+            if (!owner.isCurrent()) return null
             if (failure.message == "账号未登录") {
                 sessions.removeBoundAccounts(listOf(binding), AccountRole.MAIN)
             }
             throw failure
         }
-        if (!sessions.isCurrent(binding, AccountRole.MAIN)) return null
+        if (!owner.isCurrent()) return null
         if (data["isLogin"] == JsonPrimitive(false)) {
             sessions.removeBoundAccounts(listOf(binding), AccountRole.MAIN)
             return null
         }
-        check(data.boolean("isLogin") && data.long("mid") == account.mid) { "用户信息异常" }
+        check(data.boolean("isLogin") && data.long("mid") == owner.mid) { "用户信息异常" }
         return data.mineProfile()
     }
 
     private val identities = MutableSharedFlow<MineProfile>()
     val identityChanges = identities.asSharedFlow()
 
-    suspend fun updateIdentity(mid: Long, name: String, face: String) {
-        if (mid != current().main?.mid) return
-        val updated = cachedProfile(mid)?.copy(name = name, face = face) ?: MineProfile(mid, name, face)
-        identities.emit(updated)
-        cache(updated)
+    fun bindProfileEditor(): suspend (Long, String, String) -> Unit {
+        val owner = current().main?.let { bindProfile(it.mid) }
+        return edit@{ mid, name, face ->
+            if (owner == null || owner.mid != mid || !owner.isCurrent()) return@edit
+            val updated = cachedProfile(owner)?.copy(name = name, face = face) ?: MineProfile(mid, name, face)
+            if (!owner.isCurrent()) return@edit
+            identities.emit(updated)
+            cache(owner, updated)
+        }
     }
 
-    suspend fun cache(profile: MineProfile) {
-        if (profile.mid == current().main?.mid) {
-            graph.history.putCache(
-                "userInfoCache:${profile.mid}", Json.encodeToString(profile), Long.MAX_VALUE / 2,
-            )
-        }
+    suspend fun cache(owner: BoundProfile, profile: MineProfile) {
+        if (profile.mid == owner.mid) owner.save(Json.encodeToString(profile))
     }
 
     suspend fun stats() = bili.ownerStats().mineStats()

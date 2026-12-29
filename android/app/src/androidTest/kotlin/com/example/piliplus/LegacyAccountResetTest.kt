@@ -51,6 +51,68 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class LegacyAccountResetTest {
+    @Test fun removedMainProfileCannotReappearAfterImportingTheSameId() = runBlocking {
+        withFixture { fixture ->
+            val original = """{"mid":100,"name":"旧资料","face":""}"""
+            val second = """{"mid":200,"name":"保留","face":""}"""
+            val fresh = """{"mid":100,"name":"新资料","face":""}"""
+            fixture.openStores { sessions, history, _ ->
+                sessions.importAccounts(backup(100, "old", 0))
+                history.bindProfile(100).save(original)
+                sessions.importAccounts(backup(200, "second", 0))
+                assertNull(history.bindProfile(100).read())
+                history.bindProfile(200).save(second)
+                history.clearCache()
+                assertEquals(second, history.bindProfile(200).read())
+            }
+            fixture.openStores { sessions, history, _ ->
+                sessions.select("100")
+                val pending = history.bindProfile(100)
+                assertEquals(original, pending.read())
+                sessions.removeAccounts(setOf("100"))
+                sessions.importAccounts(backup(100, "again", 0))
+                pending.save(original)
+                assertNull(pending.read())
+                assertNull(history.bindProfile(100).read())
+                history.bindProfile(100).save(fresh)
+                pending.save(original)
+                assertEquals(fresh, history.bindProfile(100).read())
+            }
+            fixture.openStores { sessions, history, _ ->
+                assertEquals(fresh, history.bindProfile(100).read())
+                sessions.removeBoundAccounts(listOf(sessions.sessionFor(AccountRole.MAIN)), AccountRole.MAIN)
+                sessions.importAccounts(backup(100, "after-expiry", 0))
+                assertNull(history.bindProfile(100).read())
+                sessions.select("200")
+                assertEquals(second, history.bindProfile(200).read())
+                sessions.select(null)
+                sessions.select("200")
+                assertNull(history.bindProfile(200).read())
+            }
+        }
+    }
+
+    @Test fun failedCredentialDeletionRetainsTheStoredProfileAndResetRejectsLateWrites() = runBlocking {
+        withFixture { fixture ->
+            val original = """{"mid":100,"name":"旧资料","face":""}"""
+            fixture.openStores { sessions, history, store ->
+                sessions.importAccounts(backup(100, "old", 0))
+                history.bindProfile(100).save(original)
+                store.failNextWrite = true
+                assertTrue(runCatching { sessions.removeAccounts(setOf("100")) }.isFailure)
+            }
+            fixture.openStores { sessions, history, _ ->
+                val pending = history.bindProfile(100)
+                assertEquals(original, pending.read())
+                history.clearLocalData(fixture.context)
+                pending.save(original)
+                assertNull(history.bindProfile(100).read())
+                history.bindProfile(100).save(original)
+                assertEquals(original, history.bindProfile(100).read())
+            }
+        }
+    }
+
     @Test fun oldCompletionMarkersSurviveRetryAndLossOfTheExternalFiles() = runBlocking {
         withFixture { fixture ->
             val preferenceMarkers = listOf("setting", "video", "localcache").map { box ->
@@ -356,6 +418,7 @@ class LegacyAccountResetTest {
         } finally {
             job.cancelAndJoin()
             app.deleteDatabase("$name.db")
+            app.deleteSharedPreferences("$name-playback-progress")
             files.deleteRecursively()
         }
     }
@@ -366,9 +429,11 @@ class LegacyAccountResetTest {
         private val files: File,
         val settings: SettingsRepository,
     ) {
-        private val context = object : ContextWrapper(app) {
+        val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
             override fun getFilesDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int) =
+                app.getSharedPreferences("${this@Fixture.name}-$name", mode)
         }
         val source = File(File(files, "hive").apply { check(mkdir()) }, "account.hive").apply {
             writeBytes(accountFrame("100", 3) + accountFrame("200", 0))
@@ -378,6 +443,13 @@ class LegacyAccountResetTest {
         suspend fun open(
             deviceBuvid: suspend () -> String = settings::deviceBuvid,
             assertions: suspend (SessionRepository, LegacyHiveMigrationCoordinator, ControlledStore) -> Unit,
+        ) = openStores(deviceBuvid) { sessions, history, store ->
+            assertions(sessions, LegacyHiveMigrationCoordinator(context, settings, sessions, history), store)
+        }
+
+        suspend fun openStores(
+            deviceBuvid: suspend () -> String = settings::deviceBuvid,
+            assertions: suspend (SessionRepository, LocalHistoryRepository, ControlledStore) -> Unit,
         ) {
             val job = SupervisorJob()
             val scope = CoroutineScope(job + Dispatchers.IO)
@@ -388,10 +460,11 @@ class LegacyAccountResetTest {
             try {
                 val sessions = SessionRepository(
                     context, CoroutineScope(job + Dispatchers.Unconfined), Dispatchers.Unconfined, store, deviceBuvid,
+                    profileCache = db.localDataDao(),
                 )
                 val history = LocalHistoryRepository(db, sessions, settings)
                 sessions.awaitReady()
-                assertions(sessions, LegacyHiveMigrationCoordinator(context, settings, sessions, history), store)
+                assertions(sessions, history, store)
             } finally {
                 job.cancelAndJoin()
                 db.close()
