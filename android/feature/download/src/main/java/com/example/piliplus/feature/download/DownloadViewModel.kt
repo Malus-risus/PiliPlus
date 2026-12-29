@@ -46,7 +46,8 @@ internal data class DownloadGroup(val parts: List<OfflineDownload>) {
     val id: String get() = first.groupId
     val title: String get() = first.pageTitle.ifBlank { first.groupTitle }
     val cover: String get() = first.localCover ?: parts.firstOrNull { it.cover.isNotBlank() }?.cover.orEmpty()
-    val durationMs: Long get() = parts.firstOrNull { it.durationMs > 0 }?.durationMs ?: first.progressiveDurationsMs
+    val durationMs: Long get() = first.sidecar.long("totalTimeMilli", -1).takeIf { it >= 0 }
+        ?: parts.firstOrNull { it.durationMs > 0 }?.durationMs ?: first.progressiveDurationsMs
         .takeIf { it.size == first.partCount && it.all { duration -> duration > 0 } }?.sum() ?: 0
     val removing = parts.any { it.state == Download.STATE_REMOVING }
     val downloading = parts.any { it.state == Download.STATE_DOWNLOADING && !it.globallyPaused }
@@ -469,11 +470,12 @@ internal class DownloadViewModel private constructor(
     }
 
     fun pause(id: String) = groupOperation(id, "无法暂停下载") { group ->
-        withContext(Dispatchers.IO) { group.parts.filterNot(OfflineDownload::complete).forEach { OfflineDownloads.pause(context, it.id) } }
+        withContext(Dispatchers.IO) { group.parts.filterNot(OfflineDownload::complete).forEach { OfflineDownloads.pause(context, it) } }
     }
     fun resume(id: String) = groupOperation(id, "无法继续下载") { group ->
         for (entry in group.parts.filterNot(OfflineDownload::complete)) {
-            if (entry.failed) OfflineDownloads.retry(context, repository, entry.id)
+            if (entry.pendingPreparation) OfflineDownloads.resumePreparation(context, repository, videoDanmaku, entry)
+            else if (entry.failed) OfflineDownloads.retry(context, repository, entry.id)
             else withContext(Dispatchers.Main.immediate) { OfflineDownloads.resume(context, entry.id) }
         }
     }

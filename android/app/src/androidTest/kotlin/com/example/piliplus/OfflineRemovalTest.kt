@@ -5,13 +5,19 @@ import android.net.Uri
 import android.system.Os
 import androidx.activity.compose.setContent
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
@@ -30,14 +36,24 @@ import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.download.DownloadScreen
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
 import com.example.piliplus.feature.player.VideoDanmakuRepository
+import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -219,6 +235,255 @@ class OfflineRemovalTest {
             assertNull(OfflinePlaybackProgress.read(context, group.single().cid))
         }
         awaitText("没有数据")
+    }
+
+    private inner class CacheFixture(
+        val cid: Long, val seconds: Int, val course: Boolean = false,
+        val failSecond: AtomicBoolean = AtomicBoolean(false),
+        val delayFirst: CountDownLatch? = null,
+    ) {
+        val bvid = "BV17x411w7KC"
+        val id = "$bvid-$cid"
+        val directory = File(context.filesDir, "offline-sidecars/$id")
+        val playing = nextCid++
+        val title = "缓存目标$cid"
+        val first = grpcProto(2 to cid, 3 to 1, 4 to 1)
+        val second = grpcProto(2 to cid, 3 to 1, 4 to 2)
+        val requests = CopyOnWriteArrayList<ByteArray>()
+        val urls = CopyOnWriteArrayList<HttpUrl>()
+        val infoRequests = CopyOnWriteArrayList<HttpUrl>()
+        val returned = CountDownLatch(1)
+        val registeredAtFetch = AtomicBoolean()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+            if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
+                val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
+                val bytes = grpcPayload(body.readByteArray())
+                if (bytes.contentEquals(first)) {
+                    registeredAtFetch.set(File(directory, "entry.json").isFile &&
+                        OfflineDownloads.entries.value.any { it.id == id && it.pendingPreparation })
+                    requests.add(bytes)
+                    delayFirst?.await(30, TimeUnit.SECONDS)
+                    returned.countDown()
+                } else if (bytes.contentEquals(second) || bytes.contentEquals(grpcProto(2 to cid, 3 to 1, 4 to 3))) {
+                    requests.add(bytes)
+                }
+                val status = if (bytes.contentEquals(second) && failSecond.get()) "14" else "0"
+                return@addInterceptor response.header("grpc-status", status)
+                    .body(grpcFrame(grpcProto(1 to grpcProto(1 to 1, 7 to "fixture"))).toResponseBody()).build()
+            }
+            val target = request.url.queryParameter("cid") == cid.toString()
+            val data = when (request.url.encodedPath) {
+                BiliEndpoints.videoIntro -> """{
+                    "aid":170001,"bvid":"$bvid","cid":$playing,"title":"缓存时长夹具","pages":[
+                        {"page":1,"cid":$playing,"part":"正在播放","duration":20},
+                        {"page":2,"cid":$cid,"part":"$title","duration":$seconds}
+                    ]}"""
+                BiliEndpoints.pugvInfo -> """{"season_id":88,"title":"缓存课程","episodes":[
+                    {"id":10,"aid":170002,"cid":$playing,"from":"pugv","title":"1","long_title":"正在播放","duration":20},
+                    {"id":11,"aid":170001,"cid":$cid,"from":"pugv","title":"2","long_title":"$title","duration":$seconds}
+                ]}"""
+                BiliEndpoints.ugcUrl, BiliEndpoints.ogvUrl, BiliEndpoints.pugvUrl -> {
+                    if (target) urls.add(request.url)
+                    val video = if (!target) {
+                        """{"timelength":20000,"durl":[{"length":20000,"url":"https://127.0.0.1:1/play.mp4"}]}"""
+                    } else {
+                        """{"dash":{"duration":20,"video":[{"id":80,"base_url":"https://127.0.0.1:1/cache.m4s",
+                            "mime_type":"video/mp4","segment_base":{"initialization":"0-100","index_range":"101-200"}}]}}"""
+                    }
+                    if (request.url.encodedPath == BiliEndpoints.ogvUrl) """{"video_info":$video}""" else video
+                }
+                BiliEndpoints.playInfo -> {
+                    if (target) {
+                        infoRequests.add(request.url)
+                        return@addInterceptor response.body("""{"code":-1,"message":"可选字幕不可用"}""".toResponseBody()).build()
+                    }
+                    "{}"
+                }
+                "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
+                else -> "{}"
+            }
+            response.body("""{"code":0,"data":$data}""".toResponseBody()).build()
+        }.build()
+        val graph = awaitTestAppGraph()
+        val repository = BiliRepository(BiliApiClient(client = client))
+        val danmaku = VideoDanmakuRepository(graph.settings, graph.sessions)
+
+        fun select() {
+            activity.scenario.onActivity {
+                it.setContent {
+                    PiliPlusTheme {
+                        VideoScreen(repository, if (course) "" else bvid, graph.settings, danmaku, onManageDanmaku = {}, onHome = {},
+                            episodeId = if (course) 10L else null, seasonId = if (course) 88L else null, pugv = course,
+                            replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
+                            courseImage = { _, _, _ -> })
+                    }
+                }
+            }
+            compose.waitUntil(20_000) {
+                val cache = compose.onAllNodesWithText("缓存").fetchSemanticsNodes()
+                cache.size == 1 && !cache.single().config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
+            }
+            compose.onNodeWithText("缓存").performScrollTo().assertIsEnabled().performClick()
+            compose.onNode(hasText(title) and hasAnyAncestor(isDialog())).performClick()
+            compose.waitUntil(15_000) { compose.onAllNodesWithText("$title · 已缓存").fetchSemanticsNodes().size == 1 }
+            compose.onNodeWithText("$title · 已缓存").assertIsNotEnabled()
+        }
+
+        fun openQueue() {
+            activity.scenario.onActivity {
+                it.setContent {
+                    PiliPlusTheme {
+                        val feedback = rememberRootFeedbackState()
+                        RootFeedbackHost(feedback) { DownloadScreen(repository, danmaku, feedback = feedback) }
+                    }
+                }
+            }
+            awaitText("正在缓存 (1)")
+            tap(title)
+            awaitText("正在缓存")
+        }
+
+        fun assertNoMedia() {
+            assertTrue(urls.isEmpty())
+            assertTrue(infoRequests.isEmpty())
+            assertNull(manager.downloadIndex.getDownload(id))
+            assertTrue(OfflineDownloads.entries.value.single { it.cid == cid }.pendingPreparation)
+            assertTrue(!File(directory, "danmaku.pb").exists())
+        }
+
+        fun assertHandoff() {
+            compose.waitUntil(20_000) {
+                OfflineDownloads.entries.value.any { it.id == id && !it.pendingPreparation }
+            }
+            val request = checkNotNull(manager.downloadIndex.getDownload(id)).request
+            val manifest = File(checkNotNull(request.uri.path))
+            assertTrue(manifest.readText().contains("mediaPresentationDuration=\"PT20.000S\""))
+            val metadata = Json.parseToJsonElement(request.data.decodeToString()).jsonObject
+            assertEquals(20_000L, metadata.getValue("durationMs").jsonPrimitive.long)
+            val sidecar = Json.parseToJsonElement(File(directory, "entry.json").readText()).jsonObject
+            assertEquals(seconds * 1_000L, sidecar.getValue("totalTimeMilli").jsonPrimitive.long)
+            assertTrue(File(directory, "danmaku.pb").isFile)
+            assertTrue(registeredAtFetch.get())
+            val url = urls.single()
+            assertEquals(bvid, url.queryParameter("bvid"))
+            assertEquals(cid.toString(), url.queryParameter("cid"))
+            assertEquals(metadata.getValue("quality").jsonPrimitive.content, url.queryParameter("qn"))
+            if (course) {
+                assertEquals("11", url.queryParameter("ep_id"))
+                assertEquals("88", url.queryParameter("season_id"))
+                assertEquals("pugv", url.queryParameter("biz_type"))
+                assertEquals(170001L, metadata.getValue("pugvAid").jsonPrimitive.long)
+                assertEquals(11L, metadata.getValue("episodeId").jsonPrimitive.long)
+                assertTrue(infoRequests.isEmpty())
+            }
+        }
+
+        fun remove() {
+            delayFirst?.countDown()
+            val items = OfflineDownloads.entries.value.filter { it.groupId == id }
+            if (items.isNotEmpty()) OfflineDownloads.removeGroup(context, items)
+            compose.waitUntil(20_000) {
+                !directory.exists() && manager.downloadIndex.getDownload(id) == null
+            }
+        }
+    }
+
+    @Test fun videoCacheQueuesTheStreamDurationAndRequestsDanmakuUsingTheSelectedPageDuration() {
+        val fixture = CacheFixture(nextCid++, 360)
+        with(fixture) {
+            try {
+                select()
+                assertHandoff()
+                assertArrayEquals(first, requests.single())
+                assertEquals(1, infoRequests.size)
+            } finally { remove() }
+        }
+    }
+
+    @Test fun failedCourseSegmentCanRetryFromQueueWithOriginalSelection() {
+        val phase = InstrumentationRegistry.getArguments().getString("cachePhase")
+        val fixture = CacheFixture(8_001_000_202L, 361, course = true, failSecond = AtomicBoolean(true))
+        with(fixture) {
+            val process = File(context.cacheDir, "offline-test-process")
+            try {
+                if (phase != "read") {
+                    select()
+                    openQueue()
+                    awaitText("获取弹幕失败")
+                    assertNoMedia()
+                    assertTrue(registeredAtFetch.get())
+                    assertEquals(listOf(first.toList(), second.toList()), requests.map(ByteArray::toList))
+                    if (phase == "write") {
+                        process.writeText(android.os.Process.myPid().toString())
+                        return
+                    }
+                    pressBack()
+                    awaitText("离线缓存")
+                    tap(title)
+                    awaitText("正在缓存")
+                    requests.clear()
+                } else {
+                    assertTrue(process.readText() != android.os.Process.myPid().toString())
+                    openQueue()
+                    awaitText("等待中")
+                    assertNoMedia()
+                    assertTrue(requests.isEmpty())
+                }
+                failSecond.set(false)
+                tap(title)
+                assertHandoff()
+                assertEquals(listOf(first.toList(), second.toList()), requests.map(ByteArray::toList))
+            } finally {
+                if (phase != "write") {
+                    process.delete()
+                    remove()
+                }
+            }
+        }
+    }
+
+    @Test fun deletingWhileFirstSegmentIsBlockedKeepsProgressAndDoesNotRecreateTheRow() {
+        val gate = CountDownLatch(1)
+        val fixture = CacheFixture(nextCid++, 360, delayFirst = gate)
+        with(fixture) {
+            try {
+                OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
+                select()
+                compose.waitUntil(15_000) { requests.isNotEmpty() }
+                openQueue()
+                awaitText("获取弹幕")
+                removeSingle(title)
+                awaitText("没有数据")
+                gate.countDown()
+                assertTrue(returned.await(10, TimeUnit.SECONDS))
+                compose.waitUntil(10_000) { client.dispatcher.runningCallsCount() == 0 }
+                OfflineDownloads.refresh(context)
+                assertTrue(OfflineDownloads.entries.value.none { it.cid == cid })
+                assertTrue(!directory.exists())
+                assertTrue(urls.isEmpty())
+                assertNull(manager.downloadIndex.getDownload(id))
+                assertEquals(4_000L, OfflinePlaybackProgress.read(context, cid))
+            } finally {
+                gate.countDown()
+                OfflinePlaybackProgress.delete(context, cid)
+                remove()
+            }
+        }
+    }
+
+    @Test fun missingPageDurationKeepsAQueueItemWithoutAnySegmentOrStream() {
+        with(CacheFixture(nextCid++, 0)) {
+            try {
+                select()
+                openQueue()
+                awaitText("获取弹幕失败")
+                assertNoMedia()
+                assertTrue(requests.isEmpty())
+            } finally { remove() }
+        }
     }
 
     @Test fun updateDanmakuReplacesBytesWithoutRewritingTheRegistration() = updateDanmaku()

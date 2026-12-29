@@ -175,7 +175,9 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: gradle --no-daemon -p android --stacktrace --continue --no-parallel :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
+          script: |
+            gradle --no-daemon -p android --stacktrace --continue --no-parallel :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
+            bash android/ci/verify-offline-restart.sh
       - name: Require executed instrumentation tests in both modules
         shell: python
         run: |
@@ -211,6 +213,7 @@ jobs:
             android/checkout-sha.txt
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
+            android/app/build/outputs/offline-restart/
             android/feature/account/build/reports/androidTests/
             android/feature/account/build/outputs/androidTest-results/
           if-no-files-found: warn

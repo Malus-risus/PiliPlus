@@ -11,6 +11,35 @@ import org.junit.rules.TemporaryFolder
 class OfflineDownloadMetadataTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun reopeningPreparationKeepsOnlyTheSelectedCourseAndOptionsUntilHandoff() {
+        val course = PlaybackSource("BV17x411w7KC", 202, 11, "课程", "cover", 361_000, emptyList(), emptyList(),
+            seasonId = 88, pageTitle = "第二集", sortKey = 1, pugvAid = 170001)
+        val dir = File(temporary.root, course.downloadId)
+        val data = preparationData(course, 80, 30280, listOf("avc", "hev"), false, 1_700_000_000_000)
+        saveOfflineSidecar(dir, data)
+        val row = requireNotNull(readPreparation(File(dir.path)))
+        assertEquals(PreparationStatus.WAITING, row.preparationStatus)
+        assertEquals(361_000L, row.durationMs)
+        assertEquals("第二集", row.pageTitle)
+        val stored = row.sidecar.obj("preparation")
+        assertEquals(80L, stored.number("quality"))
+        assertEquals(30280L, stored.number("audioQuality"))
+        assertEquals(listOf("avc", "hev"), stored.getValue("preferredCodecs").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(JsonPrimitive(false), stored["cachePlayInfo"])
+        val stream = downloadSource(stored, buildJsonObject { putJsonObject("dash") { put("duration", 20) } })
+        assertEquals(course.bvid, stream.bvid)
+        assertEquals(course.cid, stream.cid)
+        assertEquals(course.episodeId, stream.episodeId)
+        assertEquals(course.seasonId, stream.seasonId)
+        assertEquals(course.pugvAid, stream.pugvAid)
+        assertEquals(20_000L, stream.durationMs)
+        saveOfflineSidecar(dir, buildJsonObject { put("preparation", JsonNull) }, mapOf("danmaku.pb" to byteArrayOf(1)))
+        assertNull(readPreparation(File(dir.path)))
+        assertEquals(361_000L, requireNotNull(readOfflineSidecar(dir)).number("totalTimeMilli"))
+        assertArrayEquals(byteArrayOf(1), File(dir, "danmaku.pb").readBytes())
+    }
+
     @Test fun replacingOwnedDanmakuDoesNotRewriteItsRegistration() {
         val dir = File(temporary.root, "BV1fixture-42")
         val identity = buildJsonObject { put("cid", 42L); put("bvid", "BV1fixture") }
@@ -25,6 +54,18 @@ class OfflineDownloadMetadataTest {
         assertArrayEquals(byteArrayOf(2), File(dir, "danmaku.pb").readBytes())
         assertEquals(registered, entry.readText())
         assertEquals(originalTime, entry.lastModified())
+    }
+
+    @Test fun missingOwnedSidecarFileCanBeRecreatedAndRegistered() {
+        val dir = File(temporary.root, "BV1fixture-42")
+        val identity = buildJsonObject { put("cid", 42L); put("bvid", "BV1fixture") }
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to byteArrayOf(1)))
+        assertTrue(File(dir, "danmaku.pb").delete())
+
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to byteArrayOf(2)))
+
+        assertArrayEquals(byteArrayOf(2), File(dir, "danmaku.pb").readBytes())
+        assertEquals(setOf("danmaku.pb"), readOfflineSidecar(dir)?.get("files")?.jsonArray?.map { it.jsonPrimitive.content }?.toSet())
     }
 
     @Test fun firstRegistrationFailureRemovesPublishedFilesAndAllowsRetry() {
@@ -73,6 +114,23 @@ class OfflineDownloadMetadataTest {
         assertTrue(File(dir, "subtitles/1.subtitle").isFile)
     }
 
+    @Test fun failedMixedRegistrationRestoresReplacedOwnedFilesAndRemovesNewFiles() {
+        val dir = File(temporary.root, "BV1fixture-42")
+        val identity = buildJsonObject { put("cid", 42L); put("bvid", "BV1fixture") }
+        val oldDanmaku = byteArrayOf(1)
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to oldDanmaku))
+        val oldEntry = File(dir, "entry.json").readBytes()
+        val rejected = IOException("entry registration failed")
+        val failure = runCatching { saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to byteArrayOf(2), "subtitles/1.subtitle" to byteArrayOf(3))) { _, _ -> throw rejected } }.exceptionOrNull()
+        assertSame(rejected, failure)
+        assertArrayEquals(oldEntry, File(dir, "entry.json").readBytes())
+        assertArrayEquals(oldDanmaku, File(dir, "danmaku.pb").readBytes())
+        assertFalse(File(dir, "subtitles/1.subtitle").exists())
+        assertFalse(File(dir, "subtitles").exists())
+        saveOfflineSidecar(dir, identity, mapOf("danmaku.pb" to byteArrayOf(2), "subtitles/1.subtitle" to byteArrayOf(3)))
+        assertArrayEquals(byteArrayOf(2), File(dir, "danmaku.pb").readBytes())
+        assertTrue(File(dir, "subtitles/1.subtitle").isFile)
+    }
     @Test fun separatePagesKeepTheirMediaTitlePageTitleAndCollectionIdentity() {
         val source = PlaybackSource("BV1fixture", 42, title = "视频标题", durationMs = 20_000, video = emptyList(), audio = emptyList(),
             progressive = listOf("https://media.invalid/1.mp4", "https://media.invalid/2.mp4"), progressiveDurationsMs = listOf(8000, 12000),

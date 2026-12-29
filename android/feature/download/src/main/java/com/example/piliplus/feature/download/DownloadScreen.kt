@@ -478,7 +478,8 @@ private fun DownloadGroup.subtitle(): String =
 @UnstableApi
 @Composable
 private fun DownloadProgress(group: DownloadGroup, busy: Boolean, deleting: Boolean) {
-    val status = downloadStatus(group.parts.map { it.state }, group.complete, group.parts.any { it.globallyPaused }, busy, deleting)
+    val status = group.first.preparationStatus?.takeUnless { deleting || busy }?.label
+        ?: downloadStatus(group.parts.map { it.state }, group.complete, group.parts.any { it.globallyPaused }, busy, deleting)
     val progress = (group.percent / 100f).coerceIn(0f, 1f)
     val total = group.totalBytes.takeIf { it > 0 }
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {

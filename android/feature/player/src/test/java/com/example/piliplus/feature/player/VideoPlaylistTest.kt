@@ -4,11 +4,41 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VideoPlaylistTest {
     private val source = PlaybackSource("BV1", 101, episodeId = 10, title = "", durationMs = 0,
         video = emptyList(), audio = emptyList())
+
+    @Test fun downloadsUseTheSelectedPartOrEpisodeDurationNotThePlaybackStreamDuration() {
+        val ugc = Json.parseToJsonElement("""{"pages":[{"cid":101,"duration":360},{"cid":102,"duration":361}]}""").jsonObject
+        assertEquals(listOf(360_000L, 361_000L), videoPlaylist(ugc, source.copy(episodeId = null, durationMs = 20_000))
+            .map { it.downloadDurationMs })
+        assertEquals(0L, ugc.pageDurationMs(404))
+        val season = Json.parseToJsonElement("""{"episodes":[
+            {"id":10,"cid":101,"duration":361,"from":"bangumi"},
+            {"id":11,"cid":102,"duration":361,"from":"pugv","aid":170001,"cover":"https://example.invalid/course-11.jpg"}
+        ]}""").jsonObject
+        val (bangumi, course) = videoPlaylist(season, source.copy(pugvAid = 1))
+        assertEquals(361L, bangumi.downloadDurationMs)
+        assertEquals("BV1", bangumi.bvid)
+        assertEquals("", bangumi.downloadBvid)
+        assertEquals(361_000L, course.downloadDurationMs)
+        assertEquals(170001L, course.downloadPugvAid)
+        assertEquals(11L, course.downloadEpisodeId)
+        assertEquals("https://example.invalid/course-11.jpg", course.downloadCover)
+        assertEquals("BV1", course.bvid)
+        assertEquals("BV17x411w7KC", course.downloadBvid)
+
+        val stream = Json.parseToJsonElement("""{"dash":{"duration":20,"video":[{
+            "id":80,"base_url":"https://media.invalid/video.m4s","mime_type":"video/mp4",
+            "segment_base":{"initialization":"0-100","index_range":"101-200"}
+        }]}}""").jsonObject
+        val playback = PlaybackSource.parse(course.downloadBvid, course.cid, course.title, "", stream,
+            kotlinx.serialization.json.JsonObject(emptyMap()), course.downloadEpisodeId)
+        assertTrue(BiliMediaSources.document(playback, 80).contains("mediaPresentationDuration=\"PT20.000S\""))
+    }
 
     @Test fun seasonMetadataProvidesEpisodeChoicesWithoutAStream() {
         val detail = Json.parseToJsonElement("""{
@@ -17,9 +47,22 @@ class VideoPlaylistTest {
         }""").jsonObject
 
         assertEquals(listOf(
-            VideoPlaylistItem("BV1", 101, "1", 10),
-            VideoPlaylistItem("BV2", 102, "Second", 20),
+            VideoPlaylistItem("BV1", 101, "1", 10, downloadBvid = "", downloadEpisodeId = 1, downloadCover = ""),
+            VideoPlaylistItem("BV2", 102, "Second", 20, downloadEpisodeId = 2, downloadCover = ""),
         ), detail.pgcVideoPlaylist("BV1"))
+    }
+
+    @Test fun invalidDownloadAidDoesNotRemoveOtherCourseChoices() {
+        val detail = Json.parseToJsonElement("""{"episodes":[
+            {"id":10,"aid":2251799813685248,"cid":101,"from":"pugv"},
+            {"id":11,"aid":170001,"cid":102,"from":"pugv"}
+        ]}""").jsonObject
+
+        val (invalid, valid) = detail.pgcVideoPlaylist("BV1", pugv = true)
+        assertEquals("BV1", invalid.bvid)
+        assertNull(invalid.downloadPugvAid)
+        assertEquals("", invalid.downloadBvid)
+        assertEquals("BV17x411w7KC", valid.downloadBvid)
     }
 
     @Test fun pgcUsesEpIdAcrossSectionsAndKeepsTheFirstCopy() {
