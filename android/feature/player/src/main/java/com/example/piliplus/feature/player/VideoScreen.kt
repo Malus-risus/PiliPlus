@@ -130,7 +130,7 @@ fun VideoScreen(
     val backgroundPlayback = remember(ownershipToken) { BackgroundPlayback() }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var controller by remember { mutableStateOf<MediaController?>(null) }
+    var controller by remember(ownershipToken) { mutableStateOf<MediaController?>(null) }
     var playing by remember { mutableStateOf(false) }
     val ui by model.state.collectAsStateWithLifecycle()
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
@@ -362,7 +362,7 @@ fun VideoScreen(
             }
         }
     }
-    LaunchedEffect(reload) {
+    LaunchedEffect(ownershipToken, reload) {
         if (controller != null || PlaybackTransport.ownerToken != ownershipToken) return@LaunchedEffect
         withContext(Dispatchers.Main.immediate) {
             try {
