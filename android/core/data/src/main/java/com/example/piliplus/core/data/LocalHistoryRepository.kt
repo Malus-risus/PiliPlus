@@ -29,26 +29,31 @@ class LocalHistoryRepository(
     private val dao = database.historyDao()
     private val local = database.localDataDao()
     private val legacy = database.legacyImportDao()
-    private val progressWrites = Mutex()
+    private val snapshotWrites = Mutex()
     private val searchGate = SearchHistoryOperationGate()
     @Volatile private var progressGeneration = 0L
+    @Volatile private var snapshotClearedThrough = 0L
 
     /** Capture this when a UI/user operation is accepted, before parsing or other asynchronous work. */
     class SearchOperation internal constructor(internal val ticket: SearchHistoryOperationGate.Ticket)
 
     fun acceptSearchOperation(): SearchOperation = SearchOperation(searchGate.accept())
 
+    private suspend fun <T> withSnapshotAccess(operation: SearchOperation, action: suspend () -> T): T? =
+        snapshotWrites.withLock {
+            if (operation.ticket.sequence <= snapshotClearedThrough) return@withLock null
+            searchGate.run(operation.ticket, action)
+        }
+
     suspend fun <T> withArchiveTransaction(operation: SearchOperation, action: suspend (PiliDatabase) -> T): T? =
-        searchGate.run(operation.ticket) { database.withTransaction { action(database) } }
+        withSnapshotAccess(operation) { database.withTransaction { action(database) } }
 
     suspend fun <T> replaceArchiveSnapshot(operation: SearchOperation, write: suspend (PiliDatabase) -> T): T? =
-        progressWrites.withLock {
-            searchGate.run(operation.ticket) {
-                currentCoroutineContext().ensureActive()
-                // A committed archive supersedes playback samples bound before this replacement.
-                withContext(NonCancellable) {
-                    database.withTransaction { write(database) }.also { progressGeneration++ }
-                }
+        withSnapshotAccess(operation) {
+            currentCoroutineContext().ensureActive()
+            // A committed archive supersedes playback samples bound before this replacement.
+            withContext(NonCancellable) {
+                database.withTransaction { write(database) }.also { progressGeneration++ }
             }
         }
 
@@ -73,7 +78,7 @@ class LocalHistoryRepository(
 
         suspend fun save(bvid: String, cid: Long, positionMs: Long, durationMs: Long, title: String, cover: String) {
             if (bvid.isBlank() || cid <= 0 || positionMs < 0 || durationMs < 0) return
-            progressWrites.withLock {
+            snapshotWrites.withLock {
                 if (generation != progressGeneration) return
                 dao.save(WatchHistory(accountId, bvid, cid, title, cover, positionMs, durationMs, System.currentTimeMillis()))
             }
@@ -81,24 +86,37 @@ class LocalHistoryRepository(
     }
 
     suspend fun clearLocalData(context: Context) = withContext(Dispatchers.IO) {
-        progressWrites.withLock {
-            // Flutter's GStorage.clear only touches the reply box if it opened at startup.
-            val clearReplies = replyHistoryEnabled
+        snapshotWrites.withLock {
+            // A pending native snapshot spans history, drafts and cache, even if search deletion fails.
+            val cutoff = searchGate.accept().sequence
             clearIndependentStores(
                 {
                     searchGate.reset {
                         database.withTransaction {
-                            dao.clearAll()
                             dao.clearSearch()
                             legacy.complete(LegacyImport("historyword"))
-                            local.clearAllDrafts()
-                            local.clearCache()
-                            if (clearReplies) clearSavedRepliesInTransaction()
                         }
                     }
-                    // Only a committed Room reset invalidates queued account history.
+                },
+                {
+                    dao.clearAll()
                     progressGeneration++
-                    if (clearReplies) deletePreservedReplies(context.filesDir)
+                    snapshotClearedThrough = cutoff
+                },
+                {
+                    local.clearAllDrafts()
+                    snapshotClearedThrough = cutoff
+                },
+                {
+                    local.clearCache()
+                    snapshotClearedThrough = cutoff
+                },
+                {
+                    // Flutter only clears the reply box if it opened at startup.
+                    if (replyHistoryEnabled) {
+                        clearSavedReplies()
+                        deletePreservedReplies(context.filesDir)
+                    }
                 },
                 { OfflinePlaybackProgress.clear(context) },
             )

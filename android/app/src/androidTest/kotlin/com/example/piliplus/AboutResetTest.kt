@@ -17,9 +17,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.data.LocalCacheEntry
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.ReplyDraft
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -45,17 +47,19 @@ import org.junit.Test
 class AboutResetTest {
     @get:Rule val compose = createComposeRule()
 
-    private enum class Failure { ACCOUNTS, SETTINGS, HISTORY }
+    private enum class Failure { ACCOUNTS, SETTINGS, SEARCH, PLAYBACK }
 
     @Test fun accountWriteFailureDoesNotPreventOtherStoresFromClearing() = resetWithFailure(Failure.ACCOUNTS)
 
     @Test fun settingsWriteFailureDoesNotPreventOtherStoresFromClearing() = resetWithFailure(Failure.SETTINGS)
 
-    @Test fun failedSearchDeletionStillRetiresOfflineProgressAndPreservesDownloads() = resetWithFailure(Failure.HISTORY)
+    @Test fun failedSearchDeletionStillRetiresOfflineProgressAndPreservesDownloads() = resetWithFailure(Failure.SEARCH)
+
+    @Test fun failedPlaybackDeletionKeepsItsBindingButClearsSearchAndCache() = resetWithFailure(Failure.PLAYBACK)
 
     private fun resetWithFailure(failure: Failure) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val phase = InstrumentationRegistry.getArguments().getString("resetPhase").takeIf { failure == Failure.HISTORY }
+        val phase = InstrumentationRegistry.getArguments().getString("resetPhase").takeIf { failure == Failure.SEARCH }
         val name = if (phase == null) "about-reset-${UUID.randomUUID()}" else "about-reset-process-test"
         val files = File(app.cacheDir, name).apply { check(if (phase == "read") isDirectory else mkdir()) }
         val context = object : ContextWrapper(app) {
@@ -75,18 +79,26 @@ class AboutResetTest {
             val history = LocalHistoryRepository(database, sessions, settings)
             val failAccounts = failure == Failure.ACCOUNTS
             val failSettings = failure == Failure.SETTINGS
-            val failHistory = failure == Failure.HISTORY
+            val failSearch = failure == Failure.SEARCH
+            val failPlayback = failure == Failure.PLAYBACK
             val accountsKey = stringPreferencesKey("encrypted_accounts_v1")
             val settingsKey = stringPreferencesKey("setting_json")
             val process = files.resolve("process-id")
             val download = files.resolve("offline-media/fixture.bin")
-            fun verifyReopened(owner: LocalHistoryRepository) {
+            suspend fun assertCleared(db: PiliDatabase) {
+                assertNull(db.localDataDao().draft("100", 42, 0))
+                assertNull(db.localDataDao().cache("100", "userInfoCache:100", 0))
+                if (!failPlayback) assertNull(db.historyDao().progress("100", "BV17x411w7KC", 42))
+            }
+            fun verifyReopened(db: PiliDatabase, owner: LocalHistoryRepository) {
                 assertTrue(files.resolve("hive/watchprogress.hive").isFile)
                 assertNull(OfflinePlaybackProgress.read(context, 42))
                 runBlocking { withTimeout(15_000) {
                     val migrator = LegacyHiveMigrationCoordinator(context, settings, sessions, owner)
                     assertTrue(migrator.migrate().isEmpty())
                     assertEquals(listOf("old"), owner.searches.first().map { it.term })
+                    assertCleared(db)
+                    assertEquals("新归档", owner.draft(42)?.text)
                     assertEquals(5_000L, owner.bindPlaybackProgress().read("BV17x411w7KC", 42)?.positionMs)
                 } }
                 assertNull(OfflinePlaybackProgress.read(context, 42))
@@ -106,7 +118,7 @@ class AboutResetTest {
                 }
                 assertNull(sessions.storageError.value)
                 assertNull(settings.storageError.value)
-                verifyReopened(history)
+                verifyReopened(database, history)
                 assertTrue(sessions.accounts.value.isEmpty())
                 assertNull(settings.preferences.value.buvid)
                 return
@@ -121,8 +133,17 @@ class AboutResetTest {
                     assertTrue(history.replaceSearches(listOf("old")))
                 }
             }
+            val pendingArchive = history.acceptSearchOperation()
             val oldBinding = history.bindPlaybackProgress()
-            runBlocking { oldBinding.save("BV17x411w7KC", 42, 1_000, 20_000, "视频", "") }
+            runBlocking {
+                oldBinding.save("BV17x411w7KC", 42, 1_000, 20_000, "视频", "")
+                assertEquals(1_000L, database.historyDao().progress("100", "BV17x411w7KC", 42)?.positionMs)
+                val local = database.localDataDao()
+                local.saveDraft(ReplyDraft("100", 42, 0, "旧草稿", 1))
+                local.saveCache(LocalCacheEntry("100", "userInfoCache:100", "{}", Long.MAX_VALUE))
+                assertEquals("旧草稿", local.draft("100", 42, 0)?.text)
+                assertEquals("{}", local.cache("100", "userInfoCache:100", 0)?.json)
+            }
             val generation = OfflinePlaybackProgress.generation
             OfflinePlaybackProgress.save(context, 42, 1_000, generation)
             assertEquals(1_000L, OfflinePlaybackProgress.read(context, 42))
@@ -130,7 +151,12 @@ class AboutResetTest {
                 check(parentFile!!.mkdir())
                 writeText("cached media")
             }
-            if (failHistory) {
+            if (failPlayback) {
+                database.openHelper.writableDatabase.execSQL(
+                    "CREATE TRIGGER reject_reset BEFORE DELETE ON watch_history BEGIN SELECT RAISE(ABORT, 'history reset failed'); END",
+                )
+            }
+            if (failSearch) {
                 database.openHelper.writableDatabase.execSQL(
                     "CREATE TRIGGER reject_reset BEFORE DELETE ON search_history BEGIN SELECT RAISE(ABORT, 'search reset failed'); END",
                 )
@@ -161,7 +187,7 @@ class AboutResetTest {
                 when (failure) {
                     Failure.ACCOUNTS -> accountsStore.rejected
                     Failure.SETTINGS -> settingsStore.rejected
-                    Failure.HISTORY -> OfflinePlaybackProgress.generation != generation
+                    Failure.SEARCH, Failure.PLAYBACK -> OfflinePlaybackProgress.generation != generation
                 }
             }
             compose.onNode(reset).performClick()
@@ -181,10 +207,23 @@ class AboutResetTest {
                         it.map { account -> account.id } == if (failAccounts) listOf("100") else emptyList()
                     }
                     while (OfflinePlaybackProgress.read(context, 42) != null) delay(10)
-                    assertEquals(if (failHistory) listOf("old") else emptyList(), database.historyDao().listSearches().map { it.term })
-                    assertEquals(!failHistory, database.legacyImportDao().completed("historyword"))
+                    assertEquals(if (failSearch) listOf("old") else emptyList(), database.historyDao().listSearches().map { it.term })
+                    assertEquals(!failSearch, database.legacyImportDao().completed("historyword"))
+                    assertCleared(database)
+                    assertNull(history.replaceArchiveSnapshot(pendingArchive) { db ->
+                        db.localDataDao().saveDraft(ReplyDraft("100", 42, 0, "迟到归档", 2))
+                    })
+                    assertEquals(if (failPlayback) 1_000L else null, oldBinding.read("BV17x411w7KC", 42)?.positionMs)
+                    if (failPlayback) database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_reset")
                     oldBinding.save("BV17x411w7KC", 42, 2_000, 20_000, "旧采样", "")
-                    assertEquals(if (failHistory) 2_000L else null, oldBinding.read("BV17x411w7KC", 42)?.positionMs)
+                    assertEquals(if (failPlayback) 2_000L else null, oldBinding.read("BV17x411w7KC", 42)?.positionMs)
+                    assertCleared(database)
+                    if (failSearch) {
+                        assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptSearchOperation()) { db ->
+                            db.localDataDao().saveDraft(ReplyDraft("guest", 42, 0, "新归档", 3))
+                        })
+                        assertEquals("新归档", history.draft(42)?.text)
+                    }
                     val fresh = history.bindPlaybackProgress()
                     fresh.save("BV17x411w7KC", 42, 5_000, 20_000, "新采样", "")
                     assertEquals(5_000L, fresh.read("BV17x411w7KC", 42)?.positionMs)
@@ -197,11 +236,11 @@ class AboutResetTest {
                 process.writeText(android.os.Process.myPid().toString())
                 return
             }
-            if (failHistory) {
+            if (failSearch) {
                 database.close()
                 val reopened = PiliDatabase.create(app, "$name.db")
                 try {
-                    verifyReopened(LocalHistoryRepository(reopened, sessions, settings))
+                    verifyReopened(reopened, LocalHistoryRepository(reopened, sessions, settings))
                 } finally { reopened.close() }
             }
             assertEquals("cached media", download.readText())
