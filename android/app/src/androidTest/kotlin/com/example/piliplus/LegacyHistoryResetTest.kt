@@ -4,13 +4,17 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.DanmakuRuleFilter
+import com.example.piliplus.core.data.LegacyHiveImporter
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.WebDavRepository
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -28,7 +32,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -313,6 +320,82 @@ class LegacyHistoryResetTest {
             app.deleteDatabase("$fixture.db")
             app.deleteSharedPreferences("$fixture-playback-progress")
             files.deleteRecursively()
+        }
+    }
+
+    @Test fun emptyRestoredVideoBoxSurvivesLegacyRetry() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
+        val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val phase = InstrumentationRegistry.getArguments().getString("restorePhase")
+        val fixture = if (phase == null) "restore-${UUID.randomUUID()}" else "restore-video-process"
+        val files = File(app.cacheDir, fixture).apply { check(if (phase == "read") isDirectory else mkdir()) }
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                app.getSharedPreferences("$fixture-$name", mode)
+        }
+        val database = PiliDatabase.create(app, "$fixture.db")
+        val hive = files.resolve("hive")
+        val process = files.resolve("pid")
+        val videoKey = stringPreferencesKey("video_json")
+        val marker = files.resolve("legacy-hive-v1.video")
+        val store = PreferenceDataStoreFactory.create(scope = scope) { files.resolve("restore.preferences_pb") }
+        try {
+            withTimeout(30_000) {
+                if (phase != "read") {
+                    check(hive.mkdir())
+                    val speed = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putDouble(2.0).array()
+                    hive.resolve("video.hive").writeBytes(frame("playSpeedDefault", byteArrayOf(2) + speed))
+                    store.edit { it[videoKey] = "[]" }
+                } else {
+                    assertTrue(process.readText() != android.os.Process.myPid().toString())
+                }
+                val source = LegacyHiveImporter.importDirectory(hive)
+                assertTrue(source.issues.isEmpty())
+                assertEquals(2f, source.preferences.playbackSpeed, 0f)
+                val repository = SettingsRepository(store, scope)
+                val history = LocalHistoryRepository(database, graph.sessions, repository)
+                val migrator = LegacyHiveMigrationCoordinator(context, repository, graph.sessions, history)
+                if (phase != "read") {
+                    assertEquals("video", migrator.migrate().single().box)
+                    assertTrue(repository.storageError.value != null)
+                    assertFalse(marker.exists())
+                    MockWebServer().use { server ->
+                        server.start()
+                        repository.set("webdavUri", JsonPrimitive(server.url("/dav/").toString()))
+                        server.enqueue(MockResponse.Builder().code(207).body("""
+                            <d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/</d:href><d:propstat>
+                            <d:status>HTTP/1.1 200 OK</d:status><d:prop><d:resourcetype><d:collection/>
+                            </d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>
+                        """.trimIndent()).build())
+                        server.enqueue(MockResponse.Builder().code(201).build())
+                        server.enqueue(MockResponse.Builder().code(200).body("""{"setting":{},"video":{}}""").build())
+                        WebDavRepository(repository).restore()
+                    }
+                    assertEquals("{}", store.data.first()[videoKey])
+                    assertTrue(repository.storageError.value == null)
+                    if (phase == "write") {
+                        process.writeText(android.os.Process.myPid().toString())
+                        return@withTimeout
+                    }
+                }
+                assertFalse(marker.exists())
+                assertTrue(migrator.migrate().isEmpty())
+                assertTrue(repository.storageError.value == null)
+                assertEquals("{}", store.data.first()[videoKey])
+                assertEquals(1f, repository.preferences.value.playbackSpeed, 0f)
+                repository.importJson("""{"setting":{},"video":{"playSpeedDefault":1.5}}""")
+                assertEquals(1.5f, repository.preferences.value.playbackSpeed, 0f)
+            }
+        } finally {
+            scope.coroutineContext.job.cancelAndJoin()
+            database.close()
+            if (phase != "write") {
+                app.deleteDatabase("$fixture.db")
+                app.deleteSharedPreferences("$fixture-compose-danmaku-rules")
+                files.deleteRecursively()
+            }
         }
     }
 

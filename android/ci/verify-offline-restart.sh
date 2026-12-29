@@ -6,6 +6,7 @@ outputs=android/app/build/outputs
 package=com.example.piliplus.compose
 queue_test='com.example.piliplus.OfflineRemovalTest#failedCourseSegmentCanRetryFromQueueWithOriginalSelection'
 reset_test='com.example.piliplus.AboutResetTest#failedSearchDeletionStillRetiresOfflineProgressAndPreservesDownloads'
+restore_test='com.example.piliplus.LegacyHistoryResetTest#emptyRestoredVideoBoxSurvivesLegacyRetry'
 multipart_test='com.example.piliplus.OfflineRemovalTest#partiallyIndexedMediaCanRetryFromQueueWithoutReplacingCompletedPart'
 mkdir -p "$outputs/offline-restart"
 adb install -r -t "$outputs/apk/debug/app-debug.apk"
@@ -25,3 +26,4 @@ verify_restart() {
 verify_restart "$queue_test" cachePhase ""
 verify_restart "$multipart_test" multipartPhase multipart-
 verify_restart "$reset_test" resetPhase reset-
+verify_restart "$restore_test" restorePhase restore-

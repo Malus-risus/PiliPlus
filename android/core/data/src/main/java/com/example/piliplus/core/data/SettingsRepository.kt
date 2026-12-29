@@ -40,7 +40,8 @@ private val Context.piliSettings by preferencesDataStore("pili_settings")
 
 // Older native installs stored these Flutter localCache entries in setting_json.
 private val localCacheKeys = setOf("blackMids", "historyPause")
-private val legacySettingsSources = setOf("setting", "video", "localcache.buvid")
+private val legacySettingsBoxes = setOf("setting", "video")
+private val legacySettingsSources = legacySettingsBoxes + "localcache.buvid"
 private const val danmakuRulesSource = "localcache.danmakuFilterRules"
 private const val pendingDanmakuRulesSource = "$danmakuRulesSource.pending"
 
@@ -481,7 +482,9 @@ class SettingsRepository(
                 migrateLocalCache(prefs)
                 writeSetting(prefs, imported.setting, preservePassword = false)
                 prefs[videoKey] = imported.video.toString()
-                if (reset) prefs[legacyImportsKey] = prefs[legacyImportsKey].orEmpty() + legacySettingsSources
+                // A replacement, even an empty box, supersedes pending Hive values in the same commit.
+                val retired = if (reset) legacySettingsSources else legacySettingsBoxes
+                prefs[legacyImportsKey] = prefs[legacyImportsKey].orEmpty() + retired
             }
             _settingsGeneration.value++
             publishEdited(saved)

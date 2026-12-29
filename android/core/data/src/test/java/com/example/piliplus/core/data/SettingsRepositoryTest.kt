@@ -3,6 +3,7 @@ package com.example.piliplus.core.data
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.async
@@ -134,6 +135,28 @@ class SettingsRepositoryTest {
                 assertNull(restored.value("blackMids", PreferenceBox.VIDEO))
                 assertStoredCache()
             }
+        }
+    }
+
+    @Test fun restoreRetiresOnlyReplacedHiveBoxesAfterSuccessfulCommit() = runBlocking {
+        withTimeout(10_000) {
+            val imports = stringSetPreferencesKey("legacy_settings_imports")
+            settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            val pending = setOf("localcache.danmakuFilterRules.pending")
+            assertTrue(runCatching { settings.importJson("""{"setting":{},"video":[]}""") }.isFailure)
+            assertEquals(pending, store.data.first()[imports])
+
+            settings.importJson("""{"setting":{},"video":{}}""")
+            assertEquals(pending + setOf("setting", "video"), store.data.first()[imports])
+            settings.importLegacyPreferences(JsonObject(mapOf("themeMode" to JsonPrimitive(1))), PreferenceBox.SETTING)
+            settings.importLegacyPreferences(JsonObject(mapOf("playSpeedDefault" to JsonPrimitive(2))), PreferenceBox.VIDEO)
+            assertTrue(settings.preferences.value.setting.isEmpty())
+            assertTrue(settings.preferences.value.video.isEmpty())
+            settings.importLegacyLocalCache(JsonObject(mapOf("historyPause" to JsonPrimitive(true))))
+            assertTrue(settings.preferences.value.bool("historyPause"))
+            settings.importJson("""{"setting":{"themeMode":1},"video":{"playSpeedDefault":1.5}}""")
+            assertEquals(1.5f, settings.preferences.value.playbackSpeed, 0f)
+            assertTrue(settings.preferences.value.bool("historyPause"))
         }
     }
 
@@ -462,6 +485,8 @@ class SettingsRepositoryTest {
                 assertEquals(setOf("playSpeedDefault"), payload.getValue("video").jsonObject.keys)
 
                 webDav.restore()
+                settings.importLegacyPreferences(JsonObject(mapOf("playSpeedDefault" to JsonPrimitive(2))), PreferenceBox.VIDEO)
+                settings.importLegacyPreferences(JsonObject(mapOf("webdavUri" to JsonPrimitive(uri))), PreferenceBox.SETTING)
                 assertEquals(ThemeMode.DARK, settings.preferences.value.themeMode)
                 assertEquals(WebDavConfig(), webDav.currentConfiguration)
                 assertTrue(settings.preferences.value.video.isEmpty())
