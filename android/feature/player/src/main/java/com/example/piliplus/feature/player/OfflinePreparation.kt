@@ -15,6 +15,7 @@ enum class PreparationStatus(val label: String, val state: Int) {
     FAILED_URL("获取播放地址失败", Download.STATE_FAILED),
     PAUSED("暂停中", Download.STATE_STOPPED),
     SUBMITTED("等待中", Download.STATE_QUEUED),
+    CANCELLING("正在删除", Download.STATE_REMOVING),
 }
 
 // Persist the selection, never the signed URL or a transient error. Flutter reopens unfinished entries as waiting.
@@ -44,8 +45,9 @@ internal fun readPreparation(directory: File): OfflineDownload? {
     val episode = selection.number("episodeId").takeIf { it > 0 }
     val aid = selection.number("pugvAid").takeIf { it > 0 }
     require(("episodeId" !in selection || episode != null) && ("pugvAid" !in selection || aid != null && episode != null))
+    val status = if (data["preparationCancelled"] == JsonPrimitive(true)) PreparationStatus.CANCELLING else PreparationStatus.WAITING
     return OfflineDownload(
-        directory.name, selection.text("title"), bvid, cid, Download.STATE_QUEUED, 0f, 0, -1, Download.FAILURE_REASON_NONE,
+        directory.name, selection.text("title"), bvid, cid, status.state, 0f, 0, -1, Download.FAILURE_REASON_NONE,
         cover = selection.text("cover"), durationMs = data.number("totalTimeMilli"),
         videoTitle = selection.text("videoTitle"), pageTitle = selection.text("pageTitle"),
         sortKey = selection.number("sortKey").toInt(), ownerName = selection.text("ownerName"),
@@ -54,7 +56,7 @@ internal fun readPreparation(directory: File): OfflineDownload? {
         collectionTitle = selection.text("collectionTitle"), collectionCover = selection.text("collectionCover"),
         videoQuality = selection.number("quality").toInt(), episodeId = episode, pugvAid = aid,
         startTimeMs = created, updateTimeMs = created, entryPath = directory.absolutePath, sidecar = data,
-        preparationStatus = PreparationStatus.WAITING,
+        preparationStatus = status,
     )
 }
 

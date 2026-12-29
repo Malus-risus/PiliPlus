@@ -262,6 +262,7 @@ object OfflineDownloads {
     private val sidecars = mutableMapOf<String, JsonObject>()
     private var indexedEntries: List<OfflineDownload> = emptyList()
     private val pending = linkedMapOf<String, OfflineDownload>()
+    private val cancellationCommands = mutableSetOf<String>()
     private var pendingLoaded = false
     private var preparation: Job? = null
     private var activeId: String? = null
@@ -346,18 +347,25 @@ object OfflineDownloads {
         publishPending()
     }
 
-    private fun pausePreparation(id: String) {
-        check(pending.getValue(id).preparationStatus != PreparationStatus.SUBMITTED) { "下载记录已变化，请重新选择" }
+    private fun stopPreparation(id: String) {
         if (activeId == id) {
             preparation?.cancel()
             activeId = null
             preparation = null
         }
+    }
+
+    private fun pausePreparation(id: String) {
+        check(pending.getValue(id).preparationStatus !in listOf(PreparationStatus.SUBMITTED, PreparationStatus.CANCELLING)) {
+            "下载记录已变化，请重新选择"
+        }
+        stopPreparation(id)
         setStatus(id, PreparationStatus.PAUSED)
     }
 
     private fun startPreparation(context: Context, repository: BiliRepository, danmaku: VideoDanmakuRepository, row: OfflineDownload) {
-        if (activeId == row.id || row.preparationStatus == PreparationStatus.SUBMITTED) return
+        if (activeId == row.id || row.preparationStatus == PreparationStatus.SUBMITTED ||
+            row.preparationStatus == PreparationStatus.CANCELLING) return
         activeId?.let { pausePreparation(it) }
         activeId = row.id
         setStatus(row.id, PreparationStatus.DANMAKU)
@@ -466,15 +474,12 @@ object OfflineDownloads {
             check(readPreparation(dir)?.sameRequest(first) == true) { "下载记录已变化，请重新选择" }
             val parts = indexedEntries.filter { it.groupId == first.id }
             check(parts.all { it.sameSelection(first) && it.state != Download.STATE_REMOVING }) { "下载记录已变化，请重新选择" }
-            pausePreparation(first.id)
-            if (parts.isEmpty()) {
-                deleteOfflineSidecar(dir)
-                sidecars.remove(first.id)
-            } else {
-                retirePreparation(context, first)
-                for (part in parts) DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, part.id, false)
-            }
-            pending.remove(first.id)
+            check(pending.getValue(first.id).preparationStatus != PreparationStatus.SUBMITTED) { "下载记录已变化，请重新选择" }
+            // Keep the selection and cancellation together until Media3 has removed every indexed part.
+            saveSidecar(context, first.id, JsonObject(identity(first) + ("preparationCancelled" to JsonPrimitive(true))), emptyMap())
+            stopPreparation(first.id)
+            setStatus(first.id, PreparationStatus.CANCELLING)
+            finishCancellation(context, first, parts)
             if (pending.isEmpty()) startWaiting = null
             publishPending()
             return
@@ -485,6 +490,28 @@ object OfflineDownloads {
         }
         // Flutter clears progress for cached entries, not when cancelling the download queue.
         if (completed) OfflinePlaybackProgress.delete(context, first.cid)
+    }
+
+    private fun finishCancellation(context: Context, row: OfflineDownload, parts: List<OfflineDownload>) {
+        check(parts.all { it.sameSelection(row) }) { "下载记录已变化，请重新选择" }
+        if (parts.isEmpty()) {
+            deleteOfflineSidecar(requireNotNull(directory(context, row.id)))
+            sidecars.remove(row.id)
+            pending.remove(row.id)
+            return
+        }
+        val manager = checkNotNull(downloadManager)
+        for (part in parts) {
+            if (part.state == Download.STATE_REMOVING || !cancellationCommands.add(part.id)) continue
+            io.launch(Dispatchers.Main.immediate) {
+                try { manager.removeDownload(part.id) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) {
+                    synchronized(this@OfflineDownloads) { cancellationCommands.remove(part.id) }
+                    mutableError.value = "无法清理缓存"
+                }
+            }
+        }
     }
 
     @Synchronized
@@ -542,8 +569,10 @@ object OfflineDownloads {
             private fun reload(removed: Download? = null) {
                 io.launch {
                     try {
-                        refresh(app)
-                        if (removed != null) onRemoved(app, removed)
+                        synchronized(this@OfflineDownloads) {
+                            refresh(app)
+                            if (removed != null) onRemoved(app, removed)
+                        }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { mutableError.value = if (removed == null) "无法读取下载" else "无法清理缓存" }
                 }
@@ -603,9 +632,17 @@ object OfflineDownloads {
         }
         val previous = entries.value
         indexedEntries = values
+        cancellationCommands.retainAll(values.mapTo(mutableSetOf(), OfflineDownload::id))
+        val groups = values.groupBy(OfflineDownload::groupId)
+        for (row in pending.values.filter { it.preparationStatus == PreparationStatus.CANCELLING }) {
+            try {
+                finishCancellation(context, row, groups[row.id].orEmpty())
+            } catch (_: Exception) { mutableError.value = "无法清理缓存" }
+        }
         // The index owns the selection only after every media part is registered, not after the first add.
-        for ((groupId, parts) in values.groupBy(OfflineDownload::groupId)) {
+        for ((groupId, parts) in groups) {
             val entry = pending[groupId] ?: continue
+            if (entry.preparationStatus == PreparationStatus.CANCELLING) continue
             val count = parts.first().partCount
             if (!completeOfflineParts(parts.map(OfflineDownload::partIndex), count) || parts.any {
                 !it.sameSelection(entry) || it.state == Download.STATE_REMOVING || it.partCount != count ||

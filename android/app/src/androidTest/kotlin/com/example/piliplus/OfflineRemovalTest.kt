@@ -22,6 +22,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSourceInputStream
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
@@ -397,6 +400,20 @@ class OfflineRemovalTest {
             }
         }
 
+        fun addFirstPart(original: File) {
+            original.writeBytes(ByteArray(4096) { 1 })
+            val data = Json.parseToJsonElement(File(directory, "entry.json").readText()).jsonObject
+            val selection = data.getValue("preparation").jsonObject
+            val metadata = JsonObject(selection + mapOf(
+                "parts" to JsonPrimitive(2),
+                "progressiveDurationsMs" to JsonArray(List(2) { JsonPrimitive(10_000) }),
+            ))
+            val request = DownloadRequest.Builder("$id-part0", Uri.fromFile(original)).setMimeType(MimeTypes.VIDEO_MP4)
+                .setData(metadata.toString().encodeToByteArray()).build()
+            activity.scenario.onActivity { manager.addDownload(request, Download.STOP_REASON_NONE) }
+            compose.waitUntil(20_000) { manager.downloadIndex.getDownload(request.id)?.state == Download.STATE_COMPLETED }
+        }
+
         fun remove() {
             delayFirst?.countDown()
             val items = OfflineDownloads.entries.value.filter { it.groupId == id }
@@ -495,19 +512,10 @@ class OfflineRemovalTest {
             var leaveOnDisk = false
             try {
                 if (phase != "read") {
-                    original.writeBytes(ByteArray(4096) { 1 })
                     missing.writeBytes(ByteArray(8192) { 2 })
                     select()
                     compose.waitUntil(15_000) { urls.size == 1 }
-                    val selection = checkNotNull(retainedSelection())
-                    val metadata = JsonObject(selection + mapOf(
-                        "parts" to JsonPrimitive(2),
-                        "progressiveDurationsMs" to JsonArray(List(2) { JsonPrimitive(10_000) }),
-                    ))
-                    val firstRequest = DownloadRequest.Builder(firstId, originalUri).setMimeType(MimeTypes.VIDEO_MP4)
-                        .setData(metadata.toString().encodeToByteArray()).build()
-                    activity.scenario.onActivity { manager.addDownload(firstRequest, Download.STOP_REASON_NONE) }
-                    compose.waitUntil(20_000) { part(firstId)?.state == Download.STATE_COMPLETED }
+                    addFirstPart(original)
                     assertEquals("The stream request must still be blocked", 1L, targetUrlReleased.count)
                     assertNull(part(secondId))
                     openPartialQueue(PreparationStatus.URL)
@@ -548,6 +556,10 @@ class OfflineRemovalTest {
                 assertEquals(before.updateTimeMs, after.updateTimeMs)
                 assertEquals(before.bytesDownloaded, after.bytesDownloaded)
                 assertArrayEquals(before.request.data, after.request.data)
+                val cacheOnly = CacheDataSource.Factory().setCache(OfflineDownloads.cache(context))
+                    .setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null).createDataSource()
+                val spec = DataSpec.Builder().setUri(originalUri).setLength(4096L).build()
+                DataSourceInputStream(cacheOnly, spec).use { assertArrayEquals(ByteArray(4096) { 1 }, it.readBytes()) }
                 assertEquals(Uri.fromFile(missing), added.request.uri)
                 assertTrue(OfflineDownloads.cache(context).isCached(added.request.uri.toString(), 0, 8192))
                 assertEquals(saved.getValue("quality").jsonPrimitive.content, urls.drop(previousUrls).single().queryParameter("qn"))
@@ -556,6 +568,78 @@ class OfflineRemovalTest {
             } finally {
                 gate.countDown()
                 if (!leaveOnDisk) {
+                    remove()
+                    files.deleteRecursively()
+                }
+            }
+        }
+    }
+
+    @Test fun cancellingPartialMediaCleansCacheAndKeepsWatchProgress() {
+        val phase = InstrumentationRegistry.getArguments().getString("multipartCancelPhase")
+        val gate = CountDownLatch(1)
+        val files = File(context.cacheDir, "offline-multipart-cancel-fixture").apply { mkdirs() }
+        val original = File(files, "original.mp4")
+        val missing = File(files, "second.mp4")
+        val process = File(files, "pid")
+        val uri = Uri.fromFile(original).toString()
+        val fixture = CacheFixture(8_001_000_204L, 20, progressive = listOf(Uri.fromFile(original), Uri.fromFile(missing)), delayTargetUrl = gate)
+        with(fixture) {
+            val manifest = File(directory, "entry.json")
+            val firstId = "$id-part0"
+            val secondId = "$id-part1"
+            var leaveOnDisk = false
+            try {
+                if (phase == "read") {
+                    assertTrue(process.readText() != android.os.Process.myPid().toString())
+                } else {
+                    OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
+                    missing.writeBytes(ByteArray(8192) { 2 })
+                    select()
+                    compose.waitUntil(15_000) { urls.size == 1 }
+                    addFirstPart(original)
+                    assertTrue(OfflineDownloads.cache(context).isCached(uri, 0, 4096))
+                    assertNull(manager.downloadIndex.getDownload(secondId))
+                    assertEquals(1L, targetUrlReleased.count)
+                    openQueue()
+                    if (phase == "write") {
+                        tap(title)
+                        awaitText("暂停中")
+                        gate.countDown()
+                        assertTrue(targetUrlReleased.await(10, TimeUnit.SECONDS))
+                        // Recreate the durable state after accepting cancellation, before calling Media3.
+                        val data = Json.parseToJsonElement(manifest.readText()).jsonObject
+                        manifest.writeText(JsonObject(data + ("preparationCancelled" to JsonPrimitive(true))).toString())
+                        assertEquals(Download.STATE_COMPLETED, manager.downloadIndex.getDownload(firstId)?.state)
+                        assertNull(manager.downloadIndex.getDownload(secondId))
+                        process.writeText(android.os.Process.myPid().toString())
+                        leaveOnDisk = true
+                        return
+                    }
+                    removeSingle(title)
+                }
+                compose.waitUntil(20_000) {
+                    !directory.exists() && manager.downloadIndex.getDownload(firstId) == null &&
+                        OfflineDownloads.entries.value.none { it.cid == cid }
+                }
+                if (phase != "read") {
+                    gate.countDown()
+                    assertTrue(targetUrlReleased.await(10, TimeUnit.SECONDS))
+                    compose.waitUntil(10_000) { client.dispatcher.runningCallsCount() == 0 }
+                } else {
+                    assertTrue(requests.isEmpty() && urls.isEmpty())
+                }
+                OfflineDownloads.refresh(context)
+                assertTrue(OfflineDownloads.entries.value.none { it.cid == cid })
+                assertNull(manager.downloadIndex.getDownload(firstId))
+                assertNull(manager.downloadIndex.getDownload(secondId))
+                assertTrue(OfflineDownloads.cache(context).getCachedSpans(uri).isEmpty())
+                assertTrue(!manifest.exists())
+                assertEquals(4_000L, OfflinePlaybackProgress.read(context, cid))
+            } finally {
+                if (!leaveOnDisk) {
+                    gate.countDown()
+                    OfflinePlaybackProgress.delete(context, cid)
                     remove()
                     files.deleteRecursively()
                 }
