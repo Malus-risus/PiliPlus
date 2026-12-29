@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
@@ -49,6 +50,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -241,6 +245,8 @@ class OfflineRemovalTest {
         val cid: Long, val seconds: Int, val course: Boolean = false,
         val failSecond: AtomicBoolean = AtomicBoolean(false),
         val delayFirst: CountDownLatch? = null,
+        val progressive: List<Uri> = emptyList(),
+        val delayTargetUrl: CountDownLatch? = null,
     ) {
         val bvid = "BV17x411w7KC"
         val id = "$bvid-$cid"
@@ -286,8 +292,12 @@ class OfflineRemovalTest {
                 ]}"""
                 BiliEndpoints.ugcUrl, BiliEndpoints.ogvUrl, BiliEndpoints.pugvUrl -> {
                     if (target) urls.add(request.url)
+                    if (target) delayTargetUrl?.await(30, TimeUnit.SECONDS)
                     val video = if (!target) {
                         """{"timelength":20000,"durl":[{"length":20000,"url":"https://127.0.0.1:1/play.mp4"}]}"""
+                    } else if (progressive.isNotEmpty()) {
+                        val parts = progressive.joinToString(",") { """{"length":10000,"url":"$it"}""" }
+                        """{"timelength":20000,"durl":[$parts]}"""
                     } else {
                         """{"dash":{"duration":20,"video":[{"id":80,"base_url":"https://127.0.0.1:1/cache.m4s",
                             "mime_type":"video/mp4","segment_base":{"initialization":"0-100","index_range":"101-200"}}]}}"""
@@ -386,7 +396,9 @@ class OfflineRemovalTest {
             val items = OfflineDownloads.entries.value.filter { it.groupId == id }
             if (items.isNotEmpty()) OfflineDownloads.removeGroup(context, items)
             compose.waitUntil(20_000) {
-                !directory.exists() && manager.downloadIndex.getDownload(id) == null
+                !directory.exists() && (listOf(id) + progressive.indices.map { "$id-part$it" }).all {
+                    manager.downloadIndex.getDownload(it) == null
+                }
             }
         }
     }
@@ -440,6 +452,92 @@ class OfflineRemovalTest {
                 if (phase != "write") {
                     process.delete()
                     remove()
+                }
+            }
+        }
+    }
+
+    @Test fun partiallyIndexedMediaCanRetryFromQueueWithoutReplacingCompletedPart() {
+        val phase = InstrumentationRegistry.getArguments().getString("multipartPhase")
+        val gate = CountDownLatch(if (phase == "read") 0 else 1)
+        val files = File(context.cacheDir, "offline-multipart-fixture").apply { mkdirs() }
+        val original = File(files, "original.mp4")
+        val replacement = File(files, "absent.mp4")
+        val missing = File(files, "missing-part.mp4")
+        val process = File(files, "pid")
+        val fixture = CacheFixture(8_001_000_203L, 20, progressive = listOf(Uri.fromFile(replacement), Uri.fromFile(missing)),
+            delayTargetUrl = gate)
+        with(fixture) {
+            val firstId = "$id-part0"
+            val secondId = "$id-part1"
+            val manifest = File(directory, "entry.json")
+            val originalUri = Uri.fromFile(original)
+            fun retainedSelection() = Json.parseToJsonElement(manifest.readText()).jsonObject["preparation"] as? JsonObject
+            fun part(requestId: String) = manager.downloadIndex.getDownload(requestId)
+            var leaveOnDisk = false
+            try {
+                if (phase != "read") {
+                    original.writeBytes(ByteArray(4096) { 1 })
+                    missing.writeBytes(ByteArray(8192) { 2 })
+                    select()
+                    compose.waitUntil(15_000) { urls.size == 1 }
+                    val selection = checkNotNull(retainedSelection())
+                    val metadata = JsonObject(selection + mapOf(
+                        "parts" to JsonPrimitive(2),
+                        "progressiveDurationsMs" to JsonArray(List(2) { JsonPrimitive(10_000) }),
+                    ))
+                    val firstRequest = DownloadRequest.Builder(firstId, originalUri).setMimeType(MimeTypes.VIDEO_MP4)
+                        .setData(metadata.toString().encodeToByteArray()).build()
+                    activity.scenario.onActivity { manager.addDownload(firstRequest, Download.STOP_REASON_NONE) }
+                    compose.waitUntil(20_000) { part(firstId)?.state == Download.STATE_COMPLETED }
+                    openQueue()
+                    awaitText("获取播放地址")
+                    tap(title)
+                    awaitText("暂停中")
+                    gate.countDown()
+                } else {
+                    assertTrue(process.readText() != android.os.Process.myPid().toString())
+                    openQueue()
+                    awaitText("等待中")
+                }
+
+                val before = checkNotNull(part(firstId))
+                val saved = checkNotNull(retainedSelection())
+                assertEquals(cid, saved.getValue("cid").jsonPrimitive.long)
+                assertEquals(bvid, saved.getValue("bvid").jsonPrimitive.content)
+                assertEquals(Download.STATE_COMPLETED, before.state)
+                assertTrue(OfflineDownloads.cache(context).isCached(originalUri.toString(), 0, 4096))
+                assertNull(part(secondId))
+                assertTrue(OfflineDownloads.entries.value.single { it.groupId == id }.pendingPreparation)
+                if (phase == "write") {
+                    process.writeText(android.os.Process.myPid().toString())
+                    leaveOnDisk = true
+                    return
+                }
+
+                val previousUrls = urls.size
+                val previousSegments = requests.size
+                tap(title)
+                compose.waitUntil(20_000) {
+                    OfflineDownloads.entries.value.count { it.groupId == id && it.complete } == 2
+                }
+                val after = checkNotNull(part(firstId))
+                val added = checkNotNull(part(secondId))
+                assertEquals(originalUri, after.request.uri)
+                assertEquals(before.startTimeMs, after.startTimeMs)
+                assertEquals(before.updateTimeMs, after.updateTimeMs)
+                assertEquals(before.bytesDownloaded, after.bytesDownloaded)
+                assertArrayEquals(before.request.data, after.request.data)
+                assertEquals(Uri.fromFile(missing), added.request.uri)
+                assertTrue(OfflineDownloads.cache(context).isCached(added.request.uri.toString(), 0, 8192))
+                assertEquals(saved.getValue("quality").jsonPrimitive.content, urls.drop(previousUrls).single().queryParameter("qn"))
+                assertEquals(previousSegments, requests.size)
+                assertNull(retainedSelection())
+            } finally {
+                gate.countDown()
+                if (!leaveOnDisk) {
+                    remove()
+                    files.deleteRecursively()
                 }
             }
         }

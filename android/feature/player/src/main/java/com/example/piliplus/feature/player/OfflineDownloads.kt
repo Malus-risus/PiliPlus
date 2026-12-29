@@ -227,6 +227,8 @@ data class OfflineDownload(
     val preparationStatus: PreparationStatus? = null,
 ) {
     val pendingPreparation: Boolean get() = preparationStatus != null
+    internal fun sameSelection(other: OfflineDownload): Boolean = groupId == other.groupId && cid == other.cid && bvid == other.bvid &&
+        seasonId == other.seasonId && episodeId == other.episodeId && pugvAid == other.pugvAid
     fun sameRequest(other: OfflineDownload): Boolean = id == other.id && groupId == other.groupId && uri == other.uri &&
         startTimeMs == other.startTimeMs && cid == other.cid && bvid == other.bvid && partCount == other.partCount &&
         partIndex == other.partIndex && episodeId == other.episodeId && pugvAid == other.pugvAid &&
@@ -258,6 +260,7 @@ object OfflineDownloads {
 
     private val anonymous by lazy { BiliApiClient() }
     private val sidecars = mutableMapOf<String, JsonObject>()
+    private var indexedEntries: List<OfflineDownload> = emptyList()
     private val pending = linkedMapOf<String, OfflineDownload>()
     private var pendingLoaded = false
     private var preparation: Job? = null
@@ -334,7 +337,7 @@ object OfflineDownloads {
     }
 
     private fun publishPending() {
-        mutableEntries.value = entries.value.filterNot(OfflineDownload::pendingPreparation) + pending.values
+        mutableEntries.value = indexedEntries.filterNot { it.groupId in pending } + pending.values
     }
 
     private fun setStatus(id: String, status: PreparationStatus) {
@@ -389,23 +392,35 @@ object OfflineDownloads {
                     catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { null }
                 } else null
-                synchronized(this@OfflineDownloads) {
-                    job.ensureActive()
-                    saveSidecar(context, row.id, JsonObject(changes + info.orEmpty()), files)
-                }
                 val requests = requests(context, repository, source, selection)
                 var submitted = false
                 try {
-                    withContext(Dispatchers.Main.immediate) {
-                        synchronized(this@OfflineDownloads) {
-                            job.ensureActive()
-                            if (manager(context).downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
-                            requests.forEach {
-                                DownloadService.sendAddDownload(context, BiliDownloadService::class.java, it, true)
+                    synchronized(this@OfflineDownloads) {
+                        job.ensureActive()
+                        refresh(context)
+                        if (row.id !in pending) return@synchronized
+                        val manager = checkNotNull(downloadManager)
+                        val existingParts = indexedEntries.filter { it.groupId == row.id }.associateBy { it.id }
+                        val videoQuality = source.videoQuality.takeIf { it > 0 } ?: selection.number("quality", 80).toInt()
+                        check(existingParts.values.all { part ->
+                            part.sameSelection(row) && part.state != Download.STATE_REMOVING &&
+                                part.partCount == requests.size &&
+                                requests.getOrNull(part.partIndex)?.let { it.id == part.id && it.mimeType == part.mimeType } == true &&
+                                (source.video.isNotEmpty() || part.progressiveDurationsMs == source.progressiveDurationsMs &&
+                                    part.videoQuality == videoQuality)
+                        }) { "播放地址的分段结构已变化，请在播放器中重新添加此视频" }
+                        saveSidecar(context, row.id, JsonObject(changes + info.orEmpty()), files)
+                        if (manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+                        for (request in requests) {
+                            val part = existingParts[request.id]
+                            if (part == null || part.failed) {
+                                DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
                                 submitted = true
+                            } else if (part.state == Download.STATE_STOPPED) {
+                                DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, Download.STOP_REASON_NONE, true)
                             }
-                            setStatus(row.id, PreparationStatus.SUBMITTED)
                         }
+                        setStatus(row.id, PreparationStatus.SUBMITTED)
                     }
                 } finally {
                     if (!submitted) requests.singleOrNull()?.let { deleteManifest(context, it, row.id, selection) }
@@ -432,6 +447,11 @@ object OfflineDownloads {
         put("bvid", row.bvid)
     }
 
+    private fun retirePreparation(context: Context, row: OfflineDownload) {
+        saveSidecar(context, row.id, JsonObject(identity(row) + ("preparation" to JsonNull)), emptyMap())
+        pending.remove(row.id)
+    }
+
     @Synchronized
     fun removeGroup(context: Context, expected: List<OfflineDownload>) {
         val first = expected.first()
@@ -442,11 +462,18 @@ object OfflineDownloads {
                 expected.any { it.sameRequest(part) && it.complete == part.complete }
         }) { "下载记录已变化，请重新选择" }
         if (first.pendingPreparation) {
-            pausePreparation(first.id)
             val dir = requireNotNull(directory(context, first.id))
             check(readPreparation(dir)?.sameRequest(first) == true) { "下载记录已变化，请重新选择" }
-            deleteOfflineSidecar(dir)
-            sidecars.remove(first.id)
+            val parts = indexedEntries.filter { it.groupId == first.id }
+            check(parts.all { it.sameSelection(first) && it.state != Download.STATE_REMOVING }) { "下载记录已变化，请重新选择" }
+            pausePreparation(first.id)
+            if (parts.isEmpty()) {
+                deleteOfflineSidecar(dir)
+                sidecars.remove(first.id)
+            } else {
+                retirePreparation(context, first)
+                for (part in parts) DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, part.id, false)
+            }
             pending.remove(first.id)
             if (pending.isEmpty()) startWaiting = null
             publishPending()
@@ -466,9 +493,10 @@ object OfflineDownloads {
         val metadata = runCatching { Json.parseToJsonElement(request.data.decodeToString()).jsonObject }.getOrNull() ?: return
         val group = metadata.text("group", request.id)
         val cid = metadata.number("cid")
-        val remaining = entries.value
+        val remaining = indexedEntries
         if (remaining.any { it.id == request.id || it.groupId == group }) return
         if (remaining.none { it.uri?.path == request.uri.path }) deleteManifest(context, request, group, metadata)
+        if (group in pending) return
         sidecars.remove(group)
         val dir = directory(context, group) ?: return
         if (readOfflineSidecar(dir)?.number("cid") == cid) deleteOfflineSidecar(dir)
@@ -574,20 +602,23 @@ object OfflineDownloads {
             pendingLoaded = true
         }
         val previous = entries.value
-        // Keep the durable selection until the Media3 index has actually taken ownership.
-        for (part in values) {
-            val entry = pending[part.groupId] ?: continue
-            if (part.cid != entry.cid || part.bvid != entry.bvid) continue
-            pending.remove(part.groupId)
+        indexedEntries = values
+        // The index owns the selection only after every media part is registered, not after the first add.
+        for ((groupId, parts) in values.groupBy(OfflineDownload::groupId)) {
+            val entry = pending[groupId] ?: continue
+            val count = parts.first().partCount
+            if (!completeOfflineParts(parts.map(OfflineDownload::partIndex), count) || parts.any {
+                !it.sameSelection(entry) || it.state == Download.STATE_REMOVING || it.partCount != count ||
+                    it.id != offlineRequestId(groupId, it.partIndex, count)
+            }) continue
             try {
-                val done = JsonObject(identity(entry) + ("preparation" to JsonNull))
-                saveSidecar(context, entry.id, done, emptyMap())
+                retirePreparation(context, entry)
             } catch (_: Exception) { mutableError.value = "无法保存下载信息" }
         }
-        mutableEntries.value = values + pending.values
+        publishPending()
         if (pending.isEmpty()) startWaiting = null
         val next = pending.values.firstOrNull { it.preparationStatus == PreparationStatus.WAITING } ?: return
-        if (activeId != null || entries.value.any { it.inFlight() }) return
+        if (activeId != null || indexedEntries.any { it.inFlight() } || pending.values.any { it.inFlight() }) return
         val justCompleted = values.any { part ->
             part.complete && previous.any { it.groupId == part.groupId && !it.complete } &&
                 part.isCompleteGroup(values.filter { it.groupId == part.groupId })
@@ -597,6 +628,9 @@ object OfflineDownloads {
 
     private fun OfflineDownload.inFlight() = preparationStatus == PreparationStatus.SUBMITTED ||
         !pendingPreparation && !paused && (state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING)
+
+    private fun offlineRequestId(groupId: String, index: Int, count: Int): String =
+        if (count == 1) groupId else "$groupId-part$index"
 
     internal suspend fun enqueue(
         context: Context, repository: BiliRepository, videoDanmaku: VideoDanmakuRepository,
@@ -614,7 +648,9 @@ object OfflineDownloads {
                 pending[row.id] = row
                 publishPending()
                 startWaiting = { startPreparation(context, repository, videoDanmaku, it) }
-                if (activeId == null && entries.value.none { it.inFlight() }) startPreparation(context, repository, videoDanmaku, row)
+                if (activeId == null && indexedEntries.none { it.inFlight() } && pending.values.none { it.inFlight() }) {
+                    startPreparation(context, repository, videoDanmaku, row)
+                }
             }
         }
     }
@@ -643,7 +679,7 @@ object OfflineDownloads {
         val urls = if (source.video.isEmpty()) source.progressive else listOf(item.localConfiguration!!.uri.toString())
         require(urls.isNotEmpty()) { "没有可下载地址" }
         return urls.mapIndexed { index, url ->
-            val id = if (urls.size == 1) source.downloadId else "${source.downloadId}-part$index"
+            val id = offlineRequestId(source.downloadId, index, urls.size)
             val actualQuality = if (source.video.isEmpty()) source.videoQuality.takeIf { it > 0 } ?: quality else BiliMediaSources.videoTracks(source, quality, preferredCodecs).first().id
             val data = offlineDownloadMetadata(source, quality, audioQuality, preferredCodecs, index, urls.size, actualQuality)
             DownloadRequest.Builder(id, Uri.parse(url))
@@ -674,8 +710,12 @@ object OfflineDownloads {
     @Synchronized
     fun pause(context: Context, entry: OfflineDownload) {
         if (entry.pendingPreparation) {
+            refresh(context)
             check(pending[entry.id]?.sameRequest(entry) == true) { "下载记录已变化，请重新选择" }
             pausePreparation(entry.id)
+            for (part in indexedEntries.filter { it.sameSelection(entry) && it.inFlight() }) {
+                DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, 1, false)
+            }
         } else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, entry.id, 1, false)
     }
     fun resume(context: Context, id: String) {
