@@ -723,15 +723,19 @@ object OfflineDownloads {
                 retirePreparation(context, entry)
             } catch (_: Exception) { mutableError.value = "无法保存下载信息" }
         }
-        publishPending()
         if (pending.isEmpty()) startWaiting = null
-        val next = pending.values.firstOrNull { it.preparationStatus == PreparationStatus.WAITING } ?: return
-        if (activeId != null || indexedEntries.any { it.inFlight() } || pending.values.any { it.inFlight() }) return
-        val justCompleted = values.any { part ->
-            part.complete && previous.any { it.groupId == part.groupId && !it.complete } &&
-                part.isCompleteGroup(values.filter { it.groupId == part.groupId })
+        val next = pending.values.firstOrNull { it.preparationStatus == PreparationStatus.WAITING }
+        val start = startWaiting
+        if (next != null && start != null && activeId == null &&
+            values.none { it.inFlight() } && pending.values.none { it.inFlight() }) {
+            val justCompleted = values.any { part ->
+                part.complete && previous.any { it.groupId == part.groupId && !it.complete } &&
+                    part.isCompleteGroup(groups.getValue(part.groupId))
+            }
+            // startPreparation publishes the completion and the next active row together.
+            if (justCompleted) return start(next)
         }
-        if (justCompleted) startWaiting?.invoke(next)
+        publishPending()
     }
 
     private fun OfflineDownload.inFlight() = preparationStatus == PreparationStatus.SUBMITTED ||

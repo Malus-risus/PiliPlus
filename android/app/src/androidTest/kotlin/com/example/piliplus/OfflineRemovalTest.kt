@@ -54,6 +54,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -452,7 +458,17 @@ class OfflineRemovalTest {
                 OfflineDownloads.entries.value.single { it.cid == waiting.cid }.preparationStatus)
             waiting.assertNoMedia()
             assertTrue(waiting.requests.isEmpty())
-            gate.countDown()
+            val completed = runBlocking {
+                withTimeout(20_000) {
+                    // Capture the first completion publication inline, before any later queue refresh.
+                    val snapshot = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        OfflineDownloads.entries.first { rows -> rows.any { it.id == first.id && it.complete } }
+                    }
+                    gate.countDown()
+                    snapshot.await()
+                }
+            }
+            assertEquals(PreparationStatus.DANMAKU, completed.single { it.id == waiting.id }.preparationStatus)
             waiting.assertHandoff()
             assertEquals(Download.STATE_COMPLETED, manager.downloadIndex.getDownload(first.id)?.state)
             assertArrayEquals(waiting.first, waiting.requests.single())
