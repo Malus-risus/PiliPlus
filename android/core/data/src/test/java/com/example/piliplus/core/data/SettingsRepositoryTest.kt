@@ -338,7 +338,9 @@ class SettingsRepositoryTest {
     @Test fun replacingCorruptVideoRulesPersistsAnAuthoritativeSnapshot() = runBlocking {
         withTimeout(10_000) {
             val key = stringPreferencesKey("video_danmaku_rules")
+            val imports = stringSetPreferencesKey("legacy_settings_imports")
             settings.prepareVideoDanmakuRulesImport(hasUnmarkedHive = true)
+            assertEquals(setOf("localcache.danmakuFilterRules.pending"), store.data.first()[imports])
             val rule = DanmakuRule("cloud:7", DanmakuRuleType.WORD, "keep", cloud = true)
             for (snapshot in listOf(listOf(rule), emptyList())) {
                 store.edit { it[key] = "{" }
@@ -350,8 +352,10 @@ class SettingsRepositoryTest {
             scope.coroutineContext.job.cancelAndJoin()
             val reopened = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             try {
-                val repository = SettingsRepository(openStore(reopened), reopened)
+                val reopenedStore = openStore(reopened)
+                val repository = SettingsRepository(reopenedStore, reopened)
                 repository.ready.first { it }
+                assertEquals(setOf("localcache.danmakuFilterRules"), reopenedStore.data.first()[imports])
                 repository.importVideoDanmakuRules { error("An authoritative empty snapshot must not seed from legacy") }
                 assertTrue(repository.videoDanmakuRules.value.isEmpty())
             } finally {
