@@ -150,7 +150,9 @@ class SessionDeletionOrderTest {
         }
 
         withTimeout(TIMEOUT_MS) {
-            assertEquals(ACCOUNT_ID, relogin.await().id)
+            val renewed = relogin.await()
+            assertEquals(ACCOUNT_ID, renewed.id)
+            assertEquals(repository.currentAccount.value, renewed)
             staleRemoval.await()
             repository.select(ACCOUNT_ID) // Wait behind the queued callbacks on the repository mutex.
         }

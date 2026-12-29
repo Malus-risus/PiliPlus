@@ -271,12 +271,13 @@ class LocalHistoryRepository(
 
     inner class BoundProfile internal constructor(val mid: Long) {
         private val generation = profileGeneration
+        val roleKey = sessions.accountFor(AccountRole.MAIN)?.takeIf { it.mid == mid && !it.needsLogin }?.roleKey
         private val id = mid.toString()
         private val key = "userInfoCache:$mid"
         val session = sessions.sessionForAccount(id)
 
-        fun isCurrent() = generation == profileGeneration && sessions.isCurrent(session, AccountRole.MAIN) &&
-            sessions.accountFor(AccountRole.MAIN)?.needsLogin == false
+        fun isCurrent() = roleKey != null && generation == profileGeneration &&
+            sessions.isCurrent(session, AccountRole.MAIN) && sessions.accountFor(AccountRole.MAIN)?.roleKey == roleKey
 
         suspend fun read(): String? {
             if (!isCurrent()) return null

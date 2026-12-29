@@ -68,6 +68,8 @@ data class Account(
     val needsLogin: Boolean = false,
     // Published accounts change identity on credential replacement, even with the same public profile.
     val sessionKey: String = id,
+    // A role assignment also ends when switching away and back without replacing credentials.
+    val roleKey: String = sessionKey,
 )
 
 @Serializable
@@ -358,10 +360,7 @@ class SessionRepository(
                 )
         }
         _storageError.value = null
-        return Account(
-            account.id, account.mid, account.name, account.avatarUrl,
-            AccountRole.entries.filterTo(mutableSetOf()) { committed.roles[it] == account.id },
-        )
+        return committed.first { it.id == account.id }
     }
 
     /** The settings editor never needs an account export or access to cookies. */
@@ -715,10 +714,16 @@ class SessionRepository(
     }
 
     private fun publishRoles() {
+        val previous = _roleAccounts.value
         _roleAccounts.value = AccountRole.entries.associateWith { role ->
             val id = effectiveRoleIdLocked(role)
             if (id == null || accountTokens[id]?.deleted != false) null
-            else _accounts.value.firstOrNull { it.id == id }
+            else _accounts.value.firstOrNull { it.id == id }?.let { account ->
+                val same = previous[role]?.takeIf {
+                    it.sessionKey == account.sessionKey && it.needsLogin == account.needsLogin
+                }
+                account.copy(roleKey = same?.roleKey ?: java.util.UUID.randomUUID().toString())
+            }
         }
     }
 
@@ -731,7 +736,7 @@ class SessionRepository(
         expectedToken: AccountToken? = null,
         expectedResetGeneration: Any? = null,
         transform: suspend (StoredSessions) -> StoredSessions,
-    ): StoredSessions = mutex.withLock {
+    ): List<Account> = mutex.withLock {
         currentCoroutineContext().ensureActive()
         val snapshot = synchronized(lock) {
             check(expectedResetGeneration == null || expectedResetGeneration === resetGeneration) {
@@ -748,7 +753,7 @@ class SessionRepository(
                     },
                 )
             }
-        } ?: return@withLock synchronized(lock) { state }
+        } ?: return@withLock _accounts.value
         require(snapshot.loaded || recoverUnreadStorage) {
             "账号存储读取失败，请先重新登录或导入有效账号备份"
         }
@@ -773,7 +778,7 @@ class SessionRepository(
                     publish()
                 }
             }
-            return@withLock synchronized(lock) { state }
+            return@withLock _accounts.value
         }
         currentCoroutineContext().ensureActive()
         // Finish a started commit even if its screen goes away.
@@ -795,7 +800,7 @@ class SessionRepository(
                     visibleMainId = state.roles[AccountRole.MAIN]
                 }
                 publish()
-                state
+                _accounts.value
             }
             val previousMain = snapshot.state.roles[AccountRole.MAIN]
             if (publishMainSelection && previousMain != null && next.roles[AccountRole.MAIN] == null) {

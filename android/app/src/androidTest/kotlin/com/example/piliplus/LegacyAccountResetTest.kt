@@ -254,10 +254,40 @@ class LegacyAccountResetTest {
                 sessions.importAccounts(main)
                 val renewed = checkNotNull(sessions.accountFor(AccountRole.MAIN))
                 assertTrue(first.sessionKey != renewed.sessionKey)
-                assertEquals(first, renewed.copy(sessionKey = first.sessionKey))
+                assertTrue(first.roleKey != renewed.roleKey)
+                assertEquals(first, renewed.copy(sessionKey = first.sessionKey, roleKey = first.roleKey))
                 assertEquals(watch, sessions.accountFor(AccountRole.HEARTBEAT))
                 assertFalse(sessions.isCurrent(bound, AccountRole.MAIN))
-                assertEquals(renewed, sessions.currentAccount.value)
+                assertEquals(renewed.copy(roleKey = renewed.sessionKey), sessions.currentAccount.value)
+            }
+        }
+    }
+
+    @Test fun returningToTheSameMainCannotReviveAnOldProfileWrite() = runBlocking {
+        withFixture { fixture ->
+            fixture.openStores { sessions, history, _ ->
+                sessions.importAccounts(backup(100, "main", 0))
+                sessions.importAccounts(backup(200, "watch", 1))
+                val original = checkNotNull(sessions.accountFor(AccountRole.MAIN))
+                val watch = sessions.accountFor(AccountRole.HEARTBEAT)
+                val pending = history.bindProfile(100)
+                pending.save("original")
+                sessions.selectTemporarily("200", AccountRole.MAIN)
+                assertFalse(pending.isCurrent())
+                assertTrue(history.bindProfile(200).isCurrent())
+                sessions.selectTemporarily("100", AccountRole.MAIN)
+                val returned = checkNotNull(sessions.accountFor(AccountRole.MAIN))
+                assertEquals(original.sessionKey, returned.sessionKey)
+                assertTrue(original.roleKey != returned.roleKey)
+                assertEquals(watch, sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(pending.isCurrent())
+                pending.save("late")
+                val fresh = history.bindProfile(100)
+                assertEquals("original", fresh.read())
+                sessions.select("100")
+                assertTrue(fresh.isCurrent())
+                fresh.save("current")
+                assertEquals("current", history.bindProfile(100).read())
             }
         }
     }
