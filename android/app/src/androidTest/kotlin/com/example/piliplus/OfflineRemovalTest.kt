@@ -582,6 +582,7 @@ class OfflineRemovalTest {
         val original = File(files, "original.mp4")
         val missing = File(files, "second.mp4")
         val process = File(files, "pid")
+        val spanPath = File(files, "span")
         val uri = Uri.fromFile(original).toString()
         val fixture = CacheFixture(8_001_000_204L, 20, progressive = listOf(Uri.fromFile(original), Uri.fromFile(missing)), delayTargetUrl = gate)
         with(fixture) {
@@ -589,9 +590,17 @@ class OfflineRemovalTest {
             val firstId = "$id-part0"
             val secondId = "$id-part1"
             var leaveOnDisk = false
+            var cacheFile: File? = null
             try {
                 if (phase == "read") {
                     assertTrue(process.readText() != android.os.Process.myPid().toString())
+                    val blocked = File(spanPath.readText())
+                    cacheFile = blocked
+                    OfflineDownloads.refresh(context)
+                    assertNull(manager.downloadIndex.getDownload(firstId))
+                    assertTrue(blocked.isFile && manifest.isFile)
+                    assertEquals(PreparationStatus.CANCELLING, OfflineDownloads.entries.value.single { it.cid == cid }.preparationStatus)
+                    Os.chmod(checkNotNull(blocked.parent), 448) // 0700
                 } else {
                     OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
                     missing.writeBytes(ByteArray(8192) { 2 })
@@ -602,43 +611,50 @@ class OfflineRemovalTest {
                     assertNull(manager.downloadIndex.getDownload(secondId))
                     assertEquals(1L, targetUrlReleased.count)
                     openQueue()
+                    val blocked = checkNotNull(OfflineDownloads.cache(context).getCachedSpans(uri).single().file)
+                    cacheFile = blocked
+                    Os.chmod(checkNotNull(blocked.parent), 320) // 0500: readable, but unlink must fail.
+                    removeSingle(title)
+                    compose.waitUntil(20_000) {
+                        manager.downloadIndex.getDownload(firstId) == null
+                    }
+                    // The download screen consumes and clears storageError; observe the failure in the UI.
+                    awaitText("无法清理缓存")
+                    assertTrue(blocked.isFile && manifest.isFile)
+                    assertEquals(PreparationStatus.CANCELLING, OfflineDownloads.entries.value.single { it.cid == cid }.preparationStatus)
+                    assertTrue(OfflineDownloads.cache(context).isCached(uri, 0, 4096))
+                    assertEquals(4_000L, OfflinePlaybackProgress.read(context, cid))
+                    gate.countDown()
+                    assertTrue(targetUrlReleased.await(10, TimeUnit.SECONDS))
+                    compose.waitUntil(10_000) { client.dispatcher.runningCallsCount() == 0 }
+                    assertNull(manager.downloadIndex.getDownload(secondId))
                     if (phase == "write") {
-                        tap(title)
-                        awaitText("暂停中")
-                        gate.countDown()
-                        assertTrue(targetUrlReleased.await(10, TimeUnit.SECONDS))
-                        // Recreate the durable state after accepting cancellation, before calling Media3.
-                        val data = Json.parseToJsonElement(manifest.readText()).jsonObject
-                        manifest.writeText(JsonObject(data + ("preparationCancelled" to JsonPrimitive(true))).toString())
-                        assertEquals(Download.STATE_COMPLETED, manager.downloadIndex.getDownload(firstId)?.state)
-                        assertNull(manager.downloadIndex.getDownload(secondId))
+                        spanPath.writeText(blocked.absolutePath)
                         process.writeText(android.os.Process.myPid().toString())
                         leaveOnDisk = true
                         return
                     }
-                    removeSingle(title)
+                    Os.chmod(checkNotNull(blocked.parent), 448) // 0700
                 }
+                OfflineDownloads.refresh(context)
                 compose.waitUntil(20_000) {
                     !directory.exists() && manager.downloadIndex.getDownload(firstId) == null &&
                         OfflineDownloads.entries.value.none { it.cid == cid }
                 }
-                if (phase != "read") {
-                    gate.countDown()
-                    assertTrue(targetUrlReleased.await(10, TimeUnit.SECONDS))
-                    compose.waitUntil(10_000) { client.dispatcher.runningCallsCount() == 0 }
-                } else {
-                    assertTrue(requests.isEmpty() && urls.isEmpty())
-                }
+                if (phase == "read") assertTrue(requests.isEmpty() && urls.isEmpty())
                 OfflineDownloads.refresh(context)
                 assertTrue(OfflineDownloads.entries.value.none { it.cid == cid })
                 assertNull(manager.downloadIndex.getDownload(firstId))
                 assertNull(manager.downloadIndex.getDownload(secondId))
                 assertTrue(OfflineDownloads.cache(context).getCachedSpans(uri).isEmpty())
+                assertTrue(!checkNotNull(cacheFile).exists())
                 assertTrue(!manifest.exists())
                 assertEquals(4_000L, OfflinePlaybackProgress.read(context, cid))
             } finally {
                 if (!leaveOnDisk) {
                     gate.countDown()
+                    cacheFile?.parentFile?.takeIf(File::isDirectory)?.let { Os.chmod(it.path, 448) }
+                    OfflineDownloads.refresh(context)
                     OfflinePlaybackProgress.delete(context, cid)
                     remove()
                     files.deleteRecursively()

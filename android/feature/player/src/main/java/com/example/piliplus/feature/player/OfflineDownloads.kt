@@ -15,11 +15,14 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
+import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadRequest
 import androidx.media3.exoplayer.offline.DownloadService
+import androidx.media3.exoplayer.offline.Downloader
 import androidx.media3.exoplayer.scheduler.PlatformScheduler
 import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.scheduler.Scheduler
@@ -225,6 +228,7 @@ data class OfflineDownload(
     val episodeId: Long? = null, val pugvAid: Long? = null, val startTimeMs: Long = 0, val updateTimeMs: Long = 0,
     val localCover: String? = null, val entryPath: String? = null, val sidecar: JsonObject = JsonObject(emptyMap()),
     val preparationStatus: PreparationStatus? = null,
+    internal val progressiveCacheKey: String? = null,
 ) {
     val pendingPreparation: Boolean get() = preparationStatus != null
     internal fun sameSelection(other: OfflineDownload): Boolean = groupId == other.groupId && cid == other.cid && bvid == other.bvid &&
@@ -263,6 +267,7 @@ object OfflineDownloads {
     private var indexedEntries: List<OfflineDownload> = emptyList()
     private val pending = linkedMapOf<String, OfflineDownload>()
     private val cancellationCommands = mutableSetOf<String>()
+    private val cancellingPreparations = mutableMapOf<String, Job>()
     private var pendingLoaded = false
     private var preparation: Job? = null
     private var activeId: String? = null
@@ -347,9 +352,10 @@ object OfflineDownloads {
         publishPending()
     }
 
-    private fun stopPreparation(id: String) {
-        if (activeId == id) {
-            preparation?.cancel()
+    private fun stopPreparation(id: String): Job? {
+        if (activeId != id) return null
+        return preparation.also {
+            it?.cancel()
             activeId = null
             preparation = null
         }
@@ -475,10 +481,20 @@ object OfflineDownloads {
             val parts = indexedEntries.filter { it.groupId == first.id }
             check(parts.all { it.sameSelection(first) && it.state != Download.STATE_REMOVING }) { "下载记录已变化，请重新选择" }
             check(pending.getValue(first.id).preparationStatus != PreparationStatus.SUBMITTED) { "下载记录已变化，请重新选择" }
-            // Keep the selection and cancellation together until Media3 has removed every indexed part.
-            saveSidecar(context, first.id, JsonObject(identity(first) + ("preparationCancelled" to JsonPrimitive(true))), emptyMap())
-            stopPreparation(first.id)
+            // Persist the cache keys before Media3 can lose the request index.
+            saveSidecar(context, first.id, JsonObject(identity(first) + mapOf(
+                "preparationCancelled" to JsonPrimitive(true),
+                "cancelledProgressiveParts" to cancelledProgressiveParts(JsonObject(emptyMap()), parts),
+            )), emptyMap())
+            val stopped = stopPreparation(first.id)
+            if (stopped != null) cancellingPreparations[first.id] = stopped
             setStatus(first.id, PreparationStatus.CANCELLING)
+            if (stopped != null) io.launch {
+                stopped.join()
+                try { refresh(context.applicationContext) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { mutableError.value = "无法清理缓存" }
+            }
             finishCancellation(context, first, parts)
             if (pending.isEmpty()) startWaiting = null
             publishPending()
@@ -494,8 +510,22 @@ object OfflineDownloads {
 
     private fun finishCancellation(context: Context, row: OfflineDownload, parts: List<OfflineDownload>) {
         check(parts.all { it.sameSelection(row) }) { "下载记录已变化，请重新选择" }
+        val directory = requireNotNull(directory(context, row.id))
+        val data = requireNotNull(readOfflineSidecar(directory))
+        val previous = data.obj("cancelledProgressiveParts")
+        val keys = cancelledProgressiveParts(previous, parts)
+        if (keys != previous) {
+            saveSidecar(context, row.id, JsonObject(identity(row) + ("cancelledProgressiveParts" to keys)), emptyMap())
+        }
         if (parts.isEmpty()) {
-            deleteOfflineSidecar(requireNotNull(directory(context, row.id)))
+            if (cancellingPreparations[row.id]?.isCompleted == false) return
+            cancellingPreparations.remove(row.id)
+            for (key in keys.values.map { it.jsonPrimitive.content }.distinct()) {
+                if (indexedEntries.none { it.groupId != row.id && it.progressiveCacheKey == key }) {
+                    removeCancelledProgressiveCache(context, key)
+                }
+            }
+            deleteOfflineSidecar(directory)
             sidecars.remove(row.id)
             pending.remove(row.id)
             return
@@ -510,6 +540,33 @@ object OfflineDownloads {
                     synchronized(this@OfflineDownloads) { cancellationCommands.remove(part.id) }
                     mutableError.value = "无法清理缓存"
                 }
+            }
+        }
+    }
+
+    private fun cancelledProgressiveParts(previous: JsonObject, parts: List<OfflineDownload>) =
+        JsonObject(previous + parts.mapNotNull { part -> part.progressiveCacheKey?.let { part.id to JsonPrimitive(it) } })
+
+    private fun DownloadRequest.progressiveCacheKey(): String? =
+        if (mimeType == MimeTypes.VIDEO_MP4) customCacheKey ?: uri.toString() else null
+
+    private fun hasDeferredRemoval(context: Context, request: DownloadRequest): Boolean {
+        val key = request.progressiveCacheKey() ?: return false
+        val metadata = runCatching { Json.parseToJsonElement(request.data.decodeToString()).jsonObject }.getOrNull() ?: return false
+        val group = metadata.text("group", request.id)
+        val data = directory(context, group)?.let(::readOfflineSidecar) ?: return false
+        return data["preparationCancelled"] == JsonPrimitive(true) && data.number("cid") == metadata.number("cid") &&
+            data.text("bvid") == metadata.text("bvid") && data.obj("cancelledProgressiveParts")[request.id] == JsonPrimitive(key)
+    }
+
+    private fun removeCancelledProgressiveCache(context: Context, key: String) {
+        val cache = cache(context)
+        synchronized(cache) {
+            cache.checkInitialization()
+            for (span in cache.getCachedSpans(key)) {
+                // Media3 drops the span even when unlink fails. Leave it indexed until unlink succeeds.
+                Files.deleteIfExists(checkNotNull(span.file).toPath())
+                cache.removeSpan(span)
             }
         }
     }
@@ -560,7 +617,17 @@ object OfflineDownloads {
                 "User-Agent" to preferences.getString("user-agent", "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36").orEmpty(),
                 "Referer" to preferences.getString("referer", "https://www.bilibili.com/").orEmpty(),
             )).setConnectTimeoutMs(15_000).setReadTimeoutMs(30_000)
-        val manager = DownloadManager(app, StandaloneDatabaseProvider(app), cache(app), DefaultDataSource.Factory(app, httpFactory), Executors.newFixedThreadPool(3))
+        val factory = DefaultDownloaderFactory(CacheDataSource.Factory().setCache(cache(app))
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(app, httpFactory)), Executors.newFixedThreadPool(3))
+        val manager = DownloadManager(app, DefaultDownloadIndex(StandaloneDatabaseProvider(app))) { request ->
+            val downloader = factory.createDownloader(request)
+            object : Downloader by downloader {
+                override fun remove() {
+                    // Media3 stops the writer first; the persisted cancellation then owns physical cleanup.
+                    if (!hasDeferredRemoval(app, request)) downloader.remove()
+                }
+            }
+        }
         manager.maxParallelDownloads = 1
         manager.minRetryCount = 3
         manager.setRequirements(Requirements(Requirements.NETWORK))
@@ -613,7 +680,8 @@ object OfflineDownloads {
                     episodeId = metadata.number("episodeId").takeIf { it > 0 }, pugvAid = metadata.number("pugvAid").takeIf { it > 0 },
                     startTimeMs = download.startTimeMs, updateTimeMs = download.updateTimeMs,
                     localCover = dir?.let { File(it, "cover.jpg") }?.takeIf { it.regularFile() && extra.isNotEmpty() }?.absolutePath,
-                    entryPath = dir?.takeIf { extra.isNotEmpty() }?.absolutePath, sidecar = extra)
+                    entryPath = dir?.takeIf { extra.isNotEmpty() }?.absolutePath, sidecar = extra,
+                    progressiveCacheKey = download.request.progressiveCacheKey())
             }
         }
         if (!pendingLoaded) {
