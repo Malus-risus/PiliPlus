@@ -83,6 +83,7 @@ data class BrowseCardMetadata(
     val watchedText: String = "",
     val progressSeconds: Double? = null,
     val isVertical: Boolean = false,
+    val trendingRank: Int? = null,
 )
 
 data class BrowseFilter(

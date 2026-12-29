@@ -39,7 +39,6 @@ internal fun SearchTrending(vm: BrowseViewModel, navigate: SearchNavigate, back:
     val state by vm.state.collectAsStateWithLifecycle()
     val list = rememberLazyListState()
     val colors = MaterialTheme.colorScheme
-    val pins = state.cursor["topCount"]?.toIntOrNull() ?: 0
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val width = maxWidth.coerceAtMost(640.dp)
         val density = LocalDensity.current
@@ -66,14 +65,14 @@ internal fun SearchTrending(vm: BrowseViewModel, navigate: SearchNavigate, back:
                         Row(Modifier.fillMaxWidth().clickable { navigate("searchResult", word.arguments) }
                             .heightIn(min = 48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.width(32.dp)) {
-                                val rank = index - pins
-                                if (rank < 0) Icon(Icons.Outlined.VerticalAlignTop, "置顶", Modifier.size(17.dp),
+                                val rank = word.metadata.trendingRank
+                                if (rank == null) Icon(Icons.Outlined.VerticalAlignTop, "置顶", Modifier.size(17.dp),
                                     tint = Color(0xFFd1403e))
-                                else Text((rank + 1).toString(), fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic,
+                                else Text(rank.toString(), fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic,
                                     fontSize = 17.sp, color = when (rank) {
-                                        0 -> Color(0xFFfdad13)
-                                        1 -> Color(0xFF8aace1)
-                                        2 -> Color(0xFFdfa777)
+                                        1 -> Color(0xFFfdad13)
+                                        2 -> Color(0xFF8aace1)
+                                        3 -> Color(0xFFdfa777)
                                         else -> colors.outline
                                     })
                             }

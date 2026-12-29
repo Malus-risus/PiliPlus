@@ -96,14 +96,15 @@ internal fun searchRefererKeyword(keyword: String) = buildString {
 
 internal fun searchKeywords(data: JsonObject, full: Boolean): BrowsePage {
     val top = if (full) BrowseParsers.objects(data, "top_list") else emptyList()
-    val words = (top + BrowseParsers.objects(data, "list")).map { entry ->
+    val words = (top + BrowseParsers.objects(data, "list")).mapIndexed { index, entry ->
         val keyword = (entry["keyword"] as? JsonPrimitive)?.takeIf { it.isString }?.content
             ?: throw ApiException(-32700, "浏览响应 keyword 格式错误", entry)
         BrowseItem(keyword, entry.str("show_name", keyword), entry.str("recommend_reason").replaceFirst("·", " "),
             secureImage(entry.str("icon")), kind = BrowseKind.Text, destination = "searchResult",
-            arguments = mapOf("keyword" to keyword), raw = entry)
+            arguments = mapOf("keyword" to keyword), raw = entry,
+            metadata = BrowseCardMetadata(trendingRank = if (full && index >= top.size) index - top.size + 1 else null))
     }
-    return BrowsePage(words, cursor = mapOf("topCount" to top.size.toString()))
+    return BrowsePage(words)
 }
 
 private val searchMarkup = Regex("<[^>]*>([^<]*)</[^>]*>")

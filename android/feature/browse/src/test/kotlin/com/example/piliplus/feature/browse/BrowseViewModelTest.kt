@@ -51,6 +51,29 @@ class BrowseViewModelTest {
             }
         }
 
+    @Test fun trendingRanksStayWithTheVisibleWordsUntilRefreshReplacesThem() = runTest(dispatcher) {
+        fun word(value: String) = JsonObject(mapOf("keyword" to JsonPrimitive(value)))
+        val data = JsonObject(mapOf(
+            "top_list" to JsonArray(listOf(word("置顶甲"), word("置顶乙"))),
+            "list" to JsonArray(listOf(word("第一"), word("第二"))),
+        ))
+        var response = data
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = searchKeywords(response, full = true)
+        }, route = "searchTrending")
+        advanceUntilIdle()
+        val original = model.state.value.items
+        assertEquals(listOf(null, null, 1, 2), original.map { it.metadata.trendingRank })
+        assertEquals("置顶乙", original[1].arguments["keyword"])
+        response = JsonObject(mapOf("list" to JsonArray(listOf(word("置顶乙")))))
+        model.refresh()
+        assertTrue(model.state.value.loading)
+        assertEquals(original, model.state.value.items)
+        advanceUntilIdle()
+        assertEquals(1, model.state.value.items.single().metadata.trendingRank)
+        assertEquals(listOf("第一", "第二"), searchKeywords(data, full = false).items.map { it.id })
+    }
+
     @Test fun failedFolderAppendPreservesGridAndRetriesSamePage() = runTest(dispatcher) {
         val pages = mutableListOf<Int>()
         val vm = vm(object : BrowseDataSource {
