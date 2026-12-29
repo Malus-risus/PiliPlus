@@ -66,7 +66,6 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -149,6 +148,7 @@ fun VideoScreen(
     var background by remember { mutableStateOf(resolvedPreferences.backgroundPlay) }
     val visibility by settingsModel.danmakuVisibility.collectAsStateWithLifecycle()
     val showDanmaku = visibility ?: resolvedPreferences.showDanmaku
+    val currentShowDanmaku by rememberUpdatedState(showDanmaku)
     fun toggleDanmaku() = settingsModel.setDanmakuVisibility(!showDanmaku, live = false)
     var tripling by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0) }
@@ -464,8 +464,11 @@ fun VideoScreen(
             } else null
             player.setPlaybackSpeed(resolvedPreferences.speed); player.repeatMode = Player.REPEAT_MODE_OFF
             model.onMediaConfigured(media, configuration, positionAccepted = seekPosition != null, playWhenReady = shouldPlay)
-            // The first segment request can precede the next PlayerSurface sample.
             position = seekPosition?.let { media.globalPositionMs(it.mediaItemIndex, it.positionMs) } ?: 0L
+            // Flutter seeds the current segment once, then follows only playing position events.
+            if (currentShowDanmaku && source?.cid != media.cid) {
+                model.requestDanmaku(media.cid, danmakuSegmentIndex(position), videoDanmaku::segment)
+            }
             source = media
             ownsCurrentMedia = true
             player.playWhenReady = shouldPlay
@@ -474,12 +477,6 @@ fun VideoScreen(
         } catch (exception: Exception) { if (exception is CancellationException) throw exception; error = exception.message ?: "播放流加载失败" }
         finally { loading = false }
         }
-    }
-    LaunchedEffect(model, source?.cid, showDanmaku) {
-        val cid = source?.cid ?: return@LaunchedEffect
-        if (!showDanmaku) return@LaunchedEffect
-        snapshotFlow { danmakuSegmentIndex(position) to if (playing) position / 100 else 0L }
-            .collect { (segment, _) -> model.requestDanmaku(cid, segment, videoDanmaku::segment) }
     }
     LaunchedEffect(selectedSubtitle, source?.cid) { model.requestSubtitle(source?.subtitles?.getOrNull(selectedSubtitle)) }
     LaunchedEffect(source?.cid, resolvedPreferences.showSeekPreview) {
@@ -701,7 +698,10 @@ fun VideoScreen(
                 onPosition = { sample ->
                     val media = source
                     if (media != null && PlaybackTransport.ownerToken == ownershipToken &&
-                        isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) position = sample
+                        isPlaybackMedia(player.currentMediaItem?.mediaId, media.downloadId)) {
+                        if (showDanmaku) model.onDanmakuPosition(media.cid, sample, player.isPlaying, videoDanmaku::segment)
+                        position = sample
+                    }
                 }, fullscreen = fullPlayer && !pip, onFullscreen = ::changeFullscreen,
                 fullscreenVideoIsVertical = ratio < 1f, error = error ?: ui.error, onRetry = { reload++ },
                 onPip = { if (enterPlayerPip(context)) background = true else action { snackbar.showSnackbar("此设备无法进入画中画") } },

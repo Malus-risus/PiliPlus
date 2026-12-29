@@ -155,6 +155,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
     private var relatedRequest: Job? = null
     private val initialPosition = VideoStartPosition()
     private var danmakuCid = 0L
+    private var lastPlayingDanmakuTick = -1L
     private val danmakuRequests = mutableMapOf<Long, Job>()
     private val closedDanmakuCids = mutableSetOf<Long>()
     private var subtitleRequest: Job? = null
@@ -312,9 +313,21 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
     internal fun bindDanmakuSource(cid: Long) {
         if (cid == danmakuCid) return
         danmakuCid = cid
+        lastPlayingDanmakuTick = -1L
         danmakuRequests.values.forEach { it.cancel() }
         danmakuRequests.clear()
         mutableState.update { it.copy(danmaku = emptyList(), danmakuSendingClosed = cid in closedDanmakuCids) }
+    }
+
+    internal fun onDanmakuPosition(
+        cid: Long, positionMs: Long, playing: Boolean,
+        fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment,
+    ) {
+        if (!playing || cid != danmakuCid) return
+        val tick = positionMs / 100
+        if (tick == lastPlayingDanmakuTick) return
+        lastPlayingDanmakuTick = tick
+        requestDanmaku(cid, danmakuSegmentIndex(positionMs), fetch)
     }
 
     fun requestDanmaku(cid: Long, segment: Long, fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment) {

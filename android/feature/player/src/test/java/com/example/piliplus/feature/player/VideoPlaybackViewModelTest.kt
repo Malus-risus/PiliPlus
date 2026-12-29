@@ -78,6 +78,25 @@ class VideoPlaybackViewModelTest {
         assertEquals(3L, danmakuSegmentIndex(720_000))
     }
 
+    @Test fun pausedSamplesDoNotFetchButPlayingBackwardsAndChangingCidCanRequestSegmentOne() {
+        val asked = mutableListOf<Pair<Long, Long>>()
+        val fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment = { _, cid, segment ->
+            asked += cid to segment
+            DanmakuSegment(emptyList(), false)
+        }
+        model.bindDanmakuSource(42)
+        model.requestDanmaku(42, danmakuSegmentIndex(360_000), fetch)
+        model.onDanmakuPosition(42, 0, false, fetch)
+        model.onDanmakuPosition(42, 359_999, false, fetch)
+        model.onDanmakuPosition(42, 360_000, true, fetch)
+        assertEquals(listOf(42L to 2L), asked)
+        model.onDanmakuPosition(42, 0, true, fetch)
+        model.bindDanmakuSource(84)
+        model.onDanmakuPosition(42, 360_000, true, fetch)
+        model.onDanmakuPosition(84, 0, true, fetch)
+        assertEquals(listOf(42L to 2L, 42L to 1L, 84L to 1L), asked)
+    }
+
     @Test fun danmakuRetriesFailedSegmentsAndDoesNotReloadEmptySuccesses() {
         val asked = mutableListOf<Long>()
         val fetch: suspend (BiliRepository, Long, Long) -> DanmakuSegment = { _, cid, segment ->

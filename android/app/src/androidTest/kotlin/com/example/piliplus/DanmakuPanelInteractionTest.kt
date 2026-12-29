@@ -141,11 +141,16 @@ class DanmakuPanelInteractionTest {
         val mounted = mutableStateOf(true)
         try {
             val settings = playerSettings(scope)
-            val requests = CopyOnWriteArrayList<ByteArray>()
+            val requests = CopyOnWriteArrayList<List<Byte>>()
+            val first = grpcProto(2 to 42L, 3 to 1, 4 to 2).toList()
+            val second = grpcProto(2 to 84L, 3 to 1, 4 to 1).toList()
             val client = client(
                 pages = """[{"page":1,"cid":42,"part":"P1"},{"page":2,"cid":84,"part":"P2"}]""",
                 durationMs = 480_000,
-            ) { requests.add(it) }
+            ) { payload ->
+                requests.add(payload.toList())
+                android.util.Log.i("DanmakuPanelTest", "DmSegMobile (CID, type, segment) payloads: $requests")
+            }
             val repository = BiliRepository(BiliApiClient(client = client))
             val video = VideoDanmakuRepository(settings, awaitTestAppGraph().sessions)
             compose.setContent {
@@ -159,13 +164,12 @@ class DanmakuPanelInteractionTest {
             compose.waitUntil(10_000) {
                 requests.isNotEmpty() && compose.onAllNodesWithText("06:00 /", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            assertArrayEquals(grpcProto(2 to 42L, 3 to 1, 4 to 2), requests.single())
+            assertEquals(listOf(first), requests.toList())
             next.performClick()
             compose.waitUntil(10_000) {
                 requests.size >= 2 && compose.onAllNodesWithText("00:00 /", substring = true).fetchSemanticsNodes().isNotEmpty()
             }
-            assertEquals(2, requests.size)
-            assertArrayEquals(grpcProto(2 to 84L, 3 to 1, 4 to 1), requests.last())
+            assertEquals(listOf(first, second), requests.toList())
         } finally {
             compose.runOnIdle { mounted.value = false }
             compose.waitForIdle()
