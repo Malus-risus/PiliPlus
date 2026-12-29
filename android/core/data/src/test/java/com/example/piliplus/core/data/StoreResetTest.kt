@@ -51,7 +51,9 @@ class StoreResetTest {
         withTimeout(5_000) { entered.await() }
         assertFalse(reset.isCompleted)
         release.complete(Unit)
-        assertSame(room, reset.await())
+        // Coroutine stack-trace recovery can copy the exception and retain the original as its cause.
+        val reported = reset.await()
+        assertTrue(reported is IOException && (reported === room || reported.cause === room))
         assertTrue(cleared)
         assertSame(accounts, room.suppressed.single())
         clearIndependentStores({ cleared = false })
