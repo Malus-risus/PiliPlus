@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import android.system.Os
 import androidx.activity.compose.setContent
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -42,6 +43,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.download.DownloadScreen
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
+import com.example.piliplus.feature.player.PreparationStatus
 import com.example.piliplus.feature.player.VideoDanmakuRepository
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
@@ -259,6 +261,7 @@ class OfflineRemovalTest {
         val urls = CopyOnWriteArrayList<HttpUrl>()
         val infoRequests = CopyOnWriteArrayList<HttpUrl>()
         val returned = CountDownLatch(1)
+        val targetUrlReleased = CountDownLatch(1)
         val registeredAtFetch = AtomicBoolean()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -292,7 +295,10 @@ class OfflineRemovalTest {
                 ]}"""
                 BiliEndpoints.ugcUrl, BiliEndpoints.ogvUrl, BiliEndpoints.pugvUrl -> {
                     if (target) urls.add(request.url)
-                    if (target) delayTargetUrl?.await(30, TimeUnit.SECONDS)
+                    if (target && delayTargetUrl != null) {
+                        check(delayTargetUrl.await(90, TimeUnit.SECONDS)) { "Fixture did not release the target stream request" }
+                        targetUrlReleased.countDown()
+                    }
                     val video = if (!target) {
                         """{"timelength":20000,"durl":[{"length":20000,"url":"https://127.0.0.1:1/play.mp4"}]}"""
                     } else if (progressive.isNotEmpty()) {
@@ -474,6 +480,18 @@ class OfflineRemovalTest {
             val originalUri = Uri.fromFile(original)
             fun retainedSelection() = Json.parseToJsonElement(manifest.readText()).jsonObject["preparation"] as? JsonObject
             fun part(requestId: String) = manager.downloadIndex.getDownload(requestId)
+            fun openPartialQueue(status: PreparationStatus) {
+                OfflineDownloads.refresh(context)
+                val entries = OfflineDownloads.entries.value
+                val projection = entries.map { "${it.id}: complete=${it.complete}, preparation=${it.preparationStatus}" }
+                assertEquals(projection.toString(), listOf(status), entries.filter { it.groupId == id }.map { it.preparationStatus })
+                try {
+                    openQueue()
+                    awaitText(status.label)
+                } catch (failure: ComposeTimeoutException) {
+                    throw AssertionError("Could not enter partial group from the queue: $projection", failure)
+                }
+            }
             var leaveOnDisk = false
             try {
                 if (phase != "read") {
@@ -490,15 +508,17 @@ class OfflineRemovalTest {
                         .setData(metadata.toString().encodeToByteArray()).build()
                     activity.scenario.onActivity { manager.addDownload(firstRequest, Download.STOP_REASON_NONE) }
                     compose.waitUntil(20_000) { part(firstId)?.state == Download.STATE_COMPLETED }
-                    openQueue()
-                    awaitText("获取播放地址")
+                    assertEquals("The stream request must still be blocked", 1L, targetUrlReleased.count)
+                    assertNull(part(secondId))
+                    openPartialQueue(PreparationStatus.URL)
                     tap(title)
                     awaitText("暂停中")
                     gate.countDown()
+                    assertTrue("The blocked stream request did not resume", targetUrlReleased.await(10, TimeUnit.SECONDS))
                 } else {
                     assertTrue(process.readText() != android.os.Process.myPid().toString())
-                    openQueue()
-                    awaitText("等待中")
+                    openPartialQueue(PreparationStatus.WAITING)
+                    assertTrue(urls.isEmpty() && requests.isEmpty())
                 }
 
                 val before = checkNotNull(part(firstId))

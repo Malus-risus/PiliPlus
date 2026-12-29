@@ -16,7 +16,10 @@ for phase in write read; do
     adb shell am instrument -w -e class "$test_case" -e cachePhase "$phase" \
         "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"
     grep -Eq '^OK \(1 test\)[[:space:]]*$' "$report"
+done
 
+# Finish the course fixture (and remove its pending row) before reusing the download queue.
+for phase in write read; do
     report="$outputs/offline-restart/multipart-$phase.txt"
     adb shell am force-stop "$package"
     adb shell am instrument -w -e class "$multipart_test" -e multipartPhase "$phase" \
