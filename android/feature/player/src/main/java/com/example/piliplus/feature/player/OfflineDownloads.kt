@@ -352,12 +352,16 @@ object OfflineDownloads {
         publishPending()
     }
 
+    private fun releasePreparation() {
+        activeId = null
+        preparation = null
+    }
+
     private fun stopPreparation(id: String): Job? {
         if (activeId != id) return null
         return preparation.also {
             it?.cancel()
-            activeId = null
-            preparation = null
+            releasePreparation()
         }
     }
 
@@ -435,6 +439,8 @@ object OfflineDownloads {
                             }
                         }
                         setStatus(row.id, PreparationStatus.SUBMITTED)
+                        // A fast Media3 completion may be the only transition that starts the next row.
+                        releasePreparation()
                     }
                 } finally {
                     if (!submitted) requests.singleOrNull()?.let { deleteManifest(context, it, row.id, selection) }
@@ -446,10 +452,7 @@ object OfflineDownloads {
                 }
             } finally {
                 synchronized(this@OfflineDownloads) {
-                    if (preparation === job) {
-                        activeId = null
-                        preparation = null
-                    }
+                    if (preparation === job) releasePreparation()
                 }
             }
         }

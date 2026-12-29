@@ -438,6 +438,34 @@ class OfflineRemovalTest {
         }
     }
 
+    @Test fun completingTheFirstLocalStreamStartsTheWaitingEpisodeWithoutReopeningDownloads() {
+        val gate = CountDownLatch(1)
+        val media = File.createTempFile("queue-first", ".mp4", context.cacheDir)
+        val first = CacheFixture(nextCid++, 20, progressive = listOf(Uri.fromFile(media)), delayTargetUrl = gate)
+        val waiting = CacheFixture(nextCid++, 20, course = true)
+        try {
+            media.writeBytes(ByteArray(4096) { 1 })
+            first.select()
+            compose.waitUntil(15_000) { first.urls.size == 1 }
+            waiting.select()
+            assertEquals(PreparationStatus.WAITING,
+                OfflineDownloads.entries.value.single { it.cid == waiting.cid }.preparationStatus)
+            waiting.assertNoMedia()
+            assertTrue(waiting.requests.isEmpty())
+            gate.countDown()
+            waiting.assertHandoff()
+            assertEquals(Download.STATE_COMPLETED, manager.downloadIndex.getDownload(first.id)?.state)
+            assertArrayEquals(waiting.first, waiting.requests.single())
+            assertEquals(1, first.urls.size)
+        } finally {
+            gate.countDown()
+            try { waiting.remove() } finally {
+                first.remove()
+                media.delete()
+            }
+        }
+    }
+
     @Test fun failedCourseSegmentCanRetryFromQueueWithOriginalSelection() {
         val phase = InstrumentationRegistry.getArguments().getString("cachePhase")
         val fixture = CacheFixture(8_001_000_202L, 361, course = true, failSecond = AtomicBoolean(true))
