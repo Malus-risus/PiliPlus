@@ -66,6 +66,8 @@ data class Account(
     val avatarUrl: String = "",
     val roles: Set<AccountRole> = emptySet(),
     val needsLogin: Boolean = false,
+    // Published accounts change identity on credential replacement, even with the same public profile.
+    val sessionKey: String = id,
 )
 
 @Serializable
@@ -168,6 +170,7 @@ class SessionRepository(
     private val mutex = Mutex()
     private val lock = Any()
     internal class AccountToken {
+        val sessionKey = java.util.UUID.randomUUID().toString()
         var deleted = false
         var deletionRevision = 0L
     }
@@ -695,6 +698,7 @@ class SessionRepository(
                 account.id, account.mid, account.name, account.avatarUrl,
                 AccountRole.entries.filterTo(mutableSetOf()) { state.roles[it] == account.id },
                 account.needsLogin,
+                accountTokens.getValue(account.id).sessionKey,
             )
         }
         _accounts.value = publicAccounts

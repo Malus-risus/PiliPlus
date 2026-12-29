@@ -241,6 +241,27 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun roleSessionKeysChangeOnlyForReplacedCredentials() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                val main = backup(100, "original", 0)
+                sessions.importAccounts(main)
+                val first = checkNotNull(sessions.accountFor(AccountRole.MAIN))
+                val bound = sessions.sessionFor(AccountRole.MAIN)
+                sessions.importAccounts(backup(200, "watch", 1))
+                val watch = checkNotNull(sessions.accountFor(AccountRole.HEARTBEAT))
+                assertEquals(first, sessions.accountFor(AccountRole.MAIN))
+                sessions.importAccounts(main)
+                val renewed = checkNotNull(sessions.accountFor(AccountRole.MAIN))
+                assertTrue(first.sessionKey != renewed.sessionKey)
+                assertEquals(first, renewed.copy(sessionKey = first.sessionKey))
+                assertEquals(watch, sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(sessions.isCurrent(bound, AccountRole.MAIN))
+                assertEquals(renewed, sessions.currentAccount.value)
+            }
+        }
+    }
+
     @Test fun accountDeviceFollowsTheBoundCredentialsAcrossAnEditAndReopen() = runBlocking {
         withFixture { fixture ->
             fixture.open { sessions, _, _ ->

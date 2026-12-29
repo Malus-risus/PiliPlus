@@ -842,11 +842,13 @@ private fun AppDestination(
                 onNotice = feedback::showNotice,
             )
         }
-        "editProfile" -> {
+        "editProfile" -> key(main?.sessionKey) {
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+            val owner = remember(graph) { main?.let { graph.mine.bindProfile(it.mid) } }
+            val editor = remember(owner) { graph.mine.profileEditorRepository(owner) }
             EditProfileScreen(
-                graph.repository, onBack, onNotice = feedback::showNotice,
-                onIdentity = remember(graph.mine) { graph.mine.bindProfileEditor() },
+                editor, onBack, onNotice = feedback::showNotice,
+                onIdentity = remember(owner) { graph.mine.bindProfileEditor(owner) },
                 onOpenWeb = { url ->
                     if (preferences.bool("openInBrowser")) {
                         try {

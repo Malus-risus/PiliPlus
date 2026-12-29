@@ -4,9 +4,11 @@ import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LocalHistoryRepository.BoundProfile
 import com.example.piliplus.core.data.ThemeMode
+import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.array
 import com.example.piliplus.core.network.boolean
 import com.example.piliplus.core.network.long
@@ -26,7 +28,7 @@ internal data class MineAccounts(
     val heartbeat: Account?,
     val hasAccounts: Boolean,
 ) {
-    val historyId get() = heartbeat?.id ?: main?.id
+    val historySessionKey get() = (heartbeat ?: main)?.sessionKey
     val anonymous get() = hasAccounts && heartbeat == null
 }
 
@@ -90,16 +92,19 @@ internal class MineRepository(private val graph: AppGraph) {
         return data.mineProfile()
     }
 
-    private val identities = MutableSharedFlow<MineProfile>()
+    private val identities = MutableSharedFlow<Pair<BoundProfile, MineProfile>>()
     val identityChanges = identities.asSharedFlow()
 
-    fun bindProfileEditor(): suspend (Long, String, String) -> Unit {
-        val owner = current().main?.let { bindProfile(it.mid) }
+    fun profileEditorRepository(owner: BoundProfile?) = BiliRepository(
+        BiliApiClient(owner?.session ?: AnonymousSession, api.httpClient),
+    )
+
+    fun bindProfileEditor(owner: BoundProfile?): suspend (Long, String, String) -> Unit {
         return edit@{ mid, name, face ->
             if (owner == null || owner.mid != mid || !owner.isCurrent()) return@edit
             val updated = cachedProfile(owner)?.copy(name = name, face = face) ?: MineProfile(mid, name, face)
             if (!owner.isCurrent()) return@edit
-            identities.emit(updated)
+            identities.emit(owner to updated)
             cache(owner, updated)
         }
     }

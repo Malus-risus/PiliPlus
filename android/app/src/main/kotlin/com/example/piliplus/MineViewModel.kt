@@ -52,7 +52,8 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
     init {
         viewModelScope.launch { repository.accounts.collect(::changeAccount) }
         viewModelScope.launch {
-            repository.identityChanges.collect { identity ->
+            repository.identityChanges.collect { (owner, identity) ->
+                if (!owner.isCurrent()) return@collect
                 mutable.update { state ->
                     val profile = state.profile
                     if (profile == null || profile.mid != identity.mid) state
@@ -66,8 +67,8 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
         val old = accounts
         accounts = next
         val main = next.main
-        val changedMain = old?.main?.id != main?.id
-        if (changedMain || old?.heartbeat?.id != next.heartbeat?.id || !next.hasAccounts) {
+        val changedMain = old?.main?.sessionKey != main?.sessionKey
+        if (changedMain || old?.heartbeat?.sessionKey != next.heartbeat?.sessionKey || !next.hasAccounts) {
             privacyJob?.cancel()
             mutable.update { it.copy(anonymous = next.anonymous, privacy = null) }
         }
@@ -86,7 +87,7 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
                 loadProfile(readCache = true)
                 tabs.forEach { load(it) }
             }
-        } else if (old?.historyId != next.historyId && main != null && MineTab.HISTORY in tabs) {
+        } else if (old?.historySessionKey != next.historySessionKey && main != null && MineTab.HISTORY in tabs) {
             mutable.update { it.copy(sections = it.sections - MineTab.HISTORY) }
             load(MineTab.HISTORY)
         }
@@ -158,7 +159,8 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
                 previous.copy(error = error.message)
             }
             val now = repository.current()
-            if (owner.main.id != now.main?.id || tab == MineTab.HISTORY && owner.historyId != now.historyId) return@launch
+            if (owner.main.sessionKey != now.main?.sessionKey ||
+                tab == MineTab.HISTORY && owner.historySessionKey != now.historySessionKey) return@launch
             mutable.update { it.copy(sections = it.sections + (tab to result)) }
         }.also { jobs[tab] = it }
     }
@@ -171,13 +173,16 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
         }
         val target = card.target ?: return
         if (openJob?.isActive == true) return
-        val owner = accounts?.main ?: return
+        val owner = accounts ?: return
+        val main = owner.main ?: return
         openJob = viewModelScope.launch {
             val loading = "epId" in target.args || "seasonId" in target.args
             if (loading) mutable.update { it.copy(resolving = true) }
             try {
                 val resolved = repository.resolve(target) ?: return@launch
-                if (repository.current().main?.id == owner.id) destinations.send(tab to resolved)
+                val now = repository.current()
+                if (now.main?.sessionKey == main.sessionKey &&
+                    (tab != MineTab.HISTORY || now.historySessionKey == owner.historySessionKey)) destinations.send(tab to resolved)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -211,10 +216,10 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
     }
 
     private fun refreshLater(tab: MineTab) {
-        val id = accounts?.main?.id
+        val session = accounts?.main?.sessionKey
         viewModelScope.launch {
             delay(150)
-            if (accounts?.main?.id == id) load(tab)
+            if (accounts?.main?.sessionKey == session) load(tab)
         }
     }
 
