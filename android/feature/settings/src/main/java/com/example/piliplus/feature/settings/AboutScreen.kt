@@ -99,6 +99,7 @@ import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.data.clearIndependentStores
 import com.example.piliplus.feature.tools.ToolLog
 import java.io.IOException
 import java.time.Instant
@@ -755,11 +756,14 @@ private class AboutViewModel(
     }
 
     fun resetAllData() = runOperation("重置失败") {
-        awaitReady(AboutBackup.SETTINGS, requireReadable = false)
-        awaitReady(AboutBackup.ACCOUNTS)
-        history.clearLocalData(context)
-        sessions.resetAccounts()
-        settings.resetAll()
+        clearIndependentStores(
+            { history.clearLocalData(context) },
+            { sessions.resetAccounts() },
+            {
+                awaitReady(AboutBackup.SETTINGS, requireReadable = false)
+                settings.resetAll()
+            },
+        )
         showMessage("重置成功")
     }
 

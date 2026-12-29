@@ -1,0 +1,60 @@
+package com.example.piliplus.core.data
+
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StoreResetTest {
+    @Test fun leavingAboutDoesNotInterruptAnAcceptedReset() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var committed = false
+        val reset = async {
+            clearIndependentStores({
+                started.complete(Unit)
+                withTimeout(10_000) { release.await() }
+                committed = true
+            })
+        }
+        withTimeout(5_000) { started.await() }
+        reset.cancel()
+        release.complete(Unit)
+        reset.join()
+        assertTrue(committed)
+    }
+
+    @Test fun independentCommitsFinishBeforeReportingEachFailedStore() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val room = IOException("Room")
+        val accounts = IOException("Accounts")
+        var cleared = false
+        val reset = async {
+            runCatching {
+                clearIndependentStores(
+                    { throw room },
+                    {
+                        entered.complete(Unit)
+                        withTimeout(10_000) { release.await() }
+                        cleared = true
+                    },
+                    { throw accounts },
+                )
+            }.exceptionOrNull()
+        }
+        withTimeout(5_000) { entered.await() }
+        assertFalse(reset.isCompleted)
+        release.complete(Unit)
+        assertSame(room, reset.await())
+        assertTrue(cleared)
+        assertSame(accounts, room.suppressed.single())
+        clearIndependentStores({ cleared = false })
+        assertFalse(cleared)
+    }
+}

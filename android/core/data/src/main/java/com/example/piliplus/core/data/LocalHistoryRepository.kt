@@ -82,24 +82,26 @@ class LocalHistoryRepository(
 
     suspend fun clearLocalData(context: Context) = withContext(Dispatchers.IO) {
         progressWrites.withLock {
-            // Once Room commits, old queued samples must stay invalid even if another store fails.
-            withContext(NonCancellable) {
-                // Flutter's GStorage.clear only touches the reply box if it opened at startup.
-                val clearReplies = replyHistoryEnabled
-                searchGate.reset {
-                    database.withTransaction {
-                        dao.clearAll()
-                        dao.clearSearch()
-                        legacy.complete(LegacyImport("historyword"))
-                        local.clearAllDrafts()
-                        local.clearCache()
-                        if (clearReplies) clearSavedRepliesInTransaction()
+            // Flutter's GStorage.clear only touches the reply box if it opened at startup.
+            val clearReplies = replyHistoryEnabled
+            clearIndependentStores(
+                {
+                    searchGate.reset {
+                        database.withTransaction {
+                            dao.clearAll()
+                            dao.clearSearch()
+                            legacy.complete(LegacyImport("historyword"))
+                            local.clearAllDrafts()
+                            local.clearCache()
+                            if (clearReplies) clearSavedRepliesInTransaction()
+                        }
                     }
-                }
-                progressGeneration++
-                OfflinePlaybackProgress.clear(context)
-                if (clearReplies) deletePreservedReplies(context.filesDir)
-            }
+                    // Only a committed Room reset invalidates queued account history.
+                    progressGeneration++
+                    if (clearReplies) deletePreservedReplies(context.filesDir)
+                },
+                { OfflinePlaybackProgress.clear(context) },
+            )
         }
     }
 

@@ -1,0 +1,232 @@
+package com.example.piliplus
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.data.LocalHistoryRepository
+import com.example.piliplus.core.data.OfflinePlaybackProgress
+import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.SessionRepository
+import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.feature.settings.AboutScreen
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class AboutResetTest {
+    @get:Rule val compose = createComposeRule()
+
+    private enum class Failure { ACCOUNTS, SETTINGS, HISTORY }
+
+    @Test fun accountWriteFailureDoesNotPreventOtherStoresFromClearing() = resetWithFailure(Failure.ACCOUNTS)
+
+    @Test fun settingsWriteFailureDoesNotPreventOtherStoresFromClearing() = resetWithFailure(Failure.SETTINGS)
+
+    @Test fun failedSearchDeletionStillRetiresOfflineProgressAndPreservesDownloads() = resetWithFailure(Failure.HISTORY)
+
+    private fun resetWithFailure(failure: Failure) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val phase = InstrumentationRegistry.getArguments().getString("resetPhase").takeIf { failure == Failure.HISTORY }
+        val name = if (phase == null) "about-reset-${UUID.randomUUID()}" else "about-reset-process-test"
+        val files = File(app.cacheDir, name).apply { check(if (phase == "read") isDirectory else mkdir()) }
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                app.getSharedPreferences("${name}-${files.name}", mode)
+        }
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        val database = PiliDatabase.create(app, "$name.db")
+        try {
+            val settingsStore = ResetStore(PreferenceDataStoreFactory.create(scope = scope) { files.resolve("settings.preferences_pb") })
+            val accountsStore = ResetStore(PreferenceDataStoreFactory.create(scope = scope) { files.resolve("accounts.preferences_pb") })
+            val settings = SettingsRepository(settingsStore, scope)
+            val sessions = SessionRepository(context, scope, store = accountsStore, deviceBuvid = settings::deviceBuvid)
+            val history = LocalHistoryRepository(database, sessions, settings)
+            val failAccounts = failure == Failure.ACCOUNTS
+            val failSettings = failure == Failure.SETTINGS
+            val failHistory = failure == Failure.HISTORY
+            val accountsKey = stringPreferencesKey("encrypted_accounts_v1")
+            val settingsKey = stringPreferencesKey("setting_json")
+            val process = files.resolve("process-id")
+            val download = files.resolve("offline-media/fixture.bin")
+            fun verifyReopened(owner: LocalHistoryRepository) {
+                assertTrue(files.resolve("hive/watchprogress.hive").isFile)
+                assertNull(OfflinePlaybackProgress.read(context, 42))
+                runBlocking { withTimeout(15_000) {
+                    val migrator = LegacyHiveMigrationCoordinator(context, settings, sessions, owner)
+                    assertTrue(migrator.migrate().isEmpty())
+                    assertEquals(listOf("old"), owner.searches.first().map { it.term })
+                    assertEquals(5_000L, owner.bindPlaybackProgress().read("BV17x411w7KC", 42)?.positionMs)
+                } }
+                assertNull(OfflinePlaybackProgress.read(context, 42))
+                OfflinePlaybackProgress.save(context, 42, 4_000, OfflinePlaybackProgress.generation)
+                assertEquals(4_000L, OfflinePlaybackProgress.read(context, 42))
+                assertEquals("cached media", download.readText())
+            }
+            if (phase == "read") {
+                assertTrue(process.readText() != android.os.Process.myPid().toString())
+                runBlocking {
+                    withTimeout(10_000) {
+                        assertNull(accountsStore.data.first()[accountsKey])
+                        assertNull(settingsStore.data.first()[settingsKey])
+                        sessions.ready.first { it }
+                        settings.ready.first { it }
+                    }
+                }
+                assertNull(sessions.storageError.value)
+                assertNull(settings.storageError.value)
+                verifyReopened(history)
+                assertTrue(sessions.accounts.value.isEmpty())
+                assertNull(settings.preferences.value.buvid)
+                return
+            }
+            runBlocking {
+                withTimeout(10_000) {
+                    settings.ready.first { it }
+                    settings.set("buvid", JsonPrimitive("fixture-device"))
+                    sessions.importAccounts("""{"100":{"cookies":{"DedeUserID":"100","SESSDATA":"fixture"},"type":[0]}}""")
+                    assertTrue(accountsStore.data.first().contains(accountsKey))
+                    assertTrue(settingsStore.data.first().contains(settingsKey))
+                    assertTrue(history.replaceSearches(listOf("old")))
+                }
+            }
+            val oldBinding = history.bindPlaybackProgress()
+            runBlocking { oldBinding.save("BV17x411w7KC", 42, 1_000, 20_000, "视频", "") }
+            val generation = OfflinePlaybackProgress.generation
+            OfflinePlaybackProgress.save(context, 42, 1_000, generation)
+            assertEquals(1_000L, OfflinePlaybackProgress.read(context, 42))
+            download.apply {
+                check(parentFile!!.mkdir())
+                writeText("cached media")
+            }
+            if (failHistory) {
+                database.openHelper.writableDatabase.execSQL(
+                    "CREATE TRIGGER reject_reset BEFORE DELETE ON search_history BEGIN SELECT RAISE(ABORT, 'search reset failed'); END",
+                )
+                files.resolve("hive/watchprogress.hive").apply {
+                    check(parentFile!!.mkdir())
+                    writeBytes(watchProgressFrame())
+                }
+            }
+            accountsStore.rejectWrites = failAccounts
+            settingsStore.rejectWrites = failSettings
+
+            compose.setContent {
+                // Keep About's offline SharedPreferences and files out of the real app stores.
+                val host = LocalContext.current
+                val isolatedHost = object : ContextWrapper(host) {
+                    override fun getApplicationContext(): Context = context
+                }
+                CompositionLocalProvider(LocalContext provides isolatedHost) {
+                    PiliPlusTheme { AboutScreen(settings, sessions, history, onBack = {}) }
+                }
+            }
+            val reset = hasText("重置所有设置")
+            val fullReset = hasText("重置所有数据（含登录信息）")
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(reset)
+            compose.onNode(reset).performClick()
+            compose.onNode(fullReset and isEnabled()).performClick()
+            compose.waitUntil(10_000) {
+                when (failure) {
+                    Failure.ACCOUNTS -> accountsStore.rejected
+                    Failure.SETTINGS -> settingsStore.rejected
+                    Failure.HISTORY -> OfflinePlaybackProgress.generation != generation
+                }
+            }
+            compose.onNode(reset).performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(fullReset and isEnabled()).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+
+            runBlocking {
+                withTimeout(10_000) {
+                    accountsStore.data.first {
+                        it.contains(accountsKey) == failAccounts
+                    }
+                    settingsStore.data.first {
+                        it.contains(settingsKey) == failSettings
+                    }
+                    sessions.accounts.first {
+                        it.map { account -> account.id } == if (failAccounts) listOf("100") else emptyList()
+                    }
+                    while (OfflinePlaybackProgress.read(context, 42) != null) delay(10)
+                    assertEquals(if (failHistory) listOf("old") else emptyList(), database.historyDao().listSearches().map { it.term })
+                    assertEquals(!failHistory, database.legacyImportDao().completed("historyword"))
+                    oldBinding.save("BV17x411w7KC", 42, 2_000, 20_000, "旧采样", "")
+                    assertEquals(if (failHistory) 2_000L else null, oldBinding.read("BV17x411w7KC", 42)?.positionMs)
+                    val fresh = history.bindPlaybackProgress()
+                    fresh.save("BV17x411w7KC", 42, 5_000, 20_000, "新采样", "")
+                    assertEquals(5_000L, fresh.read("BV17x411w7KC", 42)?.positionMs)
+                }
+                assertEquals(if (failSettings) "fixture-device" else null, settings.preferences.value.buvid)
+            }
+            OfflinePlaybackProgress.save(context, 42, 3_000, generation)
+            assertNull(OfflinePlaybackProgress.read(context, 42))
+            if (phase == "write") {
+                process.writeText(android.os.Process.myPid().toString())
+                return
+            }
+            if (failHistory) {
+                database.close()
+                val reopened = PiliDatabase.create(app, "$name.db")
+                try {
+                    verifyReopened(LocalHistoryRepository(reopened, sessions, settings))
+                } finally { reopened.close() }
+            }
+            assertEquals("cached media", download.readText())
+        } finally {
+            runBlocking { job.cancelAndJoin() }
+            database.close()
+            if (phase != "write") {
+                app.deleteDatabase("$name.db")
+                app.deleteSharedPreferences("playback-progress-$name")
+                files.deleteRecursively()
+            }
+        }
+    }
+
+    private class ResetStore(private val store: DataStore<Preferences>) : DataStore<Preferences> by store {
+        @Volatile var rejectWrites = false
+        @Volatile var rejected = false
+            private set
+
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+            if (rejectWrites) {
+                rejected = true
+                throw IOException("Reset write failed")
+            }
+            return store.updateData(transform)
+        }
+    }
+}

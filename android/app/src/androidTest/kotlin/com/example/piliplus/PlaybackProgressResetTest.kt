@@ -229,16 +229,16 @@ class PlaybackProgressResetTest {
         }
     }
 
-    private fun watchProgressFrame(): ByteArray {
-        val frame = ByteBuffer.allocate(21).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(21).put(1).put(2).put('4'.code.toByte()).put('2'.code.toByte())
-            .put(1).putDouble(7_500.0)
-        val crc = CRC32().apply { update(frame.array(), 0, frame.position()) }
-        return frame.putInt(crc.value.toInt()).array()
-    }
-
     private companion object {
         const val BVID = "BV17x411w7KC"
         const val CID = 42L
     }
+}
+
+internal fun watchProgressFrame(): ByteArray {
+    val frame = ByteBuffer.allocate(21).order(ByteOrder.LITTLE_ENDIAN)
+        .putInt(21).put(1).put(2).put('4'.code.toByte()).put('2'.code.toByte())
+        .put(1).putDouble(7_500.0)
+    val crc = CRC32().apply { update(frame.array(), 0, frame.position()) }
+    return frame.putInt(crc.value.toInt()).array()
 }
