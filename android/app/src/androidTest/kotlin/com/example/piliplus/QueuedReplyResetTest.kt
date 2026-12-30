@@ -1,0 +1,244 @@
+package com.example.piliplus
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.core.app.ActivityOptionsCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.rememberRootFeedbackState
+import com.example.piliplus.feature.browse.MyReplyScreen
+import com.example.piliplus.feature.settings.AboutScreen
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class QueuedReplyResetTest {
+    @get:Rule val compose = createComposeRule()
+
+    private enum class Page { Mine, About, Replies }
+
+    @Test fun resetKeepsReplyImportedAfterConfirmationWhileHistoryIsBusy() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val files = app.cacheDir.resolve("queued-reply-reset-" + UUID.randomUUID()).apply { check(mkdir()) }
+        val isolated = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir(): File = files
+            override fun getCacheDir(): File = files
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                app.getSharedPreferences("${files.name}-$name", mode)
+        }
+        var importFile: File? = null
+        try {
+            val providerDir = app.cacheDir.resolve("browse-covers").apply { check(isDirectory || mkdirs()) }
+            val file = File.createTempFile("queued-reply-", ".json", providerDir)
+            importFile = file
+            file.writeText(replyJson(52, "重置后导入的评论"))
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.browse.cover", file)
+            val client = OkHttpClient.Builder().addInterceptor { throw IOException("Unexpected network request") }.build()
+            withIsolatedAppGraphStorage(client) { storage ->
+                storage.withGraph { graph ->
+                    graph.openReplyHistory(isolated)
+                    graph.history.importSavedReplies(Json.parseToJsonElement(replyJson(41, "重置前的评论")).jsonArray)
+                    exerciseScreens(graph, isolated, uri)
+                    graph.assertNewReplyOnly()
+                }
+                storage.withGraph { reopened ->
+                    reopened.openReplyHistory(isolated)
+                    reopened.assertNewReplyOnly()
+                }
+            }
+        } finally {
+            importFile?.delete()
+            for (name in listOf("compose-danmaku-rules", "playback-progress")) {
+                app.deleteSharedPreferences("${files.name}-$name")
+            }
+            files.deleteRecursively()
+        }
+    }
+
+    private suspend fun exerciseScreens(graph: AppGraph, context: Context, uri: Uri) {
+        val page = mutableStateOf<Page?>(Page.Mine)
+        val about = screenOwner()
+        val replies = screenOwner()
+        val resetNotice = CompletableDeferred<String>()
+        val pickerReturned = CompletableDeferred<Unit>()
+        val picker = replyPicker(context, uri, pickerReturned)
+        compose.setContent {
+            val host = LocalContext.current
+            val isolatedHost = object : ContextWrapper(host) {
+                override fun getApplicationContext(): Context = context
+            }
+            val feedback = rememberRootFeedbackState()
+            val back: () -> Unit = { page.value = Page.Mine }
+            CompositionLocalProvider(LocalContext provides isolatedHost, LocalActivityResultRegistryOwner provides picker) {
+                PiliPlusTheme {
+                    when (page.value) {
+                        Page.Mine -> Column {
+                            TextButton({ page.value = Page.About }) { Text("关于") }
+                            TextButton({ page.value = Page.Replies }) { Text("我的评论") }
+                        }
+                        Page.About -> CompositionLocalProvider(LocalViewModelStoreOwner provides about) {
+                            AboutScreen(graph.settings, graph.sessions, graph.history, onBack = back,
+                                onNotice = { resetNotice.complete(it) })
+                        }
+                        Page.Replies -> CompositionLocalProvider(LocalViewModelStoreOwner provides replies) {
+                            MyReplyScreen(graph.history, graph.repository, graph.settings, null, feedback,
+                                graph.settings.preferences.value, false, back) { route, _ -> error("Unexpected route: $route") }
+                        }
+                        null -> Unit
+                    }
+                }
+            }
+        }
+        var resetRequested = false
+        var failure: Throwable? = null
+        try {
+            compose.onNodeWithText("我的评论").performClick()
+            val old = compose.onNodeWithText("重置前的评论")
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText("重置前的评论")).fetchSemanticsNodes().isNotEmpty() }
+            old.assertIsDisplayed()
+            compose.onNodeWithContentDescription("返回").performClick()
+
+            coroutineScope {
+                val locked = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val archive = async {
+                    graph.history.withArchiveTransaction(graph.history.acceptOperation()) {
+                        locked.complete(Unit)
+                        release.await()
+                    }
+                }
+                try {
+                    withTimeout(10_000) { locked.await() }
+                    compose.onNodeWithText("关于").performClick()
+                    val reset = hasText("重置所有设置")
+                    compose.onNode(hasScrollToIndexAction()).performScrollToNode(reset)
+                    compose.onNode(reset).performClick()
+                    compose.onNodeWithText("重置所有数据（含登录信息）").performClick()
+                    resetRequested = true
+                    compose.onNodeWithContentDescription("返回").performClick()
+                    compose.onNodeWithText("我的评论").performClick()
+                    compose.onNodeWithContentDescription("导入").performClick()
+                    compose.onNodeWithText("从本地文件导入").performClick()
+                    withTimeout(10_000) { pickerReturned.await() }
+                    old.assertIsDisplayed()
+                    compose.onNodeWithText("重置后导入的评论").assertDoesNotExist()
+                } finally {
+                    release.complete(Unit)
+                }
+                assertEquals(Unit, withTimeout(10_000) { archive.await() })
+            }
+
+            val newReply = hasText("重置后导入的评论")
+            compose.waitUntil(10_000) { compose.onAllNodes(newReply).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(newReply).assertIsDisplayed()
+            old.assertDoesNotExist()
+            compose.onNodeWithContentDescription("返回").performClick()
+            compose.onNodeWithText("关于").performClick()
+            // About delivers the result from a Compose LaunchedEffect after it comes back on screen.
+            compose.waitUntil(10_000) { resetNotice.isCompleted }
+            assertEquals("重置成功", resetNotice.await())
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        } finally {
+            try {
+                if (resetRequested && !resetNotice.isCompleted) {
+                    compose.runOnIdle { page.value = Page.About }
+                    compose.waitUntil(10_000) { resetNotice.isCompleted }
+                }
+            } catch (cleanup: Throwable) {
+                val original = failure
+                if (original == null) throw cleanup
+                if (original !== cleanup) original.addSuppressed(cleanup)
+            } finally {
+                compose.runOnIdle { page.value = null }
+                compose.waitForIdle()
+                compose.runOnIdle {
+                    about.viewModelStore.clear()
+                    replies.viewModelStore.clear()
+                }
+            }
+        }
+    }
+
+    private fun screenOwner() = object : ViewModelStoreOwner {
+        override val viewModelStore = ViewModelStore()
+    }
+
+    private fun replyPicker(context: Context, uri: Uri, returned: CompletableDeferred<Unit>) = object : ActivityResultRegistryOwner {
+        override val activityResultRegistry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?,
+            ) {
+                val request = contract.createIntent(context, input)
+                assertEquals(Intent.ACTION_OPEN_DOCUMENT, request.action)
+                assertEquals(listOf("application/json", "text/plain"), request.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.toList())
+                Handler(Looper.getMainLooper()).post {
+                    check(dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri)))
+                    // MyReply takes the import ticket in the result callback before reading the file.
+                    returned.complete(Unit)
+                }
+            }
+        }
+    }
+
+    private suspend fun AppGraph.openReplyHistory(context: Context) {
+        val issues = LegacyHiveMigrationCoordinator(context, settings, sessions, history).migrate()
+        assertTrue(issues.toString(), issues.isEmpty())
+        assertTrue(history.replyHistoryEnabled)
+    }
+
+    private suspend fun AppGraph.assertNewReplyOnly() {
+        assertEquals(listOf("52" to "重置后导入的评论"), history.savedReplies().map {
+            it.getValue("id").jsonPrimitive.content to
+                it.getValue("content").jsonObject.getValue("message").jsonPrimitive.content
+        })
+    }
+
+    private fun replyJson(id: Int, message: String): String =
+        """[{"id":"$id","oid":"123","type":1,"ctime":"$id","content":{"message":"$message"}}]"""
+}

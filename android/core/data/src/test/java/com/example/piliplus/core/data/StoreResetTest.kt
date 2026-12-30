@@ -2,6 +2,7 @@ package com.example.piliplus.core.data
 
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -11,6 +12,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StoreResetTest {
+    @Test fun acceptedResetStartsItsLocalClearBeforeReturningToTheCaller() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val reset = async(start = CoroutineStart.UNDISPATCHED) {
+            clearIndependentStores({
+                started.complete(Unit)
+                release.await()
+            })
+        }
+        try {
+            assertTrue(started.isCompleted)
+            assertFalse(reset.isCompleted)
+        } finally {
+            release.complete(Unit)
+        }
+        reset.await()
+    }
+
     @Test fun leavingAboutDoesNotInterruptAnAcceptedReset() = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

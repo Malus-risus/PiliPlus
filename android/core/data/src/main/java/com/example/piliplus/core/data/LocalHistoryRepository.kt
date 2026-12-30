@@ -100,42 +100,49 @@ class LocalHistoryRepository(
         }
     }
 
-    suspend fun clearLocalData(context: Context) = withContext(Dispatchers.IO) {
+    suspend fun clearLocalData(
+        context: Context,
+        replyCutoff: HistoryOperation = acceptOperation(),
+    ) {
+        require(searchGate.owns(replyCutoff.ticket))
+        // Queue the reset before dispatching to IO so later reply imports cannot commit ahead of it.
         snapshotWrites.withLock {
-            // A pending native snapshot spans history, drafts and cache, even if search deletion fails.
-            val cutoff = searchGate.accept().sequence
-            clearIndependentStores(
-                {
-                    searchGate.reset {
-                        database.withTransaction {
-                            dao.clearSearch()
-                            legacy.complete(LegacyImport("historyword"))
+            withContext(Dispatchers.IO) {
+                // A pending native snapshot spans history, drafts and cache, even if search deletion fails.
+                val cutoff = searchGate.accept().sequence
+                clearIndependentStores(
+                    {
+                        searchGate.reset {
+                            database.withTransaction {
+                                dao.clearSearch()
+                                legacy.complete(LegacyImport("historyword"))
+                            }
                         }
-                    }
-                },
-                {
-                    dao.clearAll()
-                    progressGeneration++
-                    snapshotClearedThrough = cutoff
-                },
-                {
-                    local.clearAllDrafts()
-                    snapshotClearedThrough = cutoff
-                },
-                {
-                    local.clearCache()
-                    profileGeneration++
-                    snapshotClearedThrough = cutoff
-                },
-                {
-                    // Flutter only clears the reply box if it opened at startup.
-                    if (replyHistoryEnabled) {
-                        clearSavedRepliesLocked(cutoff)
-                        deletePreservedReplies(context.filesDir)
-                    }
-                },
-                { OfflinePlaybackProgress.clear(context) },
-            )
+                    },
+                    {
+                        dao.clearAll()
+                        progressGeneration++
+                        snapshotClearedThrough = cutoff
+                    },
+                    {
+                        local.clearAllDrafts()
+                        snapshotClearedThrough = cutoff
+                    },
+                    {
+                        local.clearCache()
+                        profileGeneration++
+                        snapshotClearedThrough = cutoff
+                    },
+                    {
+                        // Flutter only clears the reply box if it opened at startup.
+                        if (replyHistoryEnabled) {
+                            clearSavedRepliesLocked(replyCutoff.ticket.sequence)
+                            deletePreservedReplies(context.filesDir)
+                        }
+                    },
+                    { OfflinePlaybackProgress.clear(context) },
+                )
+            }
         }
     }
 

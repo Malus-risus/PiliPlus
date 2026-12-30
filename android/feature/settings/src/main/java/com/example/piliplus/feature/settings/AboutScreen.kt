@@ -106,6 +106,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -757,16 +758,19 @@ private class AboutViewModel(
         showMessage("重置成功")
     }
 
-    fun resetAllData() = runOperation("重置失败") {
-        clearIndependentStores(
-            { history.clearLocalData(context) },
-            { sessions.resetAccounts() },
-            {
-                awaitReady(AboutBackup.SETTINGS, requireReadable = false)
-                settings.resetAll()
-            },
-        )
-        showMessage("重置成功")
+    fun resetAllData() {
+        val replyCutoff = history.acceptOperation()
+        runOperation("重置失败", start = CoroutineStart.UNDISPATCHED) {
+            clearIndependentStores(
+                { history.clearLocalData(context, replyCutoff) },
+                { sessions.resetAccounts() },
+                {
+                    awaitReady(AboutBackup.SETTINGS, requireReadable = false)
+                    settings.resetAll()
+                },
+            )
+            showMessage("重置成功")
+        }
     }
 
     fun exportArchive(uri: Uri, isTablet: Boolean) = runOperation("导出失败") {
@@ -866,6 +870,7 @@ private class AboutViewModel(
         failureMessage: String,
         importError: Boolean = false,
         clearingCache: Boolean = false,
+        start: CoroutineStart = CoroutineStart.DEFAULT,
         action: suspend () -> Unit,
     ) {
         if (mutableUiState.value.busy) {
@@ -873,7 +878,7 @@ private class AboutViewModel(
             return
         }
         mutableUiState.update { it.copy(busy = true, clearingCache = clearingCache, importError = null) }
-        viewModelScope.launch {
+        viewModelScope.launch(start = start) {
             try {
                 action()
             } catch (cancelled: CancellationException) {
