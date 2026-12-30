@@ -1,21 +1,36 @@
 package com.example.piliplus
 
+import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.core.app.ActivityOptionsCompat
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalCacheEntry
 import com.example.piliplus.core.data.LocalHistoryRepository
@@ -29,6 +44,7 @@ import com.example.piliplus.feature.settings.AboutScreen
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import java.util.zip.ZipFile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +55,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,8 +81,18 @@ class AboutResetTest {
 
     private fun resetWithFailure(failure: Failure) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val phase = InstrumentationRegistry.getArguments().getString("resetPhase").takeIf { failure == Failure.SEARCH }
-        val name = if (phase == null) "about-reset-${UUID.randomUUID()}" else "about-reset-process-test"
+        val phaseArgument = when (failure) {
+            Failure.SEARCH -> "resetPhase"
+            Failure.PROFILE -> "profileResetPhase"
+            else -> null
+        }
+        val phase = phaseArgument?.let { InstrumentationRegistry.getArguments().getString(it) }
+        check(phase == null || phase == "write" || phase == "read")
+        val name = when {
+            phase == null -> "about-reset-${UUID.randomUUID()}"
+            failure == Failure.PROFILE -> "about-profile-reset-process-test"
+            else -> "about-reset-process-test"
+        }
         val files = File(app.cacheDir, name).apply { check(if (phase == "read") isDirectory else mkdir()) }
         val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
@@ -90,13 +117,17 @@ class AboutResetTest {
             val failProfile = failure == Failure.PROFILE
             val accountsKey = stringPreferencesKey("encrypted_accounts_v1")
             val settingsKey = stringPreferencesKey("setting_json")
+            val profileDeletesKey = stringPreferencesKey("encrypted_profile_deletes_v1")
             val process = files.resolve("process-id")
             val download = files.resolve("offline-media/fixture.bin")
+            val originalProfile = """{"mid":100,"name":"旧资料","face":""}"""
+            val freshProfile = """{"mid":100,"name":"新资料","face":""}"""
+            val cleanupError = "账号资料缓存清理失败"
             suspend fun assertCleared(db: PiliDatabase) {
                 assertNull(db.localDataDao().draft("100", 42, 0))
                 val row = db.localDataDao().cache("100", "userInfoCache:100", 0)
                 if (failProfile) {
-                    assertEquals("{}", row?.json)
+                    assertEquals(originalProfile, row?.json)
                     assertFalse(history.canArchiveCacheEntry("100", "userInfoCache:100"))
                 } else assertNull(row)
                 if (!failPlayback) assertNull(db.historyDao().progress("100", "BV17x411w7KC", 42))
@@ -117,8 +148,37 @@ class AboutResetTest {
                 assertEquals(4_000L, OfflinePlaybackProgress.read(context, 42))
                 assertEquals("cached media", download.readText())
             }
+            suspend fun restoreProfileOwner(): LocalHistoryRepository.BoundProfile {
+                sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"restored"},"type":[0]}}""")
+                val newBuvid = checkNotNull(settings.preferences.value.buvid)
+                assertTrue(newBuvid.startsWith("XY"))
+                assertEquals(newBuvid, sessions.buvidFor("https://api.bilibili.com/"))
+                assertEquals(JsonPrimitive(newBuvid), settingsStore.data.first()[settingsKey]?.let {
+                    Json.parseToJsonElement(it).jsonObject["buvid"]
+                })
+                return history.bindProfile(100).also {
+                    assertTrue(it.isCurrent())
+                    assertNull(it.read())
+                }
+            }
+            fun showAbout(picker: ActivityResultRegistryOwner? = null) {
+                compose.setContent {
+                    // Keep About's offline SharedPreferences and files out of the real app stores.
+                    val host = LocalContext.current
+                    val isolatedHost = object : ContextWrapper(host) {
+                        override fun getApplicationContext(): Context = context
+                    }
+                    CompositionLocalProvider(
+                        LocalContext provides isolatedHost,
+                        LocalActivityResultRegistryOwner provides checkNotNull(picker ?: LocalActivityResultRegistryOwner.current),
+                    ) {
+                        PiliPlusTheme { AboutScreen(settings, sessions, history, onBack = {}) }
+                    }
+                }
+            }
             if (phase == "read") {
-                assertTrue(process.readText() != android.os.Process.myPid().toString())
+                val writePid = process.readText().toInt()
+                assertTrue("Reset write and read must run in different processes", writePid != Process.myPid())
                 runBlocking {
                     withTimeout(10_000) {
                         assertNull(accountsStore.data.first()[accountsKey])
@@ -129,9 +189,61 @@ class AboutResetTest {
                 }
                 assertNull(sessions.storageError.value)
                 assertNull(settings.storageError.value)
-                verifyReopened(database, history)
                 assertTrue(sessions.accounts.value.isEmpty())
                 assertNull(settings.preferences.value.buvid)
+                if (failProfile) {
+                    assertNull(sessions.accountFor(AccountRole.MAIN))
+                    assertEquals(cleanupError, sessions.profileCleanupError.value)
+                    assertNull(OfflinePlaybackProgress.read(context, 42))
+                    assertEquals("cached media", download.readText())
+                    val owner = runBlocking { withTimeout(10_000) {
+                        assertTrue(accountsStore.data.first().contains(profileDeletesKey))
+                        assertCleared(database)
+                        assertNull(history.bindProfile(100).read())
+                        assertTrue(database.historyDao().listSearches().isEmpty())
+                        assertTrue(database.legacyImportDao().completed("historyword"))
+                        restoreProfileOwner().also {
+                            assertTrue(accountsStore.data.first().contains(accountsKey))
+                            assertTrue(accountsStore.data.first().contains(profileDeletesKey))
+                            assertEquals(cleanupError, sessions.profileCleanupError.value)
+                            assertCleared(database)
+                        }
+                    } }
+                    val zip = files.resolve("profile-reset.zip")
+                    showAbout(archivePicker(zip))
+                    val archive = hasText("导入/导出所有数据")
+                    compose.onNode(hasScrollToIndexAction()).performScrollToNode(archive)
+                    compose.onNode(archive).performClick()
+                    compose.onNode(hasAnyAncestor(isDialog()) and hasText("导出到压缩包")).performClick()
+                    compose.waitUntil(15_000) {
+                        zip.isFile && runCatching { ZipFile(zip).use { it.getEntry("local_data.json") != null } }.getOrDefault(false)
+                    }
+                    ZipFile(zip).use { result ->
+                        fun read(name: String) = result.getInputStream(result.getEntry(name)).bufferedReader().use {
+                            Json.parseToJsonElement(it.readText()).jsonObject
+                        }
+                        assertEquals(JsonPrimitive("restored"), read("account.json").getValue("100")
+                            .jsonObject.getValue("cookies").jsonObject["SESSDATA"])
+                        assertTrue(read("local_data.json").getValue("local_cache").jsonArray.isEmpty())
+                    }
+                    runBlocking { withTimeout(10_000) {
+                        assertCleared(database)
+                        assertNull(owner.read())
+                        database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
+                        owner.save(freshProfile)
+                        assertEquals(freshProfile, history.bindProfile(100).read())
+                        assertFalse(accountsStore.data.first().contains(profileDeletesKey))
+                        assertNull(sessions.profileCleanupError.value)
+                        assertTrue(history.canArchiveCacheEntry("100", "userInfoCache:100"))
+                        val playback = history.bindPlaybackProgress()
+                        playback.save("BV17x411w7KC", 42, 5_000, 20_000, "新采样", "")
+                        assertEquals(5_000L, playback.read("BV17x411w7KC", 42)?.positionMs)
+                    } }
+                    OfflinePlaybackProgress.save(context, 42, 4_000, OfflinePlaybackProgress.generation)
+                    assertEquals(4_000L, OfflinePlaybackProgress.read(context, 42))
+                    assertEquals("cached media", download.readText())
+                    reportProfileResetPhase("read")
+                } else verifyReopened(database, history)
                 return
             }
             runBlocking {
@@ -151,9 +263,10 @@ class AboutResetTest {
                 assertEquals(1_000L, database.historyDao().progress("100", "BV17x411w7KC", 42)?.positionMs)
                 val local = database.localDataDao()
                 local.saveDraft(ReplyDraft("100", 42, 0, "旧草稿", 1))
-                local.saveCache(LocalCacheEntry("100", "userInfoCache:100", "{}", Long.MAX_VALUE))
+                local.saveCache(LocalCacheEntry("100", "userInfoCache:100", originalProfile, Long.MAX_VALUE))
                 assertEquals("旧草稿", local.draft("100", 42, 0)?.text)
-                assertEquals("{}", local.cache("100", "userInfoCache:100", 0)?.json)
+                assertEquals(originalProfile, local.cache("100", "userInfoCache:100", 0)?.json)
+                if (failProfile) assertEquals(originalProfile, history.bindProfile(100).read())
             }
             val generation = OfflinePlaybackProgress.generation
             OfflinePlaybackProgress.save(context, 42, 1_000, generation)
@@ -180,16 +293,7 @@ class AboutResetTest {
             accountsStore.rejectWrites = failAccounts
             settingsStore.rejectWrites = failSettings
 
-            compose.setContent {
-                // Keep About's offline SharedPreferences and files out of the real app stores.
-                val host = LocalContext.current
-                val isolatedHost = object : ContextWrapper(host) {
-                    override fun getApplicationContext(): Context = context
-                }
-                CompositionLocalProvider(LocalContext provides isolatedHost) {
-                    PiliPlusTheme { AboutScreen(settings, sessions, history, onBack = {}) }
-                }
-            }
+            showAbout()
             val reset = hasText("重置所有设置")
             val fullReset = hasText("重置所有数据（含登录信息）")
             compose.onNode(hasScrollToIndexAction()).performScrollToNode(reset)
@@ -236,20 +340,18 @@ class AboutResetTest {
                     assertEquals(if (failPlayback) 2_000L else null, oldBinding.read("BV17x411w7KC", 42)?.positionMs)
                     assertCleared(database)
                     if (failProfile) {
-                        assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
-                        sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"restored"},"type":[0]}}""")
-                        val newBuvid = checkNotNull(settings.preferences.value.buvid)
-                        assertTrue(newBuvid.startsWith("XY"))
-                        assertEquals(newBuvid, sessions.buvidFor("https://api.bilibili.com/"))
-                        assertEquals(JsonPrimitive(newBuvid), settingsStore.data.first()[settingsKey]?.let {
-                            Json.parseToJsonElement(it).jsonObject["buvid"]
-                        })
-                        val owner = history.bindProfile(100)
-                        assertTrue(owner.isCurrent())
-                        assertNull(owner.read())
+                        assertEquals(cleanupError, sessions.profileCleanupError.value)
+                        if (phase == "write") {
+                            assertTrue(accountsStore.data.first().contains(profileDeletesKey))
+                            assertNull(sessions.accountFor(AccountRole.MAIN))
+                            assertNull(sessions.storageError.value)
+                            assertEquals("cached media", download.readText())
+                            return@withTimeout
+                        }
+                        val owner = restoreProfileOwner()
                         database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
-                        owner.save("fresh")
-                        assertEquals("fresh", owner.read())
+                        owner.save(freshProfile)
+                        assertEquals(freshProfile, owner.read())
                     }
                     if (failSearch) {
                         assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptSearchOperation()) { db ->
@@ -264,7 +366,7 @@ class AboutResetTest {
             }
             OfflinePlaybackProgress.save(context, 42, 3_000, generation)
             assertNull(OfflinePlaybackProgress.read(context, 42))
-            if (failProfile) {
+            if (failProfile && phase == null) {
                 // Confirm the second reset after the cache has recovered and received new data.
                 val beforeRetry = OfflinePlaybackProgress.generation
                 compose.onNode(fullReset and isEnabled()).performClick()
@@ -285,7 +387,8 @@ class AboutResetTest {
                 }
             }
             if (phase == "write") {
-                process.writeText(android.os.Process.myPid().toString())
+                process.writeText(Process.myPid().toString())
+                if (failProfile) reportProfileResetPhase("write")
                 return
             }
             if (failSearch) {
@@ -303,6 +406,28 @@ class AboutResetTest {
                 app.deleteDatabase("$name.db")
                 app.deleteSharedPreferences("playback-progress-$name")
                 files.deleteRecursively()
+            }
+        }
+    }
+
+    private fun reportProfileResetPhase(phase: String) {
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
+            putString("profile_reset_phase", phase)
+        })
+    }
+
+    private fun archivePicker(file: File) = object : ActivityResultRegistryOwner {
+        override val activityResultRegistry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                val intent = contract.createIntent(InstrumentationRegistry.getInstrumentation().targetContext, input)
+                assertEquals(Intent.ACTION_CREATE_DOCUMENT, intent.action)
+                assertEquals("application/zip", intent.type)
+                Handler(Looper.getMainLooper()).post {
+                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
+                }
             }
         }
     }
