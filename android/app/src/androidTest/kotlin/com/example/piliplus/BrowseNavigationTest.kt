@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.foundation.layout.Box
@@ -543,16 +544,36 @@ class BrowseNavigationTest {
             val mainDraft = "主评论草稿"
             val childDraft = "子评论回复草稿"
 
-            fun closeEditor() {
-                // Hide the IME first so Back reaches the editor on both Android versions.
-                compose.onNode(hasContentDescription("更多") and inDialog).performClick()
-                withInteractiveWindows { automation ->
-                    compose.waitUntil(5_000) {
-                        automation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-                    }
+            fun closeEditor() = withInteractiveWindows { automation ->
+                fun windows() = automation.windows.map { "${it.id}/${it.type}/focused=${it.isFocused}" }
+                fun List<AccessibilityWindowInfo>.editorWindow() = firstOrNull {
+                    it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
                 }
+                var editorWindowId: Int? = null
+                compose.waitUntil("editor window focused with visible IME", 5_000) {
+                    val current = automation.windows
+                    editorWindowId = current.editorWindow()?.id
+                    editorWindowId != null && current.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                }
+                editor.assertIsDisplayed().assertIsEnabled()
+                compose.onNode(hasContentDescription("更多") and inDialog).performClick()
+                compose.onNode(hasText("视频进度") and inDialog).assertIsDisplayed()
+                compose.waitUntil("IME dismissed with editor window still focused", 5_000) {
+                    val current = automation.windows
+                    current.editorWindow()?.id == editorWindowId &&
+                        current.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                }
+                Log.i("ReplyEditorBack", "before Back: ${windows()}")
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                editor.assertDoesNotExist()
+                val dialogEditor = hasSetTextAction() and inDialog
+                try {
+                    compose.waitUntil("editor closed after one Back", 5_000) {
+                        compose.onAllNodes(dialogEditor).fetchSemanticsNodes().isEmpty()
+                    }
+                } finally {
+                    Log.i("ReplyEditorBack", "after Back: ${windows()}")
+                }
+                compose.onNode(isDialog()).assertDoesNotExist()
             }
 
             fun openThread() {
