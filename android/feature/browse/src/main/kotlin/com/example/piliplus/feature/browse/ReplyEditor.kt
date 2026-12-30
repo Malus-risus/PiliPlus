@@ -25,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -130,7 +131,9 @@ internal fun ReplyEditor(
                 shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)) {
                 Column {
                     val hint = state.rootText?.takeIf { "可发" in it || "可见" in it } ?: "输入回复内容"
-                    ReplyInput(draft, hint, focus, !state.busy) { next ->
+                    ReplyInput(draft, hint, focus, !state.busy, onFocused = {
+                        if (panel == ReplyPanel.More || panel == ReplyPanel.Emote) panel = ReplyPanel.Keyboard
+                    }) { next ->
                         vm.changeReply(next)
                         val cursor = next.value.selection.end
                         if (next.value.text.length == draft.value.text.length + 1 &&
@@ -240,7 +243,8 @@ internal fun rememberPublishPanelHeight(): Dp {
 internal fun ReplyInput(
     draft: ReplyDraft, hint: String, focus: FocusRequester, enabled: Boolean,
     modifier: Modifier = Modifier.padding(start = 15.dp, end = 15.dp, top = 12.dp, bottom = 10.dp),
-    maxLines: Int = 8, keyboardActions: KeyboardActions = KeyboardActions.Default, edit: (ReplyDraft) -> Unit,
+    maxLines: Int = 8, keyboardActions: KeyboardActions = KeyboardActions.Default,
+    onFocused: () -> Unit = {}, edit: (ReplyDraft) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -253,7 +257,8 @@ internal fun ReplyInput(
     }
     BasicTextField(
         value = draft.value.copy(annotatedString = text), onValueChange = { edit(draft.edit(it)) },
-        modifier = modifier.fillMaxWidth().focusRequester(focus), enabled = enabled,
+        modifier = modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onFocused() },
+        enabled = enabled,
         keyboardActions = keyboardActions,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
         minLines = 4, maxLines = maxLines, cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it },

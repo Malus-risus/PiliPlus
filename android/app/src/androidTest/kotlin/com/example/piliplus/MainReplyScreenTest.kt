@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextEquals
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,6 +27,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.feature.browse.BrowseDataSource
 import com.example.piliplus.feature.browse.BrowseItem
 import com.example.piliplus.feature.browse.BrowseKind
@@ -35,6 +38,10 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Rule
@@ -49,13 +56,13 @@ class MainReplyScreenTest {
         args: Map<String, String> = emptyMap(),
         videoReplies: Boolean = false,
         frame: (suspend () -> Bitmap?)? = null,
+        api: BiliApiClient = BiliApiClient(),
         pageFor: suspend (BrowseRequest) -> BrowsePage,
     ) {
         val source = object : BrowseDataSource {
             override val capabilities = if (frame != null) setOf("sendReply") else emptySet()
             override suspend fun load(request: BrowseRequest) = pageFor(request)
         }
-        val api = BiliApiClient()
         compose.setContent {
             PiliPlusTheme {
                 BrowseScreen(
@@ -64,6 +71,42 @@ class MainReplyScreenTest {
                     showTopBar = false, showRouteLinks = false, videoReplies = videoReplies, videoFrame = frame,
                 )
             }
+        }
+    }
+
+    @Test fun touchingReplyInputClosesMoreAndEmotesAndKeepsTheKeyboardOnResume() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.encodedPath == BiliEndpoints.myEmote)
+            val body = """{"code":0,"data":{"packages":[{"type":4,"emote":[{"text":"夹具表情"}]}]}}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
+        show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
+            frame = { error("No capture requested") }, api = BiliApiClient(client = client)) { BrowsePage(emptyList()) }
+        compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
+        awaitKeyboard(true)
+        val input = compose.onNode(hasSetTextAction())
+        val scenario = compose.activityRule.scenario
+        input.performTextReplacement("保留草稿")
+
+        for ((button, panelItem) in listOf("更多" to "视频截图", "表情" to "夹具表情")) {
+            compose.onNodeWithContentDescription(button).performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithText(panelItem).fetchSemanticsNodes().isNotEmpty() }
+            awaitKeyboard(false)
+            input.assertIsNotFocused()
+            input.performTouchInput { click() }
+            compose.onNodeWithText(panelItem).assertDoesNotExist()
+            input.assertIsFocused().assertTextEquals("保留草稿")
+            compose.onNodeWithText("发送").assertIsEnabled()
+            awaitKeyboard(true)
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+            awaitKeyboard(false)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            awaitKeyboard(true)
+            input.assertIsFocused().assertTextEquals("保留草稿")
+            compose.onNodeWithText(panelItem).assertDoesNotExist()
         }
     }
 
