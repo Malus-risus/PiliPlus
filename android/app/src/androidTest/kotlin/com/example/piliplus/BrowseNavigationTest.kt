@@ -43,6 +43,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
@@ -558,18 +559,29 @@ class BrowseNavigationTest {
             val mainDraft = "主评论草稿"
             val childDraft = "子评论回复草稿"
 
-            fun closeEditor() = withInteractiveWindows { automation ->
+            fun checkAndCloseEditor(expected: String, typeDraft: Boolean = false) = withInteractiveWindows { automation ->
                 fun windows() = automation.windows.map { "${it.id}/${it.type}/focused=${it.isFocused}" }
                 fun List<AccessibilityWindowInfo>.editorWindow() = firstOrNull {
                     it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
                 }
+                val dialogEditor = hasSetTextAction() and inDialog
                 var editorWindowId: Int? = null
-                compose.waitUntil("editor window focused with visible IME", 5_000) {
-                    val current = automation.windows
-                    editorWindowId = current.editorWindow()?.id
-                    editorWindowId != null && current.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                // Let the editor request focus and show its IME before the test touches the input.
+                try {
+                    compose.waitUntil("editor input focused", 5_000) {
+                        compose.onAllNodes(dialogEditor and isFocused()).fetchSemanticsNodes().size == 1
+                    }
+                    compose.waitUntil("editor window focused with visible IME", 5_000) {
+                        val current = automation.windows
+                        editorWindowId = current.editorWindow()?.id
+                        editorWindowId != null && current.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                    }
+                } finally {
+                    Log.i("ReplyEditorBack", "before input: ${windows()}")
                 }
-                editor.assertIsDisplayed().assertIsEnabled()
+                editor.assertIsDisplayed().assertIsEnabled().assertIsFocused()
+                if (typeDraft) editor.performTextReplacement(expected)
+                assertEquals(expected, editor.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
                 compose.onNode(hasContentDescription("更多") and inDialog).performClick()
                 compose.onNode(hasText("视频进度") and inDialog).assertIsDisplayed()
                 compose.waitUntil("IME dismissed with editor window still focused", 5_000) {
@@ -577,9 +589,10 @@ class BrowseNavigationTest {
                     current.editorWindow()?.id == editorWindowId &&
                         current.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                 }
+                editor.assertIsEnabled()
+                assertEquals(expected, editor.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
                 Log.i("ReplyEditorBack", "before Back: ${windows()}")
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                val dialogEditor = hasSetTextAction() and inDialog
                 try {
                     compose.waitUntil("editor closed after one Back", 5_000) {
                         compose.onAllNodes(dialogEditor).fetchSemanticsNodes().isEmpty()
@@ -599,29 +612,21 @@ class BrowseNavigationTest {
                 val child = hasText("视频子评论")
                 compose.waitUntil(10_000) { compose.onAllNodes(child).fetchSemanticsNodes().size == 1 }
                 compose.onNode(child).assertIsDisplayed()
-                compose.onNodeWithText("回复").assertIsDisplayed().performClick()
-                editor.assertIsDisplayed()
-            }
-
-            fun assertEditorText(expected: String) {
-                assertEquals(expected, editor.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+                compose.onNodeWithText("回复").assertIsDisplayed().performTouchInput { click() }
             }
 
             compose.waitUntil(10_000) {
                 compose.onAllNodes(hasText("视频主评论")).fetchSemanticsNodes().isNotEmpty()
             }
-            mainEditor.assertIsDisplayed().performClick()
-            editor.performTextReplacement(mainDraft)
-            closeEditor()
+            mainEditor.assertIsDisplayed().performTouchInput { click() }
+            checkAndCloseEditor(mainDraft, typeDraft = true)
 
             openThread()
             openChildEditor()
-            editor.performTextReplacement(childDraft)
-            closeEditor()
+            checkAndCloseEditor(childDraft, typeDraft = true)
             heading.assertIsDisplayed()
             openChildEditor()
-            assertEditorText(childDraft)
-            closeEditor()
+            checkAndCloseEditor(childDraft)
 
             compose.waitUntil(20_000) {
                 compose.onAllNodesWithTag("player-surface").fetchSemanticsNodes().size == 1
@@ -638,8 +643,7 @@ class BrowseNavigationTest {
             compose.onNodeWithContentDescription("退出全屏").assertIsDisplayed().performClick()
             heading.assertIsDisplayed()
             openChildEditor()
-            assertEditorText(childDraft)
-            closeEditor()
+            checkAndCloseEditor(childDraft)
 
             compose.onNode(hasText(childAuthor) and hasClickAction()).assertIsDisplayed().performTouchInput {
                 // The avatar is the first square in the clickable author row.
@@ -654,39 +658,24 @@ class BrowseNavigationTest {
             member.assertDoesNotExist()
             heading.assertIsDisplayed()
             openChildEditor()
-            assertEditorText(childDraft)
-            closeEditor()
+            checkAndCloseEditor(childDraft)
             assertEquals(1, mainLoads.get())
 
             compose.onNodeWithContentDescription("关闭").performClick()
             heading.assertDoesNotExist()
             openThread()
             openChildEditor()
-            assertEditorText("")
-            closeEditor()
+            checkAndCloseEditor("")
             compose.onNodeWithContentDescription("关闭").performClick()
             heading.assertDoesNotExist()
-            mainEditor.assertIsDisplayed().performClick()
-            assertEditorText(mainDraft)
-            closeEditor()
+            mainEditor.assertIsDisplayed().performTouchInput { click() }
+            checkAndCloseEditor(mainDraft)
             assertEquals(1, mainLoads.get())
         }
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
     @Test fun commentPostersFollowTheSelectedPartBeforeItsStreamIsAvailable() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val wave = File.createTempFile("reply-posters-", ".wav", context.cacheDir)
-        try {
-            writeSilentWav(wave, seconds = 40)
-            checkPartPosters(Uri.fromFile(wave))
-        } finally {
-            wave.delete()
-        }
-    }
-
-    @androidx.annotation.OptIn(UnstableApi::class)
-    private fun checkPartPosters(wave: Uri) {
         val root = "9007199254740993"
         val child = "9007199254740995"
         val arguments = mapOf("oid" to "170001", "type" to "1")
@@ -732,7 +721,7 @@ class BrowseNavigationTest {
                         if (attempt == 1) return MockResponse.Builder().addHeader("Content-Type", "application/json")
                             .body("""{"code":-400,"message":"$failure"}""").build()
                     }
-                    """{"timelength":40000,"durl":[{"length":40000,"url":"$wave"}]}"""
+                    return null // Serve the same local media as the other player reply tests.
                 }
                 else -> return null
             }
@@ -843,13 +832,24 @@ class BrowseNavigationTest {
         }
     }
 
+    private fun withReplyMedia(block: suspend (Uri) -> Unit) = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val wave = File.createTempFile("reply-video-", ".wav", context.cacheDir)
+        try {
+            writeSilentWav(wave, seconds = 40)
+            block(Uri.fromFile(wave))
+        } finally {
+            wave.delete()
+        }
+    }
+
     @androidx.annotation.OptIn(UnstableApi::class)
     private fun withPlayerReplyPane(
         source: BrowseDataSource,
         media: (RecordedRequest) -> MockResponse? = { null },
         readTimeoutSeconds: Long = 10,
         checks: (LazyListState, awaitVideoExit: () -> Unit) -> Unit,
-    ) = runBlocking {
+    ) = withReplyMedia { wave ->
         var commentList: LazyListState? = null
         val show = mutableStateOf(true)
         var backs = 0
@@ -860,9 +860,8 @@ class BrowseNavigationTest {
                     media(request)?.let { return it }
                     val data = when (request.url.encodedPath) {
                         BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"测试视频","pages":[{"page":1,"cid":42}]}"""
-                        BiliEndpoints.ugcUrl -> """{"timelength":40000,"durl":[{"length":40000,"url":"${server.url("/video.mp4")}"}]}"""
+                        BiliEndpoints.ugcUrl -> """{"timelength":40000,"durl":[{"length":40000,"url":"$wave"}]}"""
                         "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
-                        "/video.mp4" -> return MockResponse.Builder().code(404).build()
                         else -> "{}"
                     }
                     return MockResponse.Builder().addHeader("Content-Type", "application/json")
