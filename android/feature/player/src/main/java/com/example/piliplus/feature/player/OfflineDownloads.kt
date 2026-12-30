@@ -229,6 +229,7 @@ data class OfflineDownload(
     val localCover: String? = null, val entryPath: String? = null, val sidecar: JsonObject = JsonObject(emptyMap()),
     val preparationStatus: PreparationStatus? = null,
     internal val progressiveCacheKey: String? = null,
+    internal val stopReason: Int = Download.STOP_REASON_NONE,
 ) {
     val pendingPreparation: Boolean get() = preparationStatus != null
     internal fun sameSelection(other: OfflineDownload): Boolean = groupId == other.groupId && cid == other.cid && bvid == other.bvid &&
@@ -252,6 +253,7 @@ data class OfflineDownload(
 /** One process owns the cache and persistent Media3 download index, including service restarts. */
 @UnstableApi
 object OfflineDownloads {
+    private const val USER_PAUSE = 1
     private var mediaCache: SimpleCache? = null
     private var streamingCache: SimpleCache? = null
     private var downloadManager: DownloadManager? = null
@@ -376,7 +378,10 @@ object OfflineDownloads {
         setStatus(id, PreparationStatus.PAUSED)
     }
 
-    private fun startPreparation(context: Context, repository: BiliRepository, danmaku: VideoDanmakuRepository, row: OfflineDownload) {
+    private fun startPreparation(
+        context: Context, repository: BiliRepository, danmaku: VideoDanmakuRepository, row: OfflineDownload,
+        automatic: Boolean = false,
+    ) {
         if (activeId == row.id || row.preparationStatus == PreparationStatus.SUBMITTED ||
             row.preparationStatus == PreparationStatus.CANCELLING) return
         activeId?.let { pausePreparation(it) }
@@ -431,7 +436,7 @@ object OfflineDownloads {
                                     part.videoQuality == videoQuality)
                         }) { "播放地址的分段结构已变化，请在播放器中重新添加此视频" }
                         saveSidecar(context, row.id, JsonObject(changes + info.orEmpty()), files)
-                        if (manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+                        if (!automatic && manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
                         for (request in requests) {
                             val part = existingParts[request.id]
                             if (part == null || part.failed) {
@@ -474,24 +479,30 @@ object OfflineDownloads {
 
     @Synchronized
     fun removeGroups(context: Context, groups: List<List<OfflineDownload>>, onSubmitted: (String) -> Unit) {
+        var removedActive = false
         removingBatch = true
         try {
             for (group in groups) {
-                removeGroup(context, group)
+                if (submitRemoval(context, group)) removedActive = true
                 onSubmitted(group.first().groupId)
+            }
+            // A rejected batch leaves unsubmitted rows selected. Only a fully submitted batch may advance.
+            if (removedActive || completedDuringBatch) {
+                for (group in groups) {
+                    val row = group.first()
+                    if (!row.pendingPreparation) advanceAfterRemoval += row.groupId
+                }
+                if (advanceAfterRemoval.isEmpty()) startNextIfIdle(context)
             }
         } finally {
             removingBatch = false
-            // Validation refreshes can see a completion while selected rows are still queued for removal.
-            if (completedDuringBatch) {
-                completedDuringBatch = false
-                startNextIfIdle()
-            }
+            completedDuringBatch = false
         }
     }
 
-    @Synchronized
-    fun removeGroup(context: Context, expected: List<OfflineDownload>) {
+    fun removeGroup(context: Context, expected: List<OfflineDownload>) = removeGroups(context, listOf(expected)) {}
+
+    private fun submitRemoval(context: Context, expected: List<OfflineDownload>): Boolean {
         val first = expected.first()
         refresh(context)
         val current = entries.value.filter { it.groupId == first.groupId }
@@ -522,18 +533,15 @@ object OfflineDownloads {
             finishCancellation(context, first, parts)
             if (pending.isEmpty()) startWaiting = null
             publishPending()
-            return
+            return false
         }
         val completed = first.isCompleteGroup(current)
         for (part in current) {
             DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, part.id, false)
         }
-        if (current.any { it.state == Download.STATE_DOWNLOADING && !it.paused } &&
-            pending.values.any { it.preparationStatus == PreparationStatus.WAITING }) {
-            advanceAfterRemoval += first.groupId
-        }
         // Flutter clears progress for cached entries, not when cancelling the download queue.
         if (completed) OfflinePlaybackProgress.delete(context, first.cid)
+        return current.any { it.state == Download.STATE_DOWNLOADING && !it.paused }
     }
 
     private fun finishCancellation(context: Context, row: OfflineDownload, parts: List<OfflineDownload>) {
@@ -578,10 +586,22 @@ object OfflineDownloads {
     private fun DownloadRequest.progressiveCacheKey(): String? =
         if (mimeType == MimeTypes.VIDEO_MP4) customCacheKey ?: uri.toString() else null
 
+    private fun DownloadRequest.metadata(): JsonObject =
+        runCatching { Json.parseToJsonElement(data.decodeToString()).jsonObject }.getOrElse { JsonObject(emptyMap()) }
+
+    private fun DownloadRequest.groupId(metadata: JsonObject) = metadata.text("group").ifBlank { id }
+
+    private fun JsonObject.identifiesMedia(group: String): Boolean {
+        val cid = number("cid")
+        val video = text("bvid").ifBlank { number("episodeId").takeIf { it > 0 }?.let { "ep$it" } ?: return false }
+        return cid > 0 && group == "$video-$cid"
+    }
+
     private fun hasDeferredRemoval(context: Context, request: DownloadRequest): Boolean {
         val key = request.progressiveCacheKey() ?: return false
-        val metadata = runCatching { Json.parseToJsonElement(request.data.decodeToString()).jsonObject }.getOrNull() ?: return false
-        val group = metadata.text("group", request.id)
+        val metadata = request.metadata()
+        val group = request.groupId(metadata)
+        if (!metadata.identifiesMedia(group)) return false
         val data = directory(context, group)?.let(::readOfflineSidecar) ?: return false
         return data["preparationCancelled"] == JsonPrimitive(true) && data.number("cid") == metadata.number("cid") &&
             data.text("bvid") == metadata.text("bvid") && data.obj("cancelledProgressiveParts")[request.id] == JsonPrimitive(key)
@@ -602,19 +622,26 @@ object OfflineDownloads {
     @Synchronized
     private fun onRemoved(context: Context, download: Download) {
         val request = download.request
-        val metadata = runCatching { Json.parseToJsonElement(request.data.decodeToString()).jsonObject }.getOrNull() ?: return
-        val group = metadata.text("group", request.id)
+        val metadata = request.metadata()
+        val group = request.groupId(metadata)
         val cid = metadata.number("cid")
         val remaining = indexedEntries
-        if (remaining.any { it.id == request.id || it.groupId == group }) return
+        if (remaining.any { it.id == request.id }) {
+            advanceAfterRemoval.remove(group)
+            return
+        }
+        if (remaining.any { it.groupId == group }) return
         try {
+            // An older index may identify a queue row only by request ID. It cannot identify sidecar files.
+            if (!metadata.identifiesMedia(group)) return
             if (remaining.none { it.uri?.path == request.uri.path }) deleteManifest(context, request, group, metadata)
             if (group in pending) return
             sidecars.remove(group)
             val dir = directory(context, group) ?: return
-            if (readOfflineSidecar(dir)?.number("cid") == cid) deleteOfflineSidecar(dir)
+            val data = readOfflineSidecar(dir) ?: return
+            if (data.number("cid") == cid && data.text("bvid") == metadata.text("bvid")) deleteOfflineSidecar(dir)
         } finally {
-            if (advanceAfterRemoval.remove(group) && downloadManager?.downloadsPaused == false) startNextIfIdle()
+            if (advanceAfterRemoval.remove(group) && advanceAfterRemoval.isEmpty()) startNextIfIdle(context)
         }
     }
 
@@ -691,8 +718,8 @@ object OfflineDownloads {
         manager.downloadIndex.getDownloads().use { cursor ->
             while (cursor.moveToNext()) {
                 val download = cursor.download
-                val metadata = runCatching { Json.parseToJsonElement(download.request.data.decodeToString()).jsonObject }.getOrDefault(buildJsonObject {})
-                val group = metadata.text("group").ifBlank { download.request.id }
+                val metadata = download.request.metadata()
+                val group = download.request.groupId(metadata)
                 val dir = directory(context, group)
                 val extra = sidecar(context, group).takeIf { it.number("cid") == metadata.number("cid") } ?: JsonObject(emptyMap())
                 val collection = extra.obj("season_info")
@@ -713,7 +740,7 @@ object OfflineDownloads {
                     startTimeMs = download.startTimeMs, updateTimeMs = download.updateTimeMs,
                     localCover = dir?.let { File(it, "cover.jpg") }?.takeIf { it.regularFile() && extra.isNotEmpty() }?.absolutePath,
                     entryPath = dir?.takeIf { extra.isNotEmpty() }?.absolutePath, sidecar = extra,
-                    progressiveCacheKey = download.request.progressiveCacheKey())
+                    progressiveCacheKey = download.request.progressiveCacheKey(), stopReason = download.stopReason)
             }
         }
         if (!pendingLoaded) {
@@ -753,20 +780,36 @@ object OfflineDownloads {
             } catch (_: Exception) { mutableError.value = "无法保存下载信息" }
         }
         if (pending.isEmpty()) startWaiting = null
-        val justCompleted = startWaiting != null && previous.any { part ->
+        val justCompleted = previous.any { part ->
             !part.complete && groups[part.groupId]?.let { it.first().isCompleteGroup(it) } == true
         }
         if (removingBatch && justCompleted) completedDuringBatch = true
         // startPreparation publishes the completion and the next active row together.
-        if (!justCompleted || removingBatch || !startNextIfIdle()) publishPending()
+        if (justCompleted && !removingBatch) startNextIfIdle(context)
+        publishPending()
     }
 
-    private fun startNextIfIdle(): Boolean {
-        val start = startWaiting ?: return false
-        if (activeId != null || indexedEntries.any { it.inFlight() } || pending.values.any { it.inFlight() }) return false
-        val next = pending.values.firstOrNull { it.preparationStatus == PreparationStatus.WAITING } ?: return false
-        start(next)
-        return true
+    private fun startNextIfIdle(context: Context) {
+        if (downloadManager?.downloadsPaused != false || advanceAfterRemoval.isNotEmpty() || activeId != null ||
+            indexedEntries.any { it.inFlight() } || pending.values.any { it.inFlight() }) return
+        // The queue displays indexed groups first. Pausing a row leaves it in its original position.
+        val head = indexedEntries.firstOrNull {
+            it.groupId !in pending && it.state == Download.STATE_STOPPED && it.stopReason == USER_PAUSE
+        }
+        if (head != null) {
+            val parts = indexedEntries.filter { it.groupId == head.groupId }
+            if (!completeOfflineParts(parts.map(OfflineDownload::partIndex), head.partCount) ||
+                parts.any { !it.sameSelection(head) || it.partCount != head.partCount ||
+                    !it.complete && (it.state != Download.STATE_STOPPED || it.stopReason != USER_PAUSE) }) return
+            for (part in parts) if (!part.complete) {
+                DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, Download.STOP_REASON_NONE, true)
+            }
+            return
+        }
+        val next = pending.values.firstOrNull {
+            it.preparationStatus == PreparationStatus.WAITING || it.preparationStatus == PreparationStatus.PAUSED
+        } ?: return
+        startWaiting?.invoke(next)
     }
 
     private fun OfflineDownload.inFlight() = preparationStatus == PreparationStatus.SUBMITTED ||
@@ -790,7 +833,7 @@ object OfflineDownloads {
                 val row = requireNotNull(readPreparation(dir))
                 pending[row.id] = row
                 publishPending()
-                startWaiting = { startPreparation(context, repository, videoDanmaku, it) }
+                startWaiting = { startPreparation(context, repository, videoDanmaku, it, automatic = true) }
                 if (activeId == null && indexedEntries.none { it.inFlight() } && pending.values.none { it.inFlight() }) {
                     startPreparation(context, repository, videoDanmaku, row)
                 }
@@ -805,7 +848,7 @@ object OfflineDownloads {
             refresh(context)
             val row = pending[entry.id]
             check(row != null && row.sameRequest(entry)) { "下载记录已变化，请重新选择" }
-            startWaiting = { startPreparation(context, repository, videoDanmaku, it) }
+            startWaiting = { startPreparation(context, repository, videoDanmaku, it, automatic = true) }
             startPreparation(context, repository, videoDanmaku, row)
         }
     }
@@ -857,9 +900,9 @@ object OfflineDownloads {
             check(pending[entry.id]?.sameRequest(entry) == true) { "下载记录已变化，请重新选择" }
             pausePreparation(entry.id)
             for (part in indexedEntries.filter { it.sameSelection(entry) && it.inFlight() }) {
-                DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, 1, false)
+                DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, USER_PAUSE, false)
             }
-        } else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, entry.id, 1, false)
+        } else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, entry.id, USER_PAUSE, false)
     }
     fun resume(context: Context, id: String) {
         val manager = manager(context)

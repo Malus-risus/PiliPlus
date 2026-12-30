@@ -8,6 +8,7 @@ import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
@@ -50,6 +51,7 @@ import com.example.piliplus.feature.player.PreparationStatus
 import com.example.piliplus.feature.player.VideoDanmakuRepository
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
+import java.io.IOException
 import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -72,6 +74,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.MockResponseBody
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
@@ -80,6 +83,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
+import okio.BufferedSink
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -134,8 +138,8 @@ class OfflineRemovalTest {
 
     @Test fun offlineRemovalClearsOnlyCompleteGroupsBeforeLateFileCleanup() {
         val cached = seed("完整", parts = 2)
-        val mixed = seed("混合", parts = 2, stoppedPart = 1)
         val missing = seed("缺段", parts = 2, present = 1)
+        val mixed = seed("混合", parts = 2, stoppedPart = 1)
         val cid = cached.first().cid
         val first = cached.first()
         for (stale in listOf(first.copy(startTimeMs = first.startTimeMs - 1), first.copy(state = Download.STATE_STOPPED))) {
@@ -172,8 +176,19 @@ class OfflineRemovalTest {
         assertEquals(Download.STATE_STOPPED, manager.downloadIndex.getDownload(stopped.single().id)?.state)
         pressBack()
         awaitText("离线缓存")
+        awaitText("正在缓存 (1)")
+        compose.onNodeWithText("没有数据").assertDoesNotExist()
+        tap("已暂停的任务")
+        awaitText("正在缓存")
+        removeSingle("已暂停的任务")
+        awaitCleanup(stopped)
+        assertEquals(4_000L, OfflinePlaybackProgress.read(context, stopped.single().cid))
+        awaitText("没有数据")
+        pressBack()
+        awaitText("离线缓存")
 
         val saved = seed("保留的缓存")
+        val selectedReturn = seed("已暂停的任务", stoppedPart = 0)
         awaitText("保留的缓存")
         compose.onNodeWithContentDescription("多选").performClick()
         tap("保留的缓存")
@@ -186,12 +201,12 @@ class OfflineRemovalTest {
         tap("已暂停的任务")
         awaitText("正在缓存")
         removeSingle("已暂停的任务")
-        awaitCleanup(stopped)
-        assertEquals(4_000L, OfflinePlaybackProgress.read(context, stopped.single().cid))
+        awaitCleanup(selectedReturn)
+        assertEquals(4_000L, OfflinePlaybackProgress.read(context, selectedReturn.single().cid))
         awaitText("没有数据")
 
-        val mixed = seed("混合任务", parts = 2, stoppedPart = 1)
         val missing = seed("缺段任务", parts = 2, present = 1)
+        val mixed = seed("混合任务", parts = 2, stoppedPart = 1)
         awaitText("混合任务")
         awaitText("缺段任务")
         removeBoth(queue = true)
@@ -421,8 +436,8 @@ class OfflineRemovalTest {
             }
         }
 
-        fun seedProgressiveTransfer(uri: Uri) {
-            // Playback URLs are upgraded to HTTPS. Seed only A directly to use Media3's loopback HTTP transport.
+        fun seedProgressiveTransfer(uri: Uri, withMetadata: Boolean = true) {
+            // Playback URLs are upgraded to HTTPS. Seed the loopback HTTP request directly in Media3.
             check(directory.mkdirs())
             File(directory, "entry.json").writeText(
                 """{"format":"piliplus-media3-v1","group":"$id","bvid":"$bvid","cid":$cid,"files":["danmaku.pb"]}""",
@@ -430,9 +445,9 @@ class OfflineRemovalTest {
             File(directory, "danmaku.pb").writeBytes(byteArrayOf(1))
             OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
             val data = """{"group":"$id","bvid":"$bvid","cid":$cid,"title":"$title","durationMs":20000}"""
-            val request = DownloadRequest.Builder(id, uri).setMimeType(MimeTypes.VIDEO_MP4)
-                .setData(data.encodeToByteArray()).build()
-            activity.scenario.onActivity { manager.addDownload(request, Download.STOP_REASON_NONE) }
+            val builder = DownloadRequest.Builder(id, uri).setMimeType(MimeTypes.VIDEO_MP4)
+            if (withMetadata) builder.setData(data.encodeToByteArray())
+            activity.scenario.onActivity { manager.addDownload(builder.build(), Download.STOP_REASON_NONE) }
         }
 
         fun addFirstPart(original: File) {
@@ -449,7 +464,7 @@ class OfflineRemovalTest {
             compose.waitUntil(20_000) { manager.downloadIndex.getDownload(request.id)?.state == Download.STATE_COMPLETED }
         }
 
-        fun remove() {
+        fun remove(keepSidecar: Boolean = false) {
             fun rows() = OfflineDownloads.entries.value.filter { it.groupId == id }
             fun describe(rows: List<OfflineDownload>) = rows.map {
                 "${it.groupId}: state=${it.state}, complete=${it.complete}, preparation=${it.preparationStatus}"
@@ -463,7 +478,7 @@ class OfflineRemovalTest {
                     OfflineDownloads.removeGroup(context, refreshed)
                 }
                 compose.waitUntil(20_000) {
-                    !directory.exists() && (listOf(id) + progressive.indices.map { "$id-part$it" }).all {
+                    (keepSidecar || !directory.exists()) && (listOf(id) + progressive.indices.map { "$id-part$it" }).all {
                         manager.downloadIndex.getDownload(it) == null
                     }
                 }
@@ -670,6 +685,336 @@ class OfflineRemovalTest {
                 cleanup { active.remove() }
                 cleanup { OfflinePlaybackProgress.delete(context, waiting.cid) }
                 cleanup { OfflinePlaybackProgress.delete(context, active.cid) }
+                cleanup { check(media.delete()) }
+                if (testFailure == null) cleanupFailure?.let { throw it }
+            }
+        }
+    }
+
+    @Test fun deletingActiveTransferResumesPausedQueueHeadBeforeWaitingEpisode() =
+        exerciseQueueHandoff(QueueAction.DELETE)
+
+    @Test fun deletingActiveTransferResumesPausedQueueHeadWithoutWaitingEpisode() =
+        exerciseQueueHandoff(QueueAction.DELETE, includeWaiting = false)
+
+    @Test fun completingActiveTransferResumesPausedQueueHeadWithoutWaitingEpisode() =
+        exerciseQueueHandoff(QueueAction.COMPLETE, includeWaiting = false)
+
+    @Test fun completingActiveTransferResumesPausedQueueHeadBeforeWaitingEpisode() =
+        exerciseQueueHandoff(QueueAction.COMPLETE)
+
+    @Test fun deletingActiveTransferWithoutMetadataResumesHeadAndKeepsLegacySidecar() =
+        exerciseQueueHandoff(QueueAction.DELETE_LEGACY)
+
+    @Test fun deletingPausedHeadAndActiveTransferStartsOnlyTheUnselectedEpisode() =
+        exerciseQueueHandoff(QueueAction.DELETE_BOTH)
+
+    @Test fun failedSecondRemovalKeepsWaitingEpisodeSelectedAndUnstarted() =
+        exerciseQueueHandoff(QueueAction.SECOND_FAILS)
+
+    @Test fun deletingTransferDuringGlobalPauseDoesNotResumePausedHeadOrWaitingEpisode() =
+        exerciseQueueHandoff(QueueAction.DELETE_WHILE_GLOBALLY_PAUSED)
+
+    private enum class QueueAction { DELETE, COMPLETE, DELETE_LEGACY, DELETE_BOTH, SECOND_FAILS, DELETE_WHILE_GLOBALLY_PAUSED }
+
+    private fun exerciseQueueHandoff(action: QueueAction, includeWaiting: Boolean = true) {
+        val legacy = action == QueueAction.DELETE_LEGACY
+        val resumesHead = action in listOf(QueueAction.DELETE, QueueAction.COMPLETE, QueueAction.DELETE_LEGACY)
+        val removesHead = action == QueueAction.DELETE_BOTH
+        val globallyPaused = action == QueueAction.DELETE_WHILE_GLOBALLY_PAUSED
+        MockWebServer().use { server ->
+            val transferBytes = 8 * 1024 * 1024
+            val resumeHead = CountDownLatch(1)
+            val finishActive = CountDownLatch(1)
+            val initialRequests = listOf(Triple("GET", "/head.mp4", null), Triple("GET", "/active.mp4", null))
+            val requests = CopyOnWriteArrayList<Triple<String, String, String?>>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.url.encodedPath
+                    val range = request.headers["Range"]
+                    requests.add(Triple(request.method.orEmpty(), path, range))
+                    if (path != "/head.mp4" && path != "/active.mp4") return MockResponse.Builder().code(404).build()
+                    if (path == "/active.mp4" && range == null && action == QueueAction.COMPLETE) {
+                        return MockResponse.Builder().body(object : MockResponseBody {
+                            override val contentLength = transferBytes.toLong()
+
+                            override fun writeTo(sink: BufferedSink) {
+                                val prefix = 256 * 1024
+                                sink.write(ByteArray(prefix))
+                                sink.flush()
+                                if (!finishActive.await(25, TimeUnit.SECONDS)) throw IOException("B was not released")
+                                sink.write(ByteArray(transferBytes - prefix))
+                            }
+                        }).build()
+                    }
+                    if (range == null) return MockResponse.Builder().body(Buffer().write(ByteArray(transferBytes)))
+                        .throttleBody(32 * 1024L, 500, TimeUnit.MILLISECONDS).build()
+                    val start = range.substringAfter("bytes=", "").substringBefore('-').toIntOrNull()
+                    if (path != "/head.mp4" || start == null || start !in 1 until transferBytes) {
+                        return MockResponse.Builder().code(416).build()
+                    }
+                    // Keep A incomplete while the test checks that C has not started.
+                    if (!resumeHead.await(25, TimeUnit.SECONDS)) return MockResponse.Builder().code(503).build()
+                    return MockResponse.Builder().code(206)
+                        .addHeader("Content-Range", "bytes $start-${transferBytes - 1}/$transferBytes")
+                        .body(Buffer().write(ByteArray(transferBytes - start) { 1 })).build()
+                }
+            }
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            fun localUri(path: String) = Uri.parse(server.url(path).newBuilder().host("127.0.0.1").build().toString())
+            val headUri = localUri("/head.mp4")
+            val activeUri = localUri("/active.mp4")
+            val head = CacheFixture(nextCid++, 20, progressive = listOf(headUri))
+            val active = CacheFixture(nextCid++, 20, progressive = listOf(activeUri))
+            val activeTitle = if (legacy) active.id else active.title
+            val media = File.createTempFile("queue-order-waiting", ".mp4", context.cacheDir)
+            val waiting = CacheFixture(nextCid++, 20, course = true, progressive = listOf(Uri.fromFile(media)))
+            val cache = OfflineDownloads.cache(context)
+            fun entries() = OfflineDownloads.entries.value
+            fun index(fixture: CacheFixture) = manager.downloadIndex.getDownload(fixture.id)
+            fun gone(fixture: CacheFixture, keepSidecar: Boolean = false) = index(fixture) == null &&
+                (keepSidecar || !fixture.directory.exists()) && entries().none { it.id == fixture.id }
+            fun headSpans() = cache.getCachedSpans(headUri.toString()).map { it.position to it.length }
+            fun awaitTransfer(fixture: CacheFixture, path: String) {
+                compose.waitUntil(20_000) {
+                    if (index(fixture)?.state != Download.STATE_DOWNLOADING ||
+                        requests.none { it == Triple("GET", path, null) } ||
+                        entries().none { it.id == fixture.id && it.state == Download.STATE_DOWNLOADING }) return@waitUntil false
+                    var receiving = false
+                    activity.scenario.onActivity {
+                        val download = manager.currentDownloads.singleOrNull { it.request.id == fixture.id }
+                        receiving = download != null && download.state == Download.STATE_DOWNLOADING &&
+                            download.bytesDownloaded in 1L until transferBytes.toLong()
+                    }
+                    receiving
+                }
+            }
+            fun cacheDanmakuRequests() = waiting.danmakuRequests.filterNot {
+                it.contentEquals(grpcProto(2 to waiting.playing, 3 to 1, 4 to 1))
+            }
+            fun assertWaiting() {
+                assertEquals(PreparationStatus.WAITING,
+                    entries().single { it.id == waiting.id }.preparationStatus)
+                waiting.assertNoMedia()
+                assertTrue(cacheDanmakuRequests().isEmpty())
+            }
+            fun selectForRemoval(first: CacheFixture, second: CacheFixture) {
+                compose.onNodeWithContentDescription("多选").performClick()
+                tap(first.title)
+                tap(second.title)
+                awaitText("已选: 2")
+                compose.onNodeWithText("移除").performClick()
+                awaitText("确定删除选中视频？")
+                compose.onNodeWithText("确认").performClick()
+            }
+            var testFailure: Throwable? = null
+            var readOnly = false
+            try {
+                media.writeBytes(ByteArray(4096) { 2 })
+                head.seedProgressiveTransfer(headUri)
+                awaitTransfer(head, "/head.mp4")
+                head.openQueue()
+                tap(head.title)
+                awaitText("暂停中")
+                compose.waitUntil(20_000) {
+                    index(head)?.state == Download.STATE_STOPPED && cache.isCached(headUri.toString(), 0, 1)
+                }
+                pressBack()
+                awaitText("离线缓存")
+
+                active.seedProgressiveTransfer(activeUri, withMetadata = !legacy)
+                awaitTransfer(active, "/active.mp4")
+                val paused = checkNotNull(index(head))
+                val pausedSpans = headSpans()
+                val pausedPrefix = cache.getCachedLength(headUri.toString(), 0, transferBytes.toLong())
+                fun assertResumeRequests() {
+                    val sequence = requests.toList()
+                    assertEquals(initialRequests, sequence.take(2))
+                    assertEquals("Expected exactly one resume request: $sequence", 3, sequence.size)
+                    val (method, path, range) = sequence.last()
+                    assertEquals("GET", method)
+                    assertEquals("/head.mp4", path)
+                    // Media3 may bound the request using the total length already recorded in its cache.
+                    assertTrue("Expected a Range covering the uncached suffix after $pausedPrefix: $range",
+                        range == "bytes=$pausedPrefix-" || range == "bytes=$pausedPrefix-${transferBytes - 1}")
+                }
+                assertEquals(Download.STATE_STOPPED, paused.state)
+                assertEquals(1, paused.stopReason)
+                assertTrue("A must keep a nonzero partial cache before B finishes: $pausedPrefix",
+                    pausedPrefix in 1L until transferBytes.toLong())
+                val legacyEntry = if (legacy) File(active.directory, "entry.json").readBytes() else null
+                if (legacy) assertTrue(checkNotNull(index(active)).request.data.isEmpty())
+                if (includeWaiting) {
+                    waiting.select()
+                    assertWaiting()
+                    waiting.showDownloads()
+                }
+                val queued = if (includeWaiting) listOf(head.title, activeTitle, waiting.title) else listOf(head.title, activeTitle)
+                awaitText("正在缓存 (${queued.size})")
+                tap(activeTitle)
+                awaitText("正在缓存")
+                val ordered = queued.map {
+                    val node = compose.onNodeWithText(it).assertIsDisplayed().fetchSemanticsNode()
+                    node.boundsInRoot.top to node.boundsInRoot.left
+                }
+                assertEquals(queued.size, ordered.distinct().size)
+                assertEquals(ordered.sortedWith(compareBy({ it.first }, { it.second })), ordered)
+                assertEquals(initialRequests, requests.toList())
+                assertEquals(Download.STATE_STOPPED, index(head)?.state)
+                assertEquals(Download.STATE_DOWNLOADING, index(active)?.state)
+                activity.scenario.onActivity { assertTrue(!manager.downloadsPaused) }
+
+                runBlocking {
+                    val earlyHandoff = AtomicBoolean()
+                    val unexpectedHeadStart = AtomicBoolean()
+                    val observation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        OfflineDownloads.entries.collect { rows ->
+                            val nextStarted = rows.any {
+                                it.id == waiting.id && it.preparationStatus != PreparationStatus.WAITING
+                            }
+                            if (nextStarted && when {
+                                    resumesHead -> rows.none { it.id == head.id && it.complete }
+                                    removesHead -> rows.any { it.id == head.id || it.id == active.id }
+                                    else -> true
+                                }) earlyHandoff.set(true)
+                            if (!resumesHead && rows.any {
+                                    it.id == head.id && (it.state == Download.STATE_QUEUED ||
+                                        it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_RESTARTING)
+                                }) unexpectedHeadStart.set(true)
+                        }
+                    }
+                    try {
+                        when (action) {
+                            QueueAction.DELETE, QueueAction.DELETE_LEGACY -> removeSingle(activeTitle)
+                            QueueAction.COMPLETE -> {
+                                assertEquals(1L, finishActive.count)
+                                assertEquals(Download.STATE_DOWNLOADING, index(active)?.state)
+                                finishActive.countDown()
+                            }
+                            QueueAction.DELETE_BOTH -> selectForRemoval(head, active)
+                            QueueAction.DELETE_WHILE_GLOBALLY_PAUSED -> {
+                                OfflineDownloads.pauseAll(context)
+                                compose.waitUntil(20_000) {
+                                    entries().any { it.id == active.id && it.globallyPaused && it.paused }
+                                }
+                                removeSingle(activeTitle)
+                            }
+                            QueueAction.SECOND_FAILS -> {
+                                // C remains readable and selected, but publishing its cancellation must fail.
+                                Os.chmod(waiting.directory.path, 320) // 0500
+                                readOnly = true
+                                assertTrue("Only C's sidecar directory must reject writes", !waiting.directory.canWrite())
+                                selectForRemoval(active, waiting)
+                                val failureNotice = hasText("Permission denied", substring = true, ignoreCase = true) or
+                                    hasText("EACCES", substring = true) or hasText("无法删除下载")
+                                compose.waitUntil(15_000) {
+                                    compose.onAllNodes(failureNotice).fetchSemanticsNodes().size == 1
+                                }
+                                compose.onNode(failureNotice).assertIsDisplayed()
+                                awaitText("已选: 1")
+                                compose.onNodeWithText(waiting.title).assertIsSelected()
+                            }
+                        }
+                        if (action == QueueAction.COMPLETE) {
+                            compose.waitUntil(20_000) {
+                                index(active)?.state == Download.STATE_COMPLETED && entries().any { it.id == active.id && it.complete }
+                            }
+                            val completed = checkNotNull(index(active))
+                            assertEquals(activeUri, completed.request.uri)
+                            assertEquals(transferBytes.toLong(), completed.bytesDownloaded)
+                            assertTrue(cache.isCached(activeUri.toString(), 0, transferBytes.toLong()))
+                        } else {
+                            compose.waitUntil(20_000) { gone(active, keepSidecar = legacy) }
+                            synchronized(OfflineDownloads) {
+                                assertTrue(cache.getCachedSpans(activeUri.toString()).isEmpty())
+                                if (includeWaiting && !removesHead) assertWaiting()
+                            }
+                        }
+                        assertEquals(4_000L, OfflinePlaybackProgress.read(context, active.cid))
+                        if (resumesHead) {
+                            compose.waitUntil(20_000) {
+                                requests.size > initialRequests.size || earlyHandoff.get()
+                            }
+                            if (includeWaiting) assertWaiting()
+                            assertResumeRequests()
+                            val resumed = checkNotNull(index(head))
+                            assertEquals(Download.STATE_DOWNLOADING, resumed.state)
+                            assertEquals(Download.STOP_REASON_NONE, resumed.stopReason)
+                            assertEquals(paused.startTimeMs, resumed.startTimeMs)
+                            assertEquals(paused.request, resumed.request)
+                            assertTrue(cache.isCached(headUri.toString(), 0, pausedPrefix))
+                            resumeHead.countDown()
+                            compose.waitUntil(20_000) {
+                                index(head)?.state == Download.STATE_COMPLETED && entries().any { it.id == head.id && it.complete }
+                            }
+                            val completed = checkNotNull(index(head))
+                            assertEquals(paused.startTimeMs, completed.startTimeMs)
+                            assertEquals(paused.request, completed.request)
+                            assertEquals(transferBytes.toLong(), completed.bytesDownloaded)
+                            assertTrue(cache.isCached(headUri.toString(), 0, transferBytes.toLong()))
+                            assertResumeRequests()
+                        } else if (removesHead) {
+                            compose.waitUntil(20_000) { gone(head) }
+                            assertTrue(cache.getCachedSpans(headUri.toString()).isEmpty())
+                            assertEquals(initialRequests, requests.toList())
+                        } else {
+                            assertWaiting()
+                            if (action == QueueAction.SECOND_FAILS) {
+                                compose.onNodeWithText(waiting.title).assertIsSelected()
+                            }
+                            val stillPaused = checkNotNull(index(head))
+                            assertEquals(Download.STATE_STOPPED, stillPaused.state)
+                            assertEquals(paused.stopReason, stillPaused.stopReason)
+                            assertEquals(paused.startTimeMs, stillPaused.startTimeMs)
+                            assertEquals(paused.request, stillPaused.request)
+                            assertEquals(paused.bytesDownloaded, stillPaused.bytesDownloaded)
+                            assertEquals(pausedSpans, headSpans())
+                            assertTrue(cache.isCached(headUri.toString(), 0, pausedPrefix))
+                            assertEquals(initialRequests, requests.toList())
+                            activity.scenario.onActivity { assertEquals(globallyPaused, manager.downloadsPaused) }
+                        }
+                        if (includeWaiting && (resumesHead || removesHead)) {
+                            compose.waitUntil(20_000) {
+                                index(waiting)?.state == Download.STATE_COMPLETED && entries().any { it.id == waiting.id && it.complete }
+                            }
+                            val downloaded = checkNotNull(index(waiting))
+                            assertEquals(Uri.fromFile(media), downloaded.request.uri)
+                            assertTrue(cache.isCached(downloaded.request.uri.toString(), 0, 4096))
+                            assertTrue(waiting.registeredAtFetch.get())
+                            assertArrayEquals(waiting.first, cacheDanmakuRequests().single())
+                            assertEquals(waiting.cid.toString(), waiting.urls.single().queryParameter("cid"))
+                        }
+                        assertTrue("C started out of order during $action", !earlyHandoff.get())
+                        assertTrue("A started unexpectedly during $action", !unexpectedHeadStart.get())
+                        if (resumesHead) assertResumeRequests() else assertEquals(initialRequests, requests.toList())
+                        if (legacy) {
+                            assertArrayEquals(checkNotNull(legacyEntry), File(active.directory, "entry.json").readBytes())
+                            assertArrayEquals(byteArrayOf(1), File(active.directory, "danmaku.pb").readBytes())
+                        }
+                        assertEquals(4_000L, OfflinePlaybackProgress.read(context, head.cid))
+                    } finally { observation.cancelAndJoin() }
+                }
+            } catch (failure: Throwable) {
+                testFailure = failure
+                throw failure
+            } finally {
+                var cleanupFailure = testFailure
+                fun cleanup(action: () -> Unit) {
+                    try { action() } catch (failure: Throwable) {
+                        cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
+                    }
+                }
+                if (readOnly) cleanup { Os.chmod(waiting.directory.path, 448) } // 0700
+                if (includeWaiting) cleanup { waiting.remove() }
+                resumeHead.countDown()
+                // Avoid completing B during cleanup while an assertion failure has left A paused.
+                cleanup { head.remove() }
+                finishActive.countDown()
+                cleanup { active.remove(keepSidecar = legacy) }
+                if (legacy) cleanup { check(!active.directory.exists() || active.directory.deleteRecursively()) }
+                if (globallyPaused) cleanup { activity.scenario.onActivity { manager.resumeDownloads() } }
+                cleanup { OfflinePlaybackProgress.delete(context, active.cid) }
+                cleanup { OfflinePlaybackProgress.delete(context, head.cid) }
                 cleanup { check(media.delete()) }
                 if (testFailure == null) cleanupFailure?.let { throw it }
             }
@@ -1066,7 +1411,7 @@ class OfflineRemovalTest {
             """{"format":"piliplus-media3-v1","group":"$group","bvid":"$bvid","cid":$cid,"files":["danmaku.pb"]$season}""",
         )
         OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
-        repeat(present) { index ->
+        for (index in (0 until present).sortedBy { it == stoppedPart }) {
             val id = if (parts == 1) group else "$group-part$index"
             val source = File.createTempFile("offline-removal-", ".mp4", context.cacheDir)
             sources[id] = source
@@ -1074,6 +1419,10 @@ class OfflineRemovalTest {
             val metadata = """{"group":"$group","bvid":"$bvid","cid":$cid,"title":"$title","videoTitle":"$videoTitle","part":$index,"parts":$parts,"durationMs":$durationMs}"""
             val request = DownloadRequest.Builder(id, Uri.fromFile(source)).setData(metadata.encodeToByteArray()).build()
             activity.scenario.onActivity { manager.addDownload(request, if (index == stoppedPart) 1 else Download.STOP_REASON_NONE) }
+            // Publish the completed pieces before inserting a paused piece into the same group.
+            if (stoppedPart != null && index != stoppedPart) compose.waitUntil(20_000) {
+                OfflineDownloads.entries.value.any { it.id == id && it.complete }
+            }
         }
         fun entries() = OfflineDownloads.entries.value.filter { it.groupId == group }.sortedBy { it.partIndex }
         compose.waitUntil(20_000) {
