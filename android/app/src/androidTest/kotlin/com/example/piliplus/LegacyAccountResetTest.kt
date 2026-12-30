@@ -97,6 +97,67 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun failedProfileDeleteCannotReviveARemovedAccountsCache() = runBlocking {
+        failedProfileDelete(removeAccount = true)
+    }
+
+    @Test fun failedProfileDeleteCannotReviveALoggedOutMainsCache() = runBlocking {
+        failedProfileDelete(removeAccount = false)
+    }
+
+    private suspend fun failedProfileDelete(removeAccount: Boolean) = withFixture { fixture ->
+        val original = """{"mid":100,"name":"旧资料","face":""}"""
+        val other = """{"mid":200,"name":"保留","face":""}"""
+        val fresh = """{"mid":100,"name":"新资料","face":""}"""
+        suspend fun LocalHistoryRepository.storedProfile() = withArchiveTransaction(acceptSearchOperation()) {
+            it.localDataDao().cache("100", "userInfoCache:100", System.currentTimeMillis())?.json
+        }
+        var warning: String? = null
+        fixture.openStores { sessions, history, _ ->
+            sessions.importAccounts(backup(200, "other", 0))
+            history.bindProfile(200).save(other)
+            sessions.importAccounts(backup(100, "old", 0))
+            history.bindProfile(100).save(original)
+            history.withArchiveTransaction(history.acceptSearchOperation()) {
+                it.openHelper.writableDatabase.execSQL(
+                    """CREATE TRIGGER reject_profile BEFORE DELETE ON local_cache
+                       WHEN OLD.accountId = '100' AND OLD.`key` = 'userInfoCache:100'
+                       BEGIN SELECT RAISE(ABORT, 'profile delete blocked'); END""",
+                )
+            }
+            val result = runCatching {
+                if (removeAccount) sessions.removeAccounts(setOf("100")) else sessions.select(null)
+            }
+            warning = sessions.storageError.value ?: result.exceptionOrNull()?.message
+            assertNull(sessions.accountFor(AccountRole.MAIN))
+            assertEquals(original, history.storedProfile())
+        }
+        fixture.openStores { sessions, history, _ ->
+            assertNull(sessions.accountFor(AccountRole.MAIN))
+            assertEquals(!removeAccount, sessions.accounts.value.any { it.id == "100" })
+            assertEquals(original, history.storedProfile())
+            sessions.select("200")
+            assertEquals(other, history.bindProfile(200).read())
+            sessions.importAccounts(backup(100, "again", 0))
+            val owner = history.bindProfile(100)
+            assertTrue(owner.isCurrent())
+            assertNull("A committed logout exposed a retired profile", owner.read())
+            assertEquals("账号资料缓存清理失败", warning)
+            assertEquals(warning, sessions.storageError.value)
+            history.withArchiveTransaction(history.acceptSearchOperation()) {
+                it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
+            }
+            owner.save(fresh)
+            assertEquals(fresh, owner.read())
+        }
+        fixture.openStores { sessions, history, _ ->
+            assertNull(sessions.storageError.value)
+            assertEquals(fresh, history.bindProfile(100).read())
+            sessions.select("200")
+            assertEquals(other, history.bindProfile(200).read())
+        }
+    }
+
     @Test fun failedCredentialDeletionRetainsTheStoredProfileAndResetRejectsLateWrites() = runBlocking {
         withFixture { fixture ->
             val original = """{"mid":100,"name":"旧资料","face":""}"""
