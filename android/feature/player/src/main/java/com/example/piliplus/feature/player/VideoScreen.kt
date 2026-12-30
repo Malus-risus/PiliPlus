@@ -69,12 +69,14 @@ import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.avToBv
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 
 // A member page can take the video out of composition while the thread stays open.
 private class VideoThreadOwner : ViewModel(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
+    var ugcReplyArgs by mutableStateOf<Pair<String, Map<String, String>>?>(null)
     override fun onCleared() = viewModelStore.clear()
 }
 
@@ -234,9 +236,19 @@ fun VideoScreen(
             shareDialog = share != null
         }
     }
-    val replyTarget = videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
-    var threadTarget by rememberSaveable(activeBvid, aid, activeEpisodeId, selectedCid, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
-    val threadOwner = viewModel { VideoThreadOwner() }
+    val ugcSource = ui.source?.takeIf { ugc && it.episodeId == null }
+    val replyBvid = activeBvid.ifBlank { ugcSource?.bvid.orEmpty() }
+    val metadataBvid = detail?.text("bvid").orEmpty()
+    val knownUgcAid = actionAid.takeIf { ugc && it > 0 && replyBvid.isNotBlank() &&
+        (metadataBvid == replyBvid || metadataBvid.isBlank() && it < (1L shl 51) && avToBv(it) == replyBvid)
+    }
+    val resolvedReplyTarget = if (ugc) {
+        val replyCid = detail?.let { selectVideoCid(it, selectedCid, page) } ?: selectedCid
+        if (ui.loading || ui.error != null || replyCid <= 0) null
+        else videoReplyTarget(ugcSource, knownUgcAid, null, replyBvid, replyCid)
+    } else videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
+    var threadTarget by rememberSaveable(replyBvid, aid, activeEpisodeId, selectedCid.takeUnless { ugc }, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
+    val threadOwner = viewModel(key = "video-thread-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv") { VideoThreadOwner() }
     val dismissThread = {
         threadTarget = null
         threadOwner.viewModelStore.clear()
@@ -245,18 +257,24 @@ fun VideoScreen(
     val rootReply = mediaArguments["rootRpId"] ?: mediaArguments["comment_root_id"]
     val childReply = mediaArguments["secondRpId"] ?: mediaArguments["comment_secondary_id"] ?: mediaArguments["anchor"]
     var originalVideo by rememberSaveable(model) { mutableStateOf(true) }
-    val replyArgs = remember(replyTarget, detail, originalVideo, rootReply, childReply, ugc, ui.source?.cid, ui.source?.episodeId) {
-        replyTarget?.let { (oid, type) ->
-            buildMap {
+    val previousReplyArgs = threadOwner.ugcReplyArgs?.takeIf { ugc && it.first == replyBvid }?.second
+    val changedCommentRoot = previousReplyArgs != null && knownUgcAid != null && previousReplyArgs["oid"] != knownUgcAid.toString()
+    val sameRootArgs = previousReplyArgs.takeUnless { changedCommentRoot }
+    val keepReplyAnchor = originalVideo && !changedCommentRoot
+    val replyArgs = remember(resolvedReplyTarget, sameRootArgs, detail, keepReplyAnchor, rootReply, childReply, ugc, ui.source?.cid, ui.source?.episodeId, activeEpisodeId) {
+        if (resolvedReplyTarget == null) sameRootArgs else {
+            val (oid, type) = resolvedReplyTarget
+            val videoPart = if (ugc) {
+                val part = detail?.objects("pages")?.indexOfFirst { it.number("cid") == ui.source?.cid } ?: -1
+                (part + 1).coerceAtLeast(1).toString()
+            } else null
+            // Preserve the list arguments between parts. Only the share origin follows the new CID.
+            if (sameRootArgs != null && videoPart != null) sameRootArgs + ("videoPart" to videoPart) else buildMap {
                 put("oid", oid.toString())
                 put("type", type.toString())
-                if (ugc) {
-                    val part = detail?.objects("pages")?.indexOfFirst { it.number("cid") == ui.source?.cid } ?: -1
-                    put("videoPart", (part + 1).coerceAtLeast(1).toString())
-                } else {
-                    (ui.source?.episodeId ?: activeEpisodeId)?.let { put("videoEpisode", it.toString()) }
-                }
-                if (originalVideo && rootReply != null) {
+                if (videoPart != null) put("videoPart", videoPart)
+                else (ui.source?.episodeId ?: activeEpisodeId)?.let { put("videoEpisode", it.toString()) }
+                if (keepReplyAnchor && rootReply != null) {
                     put("rootRpId", rootReply)
                     if (childReply != null) put("secondRpId", childReply)
                 }
@@ -272,6 +290,15 @@ fun VideoScreen(
             }
         }
     }
+
+    if (ugc) SideEffect {
+        if (changedCommentRoot) {
+            originalVideo = false
+            dismissThread()
+        }
+        threadOwner.ugcReplyArgs = replyArgs?.let { replyBvid to it }
+    }
+    val replyTarget = replyArgs?.let { it["oid"] to it["type"] }
     val introList = rememberLazyListState()
     val commentList = key(replyTarget) { rememberLazyListState() }
     val relatedList = rememberLazyListState()
@@ -316,8 +343,12 @@ fun VideoScreen(
     }
 
     fun selectPlayback(item: VideoPlaylistItem) {
-        if (item.bvid != activeBvid || item.episodeId != activeEpisodeId || item.cid != selectedCid) dismissThread()
-        if (item.bvid != activeBvid || item.episodeId != activeEpisodeId) originalVideo = false
+        val changesWork = item.bvid != replyBvid || item.episodeId != activeEpisodeId
+        if (changesWork || (!ugc && item.cid != selectedCid)) {
+            dismissThread()
+            threadOwner.ugcReplyArgs = null
+        }
+        if (changesWork) originalVideo = false
         activeBvid = item.bvid
         activeEpisodeId = item.episodeId
         selectedCid = item.cid
@@ -516,8 +547,14 @@ fun VideoScreen(
     LaunchedEffect(downloadState.notice) { downloadState.notice?.let { snackbar.showSnackbar(it); downloadModel.clearNotice() } }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settingsModel.clearError() } }
     fun changeFullscreen(value: Boolean) { expanded = value }
-    val openThread = threadTarget
-    val threadVisible = !fullPlayer && showReplies && replyArgs != null && openThread != null
+    val requestedThread = threadTarget
+    val openThread = requestedThread?.takeIf {
+        replyArgs != null && (!ugc || it["oid"] == replyArgs["oid"] && it["type"] == replyArgs["type"])
+    }
+    if (requestedThread != null && replyArgs != null && openThread == null) SideEffect {
+        if (threadTarget == requestedThread) dismissThread()
+    }
+    val threadVisible = !fullPlayer && showReplies && openThread != null
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val backFromPane = if (threadVisible) ({ dispatcher?.onBackPressed() ?: dismissThread() }) else onBack
     BackHandler(threadVisible, onBack = dismissThread)
