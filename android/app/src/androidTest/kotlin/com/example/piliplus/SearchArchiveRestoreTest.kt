@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.view.accessibility.AccessibilityEvent
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -41,8 +42,10 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
+import com.example.piliplus.core.data.ReplyDraft
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.feature.browse.BrowseDataSource
@@ -60,7 +63,9 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -210,6 +215,162 @@ class SearchArchiveRestoreTest {
                 compose.waitForIdle()
                 zip.delete()
             }
+        }
+    }
+
+    @Test fun combinedZipKeepsCommittedCredentialsWhenProfileWriteRollsBack() = runBlocking {
+        restoreCombinedZip(failProfileWrite = true)
+    }
+
+    @Test fun combinedZipRestoresTheIndependentProfileWhileRetiredProfileStaysHidden() = runBlocking {
+        restoreCombinedZip(failProfileWrite = false)
+    }
+
+    private suspend fun restoreCombinedZip(failProfileWrite: Boolean) {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        val retired = MineProfile(100, "Retired 100", "")
+        val old = MineProfile(200, "Original 200", "")
+        val restored = MineProfile(200, "Archived 200", "")
+        val expected = if (failProfileWrite) old else restored
+        val oldDraft = ReplyDraft("200", 1, 0, "Original draft", 11)
+        val draft = if (failProfileWrite) oldDraft else oldDraft.copy(text = "Archived draft", updatedAt = 12)
+
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"before-100"},"type":[0]}}""")
+                graph.mine.cache(graph.bindMainProfile(100), retired)
+                assertEquals(retired, graph.mine.cachedProfile(graph.bindMainProfile(100)))
+                graph.history.blockProfileDelete()
+                graph.sessions.removeAccounts(setOf("100"))
+                assertTrue(graph.sessions.accounts.value.isEmpty())
+                assertEquals("账号资料缓存清理失败", graph.sessions.profileCleanupError.value)
+
+                graph.sessions.importAccounts("""{"200":{"cookies":{"SESSDATA":"before-200"},"type":[0]}}""")
+                graph.mine.cache(graph.bindMainProfile(200), old)
+                assertEquals(old, graph.mine.cachedProfile(graph.bindMainProfile(200)))
+                graph.database.localDataDao().saveDraft(oldDraft)
+                if (failProfileWrite) graph.history.withArchiveTransaction(graph.history.acceptSearchOperation()) {
+                    it.openHelper.writableDatabase.execSQL(
+                        """CREATE TRIGGER reject_archived_profile BEFORE INSERT ON local_cache
+                           WHEN NEW.accountId = '200' AND NEW.`key` = 'userInfoCache:200'
+                           BEGIN SELECT RAISE(ABORT, 'archive profile write blocked'); END""",
+                    )
+                }
+                val feedback = importCombinedZip(graph, restored)
+                assertTrue(feedback, feedback.startsWith("导入成功，但local_data.json："))
+                if (failProfileWrite) {
+                    assertTrue(feedback, feedback.contains("archive profile write blocked"))
+                } else {
+                    assertTrue(feedback, feedback.contains("部分账号资料缓存仍待清理，未导入这些资料。"))
+                }
+                assertCombinedRestore(graph, retired, expected, draft, pending = true)
+            }
+            storage.withGraph { graph ->
+                assertCombinedRestore(graph, retired, expected, draft, pending = true)
+                graph.history.withArchiveTransaction(graph.history.acceptSearchOperation()) {
+                    it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
+                }
+                // Clear the temporary choice and let the normal MAIN selection retry the pending delete.
+                graph.sessions.select("100")
+                assertCombinedRestore(graph, retired, expected, draft, pending = false)
+            }
+            storage.withGraph { graph ->
+                assertCombinedRestore(graph, retired, expected, draft, pending = false)
+            }
+        }
+    }
+
+    private fun AppGraph.bindMainProfile(mid: Long): LocalHistoryRepository.BoundProfile {
+        val main = checkNotNull(mine.current().main)
+        assertEquals(mid, main.mid)
+        return checkNotNull(mine.bindProfile(main)).also { assertTrue(it.isCurrent()) }
+    }
+
+    private suspend fun assertCombinedRestore(
+        graph: AppGraph,
+        retired: MineProfile,
+        expected: MineProfile,
+        draft: ReplyDraft,
+        pending: Boolean,
+    ) {
+        val sessions = graph.sessions
+        assertEquals(setOf("100", "200"), sessions.accounts.value.map { it.id }.toSet())
+        for (id in listOf("100", "200")) {
+            assertEquals("SESSDATA=archived-$id", sessions.sessionForAccount(id).cookieHeader("https://api.bilibili.com/"))
+        }
+        assertEquals(if (pending) "账号资料缓存清理失败" else null, sessions.profileCleanupError.value)
+        assertEquals(!pending, graph.history.canArchiveCacheEntry("100", "userInfoCache:100"))
+        assertTrue(graph.history.canArchiveCacheEntry("200", "userInfoCache:200"))
+        val local = graph.database.localDataDao()
+        assertEquals(if (pending) setOf("100", "200") else setOf("200"), local.profileCacheAccountIds().toSet())
+        assertEquals(if (pending) Json.encodeToString(retired) else null, local.cache("100", "userInfoCache:100", 0)?.json)
+        assertNull(graph.mine.cachedProfile(graph.bindMainProfile(100)))
+        assertEquals(draft, local.draft("200", 1, 0))
+        assertEquals(Json.encodeToString(expected), local.cache("200", "userInfoCache:200", 0)?.json)
+        sessions.selectTemporarily("200", AccountRole.MAIN)
+        assertEquals(expected, graph.mine.cachedProfile(graph.bindMainProfile(200)))
+    }
+
+    private fun importCombinedZip(graph: AppGraph, restored: MineProfile): String {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val zip = File(instrumentation.targetContext.cacheDir, "combined-archive-${UUID.randomUUID()}.zip")
+        val owner = object : ViewModelStoreOwner {
+            override val viewModelStore = ViewModelStore()
+        }
+        val mounted = mutableStateOf(true)
+        try {
+            val archived100 = JsonPrimitive(Json.encodeToString(MineProfile(100, "Archived 100", "")))
+            val archived200 = JsonPrimitive(Json.encodeToString(restored))
+            writeArchive(zip, mapOf(
+                "account.json" to """{
+                  "100":{"cookies":{"SESSDATA":"archived-100"},"type":[0]},
+                  "200":{"cookies":{"SESSDATA":"archived-200"},"type":[1]}
+                }""".trimIndent(),
+                "local_data.json" to """{
+                  "watch_history":[],
+                  "reply_drafts":[{"accountId":"200","oid":1,"parentId":0,"text":"Archived draft","updatedAt":12}],
+                  "local_cache":[
+                    {"accountId":"100","key":"userInfoCache:100","json":$archived100,"expiresAt":9223372036854775807},
+                    {"accountId":"200","key":"userInfoCache:200","json":$archived200,"expiresAt":9223372036854775807}
+                  ]
+                }""".trimIndent(),
+            ))
+            val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
+            compose.setContent {
+                if (mounted.value) PiliPlusTheme {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalActivityResultRegistryOwner provides picker) {
+                        AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {})
+                    }
+                }
+            }
+            val archive = hasText("导入/导出所有数据")
+            val inDialog = hasAnyAncestor(isDialog())
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(archive)
+            compose.onNode(archive).performClick()
+            compose.onNode(inDialog and hasText("从压缩包导入")).performClick()
+            val confirmation = inDialog and hasText("导入所有数据？")
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
+            // About reports completion with a platform toast, outside the Compose semantics tree.
+            fun isImportResult(text: CharSequence) = text.startsWith("导入成功") || text.startsWith("导入失败")
+            val feedback = instrumentation.uiAutomation.executeAndWaitForEvent(
+                { compose.onNode(inDialog and hasText("继续")).performClick() },
+                { event ->
+                    event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
+                        event.packageName?.toString() == instrumentation.targetContext.packageName &&
+                        event.text.any(::isImportResult)
+                },
+                15_000,
+            )
+            return feedback.text.first(::isImportResult).toString()
+        } finally {
+            compose.runOnUiThread {
+                mounted.value = false
+                owner.viewModelStore.clear()
+            }
+            compose.waitForIdle()
+            zip.delete()
         }
     }
 

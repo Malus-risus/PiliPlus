@@ -26,34 +26,57 @@ internal fun awaitTestAppGraph(): AppGraph = runBlocking {
 }
 
 /** The caller must intercept every request and finish using the graph before returning. */
-internal suspend fun withIsolatedAppGraph(client: OkHttpClient, block: suspend (AppGraph) -> Unit) {
+internal suspend fun withIsolatedAppGraph(client: OkHttpClient, block: suspend (AppGraph) -> Unit) =
+    withIsolatedAppGraphStorage(client) { it.withGraph(block) }
+
+/** Each withGraph call closes its stores before the next call opens the same files. */
+internal suspend fun withIsolatedAppGraphStorage(
+    client: OkHttpClient,
+    block: suspend (IsolatedAppGraphStorage) -> Unit,
+) {
     val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
     val name = "test-graph-${UUID.randomUUID()}"
     val files = File(app.cacheDir, name).apply { check(mkdir()) }
-    val job = SupervisorJob()
-    val scope = CoroutineScope(job + Dispatchers.IO)
-    var database: PiliDatabase? = null
     try {
-        val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
-            File(files, "settings.preferences_pb")
-        }, scope)
-        val accounts = PreferenceDataStoreFactory.create(scope = scope) { File(files, "accounts.preferences_pb") }
-        database = PiliDatabase.create(app, "$name.db")
-        val sessions = SessionRepository(app, scope, store = accounts, deviceBuvid = settings::deviceBuvid,
-            profileCache = database.localDataDao())
-        withTimeout(30_000) {
-            settings.ready.first { it }
-            sessions.awaitReady()
-        }
-        settings.storageError.value?.let { error(it) }
-        sessions.storageError.value?.let { error(it) }
-        block(AppGraph(app, scope, settings, database, sessions, BiliApiClient(sessions, client)))
+        block(IsolatedAppGraphStorage(app, client, files, "$name.db"))
     } finally {
         withContext(NonCancellable + Dispatchers.IO) {
-            job.cancelAndJoin()
-            database?.close()
             app.deleteDatabase("$name.db")
             files.deleteRecursively()
+        }
+    }
+}
+
+internal class IsolatedAppGraphStorage(
+    private val app: PiliPlusApplication,
+    private val client: OkHttpClient,
+    private val files: File,
+    private val databaseName: String,
+) {
+    suspend fun withGraph(block: suspend (AppGraph) -> Unit) {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.IO)
+        var database: PiliDatabase? = null
+        try {
+            val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
+                File(files, "settings.preferences_pb")
+            }, scope)
+            val accounts = PreferenceDataStoreFactory.create(scope = scope) { File(files, "accounts.preferences_pb") }
+            database = PiliDatabase.create(app, databaseName)
+            val sessions = SessionRepository(app, scope, store = accounts, deviceBuvid = settings::deviceBuvid,
+                profileCache = database.localDataDao())
+            withTimeout(30_000) {
+                settings.ready.first { it }
+                sessions.awaitReady()
+            }
+            settings.storageError.value?.let { error(it) }
+            sessions.storageError.value?.let { error(it) }
+            block(AppGraph(app, scope, settings, database, sessions, BiliApiClient(sessions, client)))
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                job.cancelAndJoin()
+                database?.close()
+            }
         }
     }
 }
