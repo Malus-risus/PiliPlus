@@ -23,6 +23,7 @@ import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.ReplyDraft
 import com.example.piliplus.core.data.SessionRepository
+import com.example.piliplus.core.data.SettingsJsonCodec
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.feature.settings.AboutScreen
@@ -210,9 +211,12 @@ class AboutResetTest {
                     accountsStore.data.first {
                         it.contains(accountsKey) == failAccounts
                     }
-                    settingsStore.data.first {
+                    val savedSettings = settingsStore.data.first {
                         it.contains(settingsKey) == failSettings
                     }
+                    val expectedBuvid = if (failSettings) "fixture-device" else null
+                    assertEquals(expectedBuvid, savedSettings[settingsKey]?.let { SettingsJsonCodec.decode(it).buvid })
+                    assertEquals(expectedBuvid, settings.preferences.value.buvid)
                     sessions.accounts.first {
                         it.map { account -> account.id } == if (failAccounts) listOf("100") else emptyList()
                     }
@@ -231,6 +235,10 @@ class AboutResetTest {
                     if (failProfile) {
                         assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
                         sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"restored"},"type":[0]}}""")
+                        val newBuvid = checkNotNull(settings.preferences.value.buvid)
+                        assertTrue(newBuvid.startsWith("XY"))
+                        assertEquals(newBuvid, sessions.buvidFor("https://api.bilibili.com/"))
+                        assertEquals(newBuvid, settingsStore.data.first()[settingsKey]?.let { SettingsJsonCodec.decode(it).buvid })
                         val owner = history.bindProfile(100)
                         assertTrue(owner.isCurrent())
                         assertNull(owner.read())
@@ -248,7 +256,6 @@ class AboutResetTest {
                     fresh.save("BV17x411w7KC", 42, 5_000, 20_000, "新采样", "")
                     assertEquals(5_000L, fresh.read("BV17x411w7KC", 42)?.positionMs)
                 }
-                assertEquals(if (failSettings) "fixture-device" else null, settings.preferences.value.buvid)
             }
             OfflinePlaybackProgress.save(context, 42, 3_000, generation)
             assertNull(OfflinePlaybackProgress.read(context, 42))
@@ -263,6 +270,8 @@ class AboutResetTest {
                 }
                 runBlocking {
                     assertFalse(accountsStore.data.first().contains(accountsKey))
+                    assertFalse(settingsStore.data.first().contains(settingsKey))
+                    assertNull(settings.preferences.value.buvid)
                     assertTrue(sessions.accounts.value.isEmpty())
                     assertNull(sessions.storageError.value)
                     assertNull(sessions.profileCleanupError.value)
