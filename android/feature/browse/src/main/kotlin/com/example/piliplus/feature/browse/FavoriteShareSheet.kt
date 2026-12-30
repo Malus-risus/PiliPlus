@@ -23,11 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import com.example.piliplus.core.designsystem.BindModalSheetFeedback
 import com.example.piliplus.core.network.BiliApiClient
@@ -53,6 +56,7 @@ internal fun DynamicShareEditor(
     topMention: ReplyMention? = null, toolbarEnd: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val emoteOwner = rememberReplyEmoteOwner(api)
     var expanded by rememberSaveable { mutableStateOf(false) }
     var emoji by rememberSaveable { mutableStateOf(false) }
     var mention by rememberSaveable { mutableStateOf(false) }
@@ -66,15 +70,33 @@ internal fun DynamicShareEditor(
     ) {
         BindModalSheetFeedback()
         val keyboard = LocalSoftwareKeyboardController.current
+        val focusManager = LocalFocusManager.current
         val panelHeight = rememberPublishPanelHeight()
         var initialFocus by remember { mutableStateOf(true) }
-        LaunchedEffect(expanded, emoji, mention) {
-            if (emoji || mention) keyboard?.hide()
-            else if (expanded) {
+        var stopped by remember { mutableStateOf(false) }
+        var resumeCount by remember { mutableIntStateOf(0) }
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+            stopped = true
+            focusManager.clearFocus(force = true)
+        }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            if (stopped) {
+                stopped = false
+                resumeCount++
+            }
+        }
+        LaunchedEffect(expanded, emoji, mention, resumeCount) {
+            if (emoji || mention) {
+                focusManager.clearFocus(force = true)
+                if (emoji && !mention) keyboard?.hide()
+            } else if (expanded) {
                 if (initialFocus) {
                     initialFocus = false
                     delay(300)
+                } else {
+                    withFrameNanos { }
                 }
+                if (stopped) return@LaunchedEffect
                 focus.requestFocus()
                 keyboard?.show()
             }
@@ -111,7 +133,8 @@ internal fun DynamicShareEditor(
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     val submit = { if (!busy && draft.value.text.isNotBlank()) publish() }
                     ReplyInput(draft, "说点什么吧", focus, !busy, Modifier.padding(horizontal = 16.dp), Int.MAX_VALUE,
-                        keyboardActions = KeyboardActions(onDone = { submit() }, onSend = { submit() })) { next ->
+                        keyboardActions = KeyboardActions(onDone = { submit() }, onSend = { submit() }),
+                        onFocused = { if (!mention) emoji = false }) { next ->
                         update(next)
                         if (next.value.text.length == draft.value.text.length + 1 &&
                             next.value.text.getOrNull(next.value.selection.end - 1) == '@') {
@@ -137,9 +160,8 @@ internal fun DynamicShareEditor(
                     }
                 }
                 if (emoji) Box(Modifier.height(panelHeight)) {
-                    ReplyEmotePanel(api, navigate) { text, url, size ->
-                        update(draft.insert(if (url == null) text else REPLY_IMAGE_PLACEHOLDER, text,
-                            image = url, imageSize = size ?: 24))
+                    ReplyEmotePanel(api, emoteOwner, navigate) { text, url, _ ->
+                        update(draft.insertEmote(text, url))
                     }
                 }
             }

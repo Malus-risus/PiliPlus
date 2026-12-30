@@ -60,6 +60,8 @@ import kotlin.math.roundToInt
 
 private enum class ReplyPanel { Keyboard, Emote, More, Mention, Search }
 internal const val REPLY_IMAGE_PLACEHOLDER = "\uFFFC"
+private val replyEmoteSize = 22.dp
+private val replyEmotePadding = 2.dp
 
 @Composable
 internal fun ReplyEditor(
@@ -69,6 +71,7 @@ internal fun ReplyEditor(
     frame: (suspend () -> android.graphics.Bitmap?)? = null,
 ) {
     val context = LocalContext.current.applicationContext
+    val emoteOwner = rememberReplyEmoteOwner(api)
     var panel by remember { mutableStateOf(ReplyPanel.Keyboard) }
     val focus = remember { FocusRequester() }
     val colors = MaterialTheme.colorScheme
@@ -187,9 +190,8 @@ internal fun ReplyEditor(
                         }
                     }) { vm.changeReply(draft.copy(pictures = it)) }
                     if (panel == ReplyPanel.Emote) Box(Modifier.height(panelHeight)) {
-                        ReplyEmotePanel(api, navigate) { text, url, width ->
-                            vm.changeReply(if (url == null) draft.insert(text)
-                                else draft.insert(REPLY_IMAGE_PLACEHOLDER, text, image = url, imageSize = width ?: 24))
+                        ReplyEmotePanel(api, emoteOwner, navigate) { text, url, _ ->
+                            vm.changeReply(draft.insertEmote(text, url))
                         }
                     }
                     if (panel == ReplyPanel.More) Row(Modifier.fillMaxWidth().height(panelHeight).padding(16.dp),
@@ -247,13 +249,18 @@ internal fun ReplyInput(
     onFocused: () -> Unit = {}, edit: (ReplyDraft) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val emoteFontSize = with(LocalDensity.current) { (replyEmoteSize + replyEmotePadding * 2).toSp() }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val text = buildAnnotatedString {
         append(draft.value.text)
-        for (block in draft.blocks) addStyle(
-            if (block.image == null) SpanStyle(color = colors.primary) else SpanStyle(fontSize = block.imageSize.sp),
-            block.start, block.end,
-        )
+        for (block in draft.blocks) {
+            val style = when {
+                block.image != null -> SpanStyle(fontSize = emoteFontSize)
+                block.emote -> continue
+                else -> SpanStyle(color = colors.primary)
+            }
+            addStyle(style, block.start, block.end)
+        }
     }
     BasicTextField(
         value = draft.value.copy(annotatedString = text), onValueChange = { edit(draft.edit(it)) },
@@ -271,8 +278,9 @@ internal fun ReplyInput(
                     for (block in draft.blocks) if (block.image != null) {
                         val bounds = measured.getBoundingBox(block.start)
                         AsyncImage(block.image, block.raw, Modifier.offset {
-                            IntOffset(bounds.left.roundToInt(), (bounds.center.y - block.imageSize.dp.toPx() / 2).roundToInt())
-                        }.size(block.imageSize.dp))
+                            IntOffset((bounds.left + replyEmotePadding.toPx()).roundToInt(),
+                                (bounds.center.y - replyEmoteSize.toPx() / 2).roundToInt())
+                        }.size(replyEmoteSize))
                     }
                 }
             }

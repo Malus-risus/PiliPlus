@@ -55,9 +55,22 @@ class ReplyDraftTest {
     }
 
     @Test fun imageEmoteUsesFlutterPlaceholderAndSubmitsRawText() {
-        val draft = ReplyDraft().insert("\uFFFC", "[微笑]", image = "https://example.com/emote.png")
+        val draft = ReplyDraft().insertEmote("[微笑]", "https://example.com/emote.png")
         assertEquals("\uFFFC", draft.value.text)
         assertEquals("[微笑]", draft.message)
+    }
+
+    @Test fun textEmoteSnapsTheCaretAndDeletesAsOneBlockWhileTypedTextKeepsItsCharacters() {
+        val draft = ReplyDraft().insert("[笑]").insertEmote("[笑]", null)
+        assertEquals("[笑][笑]", draft.message)
+        assertTrue(draft.blocks.single().emote)
+        assertEquals(TextRange(3), draft.edit(draft.value.copy(selection = TextRange(4))).value.selection)
+        assertEquals(TextRange(6), draft.edit(draft.value.copy(selection = TextRange(5))).value.selection)
+
+        val removed = draft.edit(TextFieldValue("[笑][笑", TextRange(5)))
+        assertEquals(TextFieldValue("[笑]", TextRange(3)), removed.value)
+        assertTrue(removed.blocks.isEmpty())
+        assertEquals("[笑", removed.edit(TextFieldValue("[笑", TextRange(2))).message)
     }
 
     @Test fun insertionWithInvalidSelectionAppendsAtEnd() {
@@ -106,17 +119,49 @@ class ReplyDraftTest {
         assertEquals(mapOf("名字" to 42L), edited.mentions)
     }
 
-    @Test fun partiallyDeletingOrReplacingMentionDropsItsTokenMetadata() {
-        val mention = ReplyDraft(value = TextFieldValue("先 后", TextRange(2)))
+    @Test fun backspaceAtMentionEndRemovesTheWholeMentionAndItsTrailingSpace() {
+        val mention = ReplyDraft(value = TextFieldValue("前后", TextRange(1)))
             .insert("@名字 ", "名字", mid = 42)
 
-        val partial = mention.edit(TextFieldValue("先 @名 后", TextRange(4)))
-        assertEquals("先 @名 后", partial.message)
-        assertTrue(partial.mentions.isEmpty())
+        val deleted = mention.edit(TextFieldValue("前@名字后", TextRange(4)))
+        assertEquals(TextFieldValue("前后", TextRange(1)), deleted.value)
+        assertEquals("前后", deleted.message)
+        assertTrue(deleted.mentions.isEmpty())
+    }
 
-        val replaced = mention.edit(TextFieldValue("先 回复 后", TextRange(5)))
-        assertEquals("先 回复 后", replaced.message)
-        assertTrue(replaced.mentions.isEmpty())
+    @Test fun forwardDeleteFromMentionStartKeepsIdenticalPlainTextAndShiftsTheNextBlock() {
+        val text = "@名字 "
+        val original = ReplyDraft().insert(text).insert(text, "名字", mid = 42)
+            .insert("标题 ", "https://example.com/video ")
+        val atStart = original.edit(original.value.copy(selection = TextRange(text.length)))
+
+        val deleted = atStart.edit(TextFieldValue(text + "名字 标题 ", TextRange(text.length)))
+        assertEquals(TextFieldValue(text + "标题 ", TextRange(text.length)), deleted.value)
+        assertEquals(text + "https://example.com/video ", deleted.message)
+        assertTrue(deleted.mentions.isEmpty())
+        assertEquals(text.length, deleted.blocks.single().start)
+    }
+
+    @Test fun reverseDragSnapsToRichTextEdgesAndReplacementRemovesOnlySelectedBlocks() {
+        val original = ReplyDraft().insert("前").insert("标题 ", "https://example.com/video ")
+            .insert("@名字 ", "名字", mid = 42).insert("后")
+        val selected = original.edit(original.value.copy(selection = TextRange(3, 2)))
+        assertEquals(TextRange(4, 1), selected.value.selection)
+
+        val replaced = selected.edit(TextFieldValue("前新@名字 后", TextRange(2), TextRange(1, 2)))
+        assertEquals(TextFieldValue("前新@名字 后", TextRange(2), TextRange(1, 2)), replaced.value)
+        assertEquals("前新@名字 后", replaced.message)
+        assertEquals(mapOf("名字" to 42L), replaced.mentions)
+        assertEquals(2, replaced.blocks.single().start)
+    }
+
+    @Test fun deletingTheOnlyMentionLeavesNoSendableMessage() {
+        val original = ReplyDraft().insert("@名字 ", "名字", mid = 42)
+        val deleted = original.edit(TextFieldValue("@名字", TextRange(3)))
+
+        assertEquals(TextFieldValue(), deleted.value)
+        assertTrue(deleted.message.isBlank())
+        assertTrue(deleted.blocks.isEmpty())
     }
 
     @Test fun ambiguousInteriorChangesDoNotReattachMentionFormulaOrImageMetadata() {

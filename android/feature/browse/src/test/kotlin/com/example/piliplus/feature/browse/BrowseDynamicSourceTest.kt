@@ -343,7 +343,7 @@ class BrowseDynamicSourceTest {
         fixture.source.shareFolder(folder(), 42L, ReplyDraft().insert("  \n "))
         val draft = ReplyDraft().insert("@").insertMentions(
             listOf(ReplyMention("甲", 11L), ReplyMention("乙", 22L)), typedAt = true,
-        ).insert("[笑]", "[笑]")
+        ).insertEmote("[笑]", null)
         fixture.source.shareFolder(folder(), 42L, draft)
         val (empty, rich) = fixture.requests.map { json(it).obj("dyn_req").obj("content").list("contents") }
         assertEquals("  \n ", empty.single().str("raw_text"))

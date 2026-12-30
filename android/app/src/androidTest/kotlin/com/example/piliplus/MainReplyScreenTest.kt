@@ -1,9 +1,12 @@
 package com.example.piliplus
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -13,6 +16,7 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -21,6 +25,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.Lifecycle
@@ -35,10 +41,13 @@ import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import okhttp3.OkHttpClient
+import okhttp3.FormBody
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -88,25 +97,105 @@ class MainReplyScreenTest {
         awaitKeyboard(true)
         val input = compose.onNode(hasSetTextAction())
         val scenario = compose.activityRule.scenario
-        input.performTextReplacement("保留草稿")
+        var expected = "保留草稿"
+        input.performTextReplacement(expected)
 
         for ((button, panelItem) in listOf("更多" to "视频截图", "表情" to "夹具表情")) {
             compose.onNodeWithContentDescription(button).performClick()
             compose.waitUntil(5_000) { compose.onAllNodesWithText(panelItem).fetchSemanticsNodes().isNotEmpty() }
             awaitKeyboard(false)
             input.assertIsNotFocused()
-            input.performTouchInput { click() }
+            val layouts = mutableListOf<TextLayoutResult>()
+            input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout -> getLayout(layouts) }
+            val cursor = layouts.single().getCursorRect(2).center
+            input.performTouchInput { click(cursor) }
             compose.onNodeWithText(panelItem).assertDoesNotExist()
-            input.assertIsFocused().assertTextEquals("保留草稿")
+            input.assertIsFocused().assertTextEquals(expected)
             compose.onNodeWithText("发送").assertIsEnabled()
             awaitKeyboard(true)
+            input.performTextInput("新")
+            expected = expected.substring(0, 2) + "新" + expected.substring(2)
+            input.assertTextEquals(expected)
 
             scenario.moveToState(Lifecycle.State.CREATED)
             awaitKeyboard(false)
             scenario.moveToState(Lifecycle.State.RESUMED)
             awaitKeyboard(true)
-            input.assertIsFocused().assertTextEquals("保留草稿")
+            input.assertIsFocused().assertTextEquals(expected)
             compose.onNodeWithText(panelItem).assertDoesNotExist()
+        }
+    }
+
+    @Test fun panelTextEmoteDeletesAsAUnitAndSendsTheOriginalText() = runBlocking {
+        val submissions = CopyOnWriteArrayList<FormBody>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = when (request.url.encodedPath) {
+                BiliEndpoints.replyList -> """{"code":0,"data":{"page":{"count":0},"replies":[]}}"""
+                BiliEndpoints.myEmote -> """{"code":0,"data":{"packages":[{"type":4,"emote":[{"text":"[笑]"}]}]}}"""
+                BiliEndpoints.replyAdd -> {
+                    submissions.add(request.body as FormBody)
+                    """{"code":0,"data":{}}"""
+                }
+                else -> error("Unexpected endpoint " + request.url.encodedPath)
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            graph.sessions.importAccounts("""{"100":{"name":"测试账号","accessKey":"fixture-emote-account",
+                "type":[0],"cookies":{"SESSDATA":"fixture-emote-cookie","bili_jct":"fixture-emote-csrf"}}}""")
+            try {
+                compose.setContent {
+                    PiliPlusTheme {
+                        BrowseScreen("reply", mapOf("oid" to "123", "type" to "1"), { _, _ -> }, graph.api,
+                            currentMid = 100L, showTopBar = false, showRouteLinks = false, videoReplies = true)
+                    }
+                }
+                compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
+                awaitKeyboard(true)
+                val input = compose.onNode(hasSetTextAction())
+                val send = compose.onNodeWithText("发送")
+                val panelEmote = hasText("[笑]") and !hasSetTextAction()
+                fun insertPanelEmote() {
+                    compose.onNodeWithContentDescription("表情").performClick()
+                    awaitKeyboard(false)
+                    compose.waitUntil(5_000) {
+                        compose.onAllNodes(panelEmote, useUnmergedTree = true).fetchSemanticsNodes().size == 1
+                    }
+                    compose.onNode(panelEmote, useUnmergedTree = true).performTouchInput { click() }
+                    compose.onNodeWithContentDescription("输入").performClick()
+                    awaitKeyboard(true)
+                    input.assertIsFocused()
+                }
+                fun backspace() {
+                    InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DEL)
+                }
+
+                insertPanelEmote()
+                input.assertTextEquals("[笑]")
+                send.assertIsEnabled()
+                backspace()
+                input.assertTextEquals("")
+                send.assertIsNotEnabled()
+                assertEquals(0, submissions.size)
+
+                input.performTextInput("[笑]")
+                insertPanelEmote()
+                input.assertTextEquals("[笑][笑]")
+                backspace()
+                input.assertTextEquals("[笑]")
+                insertPanelEmote()
+                input.assertTextEquals("[笑][笑]")
+                send.performClick()
+                compose.waitUntil(5_000) { submissions.isNotEmpty() }
+                val form = submissions.single()
+                assertEquals(listOf("[笑][笑]"), (0 until form.size)
+                    .filter { form.name(it) == "message" }.map { form.value(it) })
+                assertFalse((0 until form.size).any { form.name(it) == "at_name_to_mid" })
+            } finally {
+                compose.activityRule.scenario.close()
+            }
         }
     }
 

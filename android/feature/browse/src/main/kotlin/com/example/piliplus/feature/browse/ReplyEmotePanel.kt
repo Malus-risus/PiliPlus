@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -108,15 +110,27 @@ internal class ReplyEmotePanelViewModel(private val api: BiliApiClient) : ViewMo
     }
 }
 
+@Composable
+internal fun rememberReplyEmoteOwner(api: BiliApiClient): ViewModelStoreOwner {
+    val owner = remember(api) {
+        object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+    }
+    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    return owner
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ReplyEmotePanel(api: BiliApiClient, navigate: (String, Map<String, String>) -> Unit, onChoose: (String, String?, Int?) -> Unit) {
+internal fun ReplyEmotePanel(
+    api: BiliApiClient, owner: ViewModelStoreOwner,
+    navigate: (String, Map<String, String>) -> Unit, onChoose: (String, String?, Int?) -> Unit,
+) {
     val factory = remember(api) { ReplyEmotePanelViewModel.factory(api) }
-    val model: ReplyEmotePanelViewModel = viewModel(factory = factory)
+    val model: ReplyEmotePanelViewModel = viewModel(viewModelStoreOwner = owner, factory = factory)
     val state by model.state.collectAsStateWithLifecycle()
     val dark = androidx.compose.foundation.isSystemInDarkTheme()
-    var preview by remember { mutableStateOf<ReplyEmote?>(null) }
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var preview by remember(model) { mutableStateOf<ReplyEmote?>(null) }
+    var selectedTab by remember(model) { mutableIntStateOf(0) }
     when {
         state.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         state.error != null || state.packages.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

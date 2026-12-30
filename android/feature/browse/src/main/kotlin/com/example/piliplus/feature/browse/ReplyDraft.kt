@@ -6,7 +6,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 internal data class ReplyBlock(
     val start: Int, val end: Int, val raw: String,
     val mid: Long? = null, val image: String? = null, val formula: Boolean = false,
-    val imageSize: Int = 24,
+    val emote: Boolean = false,
 )
 
 internal data class ReplyDraft(
@@ -39,7 +39,10 @@ internal data class ReplyDraft(
     fun edit(next: TextFieldValue): ReplyDraft {
         val before = value.text
         val after = next.text
-        if (before == after || blocks.isEmpty()) return copy(value = next)
+        if (blocks.isEmpty()) return copy(value = next)
+        if (before == after) return copy(value = next.copy(selection = TextRange(
+            snapOffset(next.selection.start), snapOffset(next.selection.end),
+        )))
         val prefix = before.commonPrefixWith(after).length
         val suffix = before.commonSuffixWith(after).length
         val shift = after.length - before.length
@@ -51,13 +54,31 @@ internal data class ReplyDraft(
         if (next.selection.collapsed && (end == selection.max || forwardDelete) &&
             start <= minOf(prefix, caret, end) && end >= before.length - suffix
         ) {
-            return replace(next, start, end)
+            val inserted = after.substring(start, caret)
+            return replaceRange(start, end, inserted, next)
         }
 
         // shortcut: keep only unambiguous edges until the editor supplies actual edit ranges.
         val sharedLength = minOf(before.length, after.length)
         return replace(next, minOf(prefix, sharedLength - suffix),
             before.length - minOf(suffix, sharedLength - prefix))
+    }
+
+    private fun snapOffset(offset: Int): Int {
+        val block = blocks.firstOrNull { offset > it.start && offset < it.end } ?: return offset
+        return if (offset - block.start > block.end - offset) block.end else block.start
+    }
+
+    private fun replaceRange(start: Int, end: Int, text: String, next: TextFieldValue? = null): ReplyDraft {
+        val first = blocks.firstOrNull { it.end > start && it.start < end }
+        val last = blocks.lastOrNull { it.end > start && it.start < end }
+        val from = minOf(start, first?.start ?: start)
+        val to = maxOf(end, last?.end ?: end)
+        if (next != null && from == start && to == end) return replace(next, from, to)
+        val caret = from + text.length
+        val composing = next?.composition?.takeIf { it.min >= start && it.max <= start + text.length }
+            ?.let { TextRange(it.start + from - start, it.end + from - start) }
+        return replace(TextFieldValue(value.text.replaceRange(from, to, text), TextRange(caret), composing), from, to)
     }
 
     private fun replace(next: TextFieldValue, start: Int, end: Int): ReplyDraft {
@@ -86,17 +107,19 @@ internal data class ReplyDraft(
     fun insert(
         text: String, raw: String? = null, mid: Long? = null, image: String? = null,
         formula: Boolean = false, range: TextRange = value.selection,
-        imageSize: Int = 24,
+        emote: Boolean = false,
     ): ReplyDraft {
         val insertionRange = if (range.min < 0 || range.max > value.text.length) TextRange(value.text.length) else range
-        val start = insertionRange.min
-        val end = start + text.length
-        val next = TextFieldValue(value.text.replaceRange(start, insertionRange.max, text), TextRange(end))
-        val draft = replace(next, start, insertionRange.max)
+        val draft = replaceRange(insertionRange.min, insertionRange.max, text)
         if (raw == null || text.isEmpty()) return draft
-        val block = ReplyBlock(start, end, raw, mid, image, formula, imageSize)
+        val end = draft.value.selection.end
+        val start = end - text.length
+        val block = ReplyBlock(start, end, raw, mid, image, formula, emote)
         return draft.copy(blocks = (draft.blocks + block).sortedBy { it.start })
     }
+
+    fun insertEmote(text: String, url: String?) =
+        insert(if (url == null) text else REPLY_IMAGE_PLACEHOLDER, text, image = url, emote = true)
 
     fun toggleFormulas(notice: (String) -> Unit): ReplyDraft {
         val active = blocks.filter { it.formula }
