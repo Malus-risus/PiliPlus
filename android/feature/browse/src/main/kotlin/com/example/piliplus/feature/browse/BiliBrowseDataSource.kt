@@ -432,7 +432,6 @@ class BiliBrowseDataSource(
             optionalNumber(it, "number")
             optionalText(it, "name")
         }
-        seriesList = editions
         return editions
     }
 
@@ -494,6 +493,7 @@ class BiliBrowseDataSource(
             // PopularSeriesController selects response.first.number!, never a guessed fallback.
             selectedNumber = optionalNumber(editions.first(), "number")
                 ?: throw ApiException(-32700, "每周必看期数缺失", editions.first())
+            seriesList = editions
         }
         val number = parameters["number"]?.let {
             it.toLongOrNull() ?: throw IllegalArgumentException("每周必看期数无效")

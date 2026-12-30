@@ -175,7 +175,7 @@ class BiliBrowseDataSourceTest {
 
     @Test fun emptyOrNullEditionsDoNotInventANumberAndReloadRetriesTheList() = runBlocking {
         // Flutter _getSeriesList returns Success(null), and onReload retries a missing/empty list.
-        for (emptyData in listOf("""{"list":[]}""", "null")) {
+        for (emptyData in listOf("""{"list":[]}""", "{}", "null")) {
             val fixture = Fixture(
                 """{"code":0,"data":$emptyData}""",
                 """{"code":0,"data":{"list":[{"number":31,"name":"第31期"}]}}""",
@@ -190,14 +190,47 @@ class BiliBrowseDataSourceTest {
         }
     }
 
-    @Test fun malformedEditionNumberDoesNotBecomeASuccessfulEmptyPageOrAFallback() = runBlocking {
+    @Test fun malformedFirstEditionFailsWithoutCachingTheListOrFallingBack() = runBlocking {
         for (edition in listOf("""{"name":"缺少期数"}""", """{"number":"31"}""", """{"number":31.5}""")) {
-            val fixture = Fixture("""{"code":0,"data":{"list":[$edition]}}""")
+            val fixture = Fixture(
+                """{"code":0,"data":{"list":[$edition,{"number":30}]}}""",
+                """{"code":0,"data":{"list":[{"number":32}]}}""",
+                weeklyBody(32),
+            )
             val failure = runCatching { fixture.source.load(request("popularWeekly")) }.exceptionOrNull()
             assertTrue(failure is ApiException)
-            assertEquals(1, fixture.readerRequests().size)
             assertEquals("/x/web-interface/popular/series/list", fixture.readerRequests().single().url.encodedPath)
+
+            val reloaded = fixture.source.load(request("popularWeekly"))
+            val sent = fixture.readerRequests()
+            assertEquals(listOf(
+                "/x/web-interface/popular/series/list", "/x/web-interface/popular/series/list",
+                "/x/web-interface/popular/series/one",
+            ), sent.map { it.url.encodedPath })
+            assertEquals(listOf(null, null, "32"), sent.map { it.url.queryParameter("number") })
+            assertEquals("32", reloaded.header!!.arguments["number"])
         }
+    }
+
+    @Test fun weeklyEditionFailureRetriesTheSelectedNumberWithoutReloadingTheList() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[{"number":31},{"number":30}]}}""",
+            """{"code":-500,"message":"单期请求失败"}""",
+            weeklyBody(30),
+        )
+        val failure = runCatching { fixture.source.load(request("popularWeekly", number = "30")) }.exceptionOrNull()
+        assertEquals(-500, (failure as? ApiException)?.code)
+
+        val reloaded = fixture.source.load(request("popularWeekly"))
+        val sent = fixture.readerRequests()
+        assertEquals(listOf(
+            "/x/web-interface/popular/series/list", "/x/web-interface/popular/series/one",
+            "/x/web-interface/popular/series/one",
+        ), sent.map { it.url.encodedPath })
+        assertEquals(listOf(null, "30", "30"), sent.map { it.url.queryParameter("number") })
+        val header = requireNotNull(reloaded.header)
+        assertEquals("30", header.arguments["number"])
+        assertEquals(listOf(JsonPrimitive(31), JsonPrimitive(30)), header.raw.list("series_list").map { it["number"] })
     }
 
     @Test fun sourceApiErrorsKeepTheirMessageAndPayload() = runBlocking {
