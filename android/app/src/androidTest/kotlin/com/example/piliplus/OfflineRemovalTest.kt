@@ -282,7 +282,9 @@ class OfflineRemovalTest {
                     registeredAtFetch.set(File(directory, "entry.json").isFile &&
                         OfflineDownloads.entries.value.any { it.id == id && it.pendingPreparation })
                     requests.add(bytes)
-                    delayFirst?.await(30, TimeUnit.SECONDS)
+                    check(delayFirst == null || delayFirst.await(90, TimeUnit.SECONDS)) {
+                        "Fixture did not release the first danmaku response"
+                    }
                     returned.countDown()
                 } else if (bytes.contentEquals(second) || bytes.contentEquals(grpcProto(2 to cid, 3 to 1, 4 to 3))) {
                     requests.add(bytes)
@@ -421,13 +423,26 @@ class OfflineRemovalTest {
         }
 
         fun remove() {
-            delayFirst?.countDown()
-            val items = OfflineDownloads.entries.value.filter { it.groupId == id }
-            if (items.isNotEmpty()) OfflineDownloads.removeGroup(context, items)
-            compose.waitUntil(20_000) {
-                !directory.exists() && (listOf(id) + progressive.indices.map { "$id-part$it" }).all {
-                    manager.downloadIndex.getDownload(it) == null
+            fun rows() = OfflineDownloads.entries.value.filter { it.groupId == id }
+            fun describe(rows: List<OfflineDownload>) = rows.map {
+                "${it.groupId}: state=${it.state}, complete=${it.complete}, preparation=${it.preparationStatus}"
+            }
+            val before = rows()
+            var refreshed = before
+            try {
+                OfflineDownloads.refresh(context)
+                refreshed = rows()
+                if (refreshed.isNotEmpty() && refreshed.none { it.state == Download.STATE_REMOVING }) {
+                    OfflineDownloads.removeGroup(context, refreshed)
                 }
+                compose.waitUntil(20_000) {
+                    !directory.exists() && (listOf(id) + progressive.indices.map { "$id-part$it" }).all {
+                        manager.downloadIndex.getDownload(it) == null
+                    }
+                }
+            } catch (failure: Throwable) {
+                throw AssertionError("Fixture cleanup $id: before=${describe(before)}, " +
+                    "refreshed=${describe(refreshed)}, current=${describe(rows())}", failure)
             }
         }
     }
@@ -710,6 +725,7 @@ class OfflineRemovalTest {
     @Test fun deletingWhileFirstSegmentIsBlockedKeepsProgressAndDoesNotRecreateTheRow() {
         val gate = CountDownLatch(1)
         val fixture = CacheFixture(nextCid++, 360, delayFirst = gate)
+        var testFailure: Throwable? = null
         with(fixture) {
             try {
                 OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
@@ -717,21 +733,41 @@ class OfflineRemovalTest {
                 compose.waitUntil(15_000) { requests.isNotEmpty() }
                 openQueue()
                 awaitText("获取弹幕")
-                removeSingle(title)
-                awaitText("没有数据")
+                runBlocking {
+                    withTimeout(20_000) {
+                        val cancelling = async(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                            OfflineDownloads.entries.first { rows ->
+                                rows.any { it.id == id && it.preparationStatus == PreparationStatus.CANCELLING }
+                            }
+                        }
+                        removeSingle(title)
+                        cancelling.await()
+                    }
+                }
+                assertEquals(1L, returned.count)
                 gate.countDown()
                 assertTrue(returned.await(10, TimeUnit.SECONDS))
                 compose.waitUntil(10_000) { client.dispatcher.runningCallsCount() == 0 }
+                compose.waitUntil(20_000) { !directory.exists() && OfflineDownloads.entries.value.none { it.cid == cid } }
+                awaitText("没有数据")
                 OfflineDownloads.refresh(context)
                 assertTrue(OfflineDownloads.entries.value.none { it.cid == cid })
                 assertTrue(!directory.exists())
-                assertTrue(urls.isEmpty())
+                assertArrayEquals(first, requests.single())
+                assertTrue(urls.isEmpty() && infoRequests.isEmpty())
                 assertNull(manager.downloadIndex.getDownload(id))
                 assertEquals(4_000L, OfflinePlaybackProgress.read(context, cid))
+            } catch (failure: Throwable) {
+                testFailure = failure
+                throw failure
             } finally {
                 gate.countDown()
-                OfflinePlaybackProgress.delete(context, cid)
-                remove()
+                try {
+                    OfflinePlaybackProgress.delete(context, cid)
+                    remove()
+                } catch (cleanup: Throwable) {
+                    testFailure?.addSuppressed(cleanup) ?: throw cleanup
+                }
             }
         }
     }
