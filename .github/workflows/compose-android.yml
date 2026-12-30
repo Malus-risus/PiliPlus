@@ -37,12 +37,13 @@ concurrency:
 
 env:
   GRADLE_VERSION: "9.8.1"
+  APK_BUILD_JVM_ARGS: "-Xmx6g -Dfile.encoding=UTF-8"
 
 jobs:
   verify:
     name: Build, unit tests and lint
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -66,22 +67,10 @@ jobs:
         with:
           packages: "platform-tools platforms;android-37.2 build-tools;37.0.0"
           log-accepted-android-sdk-licenses: false
-      - name: Compile, test and lint native modules
-        run: gradle --no-daemon -p android --stacktrace testDebugUnitTest lintDebug :app:assembleDebug :app:assembleRelease
-      - name: Upload installable debug APK
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: PiliPlus-Compose-debug
-          path: android/app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-      - name: Upload optimized release APK
-        if: success()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: PiliPlus-Compose-release-unsigned
-          path: android/app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
+      - name: Record runner memory
+        run: free -h
+      - name: Run JVM tests and lint
+        run: gradle --no-daemon -p android --stacktrace testDebugUnitTest lintDebug
       - name: Require JVM test and lint XML reports
         shell: python
         run: |
@@ -119,6 +108,31 @@ jobs:
                   executed += len(cases)
               if reports:
                   print(f'{module}: {executed} JVM tests passed')
+      # Separate invocations release the test or lint heap before APK packaging.
+      - name: Assemble debug APK
+        timeout-minutes: 25
+        run: >-
+          gradle --no-daemon -p android --stacktrace --no-parallel --max-workers=2
+          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:assembleDebug
+      - name: Upload installable debug APK
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: PiliPlus-Compose-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Assemble unsigned release APK
+        timeout-minutes: 30
+        run: >-
+          gradle --no-daemon -p android --stacktrace --no-parallel --max-workers=2
+          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:assembleRelease
+      - name: Upload optimized release APK
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: PiliPlus-Compose-release-unsigned
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
       - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -176,7 +190,7 @@ jobs:
           target: google_apis
           disable-animations: true
           script: |
-            gradle --no-daemon -p android --stacktrace --continue --no-parallel :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
+            gradle --no-daemon -p android --stacktrace --continue --no-parallel --max-workers=2 "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
             bash android/ci/verify-offline-restart.sh
       - name: Require executed instrumentation tests in both modules
         shell: python
