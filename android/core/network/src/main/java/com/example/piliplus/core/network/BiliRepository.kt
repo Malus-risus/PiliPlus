@@ -243,11 +243,10 @@ class BiliRepository(
         oid: Long, message: String, type: Int = 1, root: Long = 0, parent: Long = 0,
         mentions: Map<String, Long> = emptyMap(), syncToDynamic: Boolean = false,
         upload: (suspend (BiliApiClient) -> JsonArray)? = null,
-    ): JsonObject {
-        val history = bindReplyHistory()
+    ): JsonObject = submitReply {
         val client = if (upload == null) api else api.boundTo(BiliEndpoints.replyAdd)
         val pictures = upload?.invoke(client)
-        return client.post(BiliEndpoints.replyAdd, buildMap {
+        client.post(BiliEndpoints.replyAdd, buildMap {
             put("type", type)
             put("oid", oid)
             if (root != 0L) put("root", root)
@@ -256,10 +255,16 @@ class BiliRepository(
             if (mentions.isNotEmpty()) put("at_name_to_mid", JsonObject(mentions.mapValues { JsonPrimitive(it.value) }).toString())
             if (pictures != null) put("pictures", pictures.toString())
             if (syncToDynamic) put("sync_to_dynamic", 1)
-        }).also { response ->
-            val reply = response["reply"] as? JsonObject
-            if (history != null && reply != null) updateSavedReplies { history.added(reply) }
-        }
+        })
+    }
+
+    /** Reposts use their already bound MAIN transport and return the same successful data object. */
+    suspend fun submitReply(send: suspend () -> JsonObject): JsonObject {
+        val history = bindReplyHistory()
+        val response = send()
+        val reply = response["reply"] as? JsonObject
+        if (history != null && reply != null) updateSavedReplies { history.added(reply) }
+        return response
     }
     suspend fun reportReply(oid: Long, replyId: Long, reason: Int, description: String?, blacklist: Boolean) {
         require(oid > 0 && replyId > 0)

@@ -6,6 +6,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.core.network.ReplyHistoryWrite
 import java.util.ArrayDeque
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -53,9 +54,10 @@ class BrowseDynamicSourceTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
         }.build()
+        val saved = mutableListOf<String>()
         val source = BrowseDynamicSource(BiliRepository(BiliApiClient(
             session = router, client = client, clock = { 1702204169L },
-        )))
+        ), bindReplyHistory = { ReplyHistoryWrite(added = { saved += it.str("rpid") }) }))
     }
 
     private fun request(
@@ -396,7 +398,7 @@ class BrowseDynamicSourceTest {
         for ((rid, type) in listOf(100L to 8, 321L to 4097)) {
             val fixture = Fixture(routeCommentAsGuest = true, responseFor = { request ->
                 if (request.url.encodedPath == BiliEndpoints.createDynamic) """{"code":0,"data":{"dyn_id":"789"}}"""
-                else """{"code":0,"data":{}}"""
+                else """{"code":0,"data":{"reply":{"rpid":"9007199254740993"}}}"""
             })
             val draft = ReplyDraft().insert(" 前 ").insertMentions(listOf(ReplyMention("用户", 85L)), typedAt = false)
                 .insert(REPLY_IMAGE_PLACEHOLDER, "[笑]", image = "https://example.org/1")
@@ -411,6 +413,7 @@ class BrowseDynamicSourceTest {
             assertEquals(listOf(1L, 2L, 1L, 9L), contents.map { it.number("type") })
             assertEquals(listOf("", "85", "", ""), contents.map { it.str("biz_id") })
             val comment = fixture.requests.single { it.url.encodedPath == BiliEndpoints.replyAdd }
+            assertEquals(listOf("9007199254740993"), fixture.saved)
             assertEquals("42", comment.header("x-bili-mid"))
             assertEquals(share.header("Cookie"), comment.header("Cookie"))
             assertEquals(mapOf("type" to "1", "oid" to "100", "message" to " 前 @用户 [笑]",
@@ -437,6 +440,7 @@ class BrowseDynamicSourceTest {
                 onPublished = { notices += it.getOrNull() ?: it.exceptionOrNull()?.message; published.countDown() },
                 onCommentFailure = { notices += it.message })
             assertEquals(listOf(if (publishSucceeds) "789" else "发布被拒绝", "评论被拒绝"), notices)
+            assertTrue(fixture.saved.isEmpty())
         }
     }
 

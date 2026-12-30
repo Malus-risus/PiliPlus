@@ -7,6 +7,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.util.concurrent.ThreadLocalRandom
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -338,14 +339,16 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         mid: Long, rid: Long, dynType: Int, draft: ReplyDraft, commentAid: Long?,
         onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
     ): Unit = coroutineScope {
-        var comment: Deferred<Result<Unit>>? = null
+        var comment: Deferred<Result<JsonObject>>? = null
         val publication = shareResult {
             require(rid > 0) { "视频标识缺失" }
             val api = repository.api.boundTo(BiliEndpoints.createDynamic)
             shareCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic, mid)
             val bound = BrowseDynamicSource(BiliRepository(api))
             if (commentAid != null && draft.value.text.isNotEmpty()) {
-                comment = async { shareResult { bound.commentOnVideo(mid, commentAid, draft) } }
+                comment = async(start = CoroutineStart.UNDISPATCHED) {
+                    shareResult { repository.submitReply { bound.commentOnVideo(mid, commentAid, draft) } }
+                }
             }
             bound.shareByRid(mid, rid, dynType, draft)
         }
@@ -354,7 +357,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         comment?.await()?.exceptionOrNull()?.let { onCommentFailure(it) }
     }
 
-    private suspend fun commentOnVideo(mid: Long, aid: Long, draft: ReplyDraft) {
+    private suspend fun commentOnVideo(mid: Long, aid: Long, draft: ReplyDraft): JsonObject {
         require(aid > 0) { "视频标识缺失" }
         val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
         val response = reader.post(BiliEndpoints.replyAdd, parameters = { bound, url ->
@@ -371,6 +374,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             }
         }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })
         BiliBrowseDataSource.checkCode(response)
+        return response.obj("data")
     }
 
     private suspend fun shareByRid(mid: Long, rid: Long, dynType: Int, draft: ReplyDraft): String? {
