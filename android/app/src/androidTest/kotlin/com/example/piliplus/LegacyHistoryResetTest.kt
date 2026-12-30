@@ -73,7 +73,7 @@ class LegacyHistoryResetTest {
             assertEquals(emptyList<String>(), withTimeout(10_000) { observed.receive() })
             assertTrue(history.replaceSearches(listOf("restored", "keep", "restored")))
             assertEquals(listOf("restored", "keep", "restored"), withTimeout(10_000) { observed.receive() })
-            val pendingRestore = history.acceptSearchOperation()
+            val pendingRestore = history.acceptOperation()
             assertTrue(history.deleteSearch("restored"))
             assertFalse(history.replaceSearches(listOf("stale"), pendingRestore))
             assertEquals(listOf("keep", "restored"), withTimeout(10_000) { observed.receive() })
@@ -124,7 +124,7 @@ class LegacyHistoryResetTest {
             assertTrue(history.deleteSearch(entries.last().term))
             assertEquals(listOf("middle", "same"), history.searches.first().map { it.term })
 
-            val acceptedBeforeReset = history.acceptSearchOperation()
+            val acceptedBeforeReset = history.acceptOperation()
             val files = File(app.cacheDir, "search-history-reset-${UUID.randomUUID()}").apply { check(mkdir()) }
             try {
                 history.clearLocalData(object : ContextWrapper(app) {
@@ -300,7 +300,11 @@ class LegacyHistoryResetTest {
             }
             withHistory { history, migrator, db ->
                 assertTrue(migrator.migrate().isEmpty())
+                val beforeReset = history.acceptOperation()
                 history.clearLocalData(context)
+                val replies = Json.parseToJsonElement(oldArchive).jsonArray
+                val result = runCatching { history.importSavedReplies(replies, beforeReset) }
+                assertEquals("历史评论已清空，已取消导入", result.exceptionOrNull()?.message)
                 assertTrue(db.localDataDao().savedReplies().isEmpty())
             }
             assertTrue(File(files, "legacy-hive-v1.historyword").delete())
@@ -315,6 +319,11 @@ class LegacyHistoryResetTest {
                 history.importSavedReplies(Json.parseToJsonElement("""[{"id":"42","ctime":"3"}]""").jsonArray)
                 assertEquals(listOf("new"), history.searches.first().map { it.term })
                 assertEquals(3L, db.localDataDao().savedReplies().single().ctime)
+                val pending = history.acceptOperation()
+                history.clearSavedReplies()
+                history.importSavedReplies(Json.parseToJsonElement("""[{"id":"42","ctime":"4"}]""").jsonArray)
+                history.deleteSavedReply(42, pending)
+                assertEquals(4L, db.localDataDao().savedReplies().single().ctime)
             }
         } finally {
             app.deleteDatabase("$fixture.db")

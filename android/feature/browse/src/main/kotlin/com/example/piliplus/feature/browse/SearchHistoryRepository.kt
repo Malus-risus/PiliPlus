@@ -62,7 +62,7 @@ internal class SearchHistoryRepository(
     override val words = history.searches.map { rows -> rows.map { it.term } }
 
     override fun acceptOperation(): SearchHistoryOperation = object : SearchHistoryOperation {
-        private val ticket = history.acceptSearchOperation()
+        private val ticket = history.acceptOperation()
 
         override suspend fun add(word: String) {
             if (settings.storageError.value == null) history.addSearch(word, ticket)

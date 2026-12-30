@@ -45,7 +45,7 @@ internal class SettingsDataArchive(
 
     @Suppress("DEPRECATION")
     suspend fun export(uri: Uri, isTablet: Boolean) = withContext(Dispatchers.IO) {
-        val searchOperation = history.acceptSearchOperation()
+        val searchOperation = history.acceptOperation()
         val (snapshot, searches, accounts) = checkNotNull(history.withArchiveTransaction(searchOperation) { database ->
             Triple(snapshot(database), database.historyDao().listSearches(), sessions.exportAccounts())
         }) { "搜索记录已因清除操作而取消导出" }
@@ -81,7 +81,7 @@ internal class SettingsDataArchive(
 
     suspend fun importArchive(
         contents: SettingsArchiveContents,
-        operation: LocalHistoryRepository.SearchOperation,
+        operation: LocalHistoryRepository.HistoryOperation,
     ): String = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>()
         suspend fun restore(name: String, action: suspend () -> Unit) {
@@ -98,7 +98,7 @@ internal class SettingsDataArchive(
         }
         restore("reply.json") {
             val replies = requireNotNull(contents.json("reply.json") as? JsonArray) { "历史评论数据格式不正确" }
-            history.importSavedReplies(replies)
+            history.importSavedReplies(replies, operation)
         }
         restore(if ("search.json" in contents.files) "search.json" else "local_data.json") {
             SettingsArchiveCodec.searchTerms(contents)?.let { terms ->
@@ -141,7 +141,7 @@ internal class SettingsDataArchive(
         return JsonObject(tables)
     }
 
-    private suspend fun restoreSnapshot(data: JsonObject, operation: LocalHistoryRepository.SearchOperation) {
+    private suspend fun restoreSnapshot(data: JsonObject, operation: LocalHistoryRepository.HistoryOperation) {
         SettingsArchiveCodec.validateNativeTables(data)
         val skippedProfile = checkNotNull(history.replaceArchiveSnapshot(operation) { database ->
             val sql = database.openHelper.writableDatabase

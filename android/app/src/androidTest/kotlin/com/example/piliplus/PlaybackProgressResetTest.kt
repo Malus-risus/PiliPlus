@@ -55,7 +55,7 @@ class PlaybackProgressResetTest {
                 coroutineScope {
                     val snapshotWritten = CompletableDeferred<Unit>()
                     val allowCommit = CompletableDeferred<Unit>()
-                    val operation = history.acceptSearchOperation()
+                    val operation = history.acceptOperation()
                     val restore = async {
                         history.replaceArchiveSnapshot(operation) { db ->
                             db.historyDao().clearAll()
@@ -80,7 +80,7 @@ class PlaybackProgressResetTest {
                 val fresh = history.bindPlaybackProgress()
                 val failure = IOException("Interrupt native snapshot restore after writing")
                 val failedRestore = runCatching {
-                    history.replaceArchiveSnapshot<Unit>(history.acceptSearchOperation()) { db ->
+                    history.replaceArchiveSnapshot<Unit>(history.acceptOperation()) { db ->
                         db.historyDao().clearAll()
                         db.historyDao().save(restored.copy(positionMs = 10_000))
                         throw failure

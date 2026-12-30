@@ -776,7 +776,7 @@ private class AboutViewModel(
     }
 
     fun prepareArchiveImport(uri: Uri) {
-        val operation = history.acceptSearchOperation()
+        val operation = history.acceptOperation()
         runOperation("导入失败") {
             val contents = archive.read(uri)
             val version = mutableUiState.value.version
@@ -796,12 +796,12 @@ private class AboutViewModel(
 
     fun confirmArchiveImport() {
         val contents = pendingArchive ?: return
-        val operation = history.acceptSearchOperation()
+        val operation = history.acceptOperation()
         dismissArchiveImport()
         runOperation("导入失败") { applyArchive(contents, operation) }
     }
 
-    private suspend fun applyArchive(contents: SettingsArchiveContents, operation: LocalHistoryRepository.SearchOperation) {
+    private suspend fun applyArchive(contents: SettingsArchiveContents, operation: LocalHistoryRepository.HistoryOperation) {
         awaitReady(AboutBackup.SETTINGS, requireReadable = false)
         awaitReady(AboutBackup.ACCOUNTS, requireReadable = false)
         showMessage(archive.importArchive(contents, operation))

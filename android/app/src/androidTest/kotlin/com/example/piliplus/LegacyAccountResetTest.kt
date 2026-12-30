@@ -58,7 +58,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 internal suspend fun LocalHistoryRepository.blockProfileDelete() {
-    withArchiveTransaction(acceptSearchOperation()) {
+    withArchiveTransaction(acceptOperation()) {
         it.openHelper.writableDatabase.execSQL(
             """CREATE TRIGGER reject_profile BEFORE DELETE ON local_cache
                WHEN OLD.accountId = '100' AND OLD.`key` = 'userInfoCache:100'
@@ -122,7 +122,7 @@ class LegacyAccountResetTest {
         val original = """{"mid":100,"name":"旧资料","face":""}"""
         val other = """{"mid":200,"name":"保留","face":""}"""
         val fresh = """{"mid":100,"name":"新资料","face":""}"""
-        suspend fun LocalHistoryRepository.storedProfile() = withArchiveTransaction(acceptSearchOperation()) {
+        suspend fun LocalHistoryRepository.storedProfile() = withArchiveTransaction(acceptOperation()) {
             it.localDataDao().cache("100", "userInfoCache:100", System.currentTimeMillis())?.json
         }
         var warning: String? = null
@@ -157,7 +157,7 @@ class LegacyAccountResetTest {
             assertTrue(history.canArchiveCacheEntry("100", "other"))
             owner.save("blocked")
             assertEquals(original, history.storedProfile())
-            history.withArchiveTransaction(history.acceptSearchOperation()) {
+            history.withArchiveTransaction(history.acceptOperation()) {
                 it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
             }
             // The DELETE now succeeds, but the durable acknowledgement fails.
@@ -168,7 +168,7 @@ class LegacyAccountResetTest {
             if (removeAccount) {
                 owner.save(fresh)
             } else {
-                assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptSearchOperation()) {
+                assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptOperation()) {
                     it.localDataDao().saveCache(LocalCacheEntry("100", "userInfoCache:100", fresh, Long.MAX_VALUE))
                 })
                 owner.save("before-restore")
@@ -208,7 +208,7 @@ class LegacyAccountResetTest {
                 history.bindProfile(200).save("fresh-other")
                 sessions.importAccounts(backup(100, "new", 0))
                 assertNull(history.bindProfile(100).read())
-                history.withArchiveTransaction(history.acceptSearchOperation()) {
+                history.withArchiveTransaction(history.acceptOperation()) {
                     assertEquals("old", it.localDataDao().cache("100", "userInfoCache:100", 0)?.json)
                     it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
                 }
@@ -248,7 +248,7 @@ class LegacyAccountResetTest {
         withFixture { fixture ->
             val cleanup = stringPreferencesKey("encrypted_profile_deletes_v1")
             val damaged = "unreadable"
-            suspend fun LocalHistoryRepository.raw(id: String, key: String) = withArchiveTransaction(acceptSearchOperation()) {
+            suspend fun LocalHistoryRepository.raw(id: String, key: String) = withArchiveTransaction(acceptOperation()) {
                 it.localDataDao().cache(id, key, 0)?.json
             }
             fixture.openStores { sessions, history, store ->
@@ -256,7 +256,7 @@ class LegacyAccountResetTest {
                 history.bindProfile(100).save("old-a")
                 sessions.importAccounts(backup(200, "b", 0))
                 history.bindProfile(200).save("old-b")
-                history.withArchiveTransaction(history.acceptSearchOperation()) {
+                history.withArchiveTransaction(history.acceptOperation()) {
                     it.localDataDao().saveCache(LocalCacheEntry("100", "independent", "keep", Long.MAX_VALUE))
                 }
                 history.blockProfileDelete()
@@ -292,7 +292,7 @@ class LegacyAccountResetTest {
                 assertEquals("SESSDATA=logged-in-b", sessions.sessionFor(AccountRole.MAIN).cookieHeader(URL))
                 assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
                 assertNull(history.bindProfile(200).read())
-                history.withArchiveTransaction(history.acceptSearchOperation()) {
+                history.withArchiveTransaction(history.acceptOperation()) {
                     it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
                 }
                 val owner = history.bindProfile(200)

@@ -256,7 +256,7 @@ class AboutResetTest {
                     assertTrue(history.replaceSearches(listOf("old")))
                 }
             }
-            val pendingArchive = history.acceptSearchOperation()
+            val pendingArchive = history.acceptOperation()
             val oldBinding = history.bindPlaybackProgress()
             runBlocking {
                 oldBinding.save("BV17x411w7KC", 42, 1_000, 20_000, "视频", "")
@@ -354,7 +354,7 @@ class AboutResetTest {
                         assertEquals(freshProfile, owner.read())
                     }
                     if (failSearch) {
-                        assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptSearchOperation()) { db ->
+                        assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptOperation()) { db ->
                             db.localDataDao().saveDraft(ReplyDraft("guest", 42, 0, "新归档", 3))
                         })
                         assertEquals("新归档", history.draft(42)?.text)

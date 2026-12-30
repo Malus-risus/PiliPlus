@@ -10,11 +10,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+class ReplyHistoryWrite(
+    val added: suspend (JsonObject) -> Unit = {},
+    val deleted: suspend (Long) -> Unit = {},
+)
+
 /** Source-backed REST operations. JSON is retained for the feature modules' complete models. */
 class BiliRepository(
     val api: BiliApiClient,
-    private val onReplyDeleted: suspend (Long) -> Unit = {},
-    private val onReplyAdded: suspend (JsonObject) -> Unit = {},
+    private val bindReplyHistory: () -> ReplyHistoryWrite? = { null },
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -240,6 +244,7 @@ class BiliRepository(
         mentions: Map<String, Long> = emptyMap(), syncToDynamic: Boolean = false,
         upload: (suspend (BiliApiClient) -> JsonArray)? = null,
     ): JsonObject {
+        val history = bindReplyHistory()
         val client = if (upload == null) api else api.boundTo(BiliEndpoints.replyAdd)
         val pictures = upload?.invoke(client)
         return client.post(BiliEndpoints.replyAdd, buildMap {
@@ -252,7 +257,8 @@ class BiliRepository(
             if (pictures != null) put("pictures", pictures.toString())
             if (syncToDynamic) put("sync_to_dynamic", 1)
         }).also { response ->
-            (response["reply"] as? JsonObject)?.let { reply -> updateSavedReplies { onReplyAdded(reply) } }
+            val reply = response["reply"] as? JsonObject
+            if (history != null && reply != null) updateSavedReplies { history.added(reply) }
         }
     }
     suspend fun reportReply(oid: Long, replyId: Long, reason: Int, description: String?, blacklist: Boolean) {
@@ -274,8 +280,9 @@ class BiliRepository(
     }
 
     suspend fun deleteReply(oid: Long, replyId: Long, type: Int = 1): JsonObject {
+        val history = bindReplyHistory()
         val response = api.post(BiliEndpoints.replyDel, mapOf("oid" to oid, "rpid" to replyId, "type" to type))
-        updateSavedReplies { onReplyDeleted(replyId) }
+        if (history != null) updateSavedReplies { history.deleted(replyId) }
         return response
     }
 

@@ -81,7 +81,7 @@ class AppGraph(
     internal fun apiForAccount(id: String?) =
         BiliApiClient(id?.let(sessions::requestsForAccount) ?: AnonymousSession, api.httpClient)
 
-    val repository = BiliRepository(api, onReplyDeleted = history::deleteSavedReply, onReplyAdded = history::savePostedReply)
+    val repository = BiliRepository(api, bindReplyHistory = history::bindReplyHistory)
     internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {
         override fun bind(): PlaybackProgressStore {

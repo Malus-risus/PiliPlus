@@ -2,6 +2,7 @@ package com.example.piliplus.core.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.piliplus.core.network.ReplyHistoryWrite
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CompletableDeferred
@@ -34,19 +35,20 @@ class LocalHistoryRepository(
     @Volatile private var progressGeneration = 0L
     @Volatile private var profileGeneration = 0L
     @Volatile private var snapshotClearedThrough = 0L
+    private var repliesClearedThrough = 0L
 
     /** Capture this when a UI/user operation is accepted, before parsing or other asynchronous work. */
-    class SearchOperation internal constructor(internal val ticket: SearchHistoryOperationGate.Ticket)
+    class HistoryOperation internal constructor(internal val ticket: SearchHistoryOperationGate.Ticket)
 
-    fun acceptSearchOperation(): SearchOperation = SearchOperation(searchGate.accept())
+    fun acceptOperation(): HistoryOperation = HistoryOperation(searchGate.accept())
 
-    private suspend fun <T> withSnapshotAccess(operation: SearchOperation, action: suspend () -> T): T? =
+    private suspend fun <T> withSnapshotAccess(operation: HistoryOperation, action: suspend () -> T): T? =
         snapshotWrites.withLock {
             if (operation.ticket.sequence <= snapshotClearedThrough) return@withLock null
             searchGate.run(operation.ticket, action)
         }
 
-    suspend fun <T> withArchiveTransaction(operation: SearchOperation, action: suspend (PiliDatabase) -> T): T? =
+    suspend fun <T> withArchiveTransaction(operation: HistoryOperation, action: suspend (PiliDatabase) -> T): T? =
         withSnapshotAccess(operation) {
             // Snapshot the cache policy and credentials before a concurrent logout can retire them.
             sessions.withProfileCleanupState { database.withTransaction { action(database) } }
@@ -55,7 +57,7 @@ class LocalHistoryRepository(
     fun canArchiveCacheEntry(accountId: String, key: String) =
         key != "userInfoCache:$accountId" || !sessions.profilePending(accountId)
 
-    suspend fun <T> replaceArchiveSnapshot(operation: SearchOperation, write: suspend (PiliDatabase) -> T): T? =
+    suspend fun <T> replaceArchiveSnapshot(operation: HistoryOperation, write: suspend (PiliDatabase) -> T): T? =
         withSnapshotAccess(operation) {
             sessions.retryProfileDeletes()
             sessions.withProfileCleanupState {
@@ -128,7 +130,7 @@ class LocalHistoryRepository(
                 {
                     // Flutter only clears the reply box if it opened at startup.
                     if (replyHistoryEnabled) {
-                        clearSavedReplies()
+                        clearSavedRepliesLocked(cutoff)
                         deletePreservedReplies(context.filesDir)
                     }
                 },
@@ -142,7 +144,7 @@ class LocalHistoryRepository(
 
     internal suspend fun importLegacySearches(
         terms: List<String>,
-        operation: SearchOperation = acceptSearchOperation(),
+        operation: HistoryOperation = acceptOperation(),
     ): Boolean = searchGate.run(operation.ticket) {
         database.withTransaction {
             if (!legacy.completed("historyword")) {
@@ -163,7 +165,7 @@ class LocalHistoryRepository(
 
     suspend fun addSearch(
         term: String,
-        operation: SearchOperation = acceptSearchOperation(),
+        operation: HistoryOperation = acceptOperation(),
     ): Boolean = writeSearch(operation) {
         if (settings.preferences.value.recordSearchHistory && term.isNotEmpty()) {
             database.withTransaction {
@@ -184,12 +186,12 @@ class LocalHistoryRepository(
     /** Flutter removes the first matching term, even when a later duplicate was pressed. */
     suspend fun deleteSearch(
         term: String,
-        operation: SearchOperation = acceptSearchOperation(),
+        operation: HistoryOperation = acceptOperation(),
     ): Boolean = writeSearch(operation) { dao.deleteSearch(term) > 0 }
 
     suspend fun replaceSearches(
         terms: List<String>,
-        operation: SearchOperation = acceptSearchOperation(),
+        operation: HistoryOperation = acceptOperation(),
     ): Boolean = writeSearch(operation, replaces = true) {
         database.withTransaction {
             dao.clearSearch()
@@ -199,7 +201,7 @@ class LocalHistoryRepository(
     }
 
     private suspend fun writeSearch(
-        operation: SearchOperation,
+        operation: HistoryOperation,
         replaces: Boolean = false,
         write: suspend () -> Boolean,
     ): Boolean = searchGate.write(operation.ticket, replaces) {
@@ -235,12 +237,20 @@ class LocalHistoryRepository(
     }
 
     suspend fun clearSavedReplies() {
-        if (replyHistoryEnabled) database.withTransaction { clearSavedRepliesInTransaction() }
+        if (!replyHistoryEnabled) return
+        val cutoff = searchGate.accept().sequence
+        snapshotWrites.withLock { clearSavedRepliesLocked(cutoff) }
     }
 
-    private suspend fun clearSavedRepliesInTransaction() {
-        local.clearSavedReplies()
-        legacy.complete(LegacyImport("reply"), LegacyImport(PRESERVED_REPLIES_SOURCE))
+    private suspend fun clearSavedRepliesLocked(cutoff: Long) {
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) {
+            database.withTransaction {
+                local.clearSavedReplies()
+                legacy.complete(LegacyImport("reply"), LegacyImport(PRESERVED_REPLIES_SOURCE))
+            }
+            repliesClearedThrough = maxOf(repliesClearedThrough, cutoff)
+        }
     }
 
     suspend fun exportSavedReplies(): JsonArray? {
@@ -252,20 +262,38 @@ class LocalHistoryRepository(
         }
     }
 
-    suspend fun importSavedReplies(values: JsonArray) {
+    private fun canWriteReplies(operation: HistoryOperation) =
+        searchGate.owns(operation.ticket) && operation.ticket.sequence > repliesClearedThrough
+
+    suspend fun importSavedReplies(values: JsonArray, operation: HistoryOperation = acceptOperation()) {
         if (!replyHistoryEnabled) return
         val records = withContext(Dispatchers.Default) { SavedReplyCodec.records(values) }
-        if (records.isNotEmpty()) local.saveReplies(records)
+        snapshotWrites.withLock {
+            check(canWriteReplies(operation)) { "历史评论已清空，已取消导入" }
+            if (records.isNotEmpty()) local.saveReplies(records)
+        }
     }
 
-    suspend fun savePostedReply(reply: JsonObject) {
+    // The request may still be uploading pictures when the user clears reply history.
+    fun bindReplyHistory(): ReplyHistoryWrite? {
+        if (!replyHistoryEnabled) return null
+        val operation = acceptOperation()
+        return ReplyHistoryWrite(
+            added = { reply ->
+                val record = withContext(Dispatchers.Default) { SavedReplyCodec.fromPostedReply(reply) }
+                snapshotWrites.withLock {
+                    if (canWriteReplies(operation)) local.saveReplies(listOf(record))
+                }
+            },
+            deleted = { id -> deleteSavedReply(id, operation) },
+        )
+    }
+
+    suspend fun deleteSavedReply(replyId: Long, operation: HistoryOperation) {
         if (!replyHistoryEnabled) return
-        val record = withContext(Dispatchers.Default) { SavedReplyCodec.fromPostedReply(reply) }
-        local.saveReplies(listOf(record))
-    }
-
-    suspend fun deleteSavedReply(replyId: Long) {
-        if (replyHistoryEnabled) local.deleteSavedReply(replyId.toString())
+        snapshotWrites.withLock {
+            if (canWriteReplies(operation)) local.deleteSavedReply(replyId.toString())
+        }
     }
 
     suspend fun draft(oid: Long, parentId: Long = 0): ReplyDraft? = local.draft(mainAccountId(), oid, parentId)
@@ -324,9 +352,10 @@ internal class SearchHistoryOperationGate {
     private var latestReplacement = 0L
 
     fun accept(): Ticket = synchronized(acceptance) { Ticket(owner, ++next) }
+    fun owns(ticket: Ticket) = ticket.owner === owner
 
     suspend fun <T> run(ticket: Ticket, action: suspend () -> T): T? {
-        if (ticket.owner !== owner) return null
+        if (!owns(ticket)) return null
         while (true) {
             val barrier = mutex.withLock {
                 synchronized(acceptance) { pendingReset }

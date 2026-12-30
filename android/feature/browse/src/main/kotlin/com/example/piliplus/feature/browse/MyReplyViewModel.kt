@@ -140,15 +140,18 @@ internal class MyReplyViewModel(
         notice("举报成功")
     }
 
-    fun delete(row: JsonObject, localOnly: Boolean) = runAction("删除失败, ") {
-        if (localOnly) history.deleteSavedReply(row.number("id")) else {
-            mutable.update { it.copy(loading = "删除中...") }
-            val type = row.number("type")
-            require(row.number("oid") > 0 && type in 1..Int.MAX_VALUE.toLong()) { "评论标识缺失" }
-            repository.deleteReply(row.number("oid"), row.number("id"), type.toInt())
-            notice("删除成功")
+    fun delete(row: JsonObject, localOnly: Boolean) {
+        val localDelete = if (localOnly) history.acceptOperation() else null
+        runAction("删除失败, ") {
+            if (localDelete != null) history.deleteSavedReply(row.number("id"), localDelete) else {
+                mutable.update { it.copy(loading = "删除中...") }
+                val type = row.number("type")
+                require(row.number("oid") > 0 && type in 1..Int.MAX_VALUE.toLong()) { "评论标识缺失" }
+                repository.deleteReply(row.number("oid"), row.number("id"), type.toInt())
+                notice("删除成功")
+            }
+            hide(row)
         }
-        hide(row)
     }
 
     fun check(row: JsonObject) = runAction("获取评论主列表时发生错误：") {
@@ -168,9 +171,9 @@ internal class MyReplyViewModel(
         }
     }
 
-    fun importText(text: String) = runAction("导入失败：") { merge(text) }
-    fun importFile(uri: Uri) = runAction("导入失败：") {
-        val text = withContext(Dispatchers.IO) {
+    fun importText(text: String) = importReplies { text }
+    fun importFile(uri: Uri) = importReplies {
+        withContext(Dispatchers.IO) {
             require(uri.scheme == "content")
             java.io.InputStreamReader(requireNotNull(resolver.openInputStream(uri)), Charsets.UTF_8.newDecoder()).buffered().use { input ->
                 val buffer = CharArray(8192)
@@ -184,16 +187,19 @@ internal class MyReplyViewModel(
                 }
             }
         }
-        merge(text)
     }
 
-    private suspend fun merge(text: String) {
-        val values = withContext(Dispatchers.Default) {
-            try { Json.parseToJsonElement(text.removePrefix("\uFEFF")) as? JsonArray } catch (_: IllegalArgumentException) { null }
+    private fun importReplies(read: suspend () -> String) {
+        val operation = history.acceptOperation()
+        runAction("导入失败：") {
+            val text = read()
+            val values = withContext(Dispatchers.Default) {
+                try { Json.parseToJsonElement(text.removePrefix("\uFEFF")) as? JsonArray } catch (_: IllegalArgumentException) { null }
+            }
+            if (values == null) return@runAction notice("解析json失败：需要评论列表")
+            history.importSavedReplies(values, operation)
+            load()
+            notice("导入成功")
         }
-        if (values == null) return notice("解析json失败：需要评论列表")
-        history.importSavedReplies(values)
-        load()
-        notice("导入成功")
     }
 }

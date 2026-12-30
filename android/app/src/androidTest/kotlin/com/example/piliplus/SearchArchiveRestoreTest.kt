@@ -249,7 +249,7 @@ class SearchArchiveRestoreTest {
                 graph.mine.cache(graph.bindMainProfile(200), old)
                 assertEquals(old, graph.mine.cachedProfile(graph.bindMainProfile(200)))
                 graph.database.localDataDao().saveDraft(oldDraft)
-                if (failProfileWrite) graph.history.withArchiveTransaction(graph.history.acceptSearchOperation()) {
+                if (failProfileWrite) graph.history.withArchiveTransaction(graph.history.acceptOperation()) {
                     it.openHelper.writableDatabase.execSQL(
                         """CREATE TRIGGER reject_archived_profile BEFORE INSERT ON local_cache
                            WHEN NEW.accountId = '200' AND NEW.`key` = 'userInfoCache:200'
@@ -267,7 +267,7 @@ class SearchArchiveRestoreTest {
             }
             storage.withGraph { graph ->
                 assertCombinedRestore(graph, retired, expected, draft, pending = true)
-                graph.history.withArchiveTransaction(graph.history.acceptSearchOperation()) {
+                graph.history.withArchiveTransaction(graph.history.acceptOperation()) {
                     it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
                 }
                 // Clear the temporary choice and let the normal MAIN selection retry the pending delete.

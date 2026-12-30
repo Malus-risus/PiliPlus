@@ -178,12 +178,18 @@ class BiliApiClientTest {
         val session = object : NetworkSession by AnonymousSession {
             override fun bind(url: String) = active
         }
-        server.enqueue(response("""{"code":0,"data":{}}"""))
-        BiliRepository(api(session)).addReply(123, "正文", upload = { client ->
+        val saved = mutableListOf<String>()
+        val repository = BiliRepository(api(session), bindReplyHistory = {
+            val owner = active.csrf
+            ReplyHistoryWrite(added = { saved += "$owner:${it.string("rpid")}" })
+        })
+        server.enqueue(response("""{"code":0,"data":{"reply":{"rpid":"42"}}}"""))
+        repository.addReply(123, "正文", upload = { client ->
             active = SnapshotSession("second")
             assertEquals("csrf-first", client.session.csrf)
             kotlinx.serialization.json.JsonArray(emptyList())
         })
+        assertEquals(listOf("csrf-first:42"), saved)
         val request = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("SESSDATA=first", request.headers["Cookie"])
         assertTrue("csrf=csrf-first" in request.body!!.utf8().split('&'))
@@ -191,10 +197,10 @@ class BiliApiClientTest {
 
     @Test fun onlySuccessfulPostsWithAReplyUpdateHistoryAndLocalFailureCannotResubmit() = runBlocking {
         val added = mutableListOf<String>()
-        val repository = BiliRepository(api(), onReplyAdded = {
+        val repository = BiliRepository(api(), bindReplyHistory = { ReplyHistoryWrite(added = {
             added += it.string("rpid")
             throw IOException()
-        })
+        }) })
         server.enqueue(response("""{"code":-400,"data":{"reply":{"rpid":"1"}}}"""))
         assertTrue(runCatching { repository.addReply(123, "first") }.exceptionOrNull() is ApiException)
         server.enqueue(response("""{"code":0,"data":{}}"""))
@@ -208,7 +214,7 @@ class BiliApiClientTest {
 
     @Test fun onlyConfirmedReplyDeletionRemovesTheLocalRecord() = runBlocking {
         val deleted = mutableListOf<Long>()
-        val repository = BiliRepository(api(), onReplyDeleted = { deleted += it })
+        val repository = BiliRepository(api(), bindReplyHistory = { ReplyHistoryWrite(deleted = { deleted += it }) })
         val id = 9007199254740993L
         server.enqueue(response("""{"code":-400,"message":"rejected"}"""))
         val failure = runCatching { repository.deleteReply(123, id, 12) }.exceptionOrNull()
@@ -221,7 +227,7 @@ class BiliApiClientTest {
 
     @Test fun localDeleteFailureDoesNotTurnConfirmedDeletionIntoARetry() = runBlocking {
         server.enqueue(response("""{"code":0,"data":{"done":true}}"""))
-        val repository = BiliRepository(api(), onReplyDeleted = { throw IOException() })
+        val repository = BiliRepository(api(), bindReplyHistory = { ReplyHistoryWrite(deleted = { throw IOException() }) })
         assertTrue(repository.deleteReply(123, 55).boolean("done"))
         assertEquals(1, server.requestCount)
     }
@@ -229,7 +235,7 @@ class BiliApiClientTest {
     @Test fun localDeleteCancellationStillPropagates() = runBlocking {
         server.enqueue(response("""{"code":0}"""))
         val cancelled = kotlinx.coroutines.CancellationException("cancelled")
-        val repository = BiliRepository(api(), onReplyDeleted = { throw cancelled })
+        val repository = BiliRepository(api(), bindReplyHistory = { ReplyHistoryWrite(deleted = { throw cancelled }) })
         assertTrue(runCatching { repository.deleteReply(123, 55) }.exceptionOrNull() === cancelled)
     }
 
