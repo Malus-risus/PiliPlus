@@ -2,16 +2,18 @@ package com.example.piliplus
 
 import android.graphics.Bitmap
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -19,6 +21,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.Lifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
@@ -38,7 +41,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class MainReplyScreenTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private var destination: Pair<String, Map<String, String>>? = null
 
@@ -78,6 +81,34 @@ class MainReplyScreenTest {
         compose.onNodeWithText("1/1").assertIsDisplayed()
         compose.onNodeWithContentDescription("图片 1/1").assertIsDisplayed().performClick()
         compose.onNodeWithText("1/1").assertDoesNotExist()
+    }
+
+    @Test fun resumingRestoresTheReplyKeyboardOnlyWhenItsPanelIsSelected() {
+        show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
+            frame = { error("No capture requested") }) { BrowsePage(emptyList()) }
+        compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
+        awaitKeyboard(true)
+        val input = compose.onNode(hasSetTextAction())
+        input.performTextReplacement("恢复输入")
+        val scenario = compose.activityRule.scenario
+        scenario.moveToState(Lifecycle.State.CREATED)
+        awaitKeyboard(false)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        awaitKeyboard(true)
+        compose.onNode(hasSetTextAction() and isFocused()).assertTextEquals("恢复输入")
+        compose.onNodeWithText("发送").assertIsEnabled()
+
+        compose.onNodeWithContentDescription("更多").performClick()
+        awaitKeyboard(false)
+        scenario.moveToState(Lifecycle.State.CREATED)
+        scenario.moveToState(Lifecycle.State.RESUMED)
+        compose.onNodeWithText("视频截图").assertIsDisplayed()
+        input.assertIsNotFocused().assertTextEquals("恢复输入")
+        awaitKeyboard(false)
+        compose.onNodeWithContentDescription("输入").performClick()
+        awaitKeyboard(true)
+        compose.onNode(hasSetTextAction() and isFocused()).assertTextEquals("恢复输入")
+        compose.onNodeWithText("发送").assertIsEnabled()
     }
 
     @Test fun framePreviewKeepsDraftAndOnlyTextEnablesSend() {

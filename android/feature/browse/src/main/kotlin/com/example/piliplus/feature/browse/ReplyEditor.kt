@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -46,6 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.Dialog
@@ -85,13 +88,33 @@ internal fun ReplyEditor(
     Dialog(onDismissRequest = vm::closeReplyEditor,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val keyboard = LocalSoftwareKeyboardController.current
+        val focusManager = LocalFocusManager.current
         val panelHeight = rememberPublishPanelHeight()
         var visible by remember { mutableStateOf(false) }
+        var initialFocus by remember { mutableStateOf(true) }
+        var stopped by remember { mutableStateOf(false) }
+        var resumeCount by remember { mutableIntStateOf(0) }
         val offset by animateFloatAsState(if (visible) 0f else 1f, tween(500, easing = LinearEasing), label = "publish")
         LaunchedEffect(Unit) { visible = true }
-        LaunchedEffect(panel) {
+        LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+            stopped = true
+            focusManager.clearFocus()
+        }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            if (stopped) {
+                stopped = false
+                resumeCount++
+            }
+        }
+        LaunchedEffect(panel, resumeCount) {
             if (panel == ReplyPanel.Keyboard) {
-                delay(300)
+                if (initialFocus) {
+                    initialFocus = false
+                    delay(300)
+                } else {
+                    withFrameNanos { }
+                }
+                if (stopped) return@LaunchedEffect
                 focus.requestFocus()
                 keyboard?.show()
             } else keyboard?.hide()
