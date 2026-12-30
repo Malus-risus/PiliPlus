@@ -1,6 +1,7 @@
 package com.example.piliplus
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -9,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.piliplus.core.data.AccountRole
@@ -87,7 +89,8 @@ class ProfileEntryTest {
             graph.sessions.importAccounts(account(200, "b", "1"))
             try {
                 compose.setContent {
-                    PiliPlusTheme { PiliPlusApp(graph, graph.settings.preferences.value, null) {} }
+                    val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
+                    PiliPlusTheme { PiliPlusApp(graph, preferences, null) {} }
                 }
                 awaitText("我的100")
                 compose.onNodeWithTag("mine-identity").performClick()
