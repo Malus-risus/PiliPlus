@@ -117,7 +117,10 @@ internal fun ReplyEditor(
                 if (stopped) return@LaunchedEffect
                 focus.requestFocus()
                 keyboard?.show()
-            } else keyboard?.hide()
+            } else {
+                focusManager.clearFocus(force = true)
+                keyboard?.hide()
+            }
         }
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
             vm.closeReplyEditor()

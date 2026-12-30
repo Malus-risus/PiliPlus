@@ -736,7 +736,9 @@ class BrowseNavigationTest {
             }
             try {
                 val player = session.get(10, TimeUnit.SECONDS)
-                val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                val clipboard = compose.runOnIdle {
+                    checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                }
                 val dialog = hasAnyAncestor(isDialog())
                 val heading = compose.onNodeWithText("评论详情")
                 val main = compose.onNodeWithText(mainBody)
