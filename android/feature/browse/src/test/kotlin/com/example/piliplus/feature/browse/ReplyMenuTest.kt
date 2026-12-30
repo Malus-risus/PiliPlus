@@ -1,10 +1,34 @@
 package com.example.piliplus.feature.browse
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -96,5 +120,65 @@ class ReplyMenuTest {
         assertFalse(replyMenuShouldDismiss(completed = true, dismissOnSuccess = false))
         assertTrue(replyMenuShouldDismiss(completed = false, dismissOnSuccess = false))
         assertTrue(replyMenuShouldDismiss(completed = true, dismissOnSuccess = true))
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun reportKeepsTheMenuOnFailureAndOnlyRemovesAndClosesOnSuccessfulRetry() = runBlocking {
+        val firstRequest = CompletableDeferred<Unit>()
+        val failFirst = CountDownLatch(1)
+        val requests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.encodedPath == BiliEndpoints.replyReport && request.method == "POST")
+            val body = when (requests.incrementAndGet()) {
+                1 -> {
+                    firstRequest.complete(Unit)
+                    check(failFirst.await(10, TimeUnit.SECONDS))
+                    """{"code":-400,"message":"暂时无法举报"}"""
+                }
+                2 -> """{"code":0}"""
+                else -> error("unexpected report request")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
+        val settingsJob = SupervisorJob()
+        val events = mutableListOf<String>()
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val settings = SettingsRepository(object : DataStore<Preferences> {
+                override val data = flowOf(emptyPreferences())
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+                    error("report must not write settings")
+            }, CoroutineScope(settingsJob + Dispatchers.Unconfined))
+            val vm = ReplyMenuViewModel(BiliApiClient(client = client), settings)
+            fun submit(row: BrowseItem = item()) = vm.report(row, 22, "举报说明", true,
+                { events += it }, { events += "close" }, { events += "remove" }, { events += "loading=$it" })
+
+            val first = checkNotNull(submit())
+            withTimeout(5_000) { firstRequest.await() }
+            assertNull(submit())
+            assertEquals(listOf("loading=true"), events)
+            failFirst.countDown()
+            withTimeout(5_000) { first.join() }
+            val failed = listOf("loading=true", "loading=false", "暂时无法举报")
+            assertEquals(failed, events)
+            assertEquals(1, requests.get())
+
+            val invalid = checkNotNull(submit(item(id = "").copy(raw = JsonObject(emptyMap()), arguments = emptyMap())))
+            withTimeout(5_000) { invalid.join() }
+            val invalidInput = failed + listOf("loading=true", "loading=false", "提交失败：评论标识缺失")
+            assertEquals(invalidInput, events)
+            assertEquals(1, requests.get())
+
+            val retry = checkNotNull(submit())
+            withTimeout(5_000) { retry.join() }
+            assertEquals(invalidInput + listOf("loading=true", "loading=false", "remove", "举报成功", "close"), events)
+            assertEquals(2, requests.get())
+        } finally {
+            failFirst.countDown()
+            settingsJob.cancel()
+            Dispatchers.resetMain()
+        }
     }
 }

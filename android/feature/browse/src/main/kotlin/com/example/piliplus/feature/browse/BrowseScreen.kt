@@ -598,7 +598,8 @@ fun BrowseScreen(
             remove = { vm.removeReply(item) },
             deleted = { vm.perform("deleteReply", item) },
             pinned = { vm.pinReply(item, it) },
-            notice = vm::replyNotice)
+            notice = vm::replyNotice,
+            onReportLoading = { searchFeedback?.setRemoteLoading(it) })
     }
     dynamicMenu?.let { item ->
         DynamicAuthorMenu(

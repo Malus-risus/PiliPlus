@@ -39,6 +39,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
@@ -47,6 +48,8 @@ import com.example.piliplus.core.network.checkReply
 import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ReplyPoster
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 internal data class ReplyMenuPermissions(
@@ -114,6 +117,7 @@ internal fun replyMenuShouldDismiss(completed: Boolean, dismissOnSuccess: Boolea
 
 internal class ReplyMenuViewModel(private val api: BiliApiClient, private val settings: SettingsRepository) : ViewModel() {
     private val repository = BiliRepository(api)
+    private var reportJob: Job? = null
 
     private fun <T> act(notice: (String) -> Unit, dismiss: () -> Unit, dismissOnSuccess: Boolean = true, success: (T) -> Unit = {}, action: suspend () -> T) {
         viewModelScope.launch {
@@ -133,13 +137,36 @@ internal class ReplyMenuViewModel(private val api: BiliApiClient, private val se
     }
 
     fun report(item: BrowseItem, reason: Int, description: String?, blacklist: Boolean,
-        notice: (String) -> Unit, dismiss: () -> Unit, remove: () -> Unit) = act(notice, dismiss, success = { _ ->
-        remove(); notice("举报成功")
-    }) {
-        val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
-        val id = replyId(item)
-        require(oid > 0 && id > 0) { "评论标识缺失" }
-        repository.reportReply(oid, id, reason, description, blacklist)
+        notice: (String) -> Unit, dismiss: () -> Unit, remove: () -> Unit, onLoading: (Boolean) -> Unit,
+    ): Job? {
+        if (reportJob?.isActive == true) return null
+        return viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                try {
+                    onLoading(true)
+                    val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
+                    val id = replyId(item)
+                    require(oid > 0 && id > 0) { "评论标识缺失" }
+                    repository.reportReply(oid, id, reason, description, blacklist)
+                } finally {
+                    onLoading(false)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiException) {
+                notice(error.message.orEmpty())
+                return@launch
+            } catch (error: Exception) {
+                notice("提交失败：" + error.message.orEmpty())
+                return@launch
+            }
+            remove()
+            notice("举报成功")
+            dismiss()
+        }.also {
+            reportJob = it
+            it.start()
+        }
     }
 
     fun pin(item: BrowseItem, currentlyPinned: Boolean, notice: (String) -> Unit, dismiss: () -> Unit,
@@ -166,6 +193,7 @@ internal fun ReplyMenu(
     item: BrowseItem, mid: Long?, upMid: Long, main: Boolean, chain: List<BrowseItem>, origin: Map<String, String>, api: BiliApiClient,
     settings: SettingsRepository, preferences: AppPreferences, navigate: (String, Map<String, String>) -> Unit,
     dismiss: () -> Unit, remove: () -> Unit, deleted: () -> Unit, pinned: (Boolean) -> Unit, notice: (String) -> Unit,
+    onReportLoading: (Boolean) -> Unit = {},
 ) {
     val vm: ReplyMenuViewModel = viewModel(key = "reply-menu-" + item.id) { ReplyMenuViewModel(api, settings) }
     val context = LocalContext.current
@@ -179,6 +207,11 @@ internal fun ReplyMenu(
     val message = item.raw.textAt("content", "message")
     val member = item.raw.obj("member")
     var dialog by remember { mutableStateOf("") }
+    fun closeReport() {
+        if (dialog != "report") return
+        dialog = ""
+        dismiss()
+    }
     var checkResult by remember { mutableStateOf<ReplyVisibility?>(null) }
     var showMenu by remember { mutableStateOf(true) }
     var poster by remember { mutableStateOf<Pair<String, List<BrowseItem>>?>(null) }
@@ -236,15 +269,16 @@ internal fun ReplyMenu(
             }) },
             dismissButton = { TextButton({ dialog = ""; dismiss() }) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
             confirmButton = { TextButton({ dialog = ""; dismiss(); deleted() }) { Text("确定") } })
-        "report" -> MyReplyReport(dismiss = { dialog = ""; dismiss() }, web = {
+        "report" -> MyReplyReport(dismiss = ::closeReport, web = {
             val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
             val type = item.raw.number("type", item.arguments["type"]?.toLongOrNull() ?: 0L)
             val url = "https://www.bilibili.com/h5/comment/report?oid=$oid&pageType=$type&rpid=${replyId(item)}&platform=android&build=8430300&$theme"
             navigate("webview", mapOf("url" to url))
-            dismiss()
+            closeReport()
         }, block = { dialog = ""; vm.block(item, notice, dismiss, remove) }) { reason, description, blacklist ->
-            dialog = ""
-            vm.report(item, reason, description, blacklist, notice, dismiss, remove)
+            if (dialog == "report") {
+                vm.report(item, reason, description, blacklist, notice, ::closeReport, remove, onReportLoading)
+            }
         }
         "copy" -> MyReplyCopyDialog(item.raw.obj("content"), preferences, { dialog = ""; dismiss() }, navigate,
             { before, selected -> vm.addFilter(before, selected, notice, dismiss) }, notice)
