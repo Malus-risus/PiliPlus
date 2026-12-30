@@ -1,5 +1,9 @@
 package com.example.piliplus
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityWindowInfo
@@ -13,7 +17,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
@@ -43,7 +49,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberDecoratedNavEntries
@@ -66,7 +75,12 @@ import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
 import com.example.piliplus.feature.browse.CreateFavScreen
+import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.VideoScreen
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
@@ -660,8 +674,180 @@ class BrowseNavigationTest {
     }
 
     @androidx.annotation.OptIn(UnstableApi::class)
+    @Test fun commentPostersFollowTheSelectedPartBeforeItsStreamIsAvailable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val wave = File.createTempFile("reply-posters-", ".wav", context.cacheDir)
+        try {
+            writeSilentWav(wave, seconds = 40)
+            checkPartPosters(Uri.fromFile(wave))
+        } finally {
+            wave.delete()
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun checkPartPosters(wave: Uri) {
+        val root = "9007199254740993"
+        val child = "9007199254740995"
+        val arguments = mapOf("oid" to "170001", "type" to "1")
+        val thread = arguments + ("root" to root)
+        val mainBody = "分P主评论"
+        val childBody = "分P子评论"
+        val mainLoads = AtomicInteger()
+        val requests = CopyOnWriteArrayList<String>()
+        val firstPartTwo = CountDownLatch(1)
+        val retryPartTwo = CountDownLatch(1)
+        val attempts = AtomicInteger()
+        val failure = "P2 播放流暂不可用"
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage = when (request.route) {
+                "reply" -> {
+                    assertEquals(arguments + ("intro" to ""), request.arguments)
+                    mainLoads.incrementAndGet()
+                    BrowsePage(List(20) { index ->
+                        val id = if (index == 3) root else (index + 100).toString()
+                        BrowseItem(id, "楼主", kind = BrowseKind.Reply,
+                            content = if (id == root) mainBody else "分P列表样本 $index",
+                            arguments = arguments + ("root" to id))
+                    }, replySort = 1)
+                }
+                "replyDetail" -> {
+                    assertEquals(thread, request.arguments)
+                    BrowsePage(listOf(BrowseItem(child, "回复者", kind = BrowseKind.Reply,
+                        content = childBody, arguments = thread, raw = buildJsonObject { put("parent_str", root) })), totalResults = 1)
+                }
+                else -> error("Unexpected reply route: " + request.route)
+            }
+        }
+        fun media(request: RecordedRequest): MockResponse? {
+            val body = when (request.url.encodedPath) {
+                BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"测试视频",
+                    "pages":[{"page":1,"cid":42,"part":"P1"},{"page":2,"cid":84,"part":"P2"}]}"""
+                BiliEndpoints.ugcUrl -> {
+                    val cid = checkNotNull(request.url.queryParameter("cid"))
+                    requests += cid
+                    if (cid == "84") {
+                        val attempt = attempts.incrementAndGet()
+                        check((if (attempt == 1) firstPartTwo else retryPartTwo).await(40, TimeUnit.SECONDS))
+                        if (attempt == 1) return MockResponse.Builder().addHeader("Content-Type", "application/json")
+                            .body("""{"code":-400,"message":"$failure"}""").build()
+                    }
+                    """{"timelength":40000,"durl":[{"length":40000,"url":"$wave"}]}"""
+                }
+                else -> return null
+            }
+            return MockResponse.Builder().addHeader("Content-Type", "application/json")
+                .body("""{"code":0,"data":$body}""").build()
+        }
+        withPlayerReplyPane(source, media = ::media, readTimeoutSeconds = 50) { commentList, _ ->
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val session = compose.runOnIdle {
+                MediaController.Builder(context, SessionToken(context, ComponentName(context, PiliPlaybackService::class.java)))
+                    .buildAsync()
+            }
+            try {
+                val player = session.get(10, TimeUnit.SECONDS)
+                val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+                val dialog = hasAnyAncestor(isDialog())
+                val heading = compose.onNodeWithText("评论详情")
+                val main = compose.onNodeWithText(mainBody)
+                val childComment = compose.onNodeWithText(childBody, useUnmergedTree = true)
+                val posterLink = dialog and androidx.compose.ui.test.SemanticsMatcher("Copy poster URL") {
+                    it.config.getOrNull(SemanticsActions.OnClick)?.label == "复制"
+                }
+                val link = "https://www.bilibili.com/video/av170001?comment_on=1&comment_root_id=$root"
+                fun awaitText(text: String) = compose.waitUntil(10_000) {
+                    compose.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+                }
+                fun awaitPart(cid: Long) {
+                    compose.waitUntil("CID $cid ready in Media3", 15_000) {
+                        compose.runOnIdle {
+                            check(player.playerError == null) { "CID $cid: ${player.playerError}" }
+                            player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid") == cid &&
+                                player.playbackState == Player.STATE_READY
+                        }
+                    }
+                }
+                fun movePart(label: String) {
+                    val surface = compose.onNodeWithTag("player-surface")
+                    val icon = hasContentDescription(label)
+                    compose.waitUntil(5_000) { compose.onAllNodesWithTag("player-surface").fetchSemanticsNodes().size == 1 }
+                    surface.assertIsDisplayed()
+                    if (compose.onAllNodes(icon).fetchSemanticsNodes().isEmpty()) {
+                        surface.performTouchInput { click(Offset(width * 0.7f, height * 0.23f)) }
+                    }
+                    compose.waitUntil(5_000) { compose.onAllNodes(icon).fetchSemanticsNodes().size == 1 }
+                    compose.onNode(icon).assertIsDisplayed().performClick()
+                }
+                fun poster(row: SemanticsNodeInteraction, expected: String) {
+                    row.assertIsDisplayed().performTouchInput { longClick() }
+                    compose.onNodeWithText("保存评论").assertIsDisplayed().performClick()
+                    compose.onNodeWithText("识别二维码，查看评论").assertIsDisplayed()
+                    compose.waitUntil(5_000) { compose.onAllNodes(posterLink).fetchSemanticsNodes().size == 1 }
+                    compose.runOnIdle { clipboard.setPrimaryClip(ClipData.newPlainText("poster test", "pending")) }
+                    compose.onNode(posterLink).performClick()
+                    assertEquals(expected, compose.runOnIdle { clipboard.primaryClip?.getItemAt(0)?.text?.toString() })
+                    compose.onNode(hasContentDescription("关闭") and dialog).performClick()
+                    compose.onNodeWithText("识别二维码，查看评论").assertDoesNotExist()
+                }
+                fun childPoster(partSuffix: String) {
+                    heading.assertIsDisplayed()
+                    awaitText(childBody)
+                    poster(childComment, "$link&comment_secondary_id=$child$partSuffix")
+                    compose.onNodeWithContentDescription("关闭").assertIsDisplayed().performClick()
+                    heading.assertDoesNotExist()
+                }
+                fun posters(partSuffix: String) {
+                    poster(compose.onNodeWithText(mainBody, useUnmergedTree = true), link + partSuffix)
+                    main.performClick()
+                    childPoster(partSuffix)
+                }
+
+                awaitPart(42)
+                awaitText("分P列表样本 0")
+                compose.runOnIdle { commentList.requestScrollToItem(4, 12) }
+                awaitText(mainBody)
+                val scroll = compose.runOnIdle { commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset }
+                assertEquals(4 to 12, scroll)
+                posters("")
+                main.performClick()
+                movePart("下一集")
+                compose.waitUntil(10_000) { requests == listOf("42", "84") }
+                childPoster("&p=2")
+                poster(compose.onNodeWithText(mainBody, useUnmergedTree = true), "$link&p=2")
+                compose.onNodeWithText("重试").assertDoesNotExist()
+                firstPartTwo.countDown()
+                awaitText(failure)
+                posters("&p=2")
+                compose.onNodeWithText("重试").assertIsDisplayed().performClick()
+                compose.waitUntil(10_000) { requests == listOf("42", "84", "84") }
+                posters("&p=2")
+                compose.onNodeWithText("重试").assertDoesNotExist()
+                retryPartTwo.countDown()
+                awaitPart(84)
+                posters("&p=2")
+                movePart("上一集")
+                compose.waitUntil(10_000) { requests == listOf("42", "84", "84", "42") }
+                awaitPart(42)
+                posters("")
+                compose.runOnIdle {
+                    assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
+                    assertEquals(1, mainLoads.get())
+                }
+                assertEquals(listOf("42", "84", "84", "42"), requests.toList())
+            } finally {
+                firstPartTwo.countDown()
+                retryPartTwo.countDown()
+                compose.runOnIdle { MediaController.releaseFuture(session) }
+            }
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
     private fun withPlayerReplyPane(
         source: BrowseDataSource,
+        media: (RecordedRequest) -> MockResponse? = { null },
+        readTimeoutSeconds: Long = 10,
         checks: (LazyListState, awaitVideoExit: () -> Unit) -> Unit,
     ) = runBlocking {
         var commentList: LazyListState? = null
@@ -671,6 +857,7 @@ class BrowseNavigationTest {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    media(request)?.let { return it }
                     val data = when (request.url.encodedPath) {
                         BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"BV17x411w7KC","cid":42,"title":"测试视频","pages":[{"page":1,"cid":42}]}"""
                         BiliEndpoints.ugcUrl -> """{"timelength":40000,"durl":[{"length":40000,"url":"${server.url("/video.mp4")}"}]}"""
@@ -683,7 +870,7 @@ class BrowseNavigationTest {
                 }
             }
             server.start()
-            val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val client = OkHttpClient.Builder().readTimeout(readTimeoutSeconds, TimeUnit.SECONDS).addInterceptor { chain ->
                 val request = chain.request()
                 if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
                     Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
@@ -734,13 +921,14 @@ class BrowseNavigationTest {
                                                             api, sessionKey = "guest", replyOrigin = target, dataSource = replySource,
                                                             showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                                                             listState = list, videoReplies = true, onReplyCount = count,
-                                                            videoPositionMs = position, videoFrame = frame, onOpenVideoThread = openThread)
+                                                            videoPositionMs = position, videoFrame = frame, onOpenVideoThread = openThread,
+                                                            searchSettings = graph.settings)
                                                     },
                                                     replyThread = { target, origin, position, dismiss ->
                                                         BrowseScreen("replyDetail", target, navigate, api, sessionKey = "guest",
                                                             dataSource = replySource, showTopBar = false, showRouteLinks = false,
                                                             showRefreshControl = false, videoPositionMs = position, replyOrigin = origin,
-                                                            dismissVideoThread = dismiss)
+                                                            dismissVideoThread = dismiss, searchSettings = graph.settings)
                                                     }, mediaCover = { _, _, _ -> }, mediaArguments = route.arguments)
                                             }
                                             "member" -> Text("空间 " + route.arguments.getValue("mid"))

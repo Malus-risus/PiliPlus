@@ -242,8 +242,8 @@ fun VideoScreen(
     val knownUgcAid = actionAid.takeIf { ugc && it > 0 && replyBvid.isNotBlank() &&
         (metadataBvid == replyBvid || metadataBvid.isBlank() && it < (1L shl 51) && avToBv(it) == replyBvid)
     }
+    val replyCid = detail?.let { selectVideoCid(it, selectedCid, page) } ?: selectedCid
     val resolvedReplyTarget = if (ugc) {
-        val replyCid = detail?.let { selectVideoCid(it, selectedCid, page) } ?: selectedCid
         if (ui.loading || ui.error != null || replyCid <= 0) null
         else videoReplyTarget(ugcSource, knownUgcAid, null, replyBvid, replyCid)
     } else videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
@@ -261,18 +261,20 @@ fun VideoScreen(
     val changedCommentRoot = previousReplyArgs != null && knownUgcAid != null && previousReplyArgs["oid"] != knownUgcAid.toString()
     val sameRootArgs = previousReplyArgs.takeUnless { changedCommentRoot }
     val keepReplyAnchor = originalVideo && !changedCommentRoot
-    val replyArgs = remember(resolvedReplyTarget, sameRootArgs, detail, keepReplyAnchor, rootReply, childReply, ugc, ui.source?.cid, ui.source?.episodeId, activeEpisodeId) {
-        if (resolvedReplyTarget == null) sameRootArgs else {
+    val videoPart = if (knownUgcAid != null && replyCid > 0) {
+        detail?.objects("pages")?.indexOfFirst { it.number("cid") == replyCid }
+            ?.takeIf { it >= 0 }?.let { (it + 1).toString() }
+    } else null
+    val replyArgs = remember(resolvedReplyTarget, sameRootArgs, videoPart, detail, keepReplyAnchor, rootReply, childReply, ugc, ui.source?.episodeId, activeEpisodeId) {
+        // The poster follows the selected part while that part's stream is loading or unavailable.
+        if (sameRootArgs != null) {
+            if (videoPart == null) sameRootArgs else sameRootArgs + ("videoPart" to videoPart)
+        } else if (resolvedReplyTarget == null) null else {
             val (oid, type) = resolvedReplyTarget
-            val videoPart = if (ugc) {
-                val part = detail?.objects("pages")?.indexOfFirst { it.number("cid") == ui.source?.cid } ?: -1
-                (part + 1).coerceAtLeast(1).toString()
-            } else null
-            // Preserve the list arguments between parts. Only the share origin follows the new CID.
-            if (sameRootArgs != null && videoPart != null) sameRootArgs + ("videoPart" to videoPart) else buildMap {
+            buildMap {
                 put("oid", oid.toString())
                 put("type", type.toString())
-                if (videoPart != null) put("videoPart", videoPart)
+                if (ugc) put("videoPart", videoPart ?: "1")
                 else (ui.source?.episodeId ?: activeEpisodeId)?.let { put("videoEpisode", it.toString()) }
                 if (keepReplyAnchor && rootReply != null) {
                     put("rootRpId", rootReply)

@@ -315,29 +315,6 @@ class ControllerStartPositionTest {
         }
     }
 
-    private fun writeSilentWav(file: File) {
-        val pcmBytes = 20 * 8_000 * 2
-        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray(Charsets.US_ASCII))
-            putInt(36 + pcmBytes)
-            put("WAVE".toByteArray(Charsets.US_ASCII))
-            put("fmt ".toByteArray(Charsets.US_ASCII))
-            putInt(16)
-            putShort(1)
-            putShort(1)
-            putInt(8_000)
-            putInt(16_000)
-            putShort(2)
-            putShort(16)
-            put("data".toByteArray(Charsets.US_ASCII))
-            putInt(pcmBytes)
-        }.array()
-        file.outputStream().use { output ->
-            output.write(header)
-            output.write(ByteArray(pcmBytes))
-        }
-    }
-
     private companion object {
         const val TIMEOUT_SECONDS = 20L
         const val OFFLINE_BVID = "BV1offlineFixture"
@@ -346,5 +323,28 @@ class ControllerStartPositionTest {
         const val OFFLINE_MIXED_POSITION_MS = 1_500L
         const val START_POSITION_MS = 12_000L
         const val POSITION_TOLERANCE_MS = 250L
+    }
+}
+
+internal fun writeSilentWav(file: File, seconds: Int = 20) {
+    val pcmBytes = seconds * 8_000 * 2
+    val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".toByteArray(Charsets.US_ASCII))
+        putInt(36 + pcmBytes)
+        put("WAVE".toByteArray(Charsets.US_ASCII))
+        put("fmt ".toByteArray(Charsets.US_ASCII))
+        putInt(16)
+        putShort(1)
+        putShort(1)
+        putInt(8_000)
+        putInt(16_000)
+        putShort(2)
+        putShort(16)
+        put("data".toByteArray(Charsets.US_ASCII))
+        putInt(pcmBytes)
+    }.array()
+    file.outputStream().use { output ->
+        output.write(header)
+        output.write(ByteArray(pcmBytes))
     }
 }
