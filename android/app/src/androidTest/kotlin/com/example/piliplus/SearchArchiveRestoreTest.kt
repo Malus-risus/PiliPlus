@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.view.accessibility.AccessibilityEvent
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -58,6 +57,7 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -311,7 +311,7 @@ class SearchArchiveRestoreTest {
         assertEquals(expected, graph.mine.cachedProfile(graph.bindMainProfile(200)))
     }
 
-    private fun importCombinedZip(graph: AppGraph, restored: MineProfile): String {
+    private suspend fun importCombinedZip(graph: AppGraph, restored: MineProfile): String {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val zip = File(instrumentation.targetContext.cacheDir, "combined-archive-${UUID.randomUUID()}.zip")
         val owner = object : ViewModelStoreOwner {
@@ -336,10 +336,13 @@ class SearchArchiveRestoreTest {
                 }""".trimIndent(),
             ))
             val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
+            val feedback = CompletableDeferred<String>()
             compose.setContent {
                 if (mounted.value) PiliPlusTheme {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalActivityResultRegistryOwner provides picker) {
-                        AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {})
+                        AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {}, onNotice = { message ->
+                            if (message.startsWith("导入成功") || message.startsWith("导入失败")) feedback.complete(message)
+                        })
                     }
                 }
             }
@@ -352,18 +355,8 @@ class SearchArchiveRestoreTest {
             compose.waitUntil(10_000) {
                 compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
             }
-            // About reports completion with a platform toast, outside the Compose semantics tree.
-            fun isImportResult(text: CharSequence) = text.startsWith("导入成功") || text.startsWith("导入失败")
-            val feedback = instrumentation.uiAutomation.executeAndWaitForEvent(
-                { compose.onNode(inDialog and hasText("继续")).performClick() },
-                { event ->
-                    event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED &&
-                        event.packageName?.toString() == instrumentation.targetContext.packageName &&
-                        event.text.any(::isImportResult)
-                },
-                15_000,
-            )
-            return feedback.text.first(::isImportResult).toString()
+            compose.onNode(inDialog and hasText("继续")).performClick()
+            return withTimeout(15_000) { feedback.await() }
         } finally {
             compose.runOnUiThread {
                 mounted.value = false

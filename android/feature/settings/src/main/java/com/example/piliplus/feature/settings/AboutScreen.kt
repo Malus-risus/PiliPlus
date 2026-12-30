@@ -129,6 +129,7 @@ fun AboutScreen(
     onClearLogs: (() -> Unit)? = null,
     showTopBar: Boolean = true,
     modifier: Modifier = Modifier,
+    onNotice: ((String) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val applicationContext = context.applicationContext
@@ -172,7 +173,8 @@ fun AboutScreen(
     }
     LaunchedEffect(state.messageId) {
         state.message?.let { message ->
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            if (onNotice == null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            else onNotice(message)
             model.consumeMessage(state.messageId)
         }
     }
