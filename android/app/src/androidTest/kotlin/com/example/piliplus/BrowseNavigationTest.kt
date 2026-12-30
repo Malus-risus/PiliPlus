@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,6 +51,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
 import androidx.test.espresso.Espresso.pressBack
+import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -549,7 +551,7 @@ class BrowseNavigationTest {
                         automation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                     }
                 }
-                pressBack()
+                InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
                 editor.assertDoesNotExist()
             }
 
