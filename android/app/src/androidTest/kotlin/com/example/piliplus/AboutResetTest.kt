@@ -23,7 +23,6 @@ import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.ReplyDraft
 import com.example.piliplus.core.data.SessionRepository
-import com.example.piliplus.core.data.SettingsJsonCodec
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.feature.settings.AboutScreen
@@ -38,7 +37,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -215,7 +216,9 @@ class AboutResetTest {
                         it.contains(settingsKey) == failSettings
                     }
                     val expectedBuvid = if (failSettings) "fixture-device" else null
-                    assertEquals(expectedBuvid, savedSettings[settingsKey]?.let { SettingsJsonCodec.decode(it).buvid })
+                    assertEquals(expectedBuvid?.let(::JsonPrimitive), savedSettings[settingsKey]?.let {
+                        Json.parseToJsonElement(it).jsonObject["buvid"]
+                    })
                     assertEquals(expectedBuvid, settings.preferences.value.buvid)
                     sessions.accounts.first {
                         it.map { account -> account.id } == if (failAccounts) listOf("100") else emptyList()
@@ -238,7 +241,9 @@ class AboutResetTest {
                         val newBuvid = checkNotNull(settings.preferences.value.buvid)
                         assertTrue(newBuvid.startsWith("XY"))
                         assertEquals(newBuvid, sessions.buvidFor("https://api.bilibili.com/"))
-                        assertEquals(newBuvid, settingsStore.data.first()[settingsKey]?.let { SettingsJsonCodec.decode(it).buvid })
+                        assertEquals(JsonPrimitive(newBuvid), settingsStore.data.first()[settingsKey]?.let {
+                            Json.parseToJsonElement(it).jsonObject["buvid"]
+                        })
                         val owner = history.bindProfile(100)
                         assertTrue(owner.isCurrent())
                         assertNull(owner.read())
