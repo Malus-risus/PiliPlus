@@ -105,6 +105,7 @@ class DynamicShareInputTest {
                         VideoScreen(
                             graph.repository, BVID, graph.settings, graph.videoDanmaku,
                             onManageDanmaku = { error("Unexpected danmaku settings") },
+                            onHome = { error("Unexpected home navigation") },
                             replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> },
                             mediaCover = { _, _, _ -> }, accountId = main.id,
                             shareToDynamic = { card, dismiss ->
