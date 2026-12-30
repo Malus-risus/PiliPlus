@@ -326,11 +326,17 @@ open class BrowseViewModel(
                     resumeThreadOnRetry = append && state.value.fetchingThread
                     val disabled = !append && replies &&
                         failure is ApiException && (failure.code == 12061 || failure.code == 12002)
+                    // CommonListController replaces the list with an error only on a failed refresh.
+                    val replaceList = !append && route in setOf(
+                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later",
+                    )
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
                             rootText = if (disabled) failure.message else it.rootText,
-                            items = if (!append && route == "searchResult") emptyList() else it.items,
+                            items = if (replaceList) emptyList() else it.items,
+                            header = if (replaceList) null else it.header,
+                            totalResults = if (replaceList) null else it.totalResults,
                             error = if (!append && it.endless && preferences.saveLastRecommend && it.items.isNotEmpty()) null
                                 else message)
                     }

@@ -115,6 +115,44 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun retryAfterRefreshReplacesTheWholeMemberPageEvenWithRetainedRows() {
+        val pages = mutableListOf<Int>()
+        show("member", mapOf("mid" to "42")) { request ->
+            pages += request.page
+            when (pages.size) {
+                1 -> BrowsePage(listOf(BrowseItem("old", "原资料", kind = BrowseKind.Text)))
+                2 -> error("刷新失败")
+                else -> BrowsePage(listOf(BrowseItem("new", "新资料", kind = BrowseKind.Text)))
+            }
+        }
+        compose.onNodeWithText("原资料").assertExists()
+        compose.onNodeWithText("刷新").performClick()
+        compose.onNodeWithText("刷新失败").assertExists()
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithText("新资料").assertExists()
+        compose.onNodeWithText("原资料").assertDoesNotExist()
+        assertEquals(listOf(1, 1, 1), pages)
+    }
+
+    @Test fun fansRefreshDenialRemovesOldRowsAndRetryUsesTheNewResponse() {
+        val pages = mutableListOf<Int>()
+        show("fans", mapOf("mid" to "42")) { request ->
+            pages += request.page
+            when (pages.size) {
+                1 -> BrowsePage(listOf(member))
+                2 -> error("用户已隐藏粉丝列表")
+                else -> BrowsePage(listOf(member.copy(id = "84", title = "新粉丝")))
+            }
+        }
+        compose.onNodeWithText("示例作者").assertExists()
+        compose.onNodeWithText("刷新").performClick()
+        compose.onNodeWithText("用户已隐藏粉丝列表").assertExists()
+        compose.onNodeWithText("示例作者").assertDoesNotExist()
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithText("新粉丝").assertExists()
+        assertEquals(listOf(1, 1, 1), pages)
+    }
+
     private fun waitForFolder() {
         compose.waitUntil(10_000) {
             compose.onAllNodes(hasContentDescription("页码顺序")).fetchSemanticsNodes(

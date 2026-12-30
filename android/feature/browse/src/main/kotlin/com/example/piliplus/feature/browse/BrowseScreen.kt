@@ -431,10 +431,7 @@ fun BrowseScreen(
                                     OutlinedCard(Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             Text(error, color = MaterialTheme.colorScheme.error)
-                                            OutlinedButton(onClick = {
-                                                if (normalized == "replyDetail" || normalized == "reply") vm.retry()
-                                                else if (state.items.isEmpty()) vm.refresh() else vm.loadMore()
-                                            }) { Text("重试") }
+                                            OutlinedButton(onClick = vm::retry) { Text("重试") }
                                         }
                                     }
                                 }

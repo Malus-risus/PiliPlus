@@ -563,6 +563,38 @@ class BrowseViewModelTest {
         assertFalse(vm.state.value.loading)
     }
 
+    @Test fun failedListRefreshRetiresRowsAndHeaderBeforeRetryingPageOne() = runTest(dispatcher) {
+        for (route in listOf("popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later")) {
+            val requests = mutableListOf<BrowseRequest>()
+            val model = vm(object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    requests += request
+                    if (requests.size == 2) error("不可见")
+                    val key = requests.size.toString()
+                    return BrowsePage(
+                        listOf(BrowseItem(key, "行$key")), header = BrowseItem(key, "标题$key"),
+                        cursor = mapOf("offset" to key), totalResults = 1,
+                    )
+                }
+            }, route = route)
+            advanceUntilIdle()
+            assertEquals("1", model.state.value.items.single().id)
+            model.refresh()
+            advanceUntilIdle()
+            val failure = model.state.value
+            assertEquals("不可见", failure.error)
+            assertTrue(failure.items.isEmpty() && failure.cursor.isEmpty())
+            assertNull(failure.header)
+            assertNull(failure.totalResults)
+            model.retry()
+            advanceUntilIdle()
+            assertEquals(listOf(1, 1, 1), requests.map { it.page })
+            assertTrue(requests.all { it.cursor.isEmpty() })
+            assertEquals("3", model.state.value.items.single().id)
+            assertEquals("3", model.state.value.header?.id)
+        }
+    }
+
     @Test fun failedPageDoesNotAdvanceAndRetriesTheSameCursor() = runTest(dispatcher) {
         val requests = mutableListOf<BrowseRequest>()
         var failNext = true
