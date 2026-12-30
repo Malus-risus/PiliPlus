@@ -106,6 +106,7 @@ class QueuedReplyResetTest {
         val resetNotice = CompletableDeferred<String>()
         val pickerReturned = CompletableDeferred<Unit>()
         val picker = replyPicker(context, uri, pickerReturned)
+        val initialPreferences = graph.settings.preferences.value
         compose.setContent {
             val host = LocalContext.current
             val isolatedHost = object : ContextWrapper(host) {
@@ -126,7 +127,7 @@ class QueuedReplyResetTest {
                         }
                         Page.Replies -> CompositionLocalProvider(LocalViewModelStoreOwner provides replies) {
                             MyReplyScreen(graph.history, graph.repository, graph.settings, null, feedback,
-                                graph.settings.preferences.value, false, back) { route, _ -> error("Unexpected route: $route") }
+                                initialPreferences, false, back) { route, _ -> error("Unexpected route: $route") }
                         }
                         null -> Unit
                     }
