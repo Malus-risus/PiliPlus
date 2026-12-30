@@ -148,13 +148,18 @@ class BiliApiClientTest {
             val request = server.takeRequest(5, TimeUnit.SECONDS)!!
             assertEquals("/x/v2/reply/report", request.url.encodedPath)
             val fields = request.body!!.utf8().split('&').associate { it.substringBefore('=') to it.substringAfter('=') }
-            assertEquals("csrf-author", fields["csrf"])
-            assertEquals("1", fields["type"])
-            assertEquals("123", fields["oid"])
-            assertEquals("456", fields["rpid"])
-            assertEquals(block.toString(), fields["add_blacklist"])
-            assertEquals(if (block) "22" else "1", fields["reason"])
-            assertEquals(if (block) "detail" else null, fields["content"])
+            assertEquals(buildMap {
+                put("csrf", "csrf-author")
+                put("type", "1")
+                put("oid", "123")
+                put("rpid", "456")
+                put("add_blacklist", block.toString())
+                put("reason", if (block) "22" else "1")
+                put("gaia_source", "main_h5")
+                put("platform", "android")
+                put("scene", "main")
+                if (block) put("content", "detail")
+            }, fields)
         }
     }
 
