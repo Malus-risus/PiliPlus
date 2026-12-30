@@ -6,7 +6,9 @@ import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -176,7 +178,9 @@ class MainReplyScreenTest {
                 input.assertTextEquals("[笑]")
                 send.assertIsEnabled()
                 backspace()
-                input.assertTextEquals("")
+                val emptiedInput = input.fetchSemanticsNode().config
+                assertEquals("", emptiedInput[SemanticsProperties.EditableText].text)
+                assertEquals(TextRange(0), emptiedInput[SemanticsProperties.TextSelectionRange])
                 send.assertIsNotEnabled()
                 assertEquals(0, submissions.size)
 
