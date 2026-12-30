@@ -737,7 +737,8 @@ private fun AppDestination(
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 replies = { target, list, onCount, position, frame, openThread ->
                     BrowseScreen(
-                        "reply", target - listOf("videoPart", "videoEpisode"), navigate, graph.api, currentMid = account?.mid,
+                        "reply", target - listOf("videoPart", "videoEpisode"), navigate, graph.api, currentMid = main?.mid,
+                        sessionKey = main?.roleKey ?: "guest",
                         replyOrigin = target,
                         dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                         listState = list, searchSettings = graph.settings, searchFeedback = feedback,
@@ -746,7 +747,8 @@ private fun AppDestination(
                     )
                 },
                 replyThread = { target, origin, position, dismiss ->
-                    BrowseScreen("replyDetail", target, navigate, graph.api, currentMid = account?.mid,
+                    BrowseScreen("replyDetail", target, navigate, graph.api, currentMid = main?.mid,
+                        sessionKey = main?.roleKey ?: "guest",
                         dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                         searchSettings = graph.settings, searchFeedback = feedback, videoPositionMs = position,
                         replyOrigin = origin, dismissVideoThread = dismiss)

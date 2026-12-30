@@ -1,14 +1,21 @@
 package com.example.piliplus
 
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.longClick
@@ -21,16 +28,27 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.common.util.UnstableApi
+import androidx.navigation3.runtime.NavKey
+import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
+import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.NavDisplay
+import androidx.savedstate.serialization.SavedStateConfiguration
 import androidx.test.espresso.Espresso.pressBack
 import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.network.BiliApiClient
@@ -46,8 +64,14 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
 import com.example.piliplus.feature.browse.CreateFavScreen
 import com.example.piliplus.feature.player.VideoScreen
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.modules.SerializersModule
+import kotlinx.serialization.modules.polymorphic
+import kotlinx.serialization.modules.subclass
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -430,12 +454,10 @@ class BrowseNavigationTest {
         }
     }
 
-    @androidx.annotation.OptIn(UnstableApi::class)
     @Test fun playerPaneDismissesTheThreadWithoutReloadingComments() {
         val root = "9007199254740993"
         val target = mapOf("oid" to "170001", "type" to "1", "root" to root)
         val calls = mutableListOf<BrowseRequest>()
-        lateinit var commentList: LazyListState
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest): BrowsePage {
                 calls += request
@@ -449,8 +471,180 @@ class BrowseNavigationTest {
                 return BrowsePage(replies, replySort = 1)
             }
         }
+        withPlayerReplyPane(source) { commentList, _ ->
+            val comment = hasText("播放器内主评论", substring = true)
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasText("评论样本 0", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.runOnIdle { commentList.requestScrollToItem(4, 12) }
+            compose.waitUntil(10_000) { compose.onAllNodes(comment).fetchSemanticsNodes().isNotEmpty() }
+            val scroll = compose.runOnIdle { commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset }
+            assertEquals(4 to 12, scroll)
+            compose.onNode(comment).assertIsDisplayed().performClick()
+            val heading = compose.onNodeWithText("评论详情").assertIsDisplayed()
+            compose.onNodeWithText("发弹幕").assertDoesNotExist()
+            pressBack()
+            heading.assertDoesNotExist()
+            compose.runOnIdle {
+                assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
+            }
+            compose.onNode(comment).assertIsDisplayed().performClick()
+            val bounds = heading.fetchSemanticsNode().boundsInRoot
+            val rootNode = compose.onRoot()
+            val rootOrigin = rootNode.fetchSemanticsNode().boundsInRoot.topLeft
+            rootNode.performTouchInput {
+                val start = bounds.center - rootOrigin
+                swipe(start, Offset(start.x, bottom - 1), durationMillis = 140)
+            }
+            heading.assertDoesNotExist()
+            compose.onNodeWithText("发弹幕").assertIsDisplayed()
+            compose.runOnIdle {
+                assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
+                assertEquals(1, calls.count { it.route == "reply" })
+                assertEquals(target, calls.first { it.route == "replyDetail" }.arguments)
+            }
+        }
+    }
+
+    @Test fun playerThreadDraftSurvivesMemberBackAndFullscreenUntilThreadCloses() {
+        val root = "9007199254740993"
+        val target = mapOf("oid" to "170001", "type" to "1", "root" to root)
+        val childAuthor = "子评论作者"
+        val childMid = "9007199254740997"
+        val mainLoads = AtomicInteger()
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("sendReply")
+            override suspend fun load(request: BrowseRequest): BrowsePage = when (request.route) {
+                "reply" -> {
+                    mainLoads.incrementAndGet()
+                    BrowsePage(listOf(BrowseItem(root, "楼主", kind = BrowseKind.Reply,
+                        content = "视频主评论", arguments = target)), replySort = 1)
+                }
+                "replyDetail" -> {
+                    assertEquals(target, request.arguments)
+                    BrowsePage(listOf(BrowseItem("9007199254740995", childAuthor, kind = BrowseKind.Reply,
+                        cover = "android.resource://android/" + android.R.drawable.ic_menu_myplaces,
+                        content = "视频子评论", arguments = target, raw = buildJsonObject {
+                            put("mid", childMid)
+                            put("parent_str", root)
+                        })), totalResults = 1)
+                }
+                else -> error("Unexpected reply route: " + request.route)
+            }
+        }
+        withPlayerReplyPane(source) { _, awaitVideoExit ->
+            val mainComment = compose.onNodeWithText("视频主评论")
+            val mainEditor = compose.onNodeWithContentDescription("发表评论")
+            val heading = compose.onNodeWithText("评论详情")
+            val inDialog = hasAnyAncestor(isDialog())
+            val editor = compose.onNode(hasSetTextAction() and inDialog)
+            val mainDraft = "主评论草稿"
+            val childDraft = "子评论回复草稿"
+
+            fun closeEditor() {
+                // Hide the IME first so Back reaches the editor on both Android versions.
+                compose.onNode(hasContentDescription("更多") and inDialog).performClick()
+                withInteractiveWindows { automation ->
+                    compose.waitUntil(5_000) {
+                        automation.windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                    }
+                }
+                pressBack()
+                editor.assertDoesNotExist()
+            }
+
+            fun openThread() {
+                mainComment.assertIsDisplayed().performClick()
+                heading.assertIsDisplayed()
+            }
+
+            fun openChildEditor() {
+                val child = hasText("视频子评论")
+                compose.waitUntil(10_000) { compose.onAllNodes(child).fetchSemanticsNodes().size == 1 }
+                compose.onNode(child).assertIsDisplayed()
+                compose.onNodeWithText("回复").assertIsDisplayed().performClick()
+                editor.assertIsDisplayed()
+            }
+
+            fun assertEditorText(expected: String) {
+                assertEquals(expected, editor.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+            }
+
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasText("视频主评论")).fetchSemanticsNodes().isNotEmpty()
+            }
+            mainEditor.assertIsDisplayed().performClick()
+            editor.performTextReplacement(mainDraft)
+            closeEditor()
+
+            openThread()
+            openChildEditor()
+            editor.performTextReplacement(childDraft)
+            closeEditor()
+            heading.assertIsDisplayed()
+            openChildEditor()
+            assertEditorText(childDraft)
+            closeEditor()
+
+            compose.waitUntil(20_000) {
+                compose.onAllNodesWithTag("player-surface").fetchSemanticsNodes().size == 1
+            }
+            val fullscreen = hasContentDescription("全屏")
+            if (compose.onAllNodes(fullscreen).fetchSemanticsNodes().isEmpty()) {
+                compose.onNodeWithTag("player-surface").performTouchInput {
+                    click(Offset(width * 0.7f, height * 0.23f))
+                }
+            }
+            compose.waitUntil(5_000) { compose.onAllNodes(fullscreen).fetchSemanticsNodes().size == 1 }
+            compose.onNode(fullscreen).assertIsDisplayed().performClick()
+            heading.assertDoesNotExist()
+            compose.onNodeWithContentDescription("退出全屏").assertIsDisplayed().performClick()
+            heading.assertIsDisplayed()
+            openChildEditor()
+            assertEditorText(childDraft)
+            closeEditor()
+
+            compose.onNode(hasText(childAuthor) and hasClickAction()).assertIsDisplayed().performTouchInput {
+                // The avatar is the first square in the clickable author row.
+                click(Offset(height / 2f, height / 2f))
+            }
+            val member = compose.onNodeWithText("空间 " + childMid)
+            member.assertIsDisplayed()
+            awaitVideoExit()
+            compose.onNodeWithTag("player-surface").assertDoesNotExist()
+            heading.assertDoesNotExist()
+            pressBack()
+            member.assertDoesNotExist()
+            heading.assertIsDisplayed()
+            openChildEditor()
+            assertEditorText(childDraft)
+            closeEditor()
+            assertEquals(1, mainLoads.get())
+
+            compose.onNodeWithContentDescription("关闭").performClick()
+            heading.assertDoesNotExist()
+            openThread()
+            openChildEditor()
+            assertEditorText("")
+            closeEditor()
+            compose.onNodeWithContentDescription("关闭").performClick()
+            heading.assertDoesNotExist()
+            mainEditor.assertIsDisplayed().performClick()
+            assertEditorText(mainDraft)
+            closeEditor()
+            assertEquals(1, mainLoads.get())
+        }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun withPlayerReplyPane(
+        source: BrowseDataSource,
+        checks: (LazyListState, awaitVideoExit: () -> Unit) -> Unit,
+    ) = runBlocking {
+        var commentList: LazyListState? = null
         val show = mutableStateOf(true)
         var backs = 0
+        var videoDisposals = 0
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
@@ -475,65 +669,82 @@ class BrowseNavigationTest {
             }.build()
             val api = BiliApiClient(client = client, baseUrl = server.url("/").toString())
             val repository = BiliRepository(api)
-            val graph = awaitTestAppGraph()
-            compose.setContent {
-                MaterialTheme {
-                    if (show.value) VideoScreen(repository, "BV17x411w7KC", graph.settings, graph.videoDanmaku,
-                        onManageDanmaku = { error("Unexpected manager") }, onHome = {}, onBack = { backs++ },
-                        replies = { args, list, _, _, _, openThread ->
-                            commentList = list
-                            BrowseScreen("reply", args, { _, _ -> }, api, dataSource = source,
-                                showTopBar = false, showRouteLinks = false, listState = list,
-                                videoReplies = true, onOpenVideoThread = openThread)
-                        },
-                        replyThread = { args, origin, position, dismiss ->
-                            BrowseScreen("replyDetail", args, { _, _ -> }, api, dataSource = source,
-                                showTopBar = false, showRouteLinks = false, replyOrigin = origin,
-                                videoPositionMs = position, dismissVideoThread = dismiss)
-                        }, mediaCover = { _, _, _ -> })
+            withIsolatedAppGraph(client) { graph ->
+                graph.settings.setAll(mapOf(
+                    "fullScreenMode" to JsonPrimitive(1), // Keep the same activity while the pane is hidden.
+                    "enableLongShowControl" to JsonPrimitive(true),
+                ))
+                compose.setContent {
+                    MaterialTheme {
+                        if (show.value) {
+                            val video = remember { AppRoute("video", mapOf("bvid" to "BV17x411w7KC")) }
+                            val configuration = remember {
+                                SavedStateConfiguration {
+                                    serializersModule = SerializersModule {
+                                        polymorphic(NavKey::class) { subclass(AppRoute::class, AppRoute.serializer()) }
+                                    }
+                                }
+                            }
+                            val stack = rememberNavBackStack(configuration, video)
+                            val back: () -> Unit = { if (stack.size > 1) stack.removeAt(stack.lastIndex) else backs++ }
+                            val navigate: (String, Map<String, String>) -> Unit = { name, args ->
+                                stack.add(routeFromTarget(name, args))
+                            }
+                            val entries = rememberDecoratedNavEntries(
+                                backStack = stack,
+                                entryDecorators = listOf(
+                                    rememberSaveableStateHolderNavEntryDecorator<NavKey>(),
+                                    rememberViewModelStoreNavEntryDecorator<NavKey>(),
+                                ),
+                                entryProvider = entryProvider<NavKey> {
+                                    entry<AppRoute> { route ->
+                                        when (route.name) {
+                                            "video" -> {
+                                                // The source is composed inside the video entry, as in MainActivity.
+                                                val replySource = remember(source) { object : BrowseDataSource by source {} }
+                                                DisposableEffect(Unit) { onDispose { videoDisposals++ } }
+                                                VideoScreen(repository, route.arguments.getValue("bvid"), graph.settings, graph.videoDanmaku,
+                                                    onManageDanmaku = { error("Unexpected manager") }, onHome = {}, onBack = back,
+                                                    replies = { target, list, count, position, frame, openThread ->
+                                                        commentList = list
+                                                        BrowseScreen("reply", target - listOf("videoPart", "videoEpisode"), navigate,
+                                                            api, sessionKey = "guest", replyOrigin = target, dataSource = replySource,
+                                                            showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                                                            listState = list, videoReplies = true, onReplyCount = count,
+                                                            videoPositionMs = position, videoFrame = frame, onOpenVideoThread = openThread)
+                                                    },
+                                                    replyThread = { target, origin, position, dismiss ->
+                                                        BrowseScreen("replyDetail", target, navigate, api, sessionKey = "guest",
+                                                            dataSource = replySource, showTopBar = false, showRouteLinks = false,
+                                                            showRefreshControl = false, videoPositionMs = position, replyOrigin = origin,
+                                                            dismissVideoThread = dismiss)
+                                                    }, mediaCover = { _, _, _ -> }, mediaArguments = route.arguments)
+                                            }
+                                            "member" -> Text("空间 " + route.arguments.getValue("mid"))
+                                            else -> error("Unexpected destination: " + route.name)
+                                        }
+                                    }
+                                },
+                            )
+                            NavDisplay(entries = entries, onBack = back, modifier = Modifier.fillMaxSize())
+                        }
+                    }
                 }
-            }
-            try {
-                val tab = hasText("评论")
-                compose.waitUntil(10_000) {
-                    compose.onAllNodes(tab).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                try {
+                    val tab = hasText("评论")
+                    compose.waitUntil(10_000) {
+                        compose.onAllNodes(tab).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                    }
+                    compose.onNode(tab).performClick()
+                    compose.waitUntil(10_000) { compose.runOnIdle { commentList != null } }
+                    checks(compose.runOnIdle { checkNotNull(commentList) }) {
+                        compose.waitUntil(10_000) { compose.runOnIdle { videoDisposals == 1 } }
+                    }
+                    compose.runOnIdle { assertEquals(0, backs) }
+                } finally {
+                    compose.runOnIdle { show.value = false }
+                    compose.waitForIdle()
                 }
-                compose.onNode(tab).performClick()
-                val comment = hasText("播放器内主评论", substring = true)
-                compose.waitUntil(10_000) {
-                    compose.onAllNodes(hasText("评论样本 0", substring = true)).fetchSemanticsNodes().isNotEmpty()
-                }
-                compose.runOnIdle { commentList.requestScrollToItem(4, 12) }
-                compose.waitUntil(10_000) { compose.onAllNodes(comment).fetchSemanticsNodes().isNotEmpty() }
-                val scroll = compose.runOnIdle { commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset }
-                assertEquals(4 to 12, scroll)
-                compose.onNode(comment).assertIsDisplayed().performClick()
-                val heading = compose.onNodeWithText("评论详情").assertIsDisplayed()
-                compose.onNodeWithText("发弹幕").assertDoesNotExist()
-                pressBack()
-                heading.assertDoesNotExist()
-                compose.runOnIdle {
-                    assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
-                }
-                compose.onNode(comment).assertIsDisplayed().performClick()
-                val bounds = heading.fetchSemanticsNode().boundsInRoot
-                val rootNode = compose.onRoot()
-                val rootOrigin = rootNode.fetchSemanticsNode().boundsInRoot.topLeft
-                rootNode.performTouchInput {
-                    val start = bounds.center - rootOrigin
-                    swipe(start, Offset(start.x, bottom - 1), durationMillis = 140)
-                }
-                heading.assertDoesNotExist()
-                compose.onNodeWithText("发弹幕").assertIsDisplayed()
-                compose.runOnIdle {
-                    assertEquals(0, backs)
-                    assertEquals(scroll, commentList.firstVisibleItemIndex to commentList.firstVisibleItemScrollOffset)
-                    assertEquals(1, calls.count { it.route == "reply" })
-                    assertEquals(target, calls.first { it.route == "replyDetail" }.arguments)
-                }
-            } finally {
-                compose.runOnIdle { show.value = false }
-                compose.waitForIdle()
             }
         }
     }

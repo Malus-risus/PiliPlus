@@ -51,8 +51,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -67,6 +71,12 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+
+// A member page can take the video out of composition while the thread stays open.
+private class VideoThreadOwner : ViewModel(), ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
+    override fun onCleared() = viewModelStore.clear()
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @UnstableApi
@@ -226,6 +236,11 @@ fun VideoScreen(
     }
     val replyTarget = videoReplyTarget(ui.source, actionAid, activeEpisodeId, activeBvid, selectedCid)
     var threadTarget by rememberSaveable(activeBvid, aid, activeEpisodeId, selectedCid, seasonId, pugvAid) { mutableStateOf<Map<String, String>?>(null) }
+    val threadOwner = viewModel { VideoThreadOwner() }
+    val dismissThread = {
+        threadTarget = null
+        threadOwner.viewModelStore.clear()
+    }
     val showReplies = savedSettings.bool(if (ugc) "showVideoReply" else "showBangumiReply", true)
     val rootReply = mediaArguments["rootRpId"] ?: mediaArguments["comment_root_id"]
     val childReply = mediaArguments["secondRpId"] ?: mediaArguments["comment_secondary_id"] ?: mediaArguments["anchor"]
@@ -301,6 +316,7 @@ fun VideoScreen(
     }
 
     fun selectPlayback(item: VideoPlaylistItem) {
+        if (item.bvid != activeBvid || item.episodeId != activeEpisodeId || item.cid != selectedCid) dismissThread()
         if (item.bvid != activeBvid || item.episodeId != activeEpisodeId) originalVideo = false
         activeBvid = item.bvid
         activeEpisodeId = item.episodeId
@@ -500,8 +516,8 @@ fun VideoScreen(
     LaunchedEffect(downloadState.notice) { downloadState.notice?.let { snackbar.showSnackbar(it); downloadModel.clearNotice() } }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settingsModel.clearError() } }
     fun changeFullscreen(value: Boolean) { expanded = value }
-    val threadVisible = !fullPlayer && showReplies && replyArgs != null && threadTarget != null
-    val dismissThread = { threadTarget = null }
+    val openThread = threadTarget
+    val threadVisible = !fullPlayer && showReplies && replyArgs != null && openThread != null
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val backFromPane = if (threadVisible) ({ dispatcher?.onBackPressed() ?: dismissThread() }) else onBack
     BackHandler(threadVisible, onBack = dismissThread)
@@ -798,9 +814,10 @@ fun VideoScreen(
                         introContent()
                     }
                 }
-                if (threadVisible) {
-                    val target = threadTarget
-                    if (target != null && replyArgs != null) replyThread(target, replyArgs, { position }, dismissThread)
+                if (threadVisible && openThread != null && replyArgs != null) {
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides threadOwner) {
+                        replyThread(openThread, replyArgs, { position }, dismissThread)
+                    }
                 }
             }
         }
