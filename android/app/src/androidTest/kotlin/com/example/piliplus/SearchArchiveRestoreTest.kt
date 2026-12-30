@@ -54,10 +54,10 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.settings.AboutScreen
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -311,7 +311,7 @@ class SearchArchiveRestoreTest {
         assertEquals(expected, graph.mine.cachedProfile(graph.bindMainProfile(200)))
     }
 
-    private suspend fun importCombinedZip(graph: AppGraph, restored: MineProfile): String {
+    private fun importCombinedZip(graph: AppGraph, restored: MineProfile): String {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val zip = File(instrumentation.targetContext.cacheDir, "combined-archive-${UUID.randomUUID()}.zip")
         val owner = object : ViewModelStoreOwner {
@@ -336,12 +336,19 @@ class SearchArchiveRestoreTest {
                 }""".trimIndent(),
             ))
             val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
-            val feedback = CompletableDeferred<String>()
+            val notices = CopyOnWriteArrayList<String>()
+            fun waitForStage(stage: String, timeoutMillis: Long, condition: () -> Boolean) {
+                try {
+                    compose.waitUntil(timeoutMillis, condition)
+                } catch (error: ComposeTimeoutException) {
+                    throw AssertionError("Waiting for $stage. About notices: $notices", error)
+                }
+            }
             compose.setContent {
                 if (mounted.value) PiliPlusTheme {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalActivityResultRegistryOwner provides picker) {
                         AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {}, onNotice = { message ->
-                            if (message.startsWith("导入成功") || message.startsWith("导入失败")) feedback.complete(message)
+                            notices += message
                         })
                     }
                 }
@@ -352,11 +359,18 @@ class SearchArchiveRestoreTest {
             compose.onNode(archive).performClick()
             compose.onNode(inDialog and hasText("从压缩包导入")).performClick()
             val confirmation = inDialog and hasText("导入所有数据？")
-            compose.waitUntil(10_000) {
-                compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            val continueImport = inDialog and hasText("继续") and isEnabled()
+            waitForStage("enabled import confirmation", 10_000) {
+                compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1 &&
+                    compose.onAllNodes(continueImport).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
-            compose.onNode(inDialog and hasText("继续")).performClick()
-            return withTimeout(15_000) { feedback.await() }
+            compose.onNode(continueImport).performClick()
+            waitForStage("import confirmation to close", 10_000) {
+                compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+            }
+            fun resultNotice() = notices.firstOrNull { it.startsWith("导入成功") || it.startsWith("导入失败") }
+            waitForStage("About import result after confirmation closed", 15_000) { resultNotice() != null }
+            return checkNotNull(resultNotice())
         } finally {
             compose.runOnUiThread {
                 mounted.value = false
