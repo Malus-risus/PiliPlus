@@ -95,8 +95,7 @@ internal fun MineScreen(
             model.resumed()
             launch { model.notices.collect { notice(it) } }
             launch {
-                model.navigation.collect { (tab, target) ->
-                    model.leaving(tab)
+                model.navigation.collect { target ->
                     currentNavigate(target.route, target.args)
                 }
             }

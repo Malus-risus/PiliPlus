@@ -89,6 +89,7 @@ import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.feature.account.AccountScreen
 import com.example.piliplus.feature.account.LoginScreen
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
@@ -244,7 +245,7 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
 }
 
 @Composable
-private fun PiliPlusApp(
+internal fun PiliPlusApp(
     graph: AppGraph,
     preferences: AppPreferences,
     incoming: AppRoute?,
@@ -328,13 +329,19 @@ private fun PiliPlusApp(
             )
         }
     }
+    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
+    val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
+    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+    LaunchedEffect(main?.roleKey) {
+        stacks.forEach { stack -> stack.removeAll { it is AppRoute && it.expiredEditor(main?.roleKey) } }
+    }
     val navigate: (String, Map<String, String>) -> Unit = { name, arguments ->
         val route = routeFromTarget(name, arguments)
         val tab = tabs.firstOrNull { it.route == route.name }
         when {
             route.name == "back" -> back()
             tab != null && route.arguments.isEmpty() -> select(tab)
-            else -> backStack.add(route)
+            else -> route.forEntry(main?.roleKey)?.let { backStack.add(it) }
         }
     }
     val mine: () -> Unit = { navigate("profile", emptyMap()) }
@@ -346,15 +353,13 @@ private fun PiliPlusApp(
     LaunchedEffect(incoming?.instanceId) {
         incoming?.let { route ->
             val tab = tabs.firstOrNull { it.route == route.name }
-            if (tab != null && route.arguments.isEmpty()) select(tab) else stacks[selectedTab.id].add(route)
+            if (tab != null && route.arguments.isEmpty()) select(tab)
+            else route.forEntry(main?.roleKey)?.let { stacks[selectedTab.id].add(it) }
             onIntentConsumed(route.instanceId)
         }
     }
     BackHandler(atRoot, onBack = back)
 
-    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
-    val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
-    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
     val publications: DynamicPublications = viewModel(key = "publications:${main?.id}") {
         DynamicPublications(graph.repository, graph.settings.preferences, main?.mid)
     }
@@ -842,12 +847,12 @@ private fun AppDestination(
                 onNotice = feedback::showNotice,
             )
         }
-        "editProfile" -> key(main?.sessionKey) {
+        "editProfile" -> if (main != null && !route.expiredEditor(main.roleKey)) {
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-            val owner = remember(graph) { main?.let { graph.mine.bindProfile(it.mid) } }
+            val owner = remember(graph, route) { graph.mine.bindProfile(main) } ?: return
             val editor = remember(owner) { graph.mine.profileEditorRepository(owner) }
             EditProfileScreen(
-                editor, onBack, onNotice = feedback::showNotice,
+                editor, onBack, expectedMid = main.mid, onNotice = feedback::showNotice,
                 onIdentity = remember(owner) { graph.mine.bindProfileEditor(owner) },
                 onOpenWeb = { url ->
                     if (preferences.bool("openInBrowser")) {
@@ -945,13 +950,19 @@ private fun AppDestination(
                         preferences.barHideType == 1, collapseHeader = false,
                     )
                 }
-                val browse: @Composable () -> Unit = {
+                val sessionKey = if (name == "member") main?.roleKey ?: "guest" else null
+                val browse: @Composable () -> Unit = { key(sessionKey) {
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
-                        dataSource = if (name == "reply" || name == "replyDetail") {
-                            rememberReplySource(graph)
-                        } else BrowseDataSource.Unavailable,
-                        currentMid = if (name in setOf("dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
+                        sessionKey = sessionKey,
+                        dataSource = when (name) {
+                            "reply", "replyDetail" -> rememberReplySource(graph)
+                            "member" -> remember(graph) {
+                                BiliBrowseDataSource(BiliRepository(graph.api.boundTo(BiliEndpoints.memberInfo)))
+                            }
+                            else -> BrowseDataSource.Unavailable
+                        },
+                        currentMid = if (name in setOf("member", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
                         showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),
@@ -971,7 +982,7 @@ private fun AppDestination(
                         shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                         onBack = onBack,
                     )
-                }
+                } }
                 if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "dynamicDetail")) browse()
                 else PageFrame(BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)

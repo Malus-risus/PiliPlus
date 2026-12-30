@@ -164,6 +164,7 @@ fun BrowseScreen(
     smallCardWidth: Float = 240f,
     publications: DynamicPublications? = null,
     refreshDisplacement: Float = 20f,
+    sessionKey: String? = null,
     folderImage: @Composable (String, Modifier, Shape) -> Unit = { url, imageModifier, shape ->
         AsyncImage(url, null, imageModifier.clip(shape), contentScale = ContentScale.Crop)
     },
@@ -204,7 +205,7 @@ fun BrowseScreen(
     }
     val vm: BrowseViewModel = viewModel(
         key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
-            ":" + System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source),
+            ":" + (sessionKey ?: System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source)),
         factory = factory,
     )
     // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.

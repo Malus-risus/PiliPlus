@@ -10,7 +10,19 @@ data class AppRoute(
     val name: String,
     val arguments: Map<String, String> = emptyMap(),
     val instanceId: String = UUID.randomUUID().toString(),
-) : NavKey
+    val profileOwnerKey: String? = null,
+) : NavKey {
+    internal fun forEntry(mainKey: String?): AppRoute? = when {
+        name != "editProfile" -> this
+        mainKey == null -> null
+        profileOwnerKey == null -> copy(profileOwnerKey = mainKey)
+        profileOwnerKey == mainKey -> this
+        else -> null
+    }
+
+    internal fun expiredEditor(mainKey: String?) =
+        name == "editProfile" && (mainKey == null || profileOwnerKey != mainKey)
+}
 
 internal fun routeFromTarget(target: String, arguments: Map<String, String> = emptyMap()): AppRoute {
     val uri = Uri.parse(target)

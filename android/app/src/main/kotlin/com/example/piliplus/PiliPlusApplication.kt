@@ -65,16 +65,19 @@ internal suspend fun SettingsRepository.initializeDynamicColor(app: Application)
     }
 }
 
-class AppGraph(context: Application, val operationScope: CoroutineScope) {
-    val settings = SettingsRepository(context, operationScope)
+class AppGraph(
+    context: Application,
+    val operationScope: CoroutineScope,
+    val settings: SettingsRepository = SettingsRepository(context, operationScope),
+    val database: PiliDatabase = PiliDatabase.create(context),
+    val sessions: SessionRepository = SessionRepository(context, operationScope, deviceBuvid = settings::deviceBuvid,
+        profileCache = database.localDataDao()),
+    val api: BiliApiClient = BiliApiClient(sessions),
+) {
     // First read after startup data is ready. Activity recreation is not an app restart.
     internal val launchNavigation by lazy { LaunchNavigation(settings.preferences.value) }
-    val database = PiliDatabase.create(context)
-    val sessions = SessionRepository(context, operationScope, deviceBuvid = settings::deviceBuvid,
-        profileCache = database.localDataDao())
     val videoDanmaku = VideoDanmakuRepository(settings, sessions)
     val history = LocalHistoryRepository(database, sessions, settings)
-    val api = BiliApiClient(sessions)
     internal fun apiForAccount(id: String?) =
         BiliApiClient(id?.let(sessions::requestsForAccount) ?: AnonymousSession, api.httpClient)
 

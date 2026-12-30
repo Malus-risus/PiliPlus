@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliApiClient
@@ -9,12 +10,17 @@ import java.io.File
 import java.time.LocalDate
 import java.util.ArrayDeque
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import okhttp3.FormBody
@@ -37,9 +43,14 @@ class EditProfileTest {
     @Before fun mainDispatcher() { Dispatchers.setMain(Dispatchers.Unconfined) }
     @After fun cleanUp() { Dispatchers.resetMain() }
 
-    private class Fixture(vararg bodies: String, private val accessKey: String? = "test-access") {
+    private class Fixture(
+        vararg bodies: String,
+        private val accessKey: String? = "test-access",
+        beforeResponse: (Request) -> Unit = {},
+    ) {
         private val responses = ArrayDeque(bodies.toList())
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
+        val identities = Collections.synchronizedList(mutableListOf<String>())
         var csrfToken = "test-csrf"
         private val session = object : NetworkSession by AnonymousSession {
             override fun bind(url: String): NetworkSession = this
@@ -53,6 +64,7 @@ class EditProfileTest {
             val request = chain.request()
             requests += request
             val body = synchronized(responses) { responses.removeFirst() }
+            beforeResponse(request)
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
         }.build()
@@ -63,8 +75,14 @@ class EditProfileTest {
         ))
     }
 
-    private fun viewModel(fixture: Fixture): EditProfileViewModel =
-        EditProfileViewModel(fixture.repository)
+    private fun viewModel(fixture: Fixture, expectedMid: Long? = 42L) =
+        EditProfileViewModel(fixture.repository, expectedMid) { mid, name, face ->
+            fixture.identities += "$mid:$name:$face"
+        }
+
+    private suspend fun EditProfileViewModel.awaitRequests() = withTimeout(2_000) {
+        viewModelScope.coroutineContext.job.children.toList().joinAll()
+    }
 
     private fun json(text: String) = Json.parseToJsonElement(text) as JsonObject
 
@@ -93,14 +111,13 @@ class EditProfileTest {
             """{"code":0}""",
             """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/new.jpg"}}""",
         )
-        val identities = Collections.synchronizedList(mutableListOf<String>())
-        val model = EditProfileViewModel(fixture.repository) { mid, name, face -> identities += "$mid:$name:$face" }
-        waitUntil { identities.size == 1 }
+        val model = viewModel(fixture)
+        waitUntil { fixture.identities.size == 1 }
         val avatar = File.createTempFile("avatar-", ".jpg").apply { writeBytes(byteArrayOf(1, 2)) }
         model.uploadAvatar(avatar)
-        waitUntil { identities.size == 2 && !avatar.exists() }
+        waitUntil { fixture.identities.size == 2 && !avatar.exists() }
         assertEquals("修改成功", model.notices.first())
-        assertEquals("42:Bob:https://a/new.jpg", identities.last())
+        assertEquals(listOf("42:Bob:https://a/old.jpg", "42:Bob:https://a/new.jpg"), fixture.identities)
         val sent = fixture.requests[1]
         assertEquals("/x/member/web/face/update", sent.url.encodedPath)
         assertEquals("test-csrf", sent.url.queryParameter("csrf"))
@@ -151,10 +168,238 @@ class EditProfileTest {
         assertEquals(42L, profile.mid)
         assertEquals("用户", profile.name)
         assertEquals("签名", profile.sign)
-        assertEquals(12L, profile.coins)
+        assertEquals(12.0, profile.coins, 0.0)
         assertEquals("2001-02-03", profile.birthday)
         assertEquals("https://i0.hdslb.com/a.jpg", profile.face)
         assertEquals(2, profile.sex)
+    }
+
+    @Test fun anonymousOrInvalidOwnerCannotLoadOrEdit() = runBlocking {
+        for (expectedMid in listOf(null, 0L, -1L)) {
+            val fixture = Fixture("""{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg"}}""")
+            val model = viewModel(fixture, expectedMid)
+            model.awaitRequests()
+            assertEquals(EditProfileState(loading = false, error = "账号未登录"), model.state.value)
+            model.selectSex(1)
+            model.awaitRequests()
+            assertTrue(fixture.requests.isEmpty())
+            assertTrue(fixture.identities.isEmpty())
+        }
+    }
+
+    @Test fun missingOrWrongMidClearsOldDraftAndBlocksAllWrites() = runBlocking {
+        for (mid in listOf(null, "null", "0", "-1", "84")) {
+            val midField = mid?.let { ""","mid":$it""" }.orEmpty()
+            val fixture = Fixture(
+                """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg"}}""",
+                """{"code":0,"data":{"name":"Other","face":"//a/other.jpg","coins":12$midField}}""",
+            )
+            val model = viewModel(fixture)
+            model.awaitRequests()
+            model.openSignature()
+            model.updateDraft("新签名")
+            assertTrue(model.state.value.dialog is EditProfileDialog.TextEdit)
+            model.load()
+            model.awaitRequests()
+            assertEquals(EditProfileState(loading = false, error = "用户信息异常"), model.state.value)
+            model.confirmEdit()
+            model.openNickname()
+            model.openSignature()
+            assertNull(model.state.value.dialog)
+            model.selectSex(2)
+            model.selectBirthday(LocalDate.of(2001, 2, 3))
+            val avatar = File.createTempFile("avatar-", ".jpg").apply { writeBytes(byteArrayOf(1)) }
+            model.uploadAvatar(avatar)
+            model.awaitRequests()
+            assertTrue(!avatar.exists())
+            assertEquals(listOf("GET", "GET"), fixture.requests.map { it.method })
+            assertEquals(listOf("42:Bob:https://a/b.jpg"), fixture.identities)
+        }
+    }
+
+    @Test fun incompleteIdentityKeepsOtherFieldsWithoutOverwritingCache() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"mid":42,"face":"//a/b.jpg","sign":"签名","sex":2}}""",
+            """{"code":0}""",
+            """{"code":0,"data":{"mid":42,"name":"Bob","coins":6.5,"birthday":"2001-02-03"}}""",
+            """{"code":0}""",
+        )
+        val model = viewModel(fixture)
+        model.awaitRequests()
+        assertEquals(EditProfileData(42, "", "签名", 0.0, "", "https://a/b.jpg", 2), model.state.value.profile)
+        model.openSignature()
+        model.updateDraft("新签名")
+        model.confirmEdit()
+        model.awaitRequests()
+        assertEquals("新签名", form(fixture.requests.last())["user_sign"])
+        assertEquals("新签名", model.state.value.profile?.sign)
+        model.load()
+        model.awaitRequests()
+        assertEquals(EditProfileData(42, "Bob", "", 6.5, "2001-02-03", "", -1), model.state.value.profile)
+        model.openNickname()
+        model.updateDraft("新昵称")
+        model.confirmEdit()
+        model.awaitRequests()
+        assertEquals("新昵称", model.state.value.profile?.name)
+        assertTrue(fixture.identities.isEmpty())
+    }
+
+    @Test fun nicknameCostsSixCoinsOnlyAfterSuccessAndRechecksTheRemainingBalance() = runBlocking {
+        for (coins in listOf("5.9", "6", "6.5", "12.0")) {
+            val fixture = Fixture(
+                """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg","coins":$coins}}""",
+                """{"code":-1,"message":"修改失败"}""",
+                """{"code":0}""",
+            )
+            val model = viewModel(fixture)
+            model.awaitRequests()
+            val initial = requireNotNull(model.state.value.profile)
+            assertEquals(coins.toDouble(), initial.coins, 0.0)
+            model.openNickname()
+            if (coins == "5.9") {
+                assertNull(model.state.value.dialog)
+                assertEquals("硬币不足", withTimeout(2_000) { model.notices.first() })
+                assertEquals(1, fixture.requests.size)
+                continue
+            }
+            assertTrue(model.state.value.dialog is EditProfileDialog.TextEdit)
+            model.updateDraft("新昵称")
+            model.confirmEdit()
+            model.awaitRequests()
+            assertEquals(initial, model.state.value.profile)
+            assertEquals(1, fixture.identities.size)
+            model.confirmEdit()
+            model.awaitRequests()
+            assertEquals(listOf("GET", "POST", "POST"), fixture.requests.map { it.method })
+            assertEquals("新昵称", form(fixture.requests.last())["uname"])
+            assertEquals(initial.copy(name = "新昵称", coins = initial.coins - 6), model.state.value.profile)
+            assertEquals(listOf("42:Bob:https://a/b.jpg", "42:新昵称:https://a/b.jpg"), fixture.identities)
+            assertNull(model.state.value.dialog)
+            model.openNickname()
+            if (coins == "12.0") {
+                assertEquals("新昵称", (model.state.value.dialog as EditProfileDialog.TextEdit).original)
+            } else {
+                assertNull(model.state.value.dialog)
+            }
+        }
+    }
+
+    @Test fun repeatedNicknameConfirmationPostsOnceAndFailureAllowsRetry() = runBlocking {
+        val release = CountDownLatch(1)
+        val fixture = Fixture(
+            """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg","coins":6.5}}""",
+            """{"code":-1,"message":"修改失败"}""",
+            """{"code":0}""",
+        ) { request ->
+            if (request.method == "POST") check(release.await(5, TimeUnit.SECONDS))
+        }
+        val model = viewModel(fixture)
+        model.awaitRequests()
+        model.openNickname()
+        model.updateDraft("新昵称")
+        val before = model.state.value
+        try {
+            model.confirmEdit()
+            waitUntil { fixture.requests.size == 2 }
+            model.confirmEdit()
+        } finally {
+            release.countDown()
+        }
+        model.awaitRequests()
+        assertEquals(listOf("GET", "POST"), fixture.requests.map { it.method })
+        assertEquals(before, model.state.value)
+        assertEquals("修改失败", withTimeout(2_000) { model.notices.first() })
+        model.confirmEdit()
+        model.awaitRequests()
+        assertEquals(listOf("新昵称", "新昵称"), fixture.requests.drop(1).map { form(it)["uname"] })
+        assertEquals(0.5, requireNotNull(model.state.value.profile).coins, 0.0)
+        assertEquals(listOf("42:Bob:https://a/b.jpg", "42:新昵称:https://a/b.jpg"), fixture.identities)
+        assertNull(model.state.value.dialog)
+    }
+
+    @Test fun changingTheDraftDoesNotStartAnotherRenameAgainstTheSameBalance() = runBlocking {
+        val release = CountDownLatch(1)
+        val fixture = Fixture(
+            """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg","coins":12.0}}""",
+            """{"code":0}""",
+            """{"code":0}""",
+        ) { request ->
+            if (request.method == "POST") check(release.await(5, TimeUnit.SECONDS))
+        }
+        val model = viewModel(fixture)
+        model.awaitRequests()
+        model.openNickname()
+        model.updateDraft("第一次")
+        try {
+            model.confirmEdit()
+            waitUntil { fixture.requests.size == 2 }
+            model.updateDraft("第二次")
+            model.confirmEdit()
+        } finally {
+            release.countDown()
+        }
+        model.awaitRequests()
+        assertEquals(2, fixture.requests.size)
+        assertEquals("第一次", model.state.value.profile?.name)
+        assertEquals("第二次", (model.state.value.dialog as EditProfileDialog.TextEdit).draft)
+        assertEquals(6.0, requireNotNull(model.state.value.profile).coins, 0.0)
+        model.confirmEdit()
+        model.awaitRequests()
+        assertEquals(listOf("第一次", "第二次"), fixture.requests.drop(1).map { form(it)["uname"] })
+        assertEquals(0.0, requireNotNull(model.state.value.profile).coins, 0.0)
+        assertNull(model.state.value.dialog)
+    }
+
+    @Test fun lateNicknameSuccessChargesOnceAndKeepsTheNewDialog() = runBlocking {
+        for (reopenNickname in listOf(false, true)) {
+            val release = CountDownLatch(1)
+            val fixture = Fixture(
+                """{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg","coins":6.5}}""",
+                """{"code":0}""",
+                """{"code":0}""",
+            ) { request ->
+                if (request.method == "POST") check(release.await(5, TimeUnit.SECONDS))
+            }
+            val model = viewModel(fixture)
+            model.awaitRequests()
+            model.openNickname()
+            model.updateDraft("新昵称")
+            try {
+                model.confirmEdit()
+                waitUntil { fixture.requests.size == 2 }
+                model.confirmEdit()
+                model.dismissDialog()
+                if (reopenNickname) {
+                    model.openNickname()
+                    model.updateDraft("新昵称")
+                    model.confirmEdit()
+                } else {
+                    model.openSignature()
+                    model.updateDraft("签名草稿")
+                }
+            } finally {
+                release.countDown()
+            }
+            model.awaitRequests()
+            assertEquals(listOf("GET", "POST"), fixture.requests.map { it.method })
+            assertEquals(EditProfileType.UNAME.path, fixture.requests.last().url.encodedPath)
+            assertEquals("新昵称", form(fixture.requests.last())["uname"])
+            assertEquals(0.5, requireNotNull(model.state.value.profile).coins, 0.0)
+            assertEquals(listOf("42:Bob:https://a/b.jpg", "42:新昵称:https://a/b.jpg"), fixture.identities)
+            val kept = model.state.value.dialog as EditProfileDialog.TextEdit
+            assertEquals(if (reopenNickname) EditProfileType.UNAME else EditProfileType.SIGN, kept.type)
+            assertEquals(if (reopenNickname) "新昵称" else "签名草稿", kept.draft)
+            if (reopenNickname) {
+                assertEquals("修改成功", withTimeout(2_000) { model.notices.first() })
+                model.confirmEdit()
+                assertEquals("与原昵称相同", withTimeout(2_000) { model.notices.first() })
+                model.updateDraft("另一昵称")
+                model.confirmEdit()
+                assertEquals("硬币不足", withTimeout(2_000) { model.notices.first() })
+                model.awaitRequests()
+                assertEquals(2, fixture.requests.size)
+            }
+        }
     }
 
     @Test fun mapsSexLabelsAndUnknownValues() {

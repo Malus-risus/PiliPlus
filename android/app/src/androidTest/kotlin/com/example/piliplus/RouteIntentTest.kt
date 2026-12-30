@@ -15,6 +15,21 @@ import org.junit.runner.RunWith
 /** Tests Android intent delivery without launching screens or making network requests. */
 @RunWith(AndroidJUnit4::class)
 class RouteIntentTest {
+    @Test fun anEditorCannotBeReassignedOrRemoveAnotherDestination() {
+        val space = routeFromTarget("member", mapOf("mid" to "42"))
+        val web = routeFromTarget("webview")
+        val unbound = routeFromTarget("editProfile", mapOf("profileOwnerKey" to "other"))
+        assertNull(unbound.forEntry(null))
+        val editor = checkNotNull(unbound.forEntry("first"))
+        assertEquals("first", editor.profileOwnerKey)
+        assertEquals(editor, editor.forEntry("first"))
+        assertNull(editor.forEntry("other"))
+        val stack = listOf(space, editor, web)
+        for (current in listOf(null, "other", "first-reimported")) {
+            assertEquals(listOf(space, web), stack.filterNot { it.expiredEditor(current) })
+        }
+    }
+
     @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {
         assertEquals("myReply", routeFromTarget("/myReply").name)
         assertEquals("reply", routeFromTarget("/mainReply?oid=42").name)

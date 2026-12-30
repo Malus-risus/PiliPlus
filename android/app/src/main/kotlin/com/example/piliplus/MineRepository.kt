@@ -4,11 +4,11 @@ import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LocalHistoryRepository.BoundProfile
 import com.example.piliplus.core.data.ThemeMode
-import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.core.network.array
 import com.example.piliplus.core.network.boolean
 import com.example.piliplus.core.network.long
@@ -28,8 +28,11 @@ internal data class MineAccounts(
     val heartbeat: Account?,
     val hasAccounts: Boolean,
 ) {
-    val historySessionKey get() = (heartbeat ?: main)?.sessionKey
+    val historyRoleKey get() = (heartbeat ?: main)?.roleKey
     val anonymous get() = hasAccounts && heartbeat == null
+
+    fun owns(tab: MineTab, current: MineAccounts) = main != null && main.roleKey == current.main?.roleKey &&
+        (tab != MineTab.HISTORY || historyRoleKey == current.historyRoleKey)
 }
 
 internal fun mineAccounts(roles: Map<AccountRole, Account?>, hasAccounts: Boolean) = MineAccounts(
@@ -59,7 +62,7 @@ internal class MineRepository(private val graph: AppGraph) {
         sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
     }
 
-    fun bindProfile(mid: Long) = graph.history.bindProfile(mid)
+    fun bindProfile(main: Account) = graph.history.bindProfile(main.mid).takeIf { it.roleKey == main.roleKey }
 
     suspend fun cachedProfile(owner: BoundProfile): MineProfile? = try {
         owner.read()?.let {
@@ -95,13 +98,19 @@ internal class MineRepository(private val graph: AppGraph) {
     private val identities = MutableSharedFlow<Pair<BoundProfile, MineProfile>>()
     val identityChanges = identities.asSharedFlow()
 
-    fun profileEditorRepository(owner: BoundProfile?) = BiliRepository(
-        BiliApiClient(owner?.session ?: AnonymousSession, api.httpClient),
-    )
+    fun profileEditorRepository(owner: BoundProfile): BiliRepository {
+        val session = object : NetworkSession by owner.session {
+            override fun bind(url: String): NetworkSession {
+                check(owner.isCurrent()) { "账号已切换" }
+                return owner.session.bind(url)
+            }
+        }
+        return BiliRepository(BiliApiClient(session, api.httpClient))
+    }
 
-    fun bindProfileEditor(owner: BoundProfile?): suspend (Long, String, String) -> Unit {
+    fun bindProfileEditor(owner: BoundProfile): suspend (Long, String, String) -> Unit {
         return edit@{ mid, name, face ->
-            if (owner == null || owner.mid != mid || !owner.isCurrent()) return@edit
+            if (owner.mid != mid || !owner.isCurrent()) return@edit
             val updated = cachedProfile(owner)?.copy(name = name, face = face) ?: MineProfile(mid, name, face)
             if (!owner.isCurrent()) return@edit
             identities.emit(owner to updated)
