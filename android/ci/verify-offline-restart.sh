@@ -15,7 +15,7 @@ adb install -r -t "$outputs/apk/debug/app-debug.apk"
 adb install -r -t "$outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 
 verify_restart() {
-    local test_case=$1 argument=$2 prefix=$3 phase report
+    local test_case=$1 argument=$2 prefix=$3 phase report marker
     for phase in write read; do
         report="$outputs/offline-restart/$prefix$phase.txt"
         adb shell am force-stop "$package"
@@ -23,7 +23,9 @@ verify_restart() {
             "$package.test/androidx.test.runner.AndroidJUnitRunner" | tr -d '\r' | tee "$report"
         grep -Eq '^OK \(1 test\)[[:space:]]*$' "$report"
         if [[ "$argument" == profileResetPhase ]]; then
-            grep -Fxq "INSTRUMENTATION_STATUS: profile_reset_phase=$phase" "$report"
+            # AndroidJUnitRunner can print its class prefix without a trailing newline.
+            marker="INSTRUMENTATION_STATUS: profile_reset_phase=$phase"
+            grep -Fxq -e "$marker" -e "${test_case%#*}:$marker" "$report"
         fi
     done
 }
