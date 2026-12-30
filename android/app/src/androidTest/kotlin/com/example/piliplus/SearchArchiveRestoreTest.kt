@@ -53,13 +53,20 @@ import com.example.piliplus.feature.settings.AboutScreen
 import java.io.File
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -69,6 +76,143 @@ import org.junit.runner.RunWith
 class SearchArchiveRestoreTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun picker(file: File, action: String) = object : ActivityResultRegistryOwner {
+        override val activityResultRegistry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int, contract: ActivityResultContract<I, O>, input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                val intent = contract.createIntent(InstrumentationRegistry.getInstrumentation().targetContext, input)
+                assertEquals(action, intent.action)
+                if (action == Intent.ACTION_OPEN_DOCUMENT) {
+                    assertTrue(intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.contains("application/zip") == true)
+                } else assertEquals("application/zip", intent.type)
+                // Deliver the picker result in process, so the cache URI never crosses an app boundary.
+                Handler(Looper.getMainLooper()).post {
+                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(file)))
+                }
+            }
+        }
+    }
+
+    @Test fun zipExportSkipsOnlyTheRetiredProfileWhenRoomDeletionFails() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        withIsolatedAppGraph(client) { graph ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val zip = File(app.cacheDir, "profile-${UUID.randomUUID()}.zip")
+            val picker = picker(zip, Intent.ACTION_CREATE_DOCUMENT)
+            val owner = object : ViewModelStoreOwner {
+                override val viewModelStore = ViewModelStore()
+            }
+            val mounted = mutableStateOf(true)
+            try {
+                for (mid in listOf(100L, 200L)) {
+                    graph.sessions.importAccounts("""{"$mid":{"cookies":{"SESSDATA":"fixture-$mid"},"type":[0]}}""")
+                    graph.history.bindProfile(mid).save("""{"mid":$mid}""")
+                }
+                graph.history.blockProfileDelete()
+                graph.sessions.removeAccounts(setOf("100"))
+                assertEquals("账号资料缓存清理失败", graph.sessions.profileCleanupError.value)
+                assertTrue(graph.database.localDataDao().cache("100", "userInfoCache:100", 0) != null)
+                compose.setContent {
+                    if (mounted.value) PiliPlusTheme {
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalActivityResultRegistryOwner provides picker) {
+                            AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {})
+                        }
+                    }
+                }
+                val archive = hasText("导入/导出所有数据")
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(archive)
+                compose.onNode(archive).performClick()
+                compose.onNode(hasAnyAncestor(isDialog()) and hasText("导出到压缩包")).performClick()
+                compose.waitUntil(15_000) {
+                    zip.isFile && runCatching { ZipFile(zip).use { it.getEntry("local_data.json") != null } }.getOrDefault(false)
+                }
+                ZipFile(zip).use { result ->
+                    fun read(name: String) = result.getInputStream(result.getEntry(name)).bufferedReader().use {
+                        Json.parseToJsonElement(it.readText()).jsonObject
+                    }
+                    assertEquals(setOf("200"), read("account.json").keys)
+                    val profile = read("local_data.json").getValue("local_cache").jsonArray.single().jsonObject
+                    assertEquals("200", profile.getValue("accountId").jsonPrimitive.content)
+                    assertEquals("userInfoCache:200", profile.getValue("key").jsonPrimitive.content)
+                    assertEquals("""{"mid":200}""", profile.getValue("json").jsonPrimitive.content)
+                }
+            } finally {
+                compose.runOnUiThread {
+                    mounted.value = false
+                    owner.viewModelStore.clear()
+                }
+                compose.waitForIdle()
+                zip.delete()
+            }
+        }
+    }
+
+    @Test fun zipRestoreKeepsIndependentDataWhenOneProfileIsStillQuarantined() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        withIsolatedAppGraph(client) { graph ->
+            val app = InstrumentationRegistry.getInstrumentation().targetContext
+            val zip = File(app.cacheDir, "restore-profile-${UUID.randomUUID()}.zip")
+            val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
+            val owner = object : ViewModelStoreOwner {
+                override val viewModelStore = ViewModelStore()
+            }
+            val mounted = mutableStateOf(true)
+            try {
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"before-reset"},"type":[0]}}""")
+                graph.history.bindProfile(100).save("""{"mid":100,"name":"retired"}""")
+                graph.history.blockProfileDelete()
+                graph.sessions.removeAccounts(setOf("100"))
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"after-reset"},"type":[0]}}""")
+                assertNull(graph.history.bindProfile(100).read())
+                writeArchive(zip, mapOf("local_data.json" to """
+                    {
+                      "watch_history":[{"accountId":"100","bvid":"BVfixture","cid":42,"title":"Restored","cover":"","positionMs":1500,"durationMs":2000,"watchedAt":11}],
+                      "reply_drafts":[{"accountId":"100","oid":1,"parentId":0,"text":"Restored draft","updatedAt":12}],
+                      "local_cache":[
+                        {"accountId":"100","key":"userInfoCache:100","json":"archived-profile","expiresAt":9223372036854775807},
+                        {"accountId":"100","key":"network","json":"restored-network","expiresAt":9223372036854775807},
+                        {"accountId":"200","key":"userInfoCache:200","json":"unaffected-profile","expiresAt":9223372036854775807}
+                      ]
+                    }
+                """.trimIndent()))
+                compose.setContent {
+                    if (mounted.value) PiliPlusTheme {
+                        CompositionLocalProvider(LocalViewModelStoreOwner provides owner, LocalActivityResultRegistryOwner provides picker) {
+                            AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {})
+                        }
+                    }
+                }
+                val archive = hasText("导入/导出所有数据")
+                val inDialog = hasAnyAncestor(isDialog())
+                val importZip = inDialog and hasText("从压缩包导入")
+                compose.onNode(hasScrollToIndexAction()).performScrollToNode(archive)
+                compose.onNode(archive).performClick()
+                compose.onNode(importZip).performClick()
+                val confirmation = inDialog and hasText("导入所有数据？")
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                }
+                compose.onNode(inDialog and hasText("继续")).performClick()
+                withTimeout(10_000) { graph.history.records.first { rows -> rows.any { it.title == "Restored" } } }
+                val local = graph.database.localDataDao()
+                assertEquals("Restored draft", local.draft("100", 1, 0)?.text)
+                assertEquals("restored-network", local.cache("100", "network", 0)?.json)
+                assertEquals("unaffected-profile", local.cache("200", "userInfoCache:200", 0)?.json)
+                assertEquals("""{"mid":100,"name":"retired"}""", local.cache("100", "userInfoCache:100", 0)?.json)
+                assertNull(graph.history.bindProfile(100).read())
+            } finally {
+                compose.runOnUiThread {
+                    mounted.value = false
+                    owner.viewModelStore.clear()
+                }
+                compose.waitForIdle()
+                zip.delete()
+            }
+        }
+    }
+
     @Test fun zipImportUpdatesOpenSearchAndLongPressSurvivesReopeningRoom() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val graph = runBlocking { withTimeout(30_000) { app.graph.filterNotNull().first() } }
@@ -76,22 +220,7 @@ class SearchArchiveRestoreTest {
         val files = File(app.cacheDir, name).apply { check(mkdir()) }
         try {
             val zip = files.resolve("search.zip").also(::writeFixture)
-            val picker = object : ActivityResultRegistryOwner {
-                override val activityResultRegistry = object : ActivityResultRegistry() {
-                    override fun <I, O> onLaunch(
-                        requestCode: Int, contract: ActivityResultContract<I, O>, input: I,
-                        options: ActivityOptionsCompat?,
-                    ) {
-                        val intent = contract.createIntent(app, input)
-                        assertEquals(Intent.ACTION_OPEN_DOCUMENT, intent.action)
-                        assertTrue(intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES)?.contains("application/zip") == true)
-                        // Deliver the picker result in process, so the cache URI never crosses an app boundary.
-                        Handler(Looper.getMainLooper()).post {
-                            dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(Uri.fromFile(zip)))
-                        }
-                    }
-                }
-            }
+            val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
             val seed = listOf("old")
             val imported = listOf("same", "mid", "same", "tail")
             val edited = listOf("mid", "same", "tail")
@@ -218,14 +347,16 @@ class SearchArchiveRestoreTest {
         withTimeout(10_000) { database.historyDao().listSearches().map { it.term } }
     }
 
-    private fun writeFixture(file: File) {
+    private fun writeFixture(file: File) = writeArchive(file, mapOf(
+        "account.json" to "[]",
+        "search.json" to """["same","mid","same","tail"]""",
+        "local_data.json" to "{",
+    ))
+
+    private fun writeArchive(file: File, files: Map<String, String>) {
         ZipOutputStream(file.outputStream()).use { zip ->
-            mapOf(
-                "meta.json" to """{"type":"data_archive","formatVersion":65536,"appName":"PiliPlus"}""",
-                "account.json" to "[]",
-                "search.json" to """["same","mid","same","tail"]""",
-                "local_data.json" to "{",
-            ).forEach { (name, body) ->
+            val meta = """{"type":"data_archive","formatVersion":65536,"appName":"PiliPlus"}"""
+            (mapOf("meta.json" to meta) + files).forEach { (name, body) ->
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(body.toByteArray(Charsets.UTF_8))
                 zip.closeEntry()

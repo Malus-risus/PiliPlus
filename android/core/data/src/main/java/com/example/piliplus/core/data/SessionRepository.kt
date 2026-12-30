@@ -52,6 +52,7 @@ import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val Context.piliSessions by preferencesDataStore("pili_sessions")
+internal const val PROFILE_CLEANUP_ERROR = "账号资料缓存清理失败"
 
 @Serializable
 enum class AccountRole(val title: String) {
@@ -166,6 +167,7 @@ class SessionRepository(
     private val profileCache: LocalDataDao? = null,
 ) : NetworkSession {
     private val encryptedKey = stringPreferencesKey("encrypted_accounts_v1")
+    private val profileDeletesKey = stringPreferencesKey("encrypted_profile_deletes_v1")
     private val legacyAccountsHandledKey = booleanPreferencesKey("legacy_accounts_v1_handled")
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val encryption = AccountEncryption()
@@ -195,6 +197,8 @@ class SessionRepository(
     private val temporaryRoles = mutableMapOf<AccountRole, String?>()
     private var state = StoredSessions()
     private var storageLoaded = false
+    // Null means the retirement scope could not be read. No profile cache is safe to use yet.
+    @Volatile private var pendingProfileDeletes: Set<String>? = null
     private val initialized = CompletableDeferred<Unit>()
     private val _ready = MutableStateFlow(false)
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
@@ -206,12 +210,17 @@ class SessionRepository(
     val roleAccounts: StateFlow<Map<AccountRole, Account?>> = _roleAccounts.asStateFlow()
     private val _storageError = MutableStateFlow<String?>(null)
     val storageError: StateFlow<String?> = _storageError.asStateFlow()
+    private val _profileCleanupError = MutableStateFlow<String?>(null)
+    val profileCleanupError: StateFlow<String?> = _profileCleanupError.asStateFlow()
 
     init {
         scope.launch {
             try {
-                val encrypted = store.data.first()[encryptedKey]
+                val persisted = store.data.first()
+                pendingProfileDeletes = readProfileDeletes(persisted)
+                val encrypted = persisted[encryptedKey]
                 val loaded = encrypted?.let { json.decodeFromString<StoredSessions>(encryption.decrypt(it)) } ?: StoredSessions()
+                finishProfileDeletes()
                 synchronized(lock) {
                     state = loaded
                     accountTokens.clear()
@@ -228,6 +237,7 @@ class SessionRepository(
                 _storageError.value = "无法读取账号凭据，请重新登录或导入账号备份"
             } finally {
                 if (!initialized.isCompleted) {
+                    publishProfileCleanupError()
                     _ready.value = true
                     initialized.complete(Unit)
                 }
@@ -359,7 +369,6 @@ class SessionRepository(
                     else current.roles + (AccountRole.MAIN to account.id),
                 )
         }
-        _storageError.value = null
         return committed.first { it.id == account.id }
     }
 
@@ -434,7 +443,7 @@ class SessionRepository(
         if (targets.isEmpty()) return
         val generation = synchronized(lock) {
             if (beginRemovalLocked(targets)) resetGeneration else null
-        } ?: return
+        } ?: return retryProfileDeletes()
         // Flutter's started deletion Future survives the settings page being popped.
         withContext(NonCancellable) {
             mutex.withLock {
@@ -448,12 +457,13 @@ class SessionRepository(
         initialized.await()
         mutex.withLock {
             currentCoroutineContext().ensureActive()
-            check(synchronized(lock) { storageLoaded }) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+            val retired = synchronized(lock) {
+                check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
+                state.accounts.mapTo(mutableSetOf()) { it.id }
+            }
             withContext(ioDispatcher + NonCancellable) {
-                store.edit {
-                    it.remove(encryptedKey)
-                    it[legacyAccountsHandledKey] = true
-                }
+                // About clears Room independently. Its cache transaction may still roll back.
+                persistSessions(null, retired)
                 synchronized(lock) {
                     resetGeneration = Any()
                     state = StoredSessions()
@@ -463,6 +473,7 @@ class SessionRepository(
                     publish()
                 }
                 _storageError.value = null
+                finishProfileDeletes()
             }
         }
     }
@@ -513,17 +524,98 @@ class SessionRepository(
                 roles = state.roles.mapValues { if (it.value in targets) null else it.value },
             )
         }
-        val encrypted = encryption.encrypt(json.encodeToString(next))
-        store.edit { it[encryptedKey] = encrypted }
+        persistSessions(next, targets)
         synchronized(lock) {
             state = withoutDeletedRoles(next, accountTokens)
             accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
             if (visibleMainId in targets) visibleMainId = null
             publish()
         }
-        // Keep re-import behind this removal. A failed credential commit must leave the profile intact.
-        profileCache?.deleteProfiles(targets)
         _storageError.value = null
+        finishProfileDeletes()
+    }
+
+    private fun readProfileDeletes(prefs: Preferences): Set<String>? = try {
+        prefs[profileDeletesKey]?.let {
+            json.decodeFromString<Set<String>>(encryption.decrypt(it)).also { ids ->
+                require(ids.all { id -> id.toLongOrNull()?.let { it > 0 && it.toString() == id } == true })
+            }
+        }.orEmpty()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+
+    // Publish the retirement only after the credential change and its cleanup record commit together.
+    private suspend fun persistSessions(next: StoredSessions?, retired: Set<String>) {
+        val encrypted = next?.let { encryption.encrypt(json.encodeToString(it)) }
+        val before = pendingProfileDeletes
+        val pending = if (profileCache == null) before else before?.plus(retired)
+        store.edit { prefs ->
+            if (encrypted == null) {
+                prefs.remove(encryptedKey)
+                prefs[legacyAccountsHandledKey] = true
+            } else prefs[encryptedKey] = encrypted
+            if (pending != null && pending != before) {
+                prefs[profileDeletesKey] = encryption.encrypt(json.encodeToString(pending))
+            }
+        }
+        pendingProfileDeletes = pending
+    }
+
+    internal fun profilePending(id: String) = pendingProfileDeletes?.let { id in it } ?: true
+    internal fun hasPendingProfileDeletes() = pendingProfileDeletes?.isNotEmpty() ?: true
+
+    internal suspend fun <T> withProfileCleanupState(action: suspend () -> T): T {
+        initialized.await()
+        return mutex.withLock { action() }
+    }
+
+    internal suspend fun retryProfileDeletes() {
+        initialized.await()
+        if (hasPendingProfileDeletes()) mutex.withLock {
+            if (hasPendingProfileDeletes()) finishProfileDeletes()
+        }
+    }
+
+    // Only run before startup publication or with the session writer mutex held. A failed
+    // acknowledgement must leave the row hidden and prevent a later retry deleting a fresh save.
+    private suspend fun finishProfileDeletes() {
+        val pending = pendingProfileDeletes
+        val cache = profileCache
+        if (cache != null && hasPendingProfileDeletes()) {
+            val remaining = if (pending == null) {
+                // A damaged journal cannot tell us which profile rows have been retired.
+                if (tryProfileCleanup { cache.deleteAllProfiles() }) emptySet() else null
+            } else pending.filterTo(mutableSetOf()) { id ->
+                !tryProfileCleanup { cache.deleteProfiles(setOf(id)) }
+            }
+            if (remaining != pending) {
+                if (tryProfileCleanup {
+                    store.edit { prefs ->
+                        if (remaining.isNullOrEmpty()) prefs.remove(profileDeletesKey)
+                        else prefs[profileDeletesKey] = encryption.encrypt(json.encodeToString(remaining))
+                    }
+                }) {
+                    pendingProfileDeletes = remaining
+                }
+            }
+        }
+        publishProfileCleanupError()
+    }
+
+    private suspend fun tryProfileCleanup(action: suspend () -> Unit): Boolean = try {
+        action()
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun publishProfileCleanupError() {
+        _profileCleanupError.value = PROFILE_CLEANUP_ERROR.takeIf { hasPendingProfileDeletes() }
     }
 
     fun webViewCookies(role: AccountRole = AccountRole.MAIN): List<String> = synchronized(lock) {
@@ -569,7 +661,6 @@ class SessionRepository(
             publishMainSelection = imported.any { AccountRole.MAIN in it.second },
             expectedResetGeneration = expectedResetGeneration,
         ) { current -> current.mergeImportedAccounts(imported) }
-        _storageError.value = null
     }
 
     internal suspend fun hasHandledLegacyAccounts(): Boolean = store.data.first()[legacyAccountsHandledKey] == true
@@ -613,6 +704,7 @@ class SessionRepository(
                         publish()
                     }
                     _storageError.value = null
+                    finishProfileDeletes()
                 }
             }
         }
@@ -770,6 +862,7 @@ class SessionRepository(
         val hasFreshToken = proposedTokens.any { (id, token) -> snapshot.tokens[id]?.token !== token }
         if (snapshot.loaded && next == snapshot.state && !hasFreshToken) {
             if (publishMainSelection || clearTemporaryRoles.isNotEmpty()) {
+                if (hasPendingProfileDeletes()) finishProfileDeletes()
                 synchronized(lock) {
                     clearTemporaryRoles.forEach(temporaryRoles::remove)
                     if (publishMainSelection && !mainProposalWasInvalidatedLocked(next, snapshot.tokens)) {
@@ -786,8 +879,9 @@ class SessionRepository(
             val persisted = synchronized(lock) {
                 withoutDeletedRoles(next, resolveTokensLocked(next, snapshot.tokens, proposedTokens))
             }
-            val encrypted = encryption.encrypt(json.encodeToString(persisted))
-            store.edit { it[encryptedKey] = encrypted }
+            val previousMain = snapshot.state.roles[AccountRole.MAIN]
+            val logout = publishMainSelection && next.roles[AccountRole.MAIN] == null
+            persistSessions(persisted, if (logout) setOfNotNull(previousMain) else emptySet())
             val committed = synchronized(lock) {
                 val mainInvalidated = mainProposalWasInvalidatedLocked(next, snapshot.tokens)
                 val committedTokens = resolveTokensLocked(next, snapshot.tokens, proposedTokens)
@@ -802,11 +896,8 @@ class SessionRepository(
                 publish()
                 _accounts.value
             }
-            val previousMain = snapshot.state.roles[AccountRole.MAIN]
-            if (publishMainSelection && previousMain != null && next.roles[AccountRole.MAIN] == null) {
-                profileCache?.deleteProfiles(setOf(previousMain))
-            }
             _storageError.value = null
+            finishProfileDeletes()
             committed
         }
     }

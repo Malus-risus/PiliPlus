@@ -46,12 +46,12 @@ internal class SettingsDataArchive(
     @Suppress("DEPRECATION")
     suspend fun export(uri: Uri, isTablet: Boolean) = withContext(Dispatchers.IO) {
         val searchOperation = history.acceptSearchOperation()
-        val (snapshot, searches) = checkNotNull(history.withArchiveTransaction(searchOperation) { database ->
-            snapshot(database) to database.historyDao().listSearches()
+        val (snapshot, searches, accounts) = checkNotNull(history.withArchiveTransaction(searchOperation) { database ->
+            Triple(snapshot(database), database.historyDao().listSearches(), sessions.exportAccounts())
         }) { "搜索记录已因清除操作而取消导出" }
         val files = linkedMapOf(
             "setting.json" to settings.exportJson().toByteArray(Charsets.UTF_8),
-            "account.json" to sessions.exportAccounts().toByteArray(Charsets.UTF_8),
+            "account.json" to accounts.toByteArray(Charsets.UTF_8),
             "blacklist.json" to jsonBytes(settings.preferences.value.value("blackMids") as? JsonArray ?: JsonArray(emptyList())),
             "search.json" to jsonBytes(JsonArray(searches.map { JsonPrimitive(it.term) })),
             "local_data.json" to jsonBytes(snapshot),
@@ -120,15 +120,21 @@ internal class SettingsDataArchive(
             database.openHelper.readableDatabase.query(
                 "SELECT ${columns.joinToString(",") { "\"$it\"" }} FROM \"$table\"$order",
             ).use { cursor ->
-                while (cursor.moveToNext()) rows += JsonObject(columns.mapIndexed { index, column ->
-                    column to when (cursor.getType(index)) {
-                        Cursor.FIELD_TYPE_NULL -> JsonNull
-                        Cursor.FIELD_TYPE_INTEGER -> JsonPrimitive(cursor.getLong(index))
-                        Cursor.FIELD_TYPE_FLOAT -> JsonPrimitive(cursor.getDouble(index))
-                        Cursor.FIELD_TYPE_STRING -> JsonPrimitive(cursor.getString(index))
-                        else -> throw IOException("无法导出本地数据字段")
-                    }
-                }.toMap())
+                while (cursor.moveToNext()) {
+                    if (table == "local_cache" && !history.canArchiveCacheEntry(
+                            cursor.getString(cursor.getColumnIndexOrThrow("accountId")),
+                            cursor.getString(cursor.getColumnIndexOrThrow("key")),
+                        )) continue
+                    rows += JsonObject(columns.mapIndexed { index, column ->
+                        column to when (cursor.getType(index)) {
+                            Cursor.FIELD_TYPE_NULL -> JsonNull
+                            Cursor.FIELD_TYPE_INTEGER -> JsonPrimitive(cursor.getLong(index))
+                            Cursor.FIELD_TYPE_FLOAT -> JsonPrimitive(cursor.getDouble(index))
+                            Cursor.FIELD_TYPE_STRING -> JsonPrimitive(cursor.getString(index))
+                            else -> throw IOException("无法导出本地数据字段")
+                        }
+                    }.toMap())
+                }
             }
             JsonArray(rows.toList())
         }
@@ -137,14 +143,29 @@ internal class SettingsDataArchive(
 
     private suspend fun restoreSnapshot(data: JsonObject, operation: LocalHistoryRepository.SearchOperation) {
         SettingsArchiveCodec.validateNativeTables(data)
-        checkNotNull(history.replaceArchiveSnapshot(operation) { database ->
+        val skippedProfile = checkNotNull(history.replaceArchiveSnapshot(operation) { database ->
             val sql = database.openHelper.writableDatabase
+            var skipped = false
             SettingsArchiveCodec.tableColumns.forEach { (table, columns) ->
                 if (table == "search_history") return@forEach
-                sql.execSQL("DELETE FROM \"$table\"")
+                if (table == "local_cache") {
+                    // Leave quarantined rows to the cleanup retry so a blocked DELETE cannot roll back other data.
+                    val local = database.localDataDao()
+                    local.clearNetworkCache()
+                    local.profileCacheAccountIds().forEach { id ->
+                        if (history.canArchiveCacheEntry(id, "userInfoCache:$id")) local.deleteProfiles(setOf(id))
+                    }
+                } else sql.execSQL("DELETE FROM \"$table\"")
                 val rows = data.getValue(table) as JsonArray
-                rows.forEach { element ->
+                for (element in rows) {
                     val row = element as JsonObject
+                    if (table == "local_cache" && !history.canArchiveCacheEntry(
+                            (row.getValue("accountId") as JsonPrimitive).content,
+                            (row.getValue("key") as JsonPrimitive).content,
+                        )) {
+                        skipped = true
+                        continue
+                    }
                     val values = columns.map { column ->
                         val value = row.getValue(column) as JsonPrimitive
                         if (value.isString) value.content else value.longOrNull!!
@@ -152,7 +173,9 @@ internal class SettingsDataArchive(
                     sql.execSQL("INSERT OR REPLACE INTO \"$table\" (${columns.joinToString(",") { "\"$it\"" }}) VALUES (${columns.joinToString(",") { "?" }})", values)
                 }
             }
+            skipped
         }) { "本地数据已因清除操作而取消导入" }
+        check(!skippedProfile) { "部分账号资料缓存仍待清理，未导入这些资料。清理后可重新导入。" }
     }
 
     private fun writeFile(file: File, bytes: ByteArray) {

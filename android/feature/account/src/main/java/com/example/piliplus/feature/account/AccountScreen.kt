@@ -105,6 +105,7 @@ fun AccountScreen(
     val accounts by sessions.accounts.collectAsStateWithLifecycle()
     val roles by sessions.roleAccounts.collectAsStateWithLifecycle()
     val storageError by sessions.storageError.collectAsStateWithLifecycle()
+    val profileCleanupError by sessions.profileCleanupError.collectAsStateWithLifecycle()
     val ready by sessions.ready.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -166,6 +167,7 @@ fun AccountScreen(
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!ready) CircularProgressIndicator()
             storageError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            profileCleanupError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Text("账号模式", style = MaterialTheme.typography.titleLarge)
             Text("主账号、观看记录、推荐和视频取流可分别使用不同账号或游客。", style = MaterialTheme.typography.bodyMedium)
             AccountRole.entries.forEach { role -> Text("${role.title}：${roles[role]?.name ?: "游客"}") }

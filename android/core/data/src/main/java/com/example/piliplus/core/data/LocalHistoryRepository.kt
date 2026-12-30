@@ -47,16 +47,25 @@ class LocalHistoryRepository(
         }
 
     suspend fun <T> withArchiveTransaction(operation: SearchOperation, action: suspend (PiliDatabase) -> T): T? =
-        withSnapshotAccess(operation) { database.withTransaction { action(database) } }
+        withSnapshotAccess(operation) {
+            // Snapshot the cache policy and credentials before a concurrent logout can retire them.
+            sessions.withProfileCleanupState { database.withTransaction { action(database) } }
+        }
+
+    fun canArchiveCacheEntry(accountId: String, key: String) =
+        key != "userInfoCache:$accountId" || !sessions.profilePending(accountId)
 
     suspend fun <T> replaceArchiveSnapshot(operation: SearchOperation, write: suspend (PiliDatabase) -> T): T? =
         withSnapshotAccess(operation) {
-            currentCoroutineContext().ensureActive()
-            // A committed archive supersedes playback samples bound before this replacement.
-            withContext(NonCancellable) {
-                database.withTransaction { write(database) }.also {
+            sessions.retryProfileDeletes()
+            sessions.withProfileCleanupState {
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) {
+                    val result = database.withTransaction { write(database) }
+                    // A committed archive supersedes playback samples bound before this replacement.
                     progressGeneration++
                     profileGeneration++
+                    result
                 }
             }
         }
@@ -280,14 +289,19 @@ class LocalHistoryRepository(
             sessions.isCurrent(session, AccountRole.MAIN) && sessions.accountFor(AccountRole.MAIN)?.roleKey == roleKey
 
         suspend fun read(): String? {
-            if (!isCurrent()) return null
-            return local.cache(id, key, System.currentTimeMillis())?.json?.takeIf { isCurrent() }
+            if (!isCurrent() || sessions.profilePending(id)) return null
+            return local.cache(id, key, System.currentTimeMillis())?.json?.takeIf {
+                isCurrent() && !sessions.profilePending(id)
+            }
         }
 
         suspend fun save(json: String) = snapshotWrites.withLock {
+            if (sessions.profilePending(id)) sessions.retryProfileDeletes()
             // Serialize the credential check with logout's DELETE in the same Room database.
             database.withTransaction {
-                if (isCurrent()) local.saveCache(LocalCacheEntry(id, key, json, Long.MAX_VALUE))
+                if (isCurrent() && !sessions.profilePending(id)) {
+                    local.saveCache(LocalCacheEntry(id, key, json, Long.MAX_VALUE))
+                }
             }
         }
     }

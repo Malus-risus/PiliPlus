@@ -100,8 +100,12 @@ interface LocalDataDao {
     suspend fun cache(accountId: String, key: String, now: Long): LocalCacheEntry?
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveCache(entry: LocalCacheEntry)
+    @Query("SELECT accountId FROM local_cache WHERE `key` = 'userInfoCache:' || accountId")
+    suspend fun profileCacheAccountIds(): List<String>
     @Query("DELETE FROM local_cache WHERE accountId IN (:accountIds) AND `key` = 'userInfoCache:' || accountId")
     suspend fun deleteProfiles(accountIds: Set<String>)
+    @Query("DELETE FROM local_cache WHERE `key` = 'userInfoCache:' || accountId")
+    suspend fun deleteAllProfiles()
     @Query("DELETE FROM local_cache WHERE `key` != 'userInfoCache:' || accountId")
     suspend fun clearNetworkCache()
     @Query("DELETE FROM local_cache")

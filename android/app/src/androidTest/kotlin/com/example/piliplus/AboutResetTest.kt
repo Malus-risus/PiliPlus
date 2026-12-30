@@ -39,6 +39,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -47,7 +48,7 @@ import org.junit.Test
 class AboutResetTest {
     @get:Rule val compose = createComposeRule()
 
-    private enum class Failure { ACCOUNTS, SETTINGS, SEARCH, PLAYBACK }
+    private enum class Failure { ACCOUNTS, SETTINGS, SEARCH, PLAYBACK, PROFILE }
 
     @Test fun accountWriteFailureDoesNotPreventOtherStoresFromClearing() = resetWithFailure(Failure.ACCOUNTS)
 
@@ -56,6 +57,8 @@ class AboutResetTest {
     @Test fun failedSearchDeletionStillRetiresOfflineProgressAndPreservesDownloads() = resetWithFailure(Failure.SEARCH)
 
     @Test fun failedPlaybackDeletionKeepsItsBindingButClearsSearchAndCache() = resetWithFailure(Failure.PLAYBACK)
+
+    @Test fun failedCacheDeletionRetiresProfilesAndClearsTheOtherStores() = resetWithFailure(Failure.PROFILE)
 
     private fun resetWithFailure(failure: Failure) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
@@ -75,19 +78,25 @@ class AboutResetTest {
             val settingsStore = ResetStore(PreferenceDataStoreFactory.create(scope = scope) { files.resolve("settings.preferences_pb") })
             val accountsStore = ResetStore(PreferenceDataStoreFactory.create(scope = scope) { files.resolve("accounts.preferences_pb") })
             val settings = SettingsRepository(settingsStore, scope)
-            val sessions = SessionRepository(context, scope, store = accountsStore, deviceBuvid = settings::deviceBuvid)
+            val sessions = SessionRepository(context, scope, store = accountsStore, deviceBuvid = settings::deviceBuvid,
+                profileCache = database.localDataDao())
             val history = LocalHistoryRepository(database, sessions, settings)
             val failAccounts = failure == Failure.ACCOUNTS
             val failSettings = failure == Failure.SETTINGS
             val failSearch = failure == Failure.SEARCH
             val failPlayback = failure == Failure.PLAYBACK
+            val failProfile = failure == Failure.PROFILE
             val accountsKey = stringPreferencesKey("encrypted_accounts_v1")
             val settingsKey = stringPreferencesKey("setting_json")
             val process = files.resolve("process-id")
             val download = files.resolve("offline-media/fixture.bin")
             suspend fun assertCleared(db: PiliDatabase) {
                 assertNull(db.localDataDao().draft("100", 42, 0))
-                assertNull(db.localDataDao().cache("100", "userInfoCache:100", 0))
+                val row = db.localDataDao().cache("100", "userInfoCache:100", 0)
+                if (failProfile) {
+                    assertEquals("{}", row?.json)
+                    assertFalse(history.canArchiveCacheEntry("100", "userInfoCache:100"))
+                } else assertNull(row)
                 if (!failPlayback) assertNull(db.historyDao().progress("100", "BV17x411w7KC", 42))
             }
             fun verifyReopened(db: PiliDatabase, owner: LocalHistoryRepository) {
@@ -151,6 +160,7 @@ class AboutResetTest {
                 check(parentFile!!.mkdir())
                 writeText("cached media")
             }
+            if (failProfile) runBlocking { history.blockProfileDelete() }
             if (failPlayback) {
                 database.openHelper.writableDatabase.execSQL(
                     "CREATE TRIGGER reject_reset BEFORE DELETE ON watch_history BEGIN SELECT RAISE(ABORT, 'history reset failed'); END",
@@ -187,7 +197,7 @@ class AboutResetTest {
                 when (failure) {
                     Failure.ACCOUNTS -> accountsStore.rejected
                     Failure.SETTINGS -> settingsStore.rejected
-                    Failure.SEARCH, Failure.PLAYBACK -> OfflinePlaybackProgress.generation != generation
+                    Failure.SEARCH, Failure.PLAYBACK, Failure.PROFILE -> OfflinePlaybackProgress.generation != generation
                 }
             }
             compose.onNode(reset).performClick()
@@ -218,6 +228,16 @@ class AboutResetTest {
                     oldBinding.save("BV17x411w7KC", 42, 2_000, 20_000, "旧采样", "")
                     assertEquals(if (failPlayback) 2_000L else null, oldBinding.read("BV17x411w7KC", 42)?.positionMs)
                     assertCleared(database)
+                    if (failProfile) {
+                        assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
+                        sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"restored"},"type":[0]}}""")
+                        val owner = history.bindProfile(100)
+                        assertTrue(owner.isCurrent())
+                        assertNull(owner.read())
+                        database.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
+                        owner.save("fresh")
+                        assertEquals("fresh", owner.read())
+                    }
                     if (failSearch) {
                         assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptSearchOperation()) { db ->
                             db.localDataDao().saveDraft(ReplyDraft("guest", 42, 0, "新归档", 3))
@@ -232,6 +252,24 @@ class AboutResetTest {
             }
             OfflinePlaybackProgress.save(context, 42, 3_000, generation)
             assertNull(OfflinePlaybackProgress.read(context, 42))
+            if (failProfile) {
+                // Confirm the second reset after the cache has recovered and received new data.
+                val beforeRetry = OfflinePlaybackProgress.generation
+                compose.onNode(fullReset and isEnabled()).performClick()
+                compose.waitUntil(10_000) { OfflinePlaybackProgress.generation != beforeRetry }
+                compose.onNode(reset).performClick()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodes(fullReset and isEnabled()).fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+                }
+                runBlocking {
+                    assertFalse(accountsStore.data.first().contains(accountsKey))
+                    assertTrue(sessions.accounts.value.isEmpty())
+                    assertNull(sessions.storageError.value)
+                    assertNull(sessions.profileCleanupError.value)
+                    assertNull(database.localDataDao().cache("100", "userInfoCache:100", 0))
+                    assertNull(database.historyDao().progress("100", "BV17x411w7KC", 42))
+                }
+            }
             if (phase == "write") {
                 process.writeText(android.os.Process.myPid().toString())
                 return

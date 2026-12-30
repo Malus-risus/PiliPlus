@@ -5,12 +5,15 @@ import android.content.ContextWrapper
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.data.LocalCacheEntry
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
@@ -53,6 +56,16 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+
+internal suspend fun LocalHistoryRepository.blockProfileDelete() {
+    withArchiveTransaction(acceptSearchOperation()) {
+        it.openHelper.writableDatabase.execSQL(
+            """CREATE TRIGGER reject_profile BEFORE DELETE ON local_cache
+               WHEN OLD.accountId = '100' AND OLD.`key` = 'userInfoCache:100'
+               BEGIN SELECT RAISE(ABORT, 'profile delete blocked'); END""",
+        )
+    }
+}
 
 @RunWith(AndroidJUnit4::class)
 class LegacyAccountResetTest {
@@ -118,21 +131,15 @@ class LegacyAccountResetTest {
             history.bindProfile(200).save(other)
             sessions.importAccounts(backup(100, "old", 0))
             history.bindProfile(100).save(original)
-            history.withArchiveTransaction(history.acceptSearchOperation()) {
-                it.openHelper.writableDatabase.execSQL(
-                    """CREATE TRIGGER reject_profile BEFORE DELETE ON local_cache
-                       WHEN OLD.accountId = '100' AND OLD.`key` = 'userInfoCache:100'
-                       BEGIN SELECT RAISE(ABORT, 'profile delete blocked'); END""",
-                )
-            }
+            history.blockProfileDelete()
             val result = runCatching {
                 if (removeAccount) sessions.removeAccounts(setOf("100")) else sessions.select(null)
             }
-            warning = sessions.storageError.value ?: result.exceptionOrNull()?.message
+            warning = sessions.profileCleanupError.value ?: result.exceptionOrNull()?.message
             assertNull(sessions.accountFor(AccountRole.MAIN))
             assertEquals(original, history.storedProfile())
         }
-        fixture.openStores { sessions, history, _ ->
+        fixture.openStores { sessions, history, store ->
             assertNull(sessions.accountFor(AccountRole.MAIN))
             assertEquals(!removeAccount, sessions.accounts.value.any { it.id == "100" })
             assertEquals(original, history.storedProfile())
@@ -143,18 +150,170 @@ class LegacyAccountResetTest {
             assertTrue(owner.isCurrent())
             assertNull("A committed logout exposed a retired profile", owner.read())
             assertEquals("账号资料缓存清理失败", warning)
-            assertEquals(warning, sessions.storageError.value)
+            assertEquals(warning, sessions.profileCleanupError.value)
+            assertNull(sessions.storageError.value)
+            assertFalse(history.canArchiveCacheEntry("100", "userInfoCache:100"))
+            assertTrue(history.canArchiveCacheEntry("200", "userInfoCache:200"))
+            assertTrue(history.canArchiveCacheEntry("100", "other"))
+            owner.save("blocked")
+            assertEquals(original, history.storedProfile())
             history.withArchiveTransaction(history.acceptSearchOperation()) {
                 it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
             }
-            owner.save(fresh)
-            assertEquals(fresh, owner.read())
+            // The DELETE now succeeds, but the durable acknowledgement fails.
+            store.failNextWrite = true
+            owner.save("unacknowledged")
+            assertNull(history.storedProfile())
+            assertEquals(warning, sessions.profileCleanupError.value)
+            if (removeAccount) {
+                owner.save(fresh)
+            } else {
+                assertEquals(Unit, history.replaceArchiveSnapshot(history.acceptSearchOperation()) {
+                    it.localDataDao().saveCache(LocalCacheEntry("100", "userInfoCache:100", fresh, Long.MAX_VALUE))
+                })
+                owner.save("before-restore")
+            }
+            assertEquals(fresh, history.bindProfile(100).read())
+            assertTrue(history.canArchiveCacheEntry("100", "userInfoCache:100"))
+            assertNull(sessions.profileCleanupError.value)
+            assertNull(sessions.storageError.value)
         }
         fixture.openStores { sessions, history, _ ->
+            assertNull(sessions.profileCleanupError.value)
             assertNull(sessions.storageError.value)
             assertEquals(fresh, history.bindProfile(100).read())
             sessions.select("200")
             assertEquals(other, history.bindProfile(200).read())
+        }
+    }
+
+    @Test fun resetRecoversRetiredProfilesAcrossReopenWithAndWithoutAnEarlierLogout() = runBlocking {
+        for (priorLogout in listOf(false, true)) withFixture { fixture ->
+            fixture.openStores { sessions, history, _ ->
+                sessions.importAccounts(backup(100, "initial", 0))
+                history.bindProfile(100).save("old")
+                history.blockProfileDelete()
+                if (priorLogout) sessions.removeAccounts(setOf("100"))
+                sessions.importAccounts(backup(200, "other", 0))
+                history.bindProfile(200).save("other")
+                sessions.resetAccounts()
+                assertTrue(sessions.accounts.value.isEmpty())
+                assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
+            }
+            fixture.openStores { sessions, history, _ ->
+                assertTrue(sessions.accounts.value.isEmpty())
+                assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
+                sessions.importAccounts(backup(200, "new-other", 0))
+                assertNull(history.bindProfile(200).read())
+                history.bindProfile(200).save("fresh-other")
+                sessions.importAccounts(backup(100, "new", 0))
+                assertNull(history.bindProfile(100).read())
+                history.withArchiveTransaction(history.acceptSearchOperation()) {
+                    assertEquals("old", it.localDataDao().cache("100", "userInfoCache:100", 0)?.json)
+                    it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
+                }
+            }
+            fixture.openStores { sessions, history, _ ->
+                assertNull(sessions.profileCleanupError.value)
+                assertNull(sessions.storageError.value)
+                val owner = history.bindProfile(100)
+                assertTrue(owner.isCurrent())
+                assertNull(owner.read())
+                assertTrue(history.canArchiveCacheEntry("100", "userInfoCache:100"))
+                sessions.select("200")
+                assertEquals("fresh-other", history.bindProfile(200).read())
+            }
+        }
+    }
+
+    @Test fun failedAccountResetRetainsCredentialsAndDoesNotRetireAnActiveProfile() = runBlocking {
+        withFixture { fixture ->
+            fixture.openStores { sessions, history, store ->
+                sessions.importAccounts(backup(100, "initial", 0))
+                history.bindProfile(100).save("active")
+                store.failNextWrite = true
+                assertTrue(runCatching { sessions.resetAccounts() }.exceptionOrNull() is IOException)
+                assertEquals("active", history.bindProfile(100).read())
+            }
+            fixture.openStores { sessions, history, _ ->
+                assertEquals("100", sessions.accountFor(AccountRole.MAIN)?.id)
+                assertEquals("active", history.bindProfile(100).read())
+                assertNull(sessions.profileCleanupError.value)
+                assertNull(sessions.storageError.value)
+            }
+        }
+    }
+
+    @Test fun unreadableCleanupRecordPreservesBothAccountsAcrossImportLoginAndReopen() = runBlocking {
+        withFixture { fixture ->
+            val cleanup = stringPreferencesKey("encrypted_profile_deletes_v1")
+            val damaged = "unreadable"
+            suspend fun LocalHistoryRepository.raw(id: String, key: String) = withArchiveTransaction(acceptSearchOperation()) {
+                it.localDataDao().cache(id, key, 0)?.json
+            }
+            fixture.openStores { sessions, history, store ->
+                sessions.importAccounts(backup(100, "a", 0))
+                history.bindProfile(100).save("old-a")
+                sessions.importAccounts(backup(200, "b", 0))
+                history.bindProfile(200).save("old-b")
+                history.withArchiveTransaction(history.acceptSearchOperation()) {
+                    it.localDataDao().saveCache(LocalCacheEntry("100", "independent", "keep", Long.MAX_VALUE))
+                }
+                history.blockProfileDelete()
+                store.edit { it[cleanup] = damaged }
+            }
+            fixture.openStores { sessions, history, store ->
+                assertEquals(setOf("100", "200"), sessions.accounts.value.map { it.id }.toSet())
+                assertEquals("SESSDATA=b", sessions.sessionFor(AccountRole.MAIN).cookieHeader(URL))
+                assertNull(sessions.storageError.value)
+                assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
+                assertEquals("old-a", history.raw("100", "userInfoCache:100"))
+                assertEquals("old-b", history.raw("200", "userInfoCache:200"))
+                assertNull(history.bindProfile(200).read())
+                sessions.importAccounts(backup(100, "imported-a", 0))
+                val owner = history.bindProfile(100)
+                assertTrue(owner.isCurrent())
+                assertNull(owner.read())
+                owner.save("must-stay-blocked")
+                assertEquals("old-a", history.raw("100", "userInfoCache:100"))
+                assertFalse(history.canArchiveCacheEntry("100", "userInfoCache:100"))
+                assertFalse(history.canArchiveCacheEntry("200", "userInfoCache:200"))
+                assertTrue(history.canArchiveCacheEntry("100", "independent"))
+                assertEquals("keep", history.raw("100", "independent"))
+                val login = sessions.newLoginSession().apply { importCookieHeader("SESSDATA=logged-in-b") }
+                sessions.completeLogin(login, buildJsonObject { put("mid", 200) })
+                assertEquals("SESSDATA=imported-a", sessions.sessionForAccount("100").cookieHeader(URL))
+                assertEquals("SESSDATA=logged-in-b", sessions.sessionFor(AccountRole.MAIN).cookieHeader(URL))
+                assertEquals(damaged, store.data.first()[cleanup])
+            }
+            fixture.openStores { sessions, history, store ->
+                assertEquals(setOf("100", "200"), sessions.accounts.value.map { it.id }.toSet())
+                assertEquals("SESSDATA=imported-a", sessions.sessionForAccount("100").cookieHeader(URL))
+                assertEquals("SESSDATA=logged-in-b", sessions.sessionFor(AccountRole.MAIN).cookieHeader(URL))
+                assertEquals("账号资料缓存清理失败", sessions.profileCleanupError.value)
+                assertNull(history.bindProfile(200).read())
+                history.withArchiveTransaction(history.acceptSearchOperation()) {
+                    it.openHelper.writableDatabase.execSQL("DROP TRIGGER reject_profile")
+                }
+                val owner = history.bindProfile(200)
+                store.failNextWrite = true
+                owner.save("unacknowledged")
+                assertEquals(damaged, store.data.first()[cleanup])
+                assertNull(history.raw("100", "userInfoCache:100"))
+                assertNull(history.raw("200", "userInfoCache:200"))
+                assertEquals("keep", history.raw("100", "independent"))
+                owner.save("fresh-b")
+                assertNull(store.data.first()[cleanup])
+                assertNull(sessions.profileCleanupError.value)
+                assertEquals("fresh-b", owner.read())
+            }
+            fixture.openStores { sessions, history, _ ->
+                assertNull(sessions.storageError.value)
+                assertNull(sessions.profileCleanupError.value)
+                assertEquals(setOf("100", "200"), sessions.accounts.value.map { it.id }.toSet())
+                assertEquals("fresh-b", history.bindProfile(200).read())
+                assertEquals("keep", history.raw("100", "independent"))
+            }
         }
     }
 
@@ -170,6 +329,7 @@ class LegacyAccountResetTest {
             fixture.openStores { sessions, history, _ ->
                 val pending = history.bindProfile(100)
                 assertEquals(original, pending.read())
+                assertTrue(history.canArchiveCacheEntry("100", "userInfoCache:100"))
                 history.clearLocalData(fixture.context)
                 pending.save(original)
                 assertNull(history.bindProfile(100).read())
