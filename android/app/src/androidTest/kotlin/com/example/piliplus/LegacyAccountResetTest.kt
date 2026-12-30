@@ -5,6 +5,8 @@ import android.content.ContextWrapper
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
@@ -22,6 +24,9 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -453,6 +458,58 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun acceptedProfileInsertCannotOvertakeNewWritesAfterSwitchOrReimport() = runBlocking {
+        for (change in listOf("temporary", "persistent", "reimport")) withFixture { fixture ->
+            val accepted = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            val callback = RoomDatabase.QueryCallback { sql, _ ->
+                if (sql.startsWith("INSERT", ignoreCase = true) && sql.contains("local_cache") && accepted.complete(Unit)) {
+                    check(release.await(20, TimeUnit.SECONDS)) { "Timed out holding profile insert" }
+                }
+            }
+            fixture.openStores(callback = callback) { sessions, history, _ ->
+                sessions.importAccounts(backup(100, "first", 0))
+                sessions.importAccounts(backup(200, "second", 1))
+                val original = history.bindProfile(100)
+                withTimeout(15_000) {
+                    val pending = async { original.save("accepted") }
+                    try {
+                        accepted.await()
+                        when (change) {
+                            "temporary" -> {
+                                sessions.selectTemporarily("200", AccountRole.MAIN)
+                                sessions.selectTemporarily("100", AccountRole.MAIN)
+                            }
+                            "persistent" -> {
+                                sessions.select("200")
+                                sessions.select("100")
+                            }
+                            else -> sessions.importAccounts(backup(100, "renewed", 0))
+                        }
+                        assertFalse(original.isCurrent())
+                        assertFalse(pending.isCompleted)
+                        val fresh = history.bindProfile(100)
+                        assertTrue(fresh.isCurrent())
+                        val queued = async(start = CoroutineStart.UNDISPATCHED) { fresh.save("new-$change") }
+                        assertFalse(queued.isCompleted)
+                        release.countDown()
+                        pending.await()
+                        queued.await()
+                        original.save("late")
+                        assertEquals("new-$change", fresh.read())
+                    } finally {
+                        release.countDown()
+                    }
+                }
+            }
+            fixture.openStores { sessions, history, _ ->
+                assertEquals("new-$change", history.bindProfile(100).read())
+                sessions.selectTemporarily("200", AccountRole.MAIN)
+                assertNull(history.bindProfile(200).read())
+            }
+        }
+    }
+
     private suspend fun withFixture(assertions: suspend (Fixture) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val name = "legacy-account-reset-" + UUID.randomUUID()
@@ -500,6 +557,7 @@ class LegacyAccountResetTest {
 
         suspend fun openStores(
             deviceBuvid: suspend () -> String = settings::deviceBuvid,
+            callback: RoomDatabase.QueryCallback? = null,
             assertions: suspend (SessionRepository, LocalHistoryRepository, ControlledStore) -> Unit,
         ) {
             val job = SupervisorJob()
@@ -507,7 +565,9 @@ class LegacyAccountResetTest {
             val store = ControlledStore(PreferenceDataStoreFactory.create(scope = scope) {
                 File(files, "accounts.preferences_pb")
             })
-            val db = PiliDatabase.create(app, "$name.db")
+            val db = if (callback == null) PiliDatabase.create(app, "$name.db")
+            else Room.databaseBuilder(app, PiliDatabase::class.java, "$name.db")
+                .setQueryCallback(callback, Executor { it.run() }).build()
             try {
                 val sessions = SessionRepository(
                     context, CoroutineScope(job + Dispatchers.Unconfined), Dispatchers.Unconfined, store, deviceBuvid,
