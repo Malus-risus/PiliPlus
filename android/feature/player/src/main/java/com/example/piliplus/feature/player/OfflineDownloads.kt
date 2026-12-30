@@ -267,6 +267,9 @@ object OfflineDownloads {
     private var indexedEntries: List<OfflineDownload> = emptyList()
     private val pending = linkedMapOf<String, OfflineDownload>()
     private val cancellationCommands = mutableSetOf<String>()
+    private val advanceAfterRemoval = mutableSetOf<String>()
+    private var removingBatch = false
+    private var completedDuringBatch = false
     private val cancellingPreparations = mutableMapOf<String, Job>()
     private var pendingLoaded = false
     private var preparation: Job? = null
@@ -470,6 +473,24 @@ object OfflineDownloads {
     }
 
     @Synchronized
+    fun removeGroups(context: Context, groups: List<List<OfflineDownload>>, onSubmitted: (String) -> Unit) {
+        removingBatch = true
+        try {
+            for (group in groups) {
+                removeGroup(context, group)
+                onSubmitted(group.first().groupId)
+            }
+        } finally {
+            removingBatch = false
+            // Validation refreshes can see a completion while selected rows are still queued for removal.
+            if (completedDuringBatch) {
+                completedDuringBatch = false
+                startNextIfIdle()
+            }
+        }
+    }
+
+    @Synchronized
     fun removeGroup(context: Context, expected: List<OfflineDownload>) {
         val first = expected.first()
         refresh(context)
@@ -506,6 +527,10 @@ object OfflineDownloads {
         val completed = first.isCompleteGroup(current)
         for (part in current) {
             DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, part.id, false)
+        }
+        if (current.any { it.state == Download.STATE_DOWNLOADING && !it.paused } &&
+            pending.values.any { it.preparationStatus == PreparationStatus.WAITING }) {
+            advanceAfterRemoval += first.groupId
         }
         // Flutter clears progress for cached entries, not when cancelling the download queue.
         if (completed) OfflinePlaybackProgress.delete(context, first.cid)
@@ -582,11 +607,15 @@ object OfflineDownloads {
         val cid = metadata.number("cid")
         val remaining = indexedEntries
         if (remaining.any { it.id == request.id || it.groupId == group }) return
-        if (remaining.none { it.uri?.path == request.uri.path }) deleteManifest(context, request, group, metadata)
-        if (group in pending) return
-        sidecars.remove(group)
-        val dir = directory(context, group) ?: return
-        if (readOfflineSidecar(dir)?.number("cid") == cid) deleteOfflineSidecar(dir)
+        try {
+            if (remaining.none { it.uri?.path == request.uri.path }) deleteManifest(context, request, group, metadata)
+            if (group in pending) return
+            sidecars.remove(group)
+            val dir = directory(context, group) ?: return
+            if (readOfflineSidecar(dir)?.number("cid") == cid) deleteOfflineSidecar(dir)
+        } finally {
+            if (advanceAfterRemoval.remove(group) && downloadManager?.downloadsPaused == false) startNextIfIdle()
+        }
     }
 
 
@@ -724,18 +753,20 @@ object OfflineDownloads {
             } catch (_: Exception) { mutableError.value = "无法保存下载信息" }
         }
         if (pending.isEmpty()) startWaiting = null
-        val next = pending.values.firstOrNull { it.preparationStatus == PreparationStatus.WAITING }
-        val start = startWaiting
-        if (next != null && start != null && activeId == null &&
-            values.none { it.inFlight() } && pending.values.none { it.inFlight() }) {
-            val justCompleted = values.any { part ->
-                part.complete && previous.any { it.groupId == part.groupId && !it.complete } &&
-                    part.isCompleteGroup(groups.getValue(part.groupId))
-            }
-            // startPreparation publishes the completion and the next active row together.
-            if (justCompleted) return start(next)
+        val justCompleted = startWaiting != null && previous.any { part ->
+            !part.complete && groups[part.groupId]?.let { it.first().isCompleteGroup(it) } == true
         }
-        publishPending()
+        if (removingBatch && justCompleted) completedDuringBatch = true
+        // startPreparation publishes the completion and the next active row together.
+        if (!justCompleted || removingBatch || !startNextIfIdle()) publishPending()
+    }
+
+    private fun startNextIfIdle(): Boolean {
+        val start = startWaiting ?: return false
+        if (activeId != null || indexedEntries.any { it.inFlight() } || pending.values.any { it.inFlight() }) return false
+        val next = pending.values.firstOrNull { it.preparationStatus == PreparationStatus.WAITING } ?: return false
+        start(next)
+        return true
     }
 
     private fun OfflineDownload.inFlight() = preparationStatus == PreparationStatus.SUBMITTED ||

@@ -410,10 +410,7 @@ internal class DownloadViewModel private constructor(
             val submitted = mutableSetOf<String>()
             try {
                 withContext(Dispatchers.IO) {
-                    for (group in groups) {
-                        OfflineDownloads.removeGroup(context, group.parts)
-                        submitted += group.id
-                    }
+                    OfflineDownloads.removeGroups(context, groups.map { it.parts }) { submitted += it }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { showError(failure, "无法删除下载") }

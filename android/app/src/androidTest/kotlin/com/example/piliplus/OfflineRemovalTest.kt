@@ -50,6 +50,7 @@ import com.example.piliplus.feature.player.PreparationStatus
 import com.example.piliplus.feature.player.VideoDanmakuRepository
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -57,7 +58,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -67,6 +70,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl
 import okhttp3.Protocol
@@ -267,6 +274,7 @@ class OfflineRemovalTest {
         val first = grpcProto(2 to cid, 3 to 1, 4 to 1)
         val second = grpcProto(2 to cid, 3 to 1, 4 to 2)
         val requests = CopyOnWriteArrayList<ByteArray>()
+        val danmakuRequests = CopyOnWriteArrayList<ByteArray>()
         val urls = CopyOnWriteArrayList<HttpUrl>()
         val infoRequests = CopyOnWriteArrayList<HttpUrl>()
         val returned = CountDownLatch(1)
@@ -278,6 +286,7 @@ class OfflineRemovalTest {
             if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
                 val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
                 val bytes = grpcPayload(body.readByteArray())
+                danmakuRequests.add(bytes)
                 if (bytes.contentEquals(first)) {
                     registeredAtFetch.set(File(directory, "entry.json").isFile &&
                         OfflineDownloads.entries.value.any { it.id == id && it.pendingPreparation })
@@ -359,7 +368,7 @@ class OfflineRemovalTest {
             compose.onNodeWithText("$title · 已缓存").assertIsNotEnabled()
         }
 
-        fun openQueue() {
+        fun showDownloads() {
             activity.scenario.onActivity {
                 it.setContent {
                     PiliPlusTheme {
@@ -368,6 +377,10 @@ class OfflineRemovalTest {
                     }
                 }
             }
+        }
+
+        fun openQueue() {
+            showDownloads()
             awaitText("正在缓存 (1)")
             tap(title)
             awaitText("正在缓存")
@@ -406,6 +419,20 @@ class OfflineRemovalTest {
                 assertEquals(11L, metadata.getValue("episodeId").jsonPrimitive.long)
                 assertTrue(infoRequests.isEmpty())
             }
+        }
+
+        fun seedProgressiveTransfer(uri: Uri) {
+            // Playback URLs are upgraded to HTTPS. Seed only A directly to use Media3's loopback HTTP transport.
+            check(directory.mkdirs())
+            File(directory, "entry.json").writeText(
+                """{"format":"piliplus-media3-v1","group":"$id","bvid":"$bvid","cid":$cid,"files":["danmaku.pb"]}""",
+            )
+            File(directory, "danmaku.pb").writeBytes(byteArrayOf(1))
+            OfflinePlaybackProgress.save(context, cid, 4_000L, OfflinePlaybackProgress.generation)
+            val data = """{"group":"$id","bvid":"$bvid","cid":$cid,"title":"$title","durationMs":20000}"""
+            val request = DownloadRequest.Builder(id, uri).setMimeType(MimeTypes.VIDEO_MP4)
+                .setData(data.encodeToByteArray()).build()
+            activity.scenario.onActivity { manager.addDownload(request, Download.STOP_REASON_NONE) }
         }
 
         fun addFirstPart(original: File) {
@@ -493,6 +520,158 @@ class OfflineRemovalTest {
             try { waiting.remove() } finally {
                 first.remove()
                 media.delete()
+            }
+        }
+    }
+
+    @Test fun deletingAnActiveMedia3TransferStartsTheWaitingEpisode() = removeDuringTransfer(TransferRemoval.ACTIVE)
+
+    @Test fun deletingBothSelectedTransfersDoesNotStartTheWaitingEpisode() = removeDuringTransfer(TransferRemoval.BOTH)
+
+    @Test fun deletingAPausedMedia3TransferDoesNotStartTheWaitingEpisode() = removeDuringTransfer(TransferRemoval.PAUSED)
+
+    private enum class TransferRemoval { ACTIVE, BOTH, PAUSED }
+
+    private fun removeDuringTransfer(removal: TransferRemoval) {
+        MockWebServer().use { server ->
+            val transferBytes = 8 * 1024 * 1024
+            val transfers = CopyOnWriteArrayList<Pair<String, String>>()
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    transfers.add(request.method.orEmpty() to request.url.encodedPath)
+                    return if (request.url.encodedPath == "/active.mp4") {
+                        MockResponse.Builder().body(Buffer().write(ByteArray(transferBytes)))
+                            .throttleBody(32 * 1024L, 500, TimeUnit.MILLISECONDS).build()
+                    } else MockResponse.Builder().code(404).build()
+                }
+            }
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val uri = Uri.parse(server.url("/active.mp4").newBuilder().host("127.0.0.1").build().toString())
+            val active = CacheFixture(nextCid++, 20, progressive = listOf(uri))
+            val media = File.createTempFile("queue-after-removal", ".mp4", context.cacheDir)
+            val waiting = CacheFixture(nextCid++, 20, course = true, progressive = listOf(Uri.fromFile(media)))
+            fun index() = manager.downloadIndex.getDownload(active.id)
+            fun isTransferring(): Boolean {
+                if (index()?.state != Download.STATE_DOWNLOADING) return false
+                var receiving = false
+                activity.scenario.onActivity {
+                    val live = manager.currentDownloads.singleOrNull { it.request.id == active.id }
+                    receiving = live != null && live.state == Download.STATE_DOWNLOADING &&
+                        live.bytesDownloaded in 1L until transferBytes.toLong()
+                }
+                return receiving
+            }
+            fun assertWaiting() {
+                assertEquals(PreparationStatus.WAITING,
+                    OfflineDownloads.entries.value.single { it.id == waiting.id }.preparationStatus)
+                waiting.assertNoMedia()
+                assertTrue(waiting.requests.isEmpty())
+            }
+            fun cacheDanmakuRequests() = waiting.danmakuRequests.filterNot {
+                it.contentEquals(grpcProto(2 to waiting.playing, 3 to 1, 4 to 1))
+            }
+            var testFailure: Throwable? = null
+            try {
+                media.writeBytes(ByteArray(4096) { 1 })
+                active.seedProgressiveTransfer(uri)
+                OfflinePlaybackProgress.save(context, waiting.cid, 6_000L, OfflinePlaybackProgress.generation)
+                compose.waitUntil(20_000) {
+                    transfers.isNotEmpty() && isTransferring() && OfflineDownloads.entries.value.any {
+                        it.id == active.id && it.state == Download.STATE_DOWNLOADING && !it.pendingPreparation
+                    }
+                }
+                assertEquals(listOf("GET" to "/active.mp4"), transfers.toList())
+                waiting.select()
+                assertWaiting()
+                assertTrue(cacheDanmakuRequests().isEmpty())
+                waiting.showDownloads()
+                awaitText("正在缓存 (2)")
+                tap(active.title)
+                awaitText("正在缓存")
+                awaitText("正在下载")
+                awaitText("等待中")
+                assertTrue("A must still be transferring before the queue action", isTransferring())
+
+                runBlocking {
+                    val states = CopyOnWriteArrayList<PreparationStatus?>()
+                    val observation = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                        OfflineDownloads.entries.collect { rows ->
+                            rows.singleOrNull { it.id == waiting.id }?.let { states.add(it.preparationStatus) }
+                        }
+                    }
+                    try {
+                        if (removal == TransferRemoval.PAUSED) {
+                            tap(active.title)
+                            awaitText("暂停中")
+                            assertEquals(Download.STATE_STOPPED, index()?.state)
+                            assertWaiting()
+                        }
+                        if (removal == TransferRemoval.BOTH) removeBoth(queue = true) else removeSingle(active.title)
+                        compose.waitUntil(20_000) {
+                            index() == null && !active.directory.exists() && OfflineDownloads.entries.value.none { it.id == active.id }
+                        }
+                        // The removal callback holds this lock through its decision to start the next item.
+                        synchronized(OfflineDownloads) {
+                            assertTrue(OfflineDownloads.cache(context).getCachedSpans(uri.toString()).isEmpty())
+                            if (removal == TransferRemoval.ACTIVE) {
+                                val next = OfflineDownloads.entries.value.single { it.id == waiting.id }
+                                assertTrue("Removal left B in ${next.preparationStatus}",
+                                    next.preparationStatus != PreparationStatus.WAITING)
+                            }
+                        }
+                        assertEquals(4_000L, OfflinePlaybackProgress.read(context, active.cid))
+                        when (removal) {
+                            TransferRemoval.ACTIVE -> {
+                                compose.waitUntil(20_000) {
+                                    manager.downloadIndex.getDownload(waiting.id)?.state == Download.STATE_COMPLETED &&
+                                        OfflineDownloads.entries.value.any { it.id == waiting.id && it.complete }
+                                }
+                                val request = checkNotNull(manager.downloadIndex.getDownload(waiting.id)).request
+                                assertEquals(Uri.fromFile(media), request.uri)
+                                assertTrue(OfflineDownloads.cache(context).isCached(request.uri.toString(), 0, 4096))
+                                assertTrue(waiting.registeredAtFetch.get())
+                                assertArrayEquals(waiting.first, cacheDanmakuRequests().single())
+                                assertEquals(waiting.cid.toString(), waiting.urls.single().queryParameter("cid"))
+                            }
+                            TransferRemoval.BOTH -> {
+                                awaitText("没有数据")
+                                assertTrue(!waiting.directory.exists())
+                                assertTrue(OfflineDownloads.entries.value.none { it.id == waiting.id })
+                                assertTrue(states.isNotEmpty() && states.all {
+                                    it == PreparationStatus.WAITING || it == PreparationStatus.CANCELLING
+                                })
+                            }
+                            TransferRemoval.PAUSED -> {
+                                awaitText("等待中")
+                                assertWaiting()
+                                assertEquals(setOf(PreparationStatus.WAITING), states.toSet())
+                            }
+                        }
+                        if (removal != TransferRemoval.ACTIVE) {
+                            assertTrue(cacheDanmakuRequests().isEmpty() && waiting.urls.isEmpty() && waiting.infoRequests.isEmpty())
+                            assertNull(manager.downloadIndex.getDownload(waiting.id))
+                        }
+                        assertEquals(6_000L, OfflinePlaybackProgress.read(context, waiting.cid))
+                        assertEquals(listOf("GET" to "/active.mp4"), transfers.toList())
+                    } finally { observation.cancelAndJoin() }
+                }
+            } catch (failure: Throwable) {
+                testFailure = failure
+                throw failure
+            } finally {
+                // Retire B first so removing A during cleanup cannot start a leftover waiting item.
+                var cleanupFailure = testFailure
+                fun cleanup(action: () -> Unit) {
+                    try { action() } catch (failure: Throwable) {
+                        cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
+                    }
+                }
+                cleanup { waiting.remove() }
+                cleanup { active.remove() }
+                cleanup { OfflinePlaybackProgress.delete(context, waiting.cid) }
+                cleanup { OfflinePlaybackProgress.delete(context, active.cid) }
+                cleanup { check(media.delete()) }
+                if (testFailure == null) cleanupFailure?.let { throw it }
             }
         }
     }
