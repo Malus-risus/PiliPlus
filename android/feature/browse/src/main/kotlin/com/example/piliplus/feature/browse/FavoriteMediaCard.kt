@@ -100,7 +100,7 @@ internal fun FavoriteMediaCard(
             if (badge.isNotEmpty()) {
                 FeedBadge(badge, Modifier.align(Alignment.TopEnd).padding(6.dp), gray = audio)
             }
-            if (detail) FavoriteMediaSelectionMask(checked)
+            if (detail) LibrarySelectionMask(checked)
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -143,7 +143,7 @@ internal fun FavoriteMediaCard(
 }
 
 @Composable
-private fun FavoriteMediaSelectionMask(selected: Boolean) {
+internal fun LibrarySelectionMask(selected: Boolean) {
     val colors = MaterialTheme.colorScheme
     val opacity by animateFloatAsState(if (selected) 1f else 0f, tween(200, easing = LinearEasing))
     val scale by animateFloatAsState(

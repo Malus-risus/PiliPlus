@@ -37,7 +37,7 @@ internal fun LibraryEditDialog(
         text = {
             if (deleting) Text(when (route) {
                 "historySearch" -> "确认删除所选历史记录吗？"
-                "laterSearch" -> "确认删除所选稍后再看吗？"
+                "later", "laterSearch" -> "确认删除所选稍后再看吗？"
                 else -> "确认删除所选收藏吗？"
             }) else Column(Modifier.verticalScroll(rememberScrollState())) {
                 selection.folders.forEach { folder ->

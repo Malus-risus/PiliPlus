@@ -28,6 +28,8 @@ open class BrowseViewModel(
     loadImmediately: Boolean = true,
 ) : ViewModel() {
     private val arguments = arguments.toMap()
+    // Only a watch-later tab owns a count. Search results have no tab label.
+    private val laterTab = route == "later" && "viewed" in arguments
     private val initialFilters = when (route) {
         "replyDetail" -> arguments + ("threadSort" to source.initialReplySort(detail = true).toString())
         "reply" -> if (arguments["sort"].isNullOrBlank()) {
@@ -61,13 +63,18 @@ open class BrowseViewModel(
         if (loadImmediately && route != "dynamicEditor") refresh()
     }
 
-    protected open fun discardItems(items: Set<BrowseItem>) {
+    protected open fun discardItems(items: Set<BrowseItem>, moved: Boolean = false) {
         if (route == "blacklist") {
             generation++
             loadJob?.cancel()
         }
         mutableState.update { old ->
             val remaining = old.items.filterNot { it in items }
+            // LaterController updates tab counts on deletion. RequestUtils moves only the rows.
+            if (laterTab && !moved) {
+                val removed = old.items.size - remaining.size
+                return@update old.copy(items = remaining, totalResults = old.totalResults?.minus(removed)?.coerceAtLeast(0))
+            }
             if (route == "blacklist") {
                 val total = old.totalResults?.minus(old.items.size - remaining.size)?.coerceAtLeast(0)
                 return@update old.copy(items = remaining, loadingMore = false, totalResults = total,
@@ -398,7 +405,7 @@ open class BrowseViewModel(
                             sections = if (route == "liveHome") it.sections.filterNot { section -> section.id == "liveTags" } else it.sections,
                             liveSelectionVersion = it.liveSelectionVersion + if (liveSelection) 1 else 0,
                             header = if (replaceList) null else it.header,
-                            totalResults = if (replaceList) null else it.totalResults,
+                            totalResults = if (replaceList && !laterTab) null else it.totalResults,
                             error = if (!append && it.endless && preferences.saveLastRecommend && it.items.isNotEmpty()) null
                                 else message)
                     }

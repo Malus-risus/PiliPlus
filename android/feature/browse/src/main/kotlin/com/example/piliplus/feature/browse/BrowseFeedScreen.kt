@@ -87,6 +87,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontWeight
@@ -651,17 +653,21 @@ private fun VerticalFeedCard(
 @Composable
 internal fun HorizontalFeedCard(
     item: BrowseItem, navigate: (String, Map<String, String>) -> Unit, modifier: Modifier,
-    search: Boolean = false, libraryRoute: String? = null, onSelect: (() -> Unit)? = null, onCover: () -> Unit,
+    search: Boolean = false, libraryRoute: String? = null, checked: Boolean = false,
+    onClick: (() -> Unit)? = null, onCover: () -> Unit,
 ) {
     val season = item.kind == BrowseKind.Season
+    val later = libraryRoute == "later" || libraryRoute == "laterSearch"
     val metadata = item.metadata
     Row(modifier.combinedClickable(onClick = {
-        if (onSelect != null) onSelect() else item.destination?.let { navigate(it, item.arguments) }
-    }, onLongClick = onCover)
+        if (onClick != null) onClick() else item.destination?.let { navigate(it, item.arguments) }
+    }, onClickLabel = if (checked) "取消选择" else null, onLongClick = onCover)
+        .then(if (checked) Modifier.semantics { selected = true } else Modifier)
         .padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(Modifier.width(if (season) 75.dp else 160.dp).height(100.dp).clip(RoundedCornerShape(6.dp))) {
+        Box(Modifier.width(if (season) 75.dp else 160.dp).height(100.dp).clip(RoundedCornerShape(if (later) 10.dp else 6.dp))) {
             AsyncImage(item.cover, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            if (metadata.badge.isNotEmpty()) FeedBadge(metadata.badge, Modifier.align(Alignment.TopEnd).padding(6.dp))
+            if (metadata.badge.isNotEmpty()) FeedBadge(metadata.badge, Modifier.align(Alignment.TopEnd).padding(6.dp),
+                error = later && metadata.badge == "充电专属")
             if (metadata.durationSeconds > 0 && (metadata.progressSeconds == null || metadata.progressSeconds == 0.0))
                 FeedBadge(browseDuration(metadata.durationSeconds),
                 Modifier.align(Alignment.BottomEnd).padding(6.dp), gray = true)
@@ -674,8 +680,18 @@ internal fun HorizontalFeedCard(
                 }, modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
                     color = MaterialTheme.colorScheme.primary, trackColor = MaterialTheme.colorScheme.secondaryContainer)
             }
+            if (later) LibrarySelectionMask(checked)
         }
         Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (later && item.raw.flag("is_pgc") == true && item.raw.obj("bangumi").isNotEmpty()) {
+                Text(item.raw.textAt("bangumi", "season", "title"), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = .3.sp)
+                Text(item.subtitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.outline, fontSize = 13.sp, lineHeight = 18.sp)
+                Spacer(Modifier.weight(1f))
+                FeedStats(metadata, showDanmaku = false)
+                return@Column
+            }
             if (libraryRoute == "historySearch") {
                 val muted = MaterialTheme.colorScheme.outline
                 Text(item.title, modifier = Modifier.padding(end = 32.dp), maxLines = if (item.raw.number("videos") > 1) 1 else 2,
@@ -695,7 +711,7 @@ internal fun HorizontalFeedCard(
                 fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = .3.sp)
             val subtitle = when {
                 season -> item.subtitle
-                libraryRoute == "laterSearch" -> metadata.ownerName
+                later -> metadata.ownerName
                 else -> listOf(browsePubdate(metadata.pubdate), metadata.ownerName)
                     .filter(String::isNotEmpty).joinToString(if (libraryRoute == "favSearch") " " else "  ")
             }
@@ -746,13 +762,19 @@ private fun BrowseMoreButton(text: String = "查看更多", onClick: () -> Unit)
 @Composable
 internal fun FeedBadge(
     text: String, modifier: Modifier = Modifier, gray: Boolean = false,
-    secondary: Boolean = false, outlined: Boolean = false,
+    secondary: Boolean = false, outlined: Boolean = false, error: Boolean = false,
 ) {
-    val color = if (gray) Color.White else if (outlined) MaterialTheme.colorScheme.primary
-        else if (secondary) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
+    val colors = MaterialTheme.colorScheme
+    val (background, color) = when {
+        gray -> Color(0x73000000) to Color.White
+        outlined -> Color.Transparent to colors.primary
+        secondary -> colors.secondaryContainer.copy(alpha = .5f) to colors.onSecondaryContainer
+        error && colors.surface.luminance() < .5f -> colors.errorContainer to colors.onErrorContainer
+        error -> colors.error to colors.onError
+        else -> colors.primary to colors.onPrimary
+    }
     Text(text, modifier.clip(RoundedCornerShape(3.dp))
-        .background(if (gray) Color(0x73000000) else if (outlined) Color.Transparent
-            else if (secondary) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = .5f) else MaterialTheme.colorScheme.primary)
+        .background(background)
         .border(1.dp, if (outlined) MaterialTheme.colorScheme.primary else Color.Transparent, RoundedCornerShape(3.dp))
         .padding(horizontal = 3.dp, vertical = 2.dp), fontSize = if (outlined) 9.sp else 11.sp,
         lineHeight = if (outlined) 9.sp else 11.sp, maxLines = 1, fontWeight = FontWeight.Bold,

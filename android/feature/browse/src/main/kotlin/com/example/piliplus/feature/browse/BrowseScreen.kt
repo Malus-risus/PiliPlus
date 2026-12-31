@@ -184,6 +184,13 @@ fun BrowseScreen(
         }
         return
     }
+    if (normalized == "later") {
+        key(currentMid, sessionKey) {
+            LaterScreen(api, currentMid, dataSource, sessionKey, searchSettings, searchFeedback, enablePlayAll,
+                smallCardWidth, modifier, navigate, onBack)
+        }
+        return
+    }
     if (normalized == "favoriteFolder") {
         FavoriteFolderScreen(args, navigate, api, currentMid, dataSource, modifier, searchSettings, searchFeedback,
             enablePlayAll, smallCardWidth, folderResult, onFolderResultConsumed, publications, sessionKey)
@@ -330,15 +337,6 @@ fun BrowseScreen(
             refresh = { vm.refresh() },
         )
     }
-    val library = normalized == "later"
-    fun openLibrary(item: BrowseItem, index: Int) {
-        val context = mapOf(
-            "mid" to currentMid?.toString().orEmpty(),
-            "count" to state.totalResults?.toString().orEmpty(),
-            "asc" to state.filters["asc"].orEmpty(),
-        )
-        vm.open(item.withLibraryPlayback(normalized, context, index, enablePlayAll))
-    }
     val body: @Composable (Modifier) -> Unit = { bodyModifier ->
         Scaffold(
             modifier = bodyModifier,
@@ -378,11 +376,6 @@ fun BrowseScreen(
                         Icon(Icons.AutoMirrored.Filled.Reply, if (videoReplies) "发表评论" else "评论")
                     }
                 }
-                if (library && searchSettings != null && state.items.isNotEmpty()) {
-                    LibraryPlayAllButton(vm, searchSettings, enablePlayAll) {
-                        state.firstPlayableLibraryItem()?.let { openLibrary(it, 0) }
-                    }
-                }
             },
             contentWindowInsets = if (showTopBar || weekly) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         ) { padding ->
@@ -393,7 +386,7 @@ fun BrowseScreen(
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
-                    if (normalized != "whisper") BrowseControls(normalized, args, state, vm, currentMid, navigate, showTopBar, showRouteLinks,
+                    if (normalized != "whisper") BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks,
                         showRefreshControl && !homeFeed && !replies && !weekly) { prompt = it }
                     if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
@@ -483,7 +476,7 @@ fun BrowseScreen(
                                 threadRoot == null -> state.items
                                 else -> state.items.subList(1, state.items.size)
                             }
-                            itemsIndexed(rows, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { index, item ->
+                            itemsIndexed(rows, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { _, item ->
                                 if (mainReplies) {
                                     val highlight = replyHighlight?.takeIf { it.first == item.id.toLongOrNull() }?.second
                                     Box(Modifier.background(highlight ?: Color.Transparent)) {
@@ -529,7 +522,7 @@ fun BrowseScreen(
                                             displayItem.raw.obj("modules").obj("module_author").isNotEmpty()) {
                                             { dynamicMenu = displayItem }
                                         } else null,
-                                        onOpen = if (library) ({ openLibrary(displayItem, index) }) else null) { prompt = it }
+                                    ) { prompt = it }
                                 }
                             }
                             if (replies) {
@@ -848,7 +841,6 @@ private fun BrowseControls(
     args: Map<String, String>,
     state: BrowseState,
     vm: BrowseViewModel,
-    currentMid: Long?,
     navigate: (String, Map<String, String>) -> Unit,
     showTopBar: Boolean,
     showRouteLinks: Boolean,
@@ -859,7 +851,7 @@ private fun BrowseControls(
         "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome" ->
             BrowseHomeTab.entries.map { it.route to it.label }
         "popularWeekly", "popularPrecious" -> emptyList()
-        "later", "history", "subscription" -> listOf(
+        "history", "subscription" -> listOf(
             "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
         )
         "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
@@ -893,29 +885,21 @@ private fun BrowseControls(
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
         )) { if (it == "sys") navigate("/sysMsg", emptyMap()) else vm.filters(mapOf("type" to it)) }
-        "later" -> FilterRow(state.filters["viewed"] ?: "0", listOf("0" to "全部", "1" to "未看", "2" to "已看")) { vm.filters(mapOf("viewed" to it)) }
         "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
             "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
         )) { vm.filters(mapOf("type" to it)) }
         "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
-    if (showTopBar || showRefreshControl || route in setOf("followGroups", "history", "later")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (showTopBar || showRefreshControl || route in setOf("followGroups", "history")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showTopBar) {
             Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         } else {
             Spacer(Modifier.weight(1f))
         }
-        if (route in setOf("history", "later")) {
-            IconButton(onClick = {
-                when (route) {
-                    "later" -> navigate("laterSearch", mapOf(
-                        "type" to "0", "mid" to currentMid?.toString().orEmpty(),
-                        "mediaId" to currentMid?.toString().orEmpty(), "title" to "稍后再看",
-                        "count" to state.totalResults?.toString().orEmpty(),
-                    ))
-                    else -> navigate("historySearch", emptyMap())
-                }
-            }) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
+        if (route == "history") {
+            IconButton(onClick = { navigate("historySearch", emptyMap()) }) {
+                Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
+            }
         }
         when (route) {
             "followGroups" -> TextButton(onClick = {
@@ -924,9 +908,6 @@ private fun BrowseControls(
             "history" -> TextButton(onClick = {
                 prompt(ActionPrompt("clearHistory", "提示", message = "啊叻？你要清空历史记录功能吗？", confirm = "确认清空"))
             }, enabled = "clearHistory" in vm.capabilities) { Text("清空观看记录") }
-            "later" -> TextButton(onClick = {
-                prompt(ActionPrompt("clearLater", "移除已看内容？", values = mapOf("clean_type" to "2")))
-            }, enabled = "clearLater" in vm.capabilities) { Text("清理已看") }
         }
         if (showRefreshControl) TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
     }
@@ -948,13 +929,12 @@ private fun BrowseCard(
     currentMid: Long?,
     vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
-    onOpen: (() -> Unit)? = null,
     highlight: Color? = null,
     onDynamicMore: (() -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
     val clickable = if (item.destination != null && !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
-        if (onOpen != null) onOpen() else navigate(item.destination, item.arguments)
+        navigate(item.destination, item.arguments)
     } else Modifier
     OutlinedCard(
         Modifier.fillMaxWidth().then(clickable),
@@ -1016,12 +996,6 @@ private fun CardActions(
             BrowseKind.Video -> {
                 item {
                     AssistChip(onClick = { vm.perform("addLater", entry) }, enabled = "addLater" in vm.capabilities, label = { Text("稍后看") })
-                }
-                when (route) {
-                    "later" -> item {
-                        AssistChip(onClick = { prompt(ActionPrompt("removeLater", "从稍后再看移除？", entry)) },
-                            enabled = "removeLater" in vm.capabilities, label = { Text("移除") })
-                    }
                 }
             }
             BrowseKind.Dynamic -> {

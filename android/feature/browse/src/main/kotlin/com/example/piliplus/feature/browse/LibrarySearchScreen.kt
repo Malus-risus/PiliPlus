@@ -36,18 +36,14 @@ fun LibrarySearchScreen(
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
-    val navigation by vm.navigation.collectAsStateWithLifecycle()
     val checked = selection.checked
     val selecting = checked.isNotEmpty()
     val list = rememberLazyGridState()
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var query by rememberSaveable { mutableStateOf("") }
-    val currentQuery by rememberUpdatedState(query)
-    var removal by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var order by rememberSaveable { mutableStateOf("mtime") }
     var sorting by remember { mutableStateOf(false) }
-    var cover by remember { mutableStateOf<BrowseItem?>(null) }
     val submit = {
         if (query.isNotEmpty()) {
             keyboard?.hide()
@@ -56,37 +52,10 @@ fun LibrarySearchScreen(
         }
     }
     LaunchedEffect(Unit) { if (!selecting) focus.requestFocus() }
-    LaunchedEffect(navigation) {
-        navigation?.let { vm.clearNavigation(); navigate(it.first, it.second) }
-    }
-    LaunchedEffect(state.notice) { state.notice?.let { feedback.showNotice(it); vm.clearNotice() } }
-    LaunchedEffect(selection.notice) {
-        selection.notice?.let { feedback.showNotice(it); vm.clearEditNotice() }
-    }
-    if (selection.working && (route != "laterSearch" || selection.edit != null)) DisposableEffect(feedback) {
-        feedback.showLoading(if (selection.edit == LibraryEdit.DELETE) "请求中" else "loading...")
-        onDispose { feedback.setRemoteLoading(false) }
-    }
+    LibraryEffects(route, vm, state, selection, feedback, navigate)
     BackHandler(enabled = selecting) { vm.select(emptySet()) }
     Scaffold(topBar = {
-        if (selecting) TopAppBar(
-            navigationIcon = {
-                IconButton(onClick = { vm.select(emptySet()) }) { Icon(Icons.Outlined.Close, "取消") }
-            },
-            title = { Text("已选: ${checked.size}") },
-            actions = {
-                TextButton(onClick = vm::selectAll) { Text("全选") }
-                LibraryEdit.entries.forEach { edit ->
-                    if (route != "historySearch" || edit == LibraryEdit.DELETE) {
-                        TextButton(onClick = { vm.prepare(edit) }) {
-                            Text(edit.label, color = if (edit == LibraryEdit.DELETE) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-                Spacer(Modifier.width(6.dp))
-            },
-        ) else TopAppBar(
+        if (selecting) LibrarySelectionBar(route, vm, checked.size) else TopAppBar(
             navigationIcon = {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             },
@@ -114,46 +83,117 @@ fun LibrarySearchScreen(
             },
         )
     }) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            val columns = kotlin.math.ceil(maxWidth.value / (2 * smallCardWidth.coerceAtLeast(1f))).toInt().coerceAtLeast(1)
-            LazyVerticalGrid(GridCells.Fixed(columns), state = list, modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    if (state.loading || state.loadingMore || state.filters["keyword"] == null) BrowseFeedError()
-                    else if (route == "historySearch" && state.error != null) BrowseFeedError(state.error, onRetry = vm::retry)
-                    else BrowseFeedError(state.error, onRetry = submit)
-                }
-                itemsIndexed(state.items) { index, item ->
-                    if (route == "favSearch") {
-                        FavoriteMediaRow(item, vm, selection, onOpen = {
-                            vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
-                        }, onCover = { cover = item })
-                        return@itemsIndexed
+        LibraryGrid(route, args, vm, state, selection, list, api, navigate, smallCardWidth, enablePlayAll,
+            Modifier.padding(padding).consumeWindowInsets(padding).imePadding(), query, submit)
+    }
+    LibraryEditDialog(route, selection, onDismiss = vm::dismiss, onConfirm = vm::confirm)
+}
+
+@Composable
+internal fun LibraryEffects(
+    route: String, vm: LibrarySearchViewModel, state: BrowseState, selection: LibrarySelection,
+    feedback: RootFeedbackState?, navigate: (String, Map<String, String>) -> Unit,
+) {
+    val navigation by vm.navigation.collectAsStateWithLifecycle()
+    LaunchedEffect(vm, navigation) {
+        navigation?.let { vm.clearNavigation(); navigate(it.first, it.second) }
+    }
+    LaunchedEffect(vm, state.notice) { state.notice?.let { feedback?.showNotice(it); vm.clearNotice() } }
+    LaunchedEffect(vm, selection.notice) {
+        selection.notice?.let { feedback?.showNotice(it); vm.clearEditNotice() }
+    }
+    if (feedback != null && selection.working && (route !in setOf("later", "laterSearch") || selection.edit != null)) DisposableEffect(vm, feedback) {
+        val close = feedback.beginRemoteLoading(if (selection.edit == LibraryEdit.DELETE) "请求中" else "loading...")
+        onDispose(close)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LibrarySelectionBar(route: String, vm: LibrarySearchViewModel, count: Int) {
+    TopAppBar(
+        navigationIcon = {
+            IconButton(onClick = { vm.select(emptySet()) }) { Icon(Icons.Outlined.Close, "取消") }
+        },
+        title = { Text("已选: $count") },
+        actions = {
+            TextButton(onClick = vm::selectAll) { Text("全选") }
+            LibraryEdit.entries.forEach { edit ->
+                if (route != "historySearch" || edit == LibraryEdit.DELETE) {
+                    TextButton(onClick = { vm.prepare(edit) }) {
+                        Text(edit.label, color = if (edit == LibraryEdit.DELETE) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    fun toggle() = vm.toggleSelection(item)
-                    Box {
-                        HorizontalFeedCard(item, { _, _ ->
-                            vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
-                        },
-                            Modifier.fillMaxWidth().height(110.dp), libraryRoute = route,
-                            onSelect = if (selecting) ::toggle else null) {
-                            if (!vm.canEdit) cover = item else if (!selecting) toggle()
-                        }
-                        if (!selecting && route == "historySearch") key(item.rowId) {
-                            HistoryItemMenu(item, navigate, onAddLater = { vm.historyAction(item, delete = false) },
-                                onDelete = { vm.historyAction(item, delete = true) }, modifier = Modifier.align(Alignment.TopEnd))
-                        }
-                        if (selecting) Checkbox(checked = item in checked, onCheckedChange = { toggle() },
-                            modifier = Modifier.align(Alignment.TopEnd))
-                        if (route == "laterSearch") IconButton(onClick = { removal = item },
-                            enabled = !selection.working, modifier = Modifier.align(Alignment.BottomEnd)) {
-                            Icon(Icons.Outlined.Close, "移除", tint = MaterialTheme.colorScheme.outline)
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun LibraryGrid(
+    route: String, args: Map<String, String>, vm: LibrarySearchViewModel, state: BrowseState,
+    selection: LibrarySelection, list: LazyGridState, api: BiliApiClient,
+    navigate: (String, Map<String, String>) -> Unit, smallCardWidth: Float, enablePlayAll: Boolean,
+    modifier: Modifier = Modifier, query: String = "", submit: () -> Unit = vm::retry,
+) {
+    val checked = selection.checked
+    val selecting = checked.isNotEmpty()
+    val currentQuery by rememberUpdatedState(query)
+    val later = route == "later" || route == "laterSearch"
+    var removal by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    var cover by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val columns = kotlin.math.ceil(maxWidth.value / (2 * smallCardWidth.coerceAtLeast(1f))).toInt().coerceAtLeast(1)
+        LazyVerticalGrid(GridCells.Fixed(columns), state = list, modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            if (route == "later" && state.items.isEmpty() && state.error == null &&
+                (state.loading || state.totalResults == null)) items(10) {
+                BrowseFeedSkeleton(horizontal = true, modifier = Modifier.fillMaxWidth().height(110.dp))
+            } else if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                if (route == "later") BrowseFeedError(state.error, onRetry = vm::retry)
+                else if (state.loading || state.loadingMore || state.filters["keyword"] == null) BrowseFeedError()
+                else if (route == "historySearch" && state.error != null) BrowseFeedError(state.error, onRetry = vm::retry)
+                else BrowseFeedError(state.error, onRetry = submit)
+            }
+            itemsIndexed(state.items) { index, item ->
+                if (route == "favSearch") {
+                    FavoriteMediaRow(item, vm, selection, onOpen = {
+                        vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
+                    }, onCover = { cover = item })
+                    return@itemsIndexed
+                }
+                fun toggle() = vm.toggleSelection(item)
+                Box {
+                    HorizontalFeedCard(item, navigate,
+                        Modifier.fillMaxWidth().height(110.dp), libraryRoute = route, checked = later && item in checked,
+                        onClick = {
+                            if (selecting) toggle()
+                            else vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
+                        }) {
+                        if (!vm.canEdit) cover = item else if (!selecting) toggle()
+                    }
+                    if (!selecting && route == "historySearch") key(item.rowId) {
+                        HistoryItemMenu(item, navigate, onAddLater = { vm.historyAction(item, delete = false) },
+                            onDelete = { vm.historyAction(item, delete = true) }, modifier = Modifier.align(Alignment.TopEnd))
+                    }
+                    if (selecting && !later) Checkbox(checked = item in checked, onCheckedChange = { toggle() },
+                        modifier = Modifier.align(Alignment.TopEnd))
+                    if (later) TooltipBox(
+                        modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-12).dp, y = 3.dp),
+                        positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                        tooltip = { PlainTooltip { Text("移除") } }, state = rememberTooltipState(),
+                    ) {
+                        IconButton(onClick = { removal = item }, enabled = !selection.working, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Outlined.Close, "移除", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.outline)
                         }
                     }
                 }
-                if (state.items.isNotEmpty() && state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
-                    BrowseFeedError(state.error, onRetry = vm::retry)
-                }
+            }
+            if (state.items.isNotEmpty() && state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                BrowseFeedError(state.error, onRetry = vm::retry)
             }
         }
     }
@@ -181,7 +221,6 @@ fun LibrarySearchScreen(
             confirmButton = { TextButton(onClick = { removal = null; vm.removeLater(item) }) { Text("确认移除") } },
         )
     }
-    LibraryEditDialog(route, selection, onDismiss = vm::dismiss, onConfirm = vm::confirm)
 }
 
 @Composable

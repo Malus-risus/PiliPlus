@@ -36,6 +36,16 @@ internal fun BrowseState.firstPlayableLibraryItem(): BrowseItem? = items.firstOr
         "epId" !in it.arguments && it.arguments["videoType"] != "pugv" && it.raw.flag("is_pgc") != true
 }
 
+internal fun BrowseState.watchLaterStart(mid: Long, allCount: Int?): BrowseItem? {
+    // Play All starts the queue without the row-specific continuation anchor.
+    val first = items.firstOrNull { it.raw.number("cid") > 0 && it.raw.str("pgc_label").isEmpty() } ?: return null
+    return first.copy(destination = "video", arguments = mapOf(
+        "bvid" to first.raw.str("bvid"), "aid" to first.raw.str("aid"), "cid" to first.raw.str("cid"),
+        "sourceType" to "watchLater", "mediaId" to mid.toString(), "favTitle" to "稍后再看",
+        "count" to (allCount ?: -1).toString(), "desc" to filters["asc"].toBoolean().toString(),
+    ))
+}
+
 internal fun BrowseItem.canQueueHistory(): Boolean {
     val business = arguments["business"].orEmpty()
     return business != "pgc" && business != "live" && !business.contains("article") &&
@@ -69,8 +79,8 @@ internal class LibrarySearchViewModel private constructor(
     private val mutable = MutableStateFlow(LibrarySelection())
     val selection = mutable.asStateFlow()
 
-    override fun discardItems(items: Set<BrowseItem>) {
-        super.discardItems(items)
+    override fun discardItems(items: Set<BrowseItem>, moved: Boolean) {
+        super.discardItems(items, moved)
         mutable.update { it.copy(checked = it.checked - items) }
     }
 
@@ -198,6 +208,28 @@ internal class LibrarySearchViewModel private constructor(
         deleteRows(listOf(item), reloadWhenEmpty = false)
     }
 
+    private var visited = false
+
+    fun visitLater() {
+        if (!visited) {
+            visited = true
+            refresh()
+        }
+    }
+
+    fun clearLater(type: Int?, tabs: List<LibrarySearchViewModel>) {
+        if (scope != "later" || !visited || tabs.any { it.selection.value.working }) return
+        val values = type?.let { mapOf("clean_type" to it.toString()) }.orEmpty()
+        execute {
+            val result = library.perform(BrowseAction("clearLater", scope, emptyMap(), values = values, currentMid = mid))
+            tabs.filter { it.visited }.forEach { tab ->
+                tab.resetSearchSelection()
+                tab.refresh(clear = true)
+            }
+            mutable.update { it.copy(notice = result.message) }
+        }
+    }
+
     private fun deleteRows(items: List<BrowseItem>, reloadWhenEmpty: Boolean) {
         val rows = items.toSet()
         fun rowsAreCurrent(): Boolean {
@@ -242,8 +274,8 @@ internal class LibrarySearchViewModel private constructor(
         execute {
             library.editSelection(scope, items, mid, folder, target, edit == LibraryEdit.COPY)
             if (edit != LibraryEdit.COPY) {
-                discardItems(current.checked)
-                if (state.value.items.isEmpty() && state.value.hasMore) refresh(clear = true)
+                discardItems(current.checked, moved = edit == LibraryEdit.MOVE)
+                if (scope != "later" && state.value.items.isEmpty() && state.value.hasMore) refresh(clear = true)
             }
             val message = if (edit != LibraryEdit.DELETE) edit.label + "成功" else "取消收藏"
             mutable.value = LibrarySelection(notice = message)
@@ -275,7 +307,7 @@ internal class LibrarySearchViewModel private constructor(
                 "favorite" -> "favorite"
                 "favSearch", "favoriteFolder" -> "favoriteFolder"
                 "historySearch" -> "history"
-                "laterSearch" -> "later"
+                "later", "laterSearch" -> "later"
                 else -> error("未知搜索范围")
             }
             // Keep the results and any subsequent deletion bound to the same account.
@@ -288,7 +320,7 @@ internal class LibrarySearchViewModel private constructor(
             // Guarded pages verify the current roles at dispatch, including on delayed confirmation.
             val source = BiliRepository(if (checksMain) api else api.boundTo(path))
             val filters = when (route) {
-                "favoriteFolder" -> args
+                "favoriteFolder", "later" -> args
                 "favSearch" -> args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
                 else -> emptyMap()
             }

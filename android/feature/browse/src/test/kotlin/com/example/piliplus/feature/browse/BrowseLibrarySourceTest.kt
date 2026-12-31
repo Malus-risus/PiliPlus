@@ -635,6 +635,47 @@ class BrowseLibrarySourceTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun laterTabCountsOnlyConfirmedDeletesAndKeepsTheLastCountOnReadFailure() = runBlocking {
+        val page = """{"code":0,"data":{"count":3,"list":[{"aid":11},{"aid":22},{"aid":11}]}}"""
+        val failure = """{"code":-400,"message":"失败"}"""
+        val success = """{"code":0,"data":{}}"""
+        val fixture = Fixture(page, failure, success, success, failure, page)
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val vm = LibrarySearchViewModel.create(BiliApiClient(session = fixture.session, client = fixture.client),
+                    "later", mapOf("viewed" to "2"), 42L)
+                vm.visitLater()
+                val rows = vm.state.first { !it.loading }.items
+                vm.removeLater(rows.last())
+                assertEquals("失败", vm.selection.first { !it.working }.notice)
+                assertEquals(rows, vm.state.value.items)
+                assertEquals(3, vm.state.value.totalResults)
+                vm.removeLater(rows.last())
+                vm.selection.first { !it.working }
+                assertEquals(rows.take(2), vm.state.value.items)
+                assertEquals(2, vm.state.value.totalResults)
+                vm.selectAll()
+                vm.prepare(LibraryEdit.DELETE)
+                vm.confirm(null)
+                vm.selection.first { !it.working }
+                assertEquals(0, vm.state.value.totalResults)
+                assertTrue(vm.state.value.items.isEmpty())
+                assertEquals(listOf("11", "11", "11,22"), fixture.libraryRequests().drop(1).map { formBody(it)["resources"] })
+                vm.refresh()
+                val failed = vm.state.first { !it.loading }
+                assertEquals("失败", failed.error)
+                assertEquals(0, failed.totalResults)
+                vm.retry()
+                assertEquals(3, vm.state.first { !it.loading }.totalResults)
+            }
+            Unit
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun laterSendsViewedKeywordAscAndWbiPagination() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"count":2,"list":[{"aid":1,"bvid":"BV1","cid":2,"title":"稍后","pic":"//i0.hdslb.com/later.jpg","duration":30,"progress":5,"owner":{"name":"UP"},"stat":{"view":10},"pubdate":170,"is_pgc":false}]}}""",
@@ -755,6 +796,21 @@ class BrowseLibrarySourceTest {
         assertEquals("2", later["oid"])
         assertFalse("viewLater" in later)
         assertEquals("false", video.withLibraryPlayback("laterSearch", args, 0, true).arguments["isContinuePlaying"])
+    }
+
+    @Test fun watchLaterPlayAllUsesAllCountAndTabOrderWithoutAnItemAnchor() {
+        val rows = listOf(
+            BrowseItem("1", "无分P", raw = json("""{"aid":1}""")),
+            BrowseItem("2", "有标签", raw = json("""{"aid":2,"cid":20,"pgc_label":"番剧"}""")),
+            BrowseItem("3", "首个可播", raw = json("""{"aid":3,"bvid":"BV3","cid":30,"pgc_label":""}""")),
+        )
+        val state = BrowseState(items = rows, filters = mapOf("asc" to "true", "viewed" to "2"), totalResults = 3)
+        assertNull(state.copy(items = rows.take(2)).watchLaterStart(42, 10))
+        val first = requireNotNull(state.watchLaterStart(42, 10))
+        assertEquals("3", first.id)
+        assertEquals("video", first.destination)
+        assertEquals(mapOf("aid" to "3", "bvid" to "BV3", "cid" to "30", "sourceType" to "watchLater",
+            "mediaId" to "42", "count" to "10", "desc" to "true", "favTitle" to "稍后再看"), first.arguments)
     }
 
     @Test fun playAllSkipsUnavailableEntriesAndRespectsDisabledFolderPlayback() {
