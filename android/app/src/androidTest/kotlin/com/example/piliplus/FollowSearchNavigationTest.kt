@@ -1,16 +1,16 @@
 package com.example.piliplus
 
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
@@ -97,11 +97,15 @@ class FollowSearchNavigationTest {
 
     @Test fun deletingAllTextByKeyboardStillPagesThroughFollowSearch() = checkEditedSearch("")
 
+    @OptIn(ExperimentalTestApi::class)
     private fun checkEditedSearch(name: String) = withFullFirstPage(name) { input ->
         if (name.isEmpty()) {
             input.performClick().assertIsFocused()
             input.performSemanticsAction(SemanticsActions.SetSelection) { assertTrue(it(0, QUERY.length, true)) }
-            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DEL)
+            // Verify the selection has reached the field before dispatching one hardware backspace.
+            assertEquals(TextRange(0, QUERY.length), input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
+            input.performKeyInput { pressKey(Key.Backspace) }
+            assertEquals(TextRange(0), input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
         } else {
             input.performTextReplacement(name)
         }
