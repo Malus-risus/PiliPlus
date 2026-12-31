@@ -14,6 +14,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.core.network.avToBv
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -41,6 +42,13 @@ class HistoryRemovalNavigationTest {
     private val menu = hasContentDescription("功能菜单")
     private val row = hasText("记录甲") or hasText("记录乙")
     private val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+
+    @Test fun listRowResolvesTheArchiveBeforeOpeningThePlayer() = withHistory {
+        compose.onNodeWithText("记录乙").assertIsDisplayed().performClick()
+        await(hasText(avToBv(101L)))
+        compose.waitUntil("history video introduction", 10_000) { "intro" in requests }
+        assertEquals(listOf("all:0:0", "pages", "intro"), requests.toList())
+    }
 
     @Test fun historyDeletionRejectsStaleMainAndWatchRolesBeforeDispatch() = runBlocking {
         withIsolatedAppGraph(client) { graph ->
@@ -194,9 +202,22 @@ class HistoryRemovalNavigationTest {
         val body = when {
             !url.isHttps || url.host != "api.bilibili.com" || url.port != 443 -> reject(request)
             get && path == BiliEndpoints.userInfo ->
-                """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"主账号"}}"""
+                """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"主账号","wbi_img":{
+                    "img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png",
+                    "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}}"""
             get && path == BiliEndpoints.userStatOwner -> """{"code":0,"data":{"dynamic_count":0}}"""
             !request.usesHeartbeat() -> reject(request, "Wrong history account")
+            get && path == BiliEndpoints.ab2c -> {
+                if (url.querySize != 2 || url.queryParameter("aid") != "101" ||
+                    url.queryParameter("bvid") != avToBv(101L)) reject(request, "Wrong page lookup")
+                requests += "pages"
+                """{"code":0,"data":[{"cid":111},{"cid":222}]}"""
+            }
+            get && path == BiliEndpoints.videoIntro -> {
+                if (url.queryParameterValues("bvid") != listOf(avToBv(101L))) reject(request, "Wrong archive")
+                requests += "intro"
+                """{"code":-400,"message":"测试视频"}"""
+            }
             get && path == BiliEndpoints.historyList -> {
                 if (url.querySize != 4 || url.queryParameter("ps") != "20") reject(request, "Wrong history query")
                 val key = "${url.queryParameter("type")}:${url.queryParameter("max")}:${url.queryParameter("view_at")}"

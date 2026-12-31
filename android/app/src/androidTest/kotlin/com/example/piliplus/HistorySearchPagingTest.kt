@@ -37,6 +37,20 @@ class HistorySearchPagingTest {
     private val menu = hasContentDescription("功能菜单")
     private val row = hasText("记录甲") or hasText("记录乙")
 
+    @Test fun historySearchResolvesAnEpisodeBeforeOpeningThePlayer() {
+        val episode = """{"title":"记录甲","kid":11,"history":{"oid":101,"business":"pgc","epid":12}}"""
+        val fixture = Fixture(page(episode), page(), heartbeat = true)
+        withHistorySearch(fixture) {
+            fixture.releaseSecond.countDown()
+            compose.waitUntil("empty second page returned", 10_000) { fixture.client.dispatcher.runningCallsCount() == 0 }
+            assertRows("记录甲")
+            compose.onNode(row).performClick()
+            await(hasText("BV12"))
+            compose.waitUntil("history player season", 10_000) { "season_id=42&ep_id=12" in fixture.requests }
+        }
+        assertEquals(listOf("history", "pn1", "pn2", "ep_id=12", "season_id=42&ep_id=12"), fixture.requests.toList())
+    }
+
     @Test fun deletingTheOnlyRowKeepsBothPendingResultsOnTheHistoryAccount() {
         val fixture = Fixture(page(A), page(B, B), heartbeat = true)
         withHistorySearch(fixture) {
@@ -154,6 +168,15 @@ class HistorySearchPagingTest {
                     """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"主账号"}}"""
                 get && path == BiliEndpoints.userStatOwner -> """{"code":0,"data":{"dynamic_count":0}}"""
                 !request.belongsToOwner() -> reject(request, "Wrong history account")
+                get && path == BiliEndpoints.pgcInfo -> {
+                    val query = url.encodedQuery ?: reject(request)
+                    requests += query
+                    when (query) {
+                        "ep_id=12" -> """{"code":0,"result":{"season_id":42,"episodes":[{"ep_id":12,"cid":120,"bvid":"BV12"}]}}"""
+                        "season_id=42&ep_id=12" -> """{"code":-400,"message":"测试剧集"}"""
+                        else -> reject(request, "Wrong episode")
+                    }
+                }
                 get && path == BiliEndpoints.historyList -> {
                     requests += "history"
                     page()
