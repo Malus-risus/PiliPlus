@@ -33,6 +33,19 @@ run_phase() {
         marker="INSTRUMENTATION_STATUS: ${status_key}_phase=$phase"
         grep -Fxq -e "$marker" -e "${test_case%#*}:$marker" "$report" || return 1
     fi
+    if [[ $status_key == queue_* ]]; then
+        local pid writer
+        pid=$(queue_pid "$report" "$status_key") || return 1
+        [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+        if [[ $phase == read ]]; then
+            writer=$(queue_pid "${report%read.txt}write.txt" "$status_key") || return 1
+            [[ $writer =~ ^[1-9][0-9]*$ && $pid != "$writer" ]] || return 1
+        fi
+    fi
+}
+
+queue_pid() {
+    sed -n -E "s/^(com[.]example[.]piliplus[.]OfflineQueueRestartTest:)?INSTRUMENTATION_STATUS: ${2}_pid=([0-9]+)$/\2/p" "$1"
 }
 
 verify_restart() {
@@ -59,4 +72,6 @@ verify_restart "$multipart_cancel_test" multipartCancelPhase multipart-cancel-
 verify_restart "$reset_test" resetPhase reset-
 verify_restart "$restore_test" restorePhase restore-
 verify_restart "$profile_reset_test" profileResetPhase profile-reset- profile_reset
+verify_restart 'com.example.piliplus.OfflineQueueRestartTest#completedIndexedDownloadStartsRestoredWaiter' queueHandoffPhase queue-complete- queue_complete
+verify_restart 'com.example.piliplus.OfflineQueueRestartTest#removedIndexedDownloadStartsRestoredWaiter' queueHandoffPhase queue-remove- queue_remove
 exit "$failed"
