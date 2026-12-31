@@ -105,7 +105,10 @@ class DynamicShareInputTest {
             )
             val main = checkNotNull(graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin })
             assertEquals(MID, main.mid)
-            val publications = DynamicPublications(graph.repository, graph.settings.preferences, main.mid)
+            val page = graph.replyRepository(main.roleKey)
+            val publications = DynamicPublications(page, graph.settings.preferences, main.mid) {
+                graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }?.roleKey == main.roleKey
+            }
             val mounted = mutableStateOf(true)
             compose.setContent {
                 PiliPlusTheme {
@@ -119,7 +122,7 @@ class DynamicShareInputTest {
                             mediaCover = { _, _, _ -> }, accountId = main.id,
                             shareToDynamic = { card, dismiss ->
                                 VideoDynamicShareSheet(
-                                    graph.repository, main.mid, card.rid, card.dynType, card.picture,
+                                    page, main.mid, card.rid, card.dynType, card.picture,
                                     card.title, card.author, card.authorMid, card.commentAid,
                                     { route, _ -> error("Unexpected route: $route") }, publications, feedback, dismiss,
                                 )

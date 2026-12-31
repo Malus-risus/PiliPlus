@@ -61,7 +61,7 @@ fun VideoDynamicShareSheet(
     val model: VideoDynamicShareViewModel = viewModel(viewModelStoreOwner = owner) {
         VideoDynamicShareViewModel(BrowseDynamicSource(repository), publications, mid, rid, dynType, commentAid)
     }
-    val state by model.state.collectAsStateWithLifecycle()
+    val state by key(model) { model.state.collectAsStateWithLifecycle() }
     val busy = state.publishing || state.published
     LaunchedEffect(state.published) { if (state.published) onDismiss() }
     val topMention = if (dynType == 8 && authorMid != null && authorMid > 0 && !author.isNullOrEmpty()) {
@@ -121,16 +121,17 @@ private class VideoDynamicShareViewModel(
 
     fun publish(feedback: RootFeedbackState) {
         val current = mutable.value
-        if (current.publishing || current.published) return
+        if (current.publishing || current.published || !publications.isCurrent()) return
         mutable.value = current.copy(publishing = true)
         // The optional comment can finish after the successful share closes this sheet.
         publications.viewModelScope.launch {
-            feedback.showLoading()
+            val finishLoading = feedback.beginRemoteLoading()
             var noticeTime: TimeSource.Monotonic.ValueTimeMark? = null
             try {
                 source.shareVideo(mid, rid, dynType, current.draft, commentAid.takeIf { current.comment },
-                    onPublished = { result ->
-                        feedback.setRemoteLoading(false)
+                    onPublished = published@{ result ->
+                        if (!publications.isCurrent()) return@published
+                        finishLoading()
                         if (result.isSuccess) {
                             feedback.showNotice("转发成功")
                             mutable.value = current.copy(published = true)
@@ -144,10 +145,10 @@ private class VideoDynamicShareViewModel(
                     onCommentFailure = { error ->
                         // Root feedback replaces the active toast. Let the publish result finish first.
                         noticeTime?.let { delay((2_300.milliseconds - it.elapsedNow()).coerceAtLeast(0.milliseconds)) }
-                        feedback.showNotice("评论失败: ${error.message ?: "请求失败"}")
+                        if (publications.isCurrent()) feedback.showNotice("评论失败: ${error.message ?: "请求失败"}")
                     })
             } finally {
-                if (noticeTime == null) feedback.setRemoteLoading(false)
+                if (noticeTime == null) finishLoading()
             }
         }
     }

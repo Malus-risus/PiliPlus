@@ -360,8 +360,11 @@ internal fun PiliPlusApp(
     }
     BackHandler(atRoot, onBack = back)
 
-    val publications: DynamicPublications = viewModel(key = "publications:${main?.id}") {
-        DynamicPublications(graph.repository, graph.settings.preferences, main?.mid)
+    val mainKey = main?.roleKey ?: graph.sessions.guestMainKey
+    val publications: DynamicPublications = viewModel(key = "publications:$mainKey") {
+        DynamicPublications(graph.replyRepository(mainKey), graph.settings.preferences, main?.mid) {
+            graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }?.roleKey == mainKey
+        }
     }
     var folderResults by rememberSaveable(account?.id) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
     // Each configured root keeps its own decorated stack while another root is displayed.
@@ -419,7 +422,7 @@ internal fun PiliPlusApp(
     RootFeedbackHost(
         feedback, toastOpacity = preferences.double("defaultToastOp", 1.0).coerceIn(0.0, 1.0).toFloat(),
     ) {
-        DynamicVisibilityDialog(publications, preferences, feedback, navigate)
+        key(publications) { DynamicVisibilityDialog(publications, preferences, feedback, navigate) }
         Row(Modifier.fillMaxSize()) {
             if (atRoot && !bottom) {
                 RootSideNavigation(
@@ -729,7 +732,8 @@ private fun AppDestination(
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                 shareToDynamic = { content, dismiss ->
                     if (main != null) {
-                        VideoDynamicShareSheet(graph.repository, main.mid, content.rid, content.dynType, content.picture,
+                        val shareRepository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
+                        VideoDynamicShareSheet(shareRepository, main.mid, content.rid, content.dynType, content.picture,
                             content.title, content.author, content.authorMid, content.commentAid, navigate,
                             publications, feedback, dismiss)
                     }
@@ -962,12 +966,12 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail", "favoriteFolder" -> replyRoleKey
+                    "reply", "replyDetail", "favoriteFolder", "dynamic" -> replyRoleKey
                     "member" -> main?.roleKey ?: "guest"
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
-                    val pageApi = if (name == "favoriteFolder") remember(graph, replyRoleKey) {
+                    val pageApi = if (name == "favoriteFolder" || name == "dynamic") remember(graph, replyRoleKey) {
                         graph.apiWhileMain(replyRoleKey)
                     } else graph.api
                     BrowseScreen(

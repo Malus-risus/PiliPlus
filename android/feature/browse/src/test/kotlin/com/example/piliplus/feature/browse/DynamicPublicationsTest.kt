@@ -11,6 +11,8 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,6 +108,47 @@ class DynamicPublicationsTest {
         assertPublicationSkipped(Fixture(cookieMid = OTHER_ACCOUNT), mid = AUTHOR)
     }
 
+    @Test fun replacedMainBeforeDetailSkipsBothDelayedRequestsEvenWithSameMid() = runTest(dispatcher) {
+        val fixture = Fixture()
+        val model = publications(fixture, preferences = checksEnabled)
+        model.created(AUTHOR, ID, TEXT)
+        advanceTimeBy(449)
+        fixture.current = false
+        finishPublications(model)
+        assertTrue(fixture.requests.isEmpty())
+        assertTrue(model.pending.value.isEmpty())
+        assertTrue(model.results.value.isEmpty())
+    }
+
+    @Test fun mainReplacedDuringDetailDropsTheResponseAndSkipsVisibilityCheck() = runTest(dispatcher) {
+        val fixture = Fixture()
+        val switched = CountDownLatch(1)
+        fixture.onRequest = {
+            fixture.current = false
+            switched.countDown()
+        }
+        val model = publications(fixture, preferences = checksEnabled)
+        model.created(AUTHOR, ID, TEXT)
+        advanceTimeBy(450)
+        runCurrent()
+        // Keep virtual time at 450 ms until the real IO dispatcher has entered the request.
+        assertTrue(switched.await(5, TimeUnit.SECONDS))
+        finishPublications(model)
+        assertDetailRequest(fixture.requests.single(), anonymous = false)
+        assertTrue(model.pending.value.isEmpty())
+        assertTrue(model.results.value.isEmpty())
+    }
+
+    @Test fun mainReplacedDuringAnonymousCheckDropsTheDialog() = runTest(dispatcher) {
+        val fixture = Fixture()
+        fixture.onRequest = { if (it.isAnonymous()) fixture.current = false }
+        val model = publications(fixture, preferences = checksEnabled)
+        model.created(AUTHOR, ID, TEXT)
+        finishPublications(model)
+        assertDetailRequest(fixture.requests.single { it.isAnonymous() }, anonymous = true)
+        assertTrue(model.results.value.isEmpty())
+    }
+
     private suspend fun TestScope.assertPublicationSkipped(fixture: Fixture, mid: Long) {
         val model = publications(fixture, mid, preferences = checksEnabled)
         model.created(AUTHOR, ID, TEXT)
@@ -125,7 +168,7 @@ class DynamicPublicationsTest {
     private fun publications(fixture: Fixture, mid: Long = AUTHOR, preferences: AppPreferences = AppPreferences()) =
         ViewModelProvider(store, object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                modelClass.cast(DynamicPublications(fixture.repository, MutableStateFlow(preferences), mid))
+                modelClass.cast(DynamicPublications(fixture.repository, MutableStateFlow(preferences), mid) { fixture.current })
         })[DynamicPublications::class.java]
 
     private fun assertDetailRequest(request: Request, anonymous: Boolean) {
@@ -136,6 +179,8 @@ class DynamicPublicationsTest {
 
     private class Fixture(cookieMid: Long = AUTHOR, heartbeatMid: Long = cookieMid) {
         val requests = ConcurrentLinkedQueue<Request>()
+        @Volatile var current = true
+        var onRequest: (Request) -> Unit = {}
         private class AccountSession(private val mid: Long, override val csrf: String) : NetworkSession by AnonymousSession {
             override fun bind(url: String): NetworkSession = this
             override fun csrfFor(url: String): String = csrf
@@ -149,6 +194,7 @@ class DynamicPublicationsTest {
         private val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             requests.add(request)
+            onRequest(request)
             val body = if (request.isAnonymous()) """{"code":-404,"message":"not found"}""" else DETAIL
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody("application/json".toMediaType())).build()

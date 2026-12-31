@@ -28,6 +28,7 @@ import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,6 +43,7 @@ internal data class DynamicCheck(val id: String, val text: String, val visible: 
 // These two requests must survive dismissal of the share sheet and its originating page.
 class DynamicPublications(
     private val repository: BiliRepository, private val preferences: StateFlow<AppPreferences>, private val mid: Long?,
+    internal val isCurrent: () -> Boolean,
 ) : ViewModel() {
     private val newItems = MutableStateFlow<List<BrowseItem>>(emptyList())
     internal val pending = newItems.asStateFlow()
@@ -49,16 +51,21 @@ class DynamicPublications(
     internal val results = checks.asStateFlow()
 
     internal fun created(author: Long, id: String, text: String) {
-        if (mid != author) return
-        val client = repository.api.boundTo(BiliEndpoints.createDynamic)
+        if (mid != author || !isCurrent()) return
+        val client = try {
+            repository.api.boundTo(BiliEndpoints.createDynamic)
+        } catch (_: IOException) {
+            return // The MAIN role changed before the request could bind.
+        }
         val account = browseAccountMetadata(client.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic)
         if (!account.loggedIn || account.mid != author) return
         viewModelScope.launch {
             delay(450)
+            if (!isCurrent()) return@launch
             try {
                 val item = repository.dynamicDetail(id)["item"] as? JsonObject ?: return@launch
                 val row = BrowseParsers.dynamic(item)
-                newItems.update { listOf(row) + it }
+                if (isCurrent()) newItems.update { listOf(row) + it }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -68,6 +75,7 @@ class DynamicPublications(
         if (!preferences.value.bool("enableCreateDynAntifraud")) return
         viewModelScope.launch {
             delay(5_000)
+            if (!isCurrent()) return@launch
             val visible = try {
                 repository.isDynamicPublic(id)
             } catch (error: CancellationException) {
@@ -75,7 +83,7 @@ class DynamicPublications(
             } catch (_: Exception) {
                 return@launch
             }
-            checks.update { it + DynamicCheck(id, text, visible) }
+            if (isCurrent()) checks.update { it + DynamicCheck(id, text, visible) }
         }
     }
 
