@@ -277,10 +277,18 @@ jobs:
         run: |
           from pathlib import Path
           import os
+          import re
           import xml.etree.ElementTree as ET
 
           problems = []
           summary = []
+          failures = []
+
+          def test_locations(suite, trace):
+              frames = re.findall(r'\(([\w.]+\.(?:kt|java):\d+)\)', trace)
+              return list(dict.fromkeys(f for f in frames if f.startswith(suite + '.')))[:3]
+
+          assert test_locations('NoticeTest', 'at wait(Rule.kt:10) at check(NoticeTest.kt:83)') == ['NoticeTest.kt:83']
           for module in ('app', 'feature/account'):
               results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
               exit_file = results / 'test-result-exit-code.txt'
@@ -313,15 +321,25 @@ jobs:
                           problems.append(f'{report}: missing or duplicate device test identity {key}')
                           continue
                       seen.add(key)
-                      if all(case.find(tag) is None for tag in ('failure', 'error', 'skipped')):
+                      issue = next((child for child in case if child.tag in ('failure', 'error', 'skipped')), None)
+                      if issue is None:
                           passed += 1
                       else:
                           problems.append(f'{report}: {key} did not pass')
+                          # Limit the summary to identifiers and locations. Exception text can include request data.
+                          suite = key[0].rsplit('.', 1)[-1]
+                          label = re.sub(r'[^\w.$-]', '_', f'{suite}.{key[1]}')[:200]
+                          locations = test_locations(suite, issue.text or '')
+                          where = ' at ' + ', '.join(locations) if locations else ''
+                          failures.append(f'- {module} {issue.tag} `{label}`{where}')
               print(f'{module}: {len(seen)} cases reported')
               summary.append(f'- {module} passed {passed} of {len(seen)} reported tests' if seen else f'- {module} has no results')
               if not seen:
                   problems.append(f'{module}: missing or empty device test results')
 
+          summary.extend(failures[:20])
+          if len(failures) > 20:
+              summary.append(f'- See the XML reports for {len(failures) - 20} additional cases.')
           status = Path('android/app/build/outputs/offline-restart/status.txt')
           pairs = status.read_text().splitlines() if status.is_file() else []
           print(f'Restarts: {len(pairs)} pairs reported')
@@ -332,10 +350,14 @@ jobs:
               problems.append(f'Restart pairs missing {expected - reported}, unexpected {reported - expected} or duplicated')
           passed_pairs = set()
           for line in pairs:
-              if line.endswith(' write=passed read=passed'):
-                  passed_pairs.add(line.partition(' ')[0])
+              name = line.partition(' ')[0]
+              phases = re.fullmatch(r'\w+ \S+ (write=(?:passed|failed|not-run) read=(?:passed|failed|not-run))', line)
+              if phases and phases[1] == 'write=passed read=passed':
+                  passed_pairs.add(name)
               else:
                   problems.append(line)
+                  if name in expected and phases:
+                      summary.append(f'- {name} {phases[1]}')
           summary.append(f'- Restart pairs passed {len(expected & passed_pairs)} of {len(expected)}')
           if expected - passed_pairs:
               summary.append('- Failed or missing pairs include ' + ', '.join(sorted(expected - passed_pairs)))
