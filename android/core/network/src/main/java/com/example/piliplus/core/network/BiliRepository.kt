@@ -27,6 +27,7 @@ class BiliRepository(
     val api: BiliApiClient,
     private val bindReplyHistory: () -> ReplyHistoryWrite? = { null },
     private val operationScope: CoroutineScope? = null,
+    private val heartbeatApi: () -> BiliApiClient? = { api },
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -129,7 +130,7 @@ class BiliRepository(
     suspend fun heartbeat(
         bvid: String, cid: Long, playedSeconds: Long,
         epId: Long? = null, seasonId: Long? = null, pugvAid: Long? = null,
-    ): JsonObject = api.post(BiliEndpoints.heartBeat, mapOf(
+    ): JsonObject? = heartbeatApi()?.post(BiliEndpoints.heartBeat, mapOf(
         (if (pugvAid != null) "aid" to pugvAid else "bvid" to bvid),
         "cid" to cid, "played_time" to playedSeconds,
         "type" to when { pugvAid != null -> 10; epId != null -> 4; else -> 3 },

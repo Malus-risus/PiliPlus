@@ -2,6 +2,9 @@ package com.example.piliplus.core.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.ReplyHistoryWrite
 import java.io.File
 import java.nio.file.Files
@@ -76,6 +79,25 @@ class LocalHistoryRepository(
         return roles[AccountRole.HEARTBEAT]?.id ?: roles[AccountRole.MAIN]?.id ?: "guest"
     }
     private fun mainAccountId(): String = sessions.roleAccounts.value[AccountRole.MAIN]?.id ?: "guest"
+
+    suspend fun syncHistoryPause(api: BiliApiClient, paused: Boolean? = null): Boolean? {
+        val roles = sessions.roleAccounts.value
+        val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+        val role = if (roles[AccountRole.HEARTBEAT] != null) AccountRole.HEARTBEAT else AccountRole.MAIN
+        val owner = roles[role]?.takeUnless { it.needsLogin } ?: return null
+        val mainKey = main?.roleKey ?: sessions.guestMainKey
+        val bound = api.boundTo(if (paused == null) BiliEndpoints.historyStatus else BiliEndpoints.pauseHistory)
+        return settings.updateHistoryPause({
+            sessions.ownsPage(mainKey, owner.roleKey) && sessions.isCurrent(bound.session, role)
+        }) {
+            val repository = BiliRepository(bound)
+            if (paused == null) repository.historyStatus()
+            else {
+                repository.pauseHistory(paused)
+                paused
+            }
+        }
+    }
 
     val records: Flow<List<WatchHistory>> = sessions.roleAccounts
         .map { roles -> roles[AccountRole.HEARTBEAT]?.id ?: roles[AccountRole.MAIN]?.id ?: "guest" }

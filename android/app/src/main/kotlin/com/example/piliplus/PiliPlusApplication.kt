@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import android.app.Application
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
@@ -9,6 +10,7 @@ import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.PiliDynamicColors
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.browse.BrowseHomeTab
@@ -81,10 +83,17 @@ class AppGraph(
     internal fun apiForAccount(id: String?) =
         BiliApiClient(id?.let(sessions::requestsForAccount) ?: AnonymousSession, api.httpClient)
 
-    val repository = BiliRepository(api, bindReplyHistory = history::bindReplyHistory)
+    val repository = BiliRepository(api, bindReplyHistory = history::bindReplyHistory,
+        heartbeatApi = { historyReportApi(api, BiliEndpoints.heartBeat) })
     internal fun apiWhileMain(roleKey: String, historyRoleKey: String? = null) =
         BiliApiClient(sessions.requestsWhileMain(roleKey, historyRoleKey), api.httpClient)
     internal fun replyRepository(roleKey: String) = BiliRepository(apiWhileMain(roleKey), bindReplyHistory = history::bindReplyHistory)
+
+    private fun historyReportApi(client: BiliApiClient, endpoint: String): BiliApiClient? {
+        if (settings.preferences.value.bool("historyPause")) return null
+        val bound = client.boundTo(endpoint)
+        return bound.takeIf { sessions.isCurrent(it.session, AccountRole.HEARTBEAT) }
+    }
 
     internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {
