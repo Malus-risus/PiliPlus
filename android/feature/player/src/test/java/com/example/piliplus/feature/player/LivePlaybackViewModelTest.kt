@@ -67,6 +67,10 @@ class LivePlaybackViewModelTest {
                 val target = request.requestLine.substringAfter(' ').substringBefore(' ')
                 requests += target
                 val path = server.url(target).encodedPath
+                if (path == ENTRY_PATH) {
+                    actions.trySend(request)
+                    return MockResponse.Builder().body("""{"code":-500,"message":"History unavailable"}""").build()
+                }
                 if (path in setOf(SEND_PATH, SHIELD_PATH, REPORT_PATH, SC_REPORT_PATH, LIKE_PATH, WEAR_PATH)) {
                     val respond = if (path == LIKE_PATH) likesResponse else sendResponse
                     actions.trySend(request)
@@ -147,6 +151,24 @@ class LivePlaybackViewModelTest {
         val state = loaded()
         assertEquals("当前直播间未开播", state.error)
         assertTrue(state.streams.isEmpty())
+        assertFalse(requests.any { it.startsWith(ENTRY_PATH) })
+    }
+
+    @Test fun entryUsesTheShortIdOnceEvenIfHistoryFailsAndTheStreamIsReloaded() = runBlocking(main) {
+        model = LivePlaybackViewModel(BiliRepository(mainApi("watch")))
+        stopped = true
+        model.load(1, 10000)
+        assertEquals("当前直播间未开播", loaded().error)
+        val entry = action(ENTRY_PATH, "watch")
+        assertEquals("csrf=csrf-watch", requireNotNull(entry.url).encodedQuery)
+        assertEquals("application/json; charset=utf-8", entry.headers["Content-Type"])
+        assertEquals("""{"room_id":1,"platform":"pc"}""", entry.body!!.utf8())
+        stopped = false
+        model.load(1, 400, force = true, onlyAudio = true)
+        val ready = withTimeout(10_000) { model.state.first { it.roomId == 99L && !it.loading } }
+        assertNull(ready.error)
+        assertNull(ready.notice)
+        assertEquals(1, requests.count { it.startsWith(ENTRY_PATH) })
     }
 
     @Test fun invalidRoomIdsFailBeforeAnyNetworkRequest() = runBlocking(main) {
@@ -492,6 +514,7 @@ class LivePlaybackViewModelTest {
     }
 
     private companion object {
+        const val ENTRY_PATH = "/xlive/web-room/v1/index/roomEntryAction"
         const val SEND_PATH = "/msg/send"
         const val SHIELD_PATH = "/liveact/shield_user"
         const val REPORT_PATH = "/xlive/web-ucenter/v1/dMReport/Report"
