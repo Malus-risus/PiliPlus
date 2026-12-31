@@ -11,7 +11,8 @@ android {
         minSdk = 26
         val commit = providers.environmentVariable("GITHUB_SHA").orElse("").get()
         buildConfigField("String", "COMMIT_HASH", "\"$commit\"")
-        buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis() / 1000}L")
+        val buildTime = providers.environmentVariable("PILI_BUILD_TIME").orNull?.toLong() ?: System.currentTimeMillis() / 1000
+        buildConfigField("long", "BUILD_TIME", "${buildTime}L")
     }
     buildFeatures { compose = true; buildConfig = true }
     compileOptions {

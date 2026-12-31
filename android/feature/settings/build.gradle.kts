@@ -23,7 +23,8 @@ android {
             },
         ).orElse("unknown")
         buildConfigField("String", "COMMIT_HASH", "\"${commitHash.get()}\"")
-        buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis() / 1000}L")
+        val buildTime = providers.environmentVariable("PILI_BUILD_TIME").orNull?.toLong() ?: System.currentTimeMillis() / 1000
+        buildConfigField("long", "BUILD_TIME", "${buildTime}L")
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

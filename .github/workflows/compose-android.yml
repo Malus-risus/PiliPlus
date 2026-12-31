@@ -45,6 +45,8 @@ jobs:
     name: Build, unit tests and lint
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      build_time: ${{ steps.build_info.outputs.build_time }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -94,8 +96,14 @@ jobs:
         with:
           packages: "platform-tools platforms;android-37.2 build-tools;37.0.0"
           log-accepted-android-sdk-licenses: false
-      - name: Record runner memory
-        run: free -h
+      - name: Record runner memory and build time
+        id: build_info
+        run: |
+          free -h
+          # One timestamp for About, logs and archives across every Gradle invocation.
+          epoch=$(date +%s)
+          echo "PILI_BUILD_TIME=$epoch" >> "$GITHUB_ENV"
+          echo "build_time=$epoch" >> "$GITHUB_OUTPUT"
       # Compile with caching before the uncached checks make the same tasks up-to-date.
       # Keep packaging in a separate process to avoid sharing the test and lint heap.
       - name: Assemble debug APK
@@ -217,6 +225,8 @@ jobs:
   emulator:
     name: Android ${{ matrix.api }} smoke tests
     needs: verify
+    env:
+      PILI_BUILD_TIME: ${{ needs.verify.outputs.build_time }}
     if: github.event_name == 'push' || github.event_name == 'pull_request' || inputs.emulator
     runs-on: ubuntu-latest
     timeout-minutes: 45
