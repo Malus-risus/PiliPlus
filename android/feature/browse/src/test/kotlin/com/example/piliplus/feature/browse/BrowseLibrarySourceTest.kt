@@ -889,14 +889,14 @@ class BrowseLibrarySourceTest {
         val removed = fixture.source.perform(BrowseAction("removeLater", "later", emptyMap(), item = later))
         val delete = fixture.libraryRequests().first()
         assertEquals("/x/v2/history/toview/v2/dels", delete.url.encodedPath)
-        assertEquals("777", formBody(delete)["resources"])
+        assertEquals(mapOf("resources" to "777", "csrf" to "test-csrf"), formBody(delete))
         assertEquals("yeah！成功移除", removed.message)
 
         val cleared = fixture.source.perform(BrowseAction("clearLater", "later", emptyMap(),
             values = mapOf("clean_type" to "2")))
         val clear = fixture.libraryRequests()[1]
         assertEquals("/x/v2/history/toview/clear", clear.url.encodedPath)
-        assertEquals("2", formBody(clear)["clean_type"])
+        assertEquals(mapOf("clean_type" to "2", "csrf" to "test-csrf"), formBody(clear))
         assertEquals("已清空", cleared.message)
     }
 
