@@ -32,7 +32,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: compose-${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  # Only a same-repository push and its PR should compete for the same branch.
+  group: compose-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 env:
@@ -73,7 +74,8 @@ jobs:
       - name: Record runner memory
         run: free -h
       - name: Run JVM tests and lint
-        run: gradle --no-daemon -p android --stacktrace testDebugUnitTest lintDebug
+        # Require fresh results even if the ref still has an older Gradle task cache.
+        run: gradle --no-daemon --no-build-cache -p android --stacktrace testDebugUnitTest lintDebug
       - name: Require JVM test and lint XML reports
         shell: python
         run: |
