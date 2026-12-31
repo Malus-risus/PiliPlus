@@ -302,7 +302,7 @@ internal class BrowseLibrarySource(
                 mapOf("keyword" to keyword, "pn" to request.page, "business" to "all"),
             )
             val items = BrowseParsers.objects(data, "list").map { historyItem(it) }
-            return BrowsePage(items, hasMore = items.isNotEmpty(), advancePage = items.isNotEmpty())
+            return BrowsePage(items, hasMore = items.isNotEmpty(), advancePage = items.isNotEmpty(), retainDuplicates = true)
         }
         val type = firstText(request.parameters["type"].orEmpty(), "all")
         val max = request.cursor["max"]?.toLongOrNull() ?: request.cursor["oid"]?.toLongOrNull() ?: 0L

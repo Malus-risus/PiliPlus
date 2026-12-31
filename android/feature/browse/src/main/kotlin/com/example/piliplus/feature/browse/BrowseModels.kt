@@ -21,6 +21,7 @@ data class BrowseItem(
     val raw: JsonObject = JsonObject(emptyMap()),
     val metadata: BrowseCardMetadata = BrowseCardMetadata(),
     val chatShare: ChatShareContent? = null,
+    internal val historyRowId: Long? = null,
 )
 
 data class ChatShareContent(

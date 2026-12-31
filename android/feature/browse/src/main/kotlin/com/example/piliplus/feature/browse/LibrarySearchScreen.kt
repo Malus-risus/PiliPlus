@@ -48,7 +48,7 @@ fun LibrarySearchScreen(
         if (query.isNotEmpty()) {
             keyboard?.hide()
             list.requestScrollToItem(0)
-            vm.filters(mapOf("keyword" to query, "order" to order))
+            vm.submitSearch(mapOf("keyword" to query, "order" to order))
         }
     }
     LaunchedEffect(Unit) { if (!selecting) focus.requestFocus() }
@@ -71,7 +71,7 @@ fun LibrarySearchScreen(
             },
             title = { Text("已选: ${checked.size}") },
             actions = {
-                TextButton(onClick = { vm.select(state.items.toSet()) }) { Text("全选") }
+                TextButton(onClick = vm::selectAll) { Text("全选") }
                 LibraryEdit.entries.forEach { edit ->
                     if (route != "historySearch" || edit == LibraryEdit.DELETE) {
                         TextButton(onClick = { vm.prepare(edit) }) {
@@ -90,7 +90,7 @@ fun LibrarySearchScreen(
                 MemberSearchInput(query, focus, { query = it }, submit) {
                     if (query.isEmpty()) onBack() else {
                         query = ""
-                        vm.clearSearch()
+                        vm.resetSearch()
                         focus.requestFocus()
                         keyboard?.show()
                     }
@@ -115,7 +115,8 @@ fun LibrarySearchScreen(
             LazyVerticalGrid(GridCells.Fixed(columns), state = list, modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    if (state.loading || state.filters["keyword"] == null) BrowseFeedError()
+                    if (state.loading || state.loadingMore || state.filters["keyword"] == null) BrowseFeedError()
+                    else if (route == "historySearch" && state.error != null) BrowseFeedError(state.error, onRetry = vm::retry)
                     else BrowseFeedError(state.error, onRetry = submit)
                 }
                 itemsIndexed(state.items) { index, item ->
@@ -125,7 +126,7 @@ fun LibrarySearchScreen(
                         }, onCover = { cover = item })
                         return@itemsIndexed
                     }
-                    fun toggle() = vm.select(if (item in checked) checked - item else checked + item)
+                    fun toggle() = vm.toggleSelection(item)
                     Box {
                         HorizontalFeedCard(item, { _, _ ->
                             vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
@@ -134,7 +135,7 @@ fun LibrarySearchScreen(
                             onSelect = if (selecting) ::toggle else null) {
                             if (!vm.canEdit) cover = item else if (!selecting) toggle()
                         }
-                        if (!selecting && route == "historySearch") key(item.id) {
+                        if (!selecting && route == "historySearch") key(item.historyRowId) {
                             var expanded by remember { mutableStateOf(false) }
                             Box(Modifier.align(Alignment.TopEnd)) {
                                 IconButton(onClick = { expanded = true }) {
@@ -169,7 +170,7 @@ fun LibrarySearchScreen(
             }
         }
     }
-    LaunchedEffect(vm, state.items.size, state.hasMore, state.error) {
+    LaunchedEffect(vm, state.items.size, state.items.lastOrNull()?.historyRowId, state.hasMore, state.error) {
         val count = state.items.size
         if (count > 0 && state.hasMore && state.error == null) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index == count - 1 }

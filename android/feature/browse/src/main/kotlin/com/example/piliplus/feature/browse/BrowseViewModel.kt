@@ -49,6 +49,7 @@ open class BrowseViewModel(
     private var threadDelay: Job? = null
     private var resumeThreadOnRetry = false
     private var nextPage = 1
+    private var nextHistoryRowId = 0L
     private val sectionJobs = mutableMapOf<String, Job>()
     private val sectionGenerations = mutableMapOf<String, Int>()
     private var generation = 0
@@ -249,16 +250,21 @@ open class BrowseViewModel(
                 if (generation != requestGeneration) return@launch
                 failedCursor = null
                 if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
+                val incoming = result.items.map { item ->
+                    val row = snapshotBrowseItem(item)
+                    // History can contain byte-identical rows. Keep identity out of navigation arguments.
+                    if (route == "history" && result.retainDuplicates) row.copy(historyRowId = ++nextHistoryRowId) else row
+                }
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
                         preferences.saveLastRecommend && old.items.isNotEmpty()
                     val items = when {
-                        append && (result.endless || result.retainDuplicates) -> old.items + result.items.map(::snapshotBrowseItem)
-                        append && route == "favoriteFolder" -> (old.items + result.items.map(::snapshotBrowseItem))
+                        append && (result.endless || result.retainDuplicates) -> old.items + incoming
+                        append && route == "favoriteFolder" -> (old.items + incoming)
                             .distinctBy { it.raw.str("type") to it.raw.str("id", it.id) }
-                        append -> (old.items + result.items.map(::snapshotBrowseItem)).distinctBy { it.kind to it.id }
-                        saved -> result.items.map(::snapshotBrowseItem) + if (old.items.size > 200) old.items.take(50) else old.items
-                        else -> result.items.map(::snapshotBrowseItem)
+                        append -> (old.items + incoming).distinctBy { it.kind to it.id }
+                        saved -> incoming + if (old.items.size > 200) old.items.take(50) else old.items
+                        else -> incoming
                     }
                     val noProgress = append && items.size == old.items.size && result.cursor == cursor
                     val total = when {

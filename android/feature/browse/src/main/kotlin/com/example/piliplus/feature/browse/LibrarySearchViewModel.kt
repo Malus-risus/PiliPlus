@@ -79,6 +79,28 @@ internal class LibrarySearchViewModel private constructor(
             mutable.value = LibrarySelection(checked = items.toSet())
     }
 
+    fun selectAll() = select(state.value.items.toSet())
+
+    fun toggleSelection(item: BrowseItem) {
+        if (scope == "history" && (state.value.loading || item !in state.value.items)) return
+        val checked = mutable.value.checked
+        select(if (item in checked) checked - item else checked + item)
+    }
+
+    fun submitSearch(values: Map<String, String>) {
+        resetHistorySelection()
+        filters(values)
+    }
+
+    fun resetSearch() {
+        resetHistorySelection()
+        clearSearch()
+    }
+
+    private fun resetHistorySelection() {
+        if (scope == "history") mutable.update { LibrarySelection(working = it.working) }
+    }
+
     fun startSort() {
         val page = state.value
         if (scope == "favorite") {
@@ -155,17 +177,31 @@ internal class LibrarySearchViewModel private constructor(
     fun historyAction(item: BrowseItem, delete: Boolean) {
         if (scope != "history" || mutable.value.working || mutable.value.checked.isNotEmpty() ||
             item !in state.value.items) return
+        if (delete) {
+            deleteHistory(listOf(item), reloadWhenEmpty = false)
+            return
+        }
         execute {
-            if (delete) {
-                library.editSelection(scope, listOf(item), mid, null)
-                discardItems(setOf(item))
-                mutable.value = LibrarySelection(notice = "已删除")
-            } else {
-                val bvid = item.raw.textAt("history", "bvid")
-                require(item.canQueueHistory() && bvid.isNotBlank()) { "视频标识缺失" }
-                main.addWatchLater(bvid)
-                mutable.value = LibrarySelection(notice = "yeah！稍后再看")
-            }
+            val bvid = item.raw.textAt("history", "bvid")
+            require(item.canQueueHistory() && bvid.isNotBlank()) { "视频标识缺失" }
+            main.addWatchLater(bvid)
+            mutable.value = LibrarySelection(notice = "yeah！稍后再看")
+        }
+    }
+
+    private fun deleteHistory(items: List<BrowseItem>, reloadWhenEmpty: Boolean) {
+        val rows = items.toSet()
+        fun rowsAreCurrent(): Boolean {
+            val page = state.value
+            return !page.loading && page.items.count { it in rows } == rows.size
+        }
+        if (!rowsAreCurrent()) return
+        execute(showFailure = ::rowsAreCurrent) {
+            library.editSelection(scope, items, mid, null)
+            if (!rowsAreCurrent()) return@execute
+            discardItems(rows)
+            if (reloadWhenEmpty && state.value.items.isEmpty() && state.value.hasMore) refresh(clear = true)
+            mutable.value = LibrarySelection(notice = "已删除")
         }
     }
 
@@ -189,6 +225,10 @@ internal class LibrarySearchViewModel private constructor(
         if (edit != LibraryEdit.DELETE && (target == null || current.folders.none { it.id.toLongOrNull() == target })) return
         val items = state.value.items.filter { it in current.checked }
         if (items.size != current.checked.size) return
+        if (scope == "history") {
+            deleteHistory(items, reloadWhenEmpty = true)
+            return
+        }
         execute {
             library.editSelection(scope, items, mid, folder, target, edit == LibraryEdit.COPY)
             if (edit != LibraryEdit.COPY) {
@@ -197,7 +237,6 @@ internal class LibrarySearchViewModel private constructor(
             }
             val message = when {
                 edit != LibraryEdit.DELETE -> edit.label + "成功"
-                scope == "history" -> "已删除"
                 scope == "later" -> "yeah！成功移除"
                 else -> "取消收藏"
             }
@@ -205,7 +244,7 @@ internal class LibrarySearchViewModel private constructor(
         }
     }
 
-    private fun execute(action: suspend () -> Unit) {
+    private fun execute(showFailure: () -> Boolean = { true }, action: suspend () -> Unit) {
         mutable.update { it.copy(working = true) }
         viewModelScope.launch {
             try {
@@ -213,7 +252,7 @@ internal class LibrarySearchViewModel private constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                mutable.update { it.copy(notice = failure.message ?: "操作失败") }
+                if (showFailure()) mutable.update { it.copy(notice = failure.message ?: "操作失败") }
             } finally {
                 mutable.update { it.copy(working = false) }
             }
