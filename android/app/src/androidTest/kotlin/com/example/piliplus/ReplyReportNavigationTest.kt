@@ -1,6 +1,7 @@
 package com.example.piliplus
 
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -33,6 +34,7 @@ import androidx.navigation3.runtime.rememberNavBackStack
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
+import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
@@ -161,6 +163,20 @@ class ReplyReportNavigationTest {
                 fun submit(count: Int, description: String) {
                     openReport()
                     fillReport(description)
+                    if (count == 1) withInteractiveWindows { automation ->
+                        // Give the single Back event to the loading layer, after the report IME has closed.
+                        fun reportWindow() = automation.windows.firstOrNull {
+                            it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+                        }?.id
+                        fun imeVisible() = automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                        compose.waitUntil("focused report with IME", 5_000) { reportWindow() != null && imeVisible() }
+                        val window = checkNotNull(reportWindow())
+                        closeSoftKeyboard()
+                        compose.waitUntil("report still focused without IME", 5_000) {
+                            reportWindow() == window && !imeVisible()
+                        }
+                        assertDescription(description)
+                    }
                     compose.onNodeWithText("确定").performClick()
                     compose.waitUntil(10_000) { owners.size >= count && jobs.size >= count }
                     awaitText("loading...")
@@ -168,7 +184,7 @@ class ReplyReportNavigationTest {
                 }
                 submit(1, DESCRIPTION)
                 InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-                compose.waitUntil(10_000) {
+                compose.waitUntil("single Back dismissed report loading", 10_000) {
                     compose.onAllNodesWithText("loading...").fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
                 }
                 compose.runOnIdle { check(!feedback.loadingIsExist) }

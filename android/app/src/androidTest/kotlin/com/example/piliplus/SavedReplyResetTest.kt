@@ -209,8 +209,14 @@ class SavedReplyResetTest {
                 assertEquals("api.bilibili.com", sent.url.host)
                 assertEquals(path, sent.url.encodedPath)
                 val form = sent.body as FormBody
-                assertEquals(mapOf("oid" to "123", "type" to "1", field),
-                    (0 until form.size).associate { form.name(it) to form.value(it) })
+                val expected = buildMap {
+                    put("oid", "123")
+                    put("type", "1")
+                    put(field.first, field.second)
+                    if (path == BiliEndpoints.replyDel) put("csrf", "")
+                }
+                assertEquals(expected.size, form.size)
+                assertEquals(expected, (0 until form.size).associate { form.name(it) to form.value(it) })
                 beforeResponse()
                 assertFalse("$path completed before its response was released", response.isCompleted)
             } finally {
