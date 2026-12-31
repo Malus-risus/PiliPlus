@@ -11,6 +11,7 @@ import com.example.piliplus.core.network.ReplyVisibility
 import com.example.piliplus.core.network.checkReply
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -68,10 +69,10 @@ internal class MyReplyViewModel(
 
     init { refresh() }
 
-    private fun runAction(failure: String, action: suspend () -> Unit) {
+    private fun runAction(failure: String, onStarted: ((Job) -> Unit)? = null, action: suspend () -> Unit) {
         if (busy) return
         busy = true
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             try {
                 action()
             } catch (cancelled: CancellationException) {
@@ -84,6 +85,7 @@ internal class MyReplyViewModel(
                 mutable.update { it.copy(loading = null) }
             }
         }
+        onStarted?.invoke(job)
     }
 
     private suspend fun load() {
@@ -133,16 +135,17 @@ internal class MyReplyViewModel(
         if (notify) notice("屏蔽成功")
     }
 
-    fun report(row: JsonObject, reason: Int, description: String?, blacklist: Boolean) = runAction("提交失败：") {
-        mutable.update { it.copy(loading = "loading...") }
-        repository.reportReply(row.number("oid"), row.number("id"), reason, description, blacklist)
-        hide(row)
-        notice("举报成功")
-    }
+    fun report(row: JsonObject, reason: Int, description: String?, blacklist: Boolean, onStarted: ((Job) -> Unit)?) =
+        runAction("提交失败：", onStarted) {
+            mutable.update { it.copy(loading = "loading...") }
+            repository.reportReply(row.number("oid"), row.number("id"), reason, description, blacklist)
+            hide(row)
+            notice("举报成功")
+        }
 
-    fun delete(row: JsonObject, localOnly: Boolean) {
+    fun delete(row: JsonObject, localOnly: Boolean, onStarted: ((Job) -> Unit)? = null) {
         val localDelete = if (localOnly) history.acceptOperation() else null
-        runAction("删除失败, ") {
+        runAction("删除失败, ", onStarted) {
             if (localDelete != null) history.deleteSavedReply(row.number("id"), localDelete) else {
                 mutable.update { it.copy(loading = "删除中...") }
                 val type = row.number("type")

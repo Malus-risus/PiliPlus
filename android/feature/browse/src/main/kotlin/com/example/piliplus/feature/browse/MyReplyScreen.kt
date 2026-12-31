@@ -44,7 +44,10 @@ import com.example.piliplus.feature.tools.ReplyPoster
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.ceil
+import kotlinx.coroutines.Job
 import kotlinx.serialization.json.JsonObject
+
+val LocalOnSavedReplyStarted = compositionLocalOf<((Job) -> Unit)?> { null }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -165,6 +168,7 @@ fun MyReplyScreen(
     }
     val theme = replyWebTheme(preferences)
     val row = selected
+    val onStarted = LocalOnSavedReplyStarted.current
     LaunchedEffect(state.rows, row) {
         if (row != null && state.rows?.contains(row) == false) close()
     }
@@ -173,7 +177,7 @@ fun MyReplyScreen(
         AlertDialog(onDismissRequest = close, title = { Text(if (clearing) "Clear Local Storage?" else "删除评论") },
             text = if (clearing) null else ({ Text("确定删除这条评论吗？\n\n" + row?.textAt("content", "message")) }),
             dismissButton = { TextButton(close) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
-            confirmButton = { TextButton({ close(); if (clearing) vm.clear() else if (row != null) vm.delete(row, false) }) { Text("确定") } })
+            confirmButton = { TextButton({ close(); if (clearing) vm.clear() else if (row != null) vm.delete(row, false, onStarted) }) { Text("确定") } })
     }
     if (row != null) when (dialog) {
         "menu" -> ModalBottomSheet(onDismissRequest = close) {
@@ -200,7 +204,7 @@ fun MyReplyScreen(
                 row.number("type") + "&rpid=" + row.number("id") + "&platform=android&build=8430300&" + theme
             navigate("webview", mapOf("url" to url))
         }, block = { close(); vm.block(row, notify = false) }) { reason, description, blacklist ->
-            vm.report(row, reason, description, blacklist)
+            vm.report(row, reason, description, blacklist, onStarted)
         }
         "copy" -> MyReplyCopyDialog(row.obj("content"), preferences, close, navigate, vm::addFilter, feedback::showNotice)
         "save" -> ReplyPoster(myReplyUri(row), close) { MyReplyItem(row, preferences, navigate) }
