@@ -1,27 +1,36 @@
 package com.example.piliplus
 
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.clearIndependentStores
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.feature.player.PlaybackPosition
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -225,12 +234,128 @@ class HistoryPauseTest {
         }
     }
 
-    private suspend fun AppGraph.assertPlaybackReporting(paused: Boolean, key: String = "200") {
-        assertEquals(JsonPrimitive(paused), settings.preferences.value.value("historyPause"))
+    private suspend fun AppGraph.assertPlaybackReporting(paused: Boolean?, key: String = "200") {
+        assertEquals(paused?.let { JsonPrimitive(it) }, settings.preferences.value.value("historyPause"))
         val before = calls.size
         val response = repository.heartbeat(BVID, 42, 5)
-        if (paused) assertNull(response) else assertNotNull(response)
-        assertEquals(if (paused) emptyList() else listOf("$key:${BiliEndpoints.heartBeat}:"), calls.drop(before))
+        if (paused == true) assertNull(response) else assertNotNull(response)
+        assertEquals(if (paused == true) emptyList() else listOf("$key:${BiliEndpoints.heartBeat}:"), calls.drop(before))
+    }
+
+    @Test fun clearedAccountsRetireResumeEvenWhenSettingsResetFails() =
+        partialReset(failAccounts = false, failSettings = true)
+
+    @Test fun failedAccountAndSettingsResetsKeepResumeValid() =
+        partialReset(failAccounts = true, failSettings = true)
+
+    @Test fun clearedSettingsRetireResumeEvenWhenAccountResetFails() =
+        partialReset(failAccounts = true, failSettings = false)
+
+    private fun partialReset(failAccounts: Boolean, failSettings: Boolean) = runBlocking {
+        val resume = PendingResponse()
+        val http = client(pausedKey = "200") { if (it == BiliEndpoints.pauseHistory) resume.hold() }
+        val retained = failAccounts && failSettings
+        suspend fun verify(graph: AppGraph) {
+            assertEquals(if (failAccounts) "100" else null, graph.sessions.accountFor(AccountRole.MAIN)?.id)
+            assertEquals(if (failAccounts) "200" else null, graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            graph.assertPlaybackReporting(if (failSettings) !failAccounts else null)
+        }
+        withIsolatedAppGraphStorage(http) { storage ->
+            var resetting = false
+            storage.withGraph(
+                beforeSettingsCommit = { if (resetting && failSettings) throw IOException("settings") },
+                beforeAccountsCommit = { if (resetting && failAccounts) throw IOException("accounts") },
+            ) { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                val owner = checkNotNull(graph.sessions.accountFor(AccountRole.HEARTBEAT)).roleKey
+                assertEquals(true, graph.history.syncHistoryPause(graph.api))
+                val pending = async { graph.history.syncHistoryPause(graph.api, false) }
+                try {
+                    withTimeout(10_000) { resume.started.await() }
+                    resetting = true
+                    val failure = runCatching {
+                        clearIndependentStores({ graph.sessions.resetAccounts() }, { graph.settings.resetAll() })
+                    }.exceptionOrNull()
+                    assertTrue(failure is IOException)
+                    assertEquals(if (failAccounts) "accounts" else "settings", failure?.message)
+                    if (retained) assertTrue(generateSequence(failure) { it.cause }.any { cause ->
+                        cause.suppressed.any { it is IOException && it.message == "settings" }
+                    })
+                    assertEquals(if (failAccounts) owner else null, graph.sessions.accountFor(AccountRole.HEARTBEAT)?.roleKey)
+                    assertEquals(if (failSettings) JsonPrimitive(true) else null, graph.settings.preferences.value.value("historyPause"))
+                } finally {
+                    resetting = false
+                    resume.release.countDown()
+                }
+                assertEquals(if (retained) false else null, pending.await())
+                assertEquals(listOf("200:/x/v2/history/shadow:", "200:${BiliEndpoints.pauseHistory}:false"), calls.toList())
+                verify(graph)
+            }
+            storage.withGraph { reopened ->
+                verify(reopened)
+                if (!failAccounts) {
+                    reopened.sessions.importAccounts(account(200, AccountRole.HEARTBEAT, 201))
+                    assertEquals("200", reopened.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                    reopened.assertPlaybackReporting(true)
+                    val before = calls.size
+                    assertEquals(false, reopened.history.syncHistoryPause(reopened.api, false))
+                    assertEquals(listOf("201:${BiliEndpoints.pauseHistory}:false"), calls.drop(before))
+                    reopened.assertPlaybackReporting(false, "201")
+                }
+            }
+        }
+    }
+
+    @Test fun pauseCommitPrecedesTheWaitingWatchRoundTrip() = switchDuringCommit(paused = true)
+    @Test fun resumeCommitPrecedesTheWaitingWatchRoundTrip() = switchDuringCommit(paused = false)
+    @Test fun failedResumeCommitReleasesSwitchAndKeepsReportingPaused() =
+        switchDuringCommit(paused = false, fail = true)
+
+    private fun switchDuringCommit(paused: Boolean, fail: Boolean = false) = runBlocking {
+        withIsolatedAppGraphStorage(client(pausedKey = if (paused) null else "200")) { storage ->
+            var beforeCommit: (() -> Unit)? = null
+            val expected = if (fail) !paused else paused
+            storage.withGraph(beforeSettingsCommit = { next ->
+                beforeCommit?.let { changeOwner ->
+                    beforeCommit = null
+                    val cache = checkNotNull(next[stringPreferencesKey("local_cache_json")])
+                    assertEquals(JsonPrimitive(paused), Json.parseToJsonElement(cache).jsonObject["historyPause"])
+                    changeOwner()
+                    if (fail) throw IOException("commit failed")
+                }
+            }) { graph ->
+                val sessions = graph.sessions
+                sessions.importAccounts(account(100, AccountRole.MAIN))
+                sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                assertEquals(!paused, graph.history.syncHistoryPause(graph.api))
+                val owner = checkNotNull(sessions.accountFor(AccountRole.HEARTBEAT)).roleKey
+                lateinit var switch: Deferred<Unit>
+                beforeCommit = {
+                    switch = async(start = CoroutineStart.UNDISPATCHED) {
+                        sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+                        assertEquals("100", sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                        assertEquals(JsonPrimitive(expected), graph.settings.preferences.value.value("historyPause"))
+                        sessions.selectTemporarily("200", AccountRole.HEARTBEAT)
+                    }
+                    assertTrue(switch.isActive)
+                    assertEquals(owner, sessions.accountFor(AccountRole.HEARTBEAT)?.roleKey)
+                    assertEquals(JsonPrimitive(!paused), graph.settings.preferences.value.value("historyPause"))
+                }
+                val result = runCatching { graph.history.syncHistoryPause(graph.api, paused) }
+                if (fail) assertTrue(result.exceptionOrNull() is IOException) else assertEquals(paused, result.getOrThrow())
+                assertNull(beforeCommit)
+                withTimeout(10_000) { switch.await() }
+                assertEquals("200", sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertNotEquals(owner, sessions.accountFor(AccountRole.HEARTBEAT)?.roleKey)
+                assertEquals(listOf("200:/x/v2/history/shadow:", "200:${BiliEndpoints.pauseHistory}:$paused"), calls.toList())
+                graph.assertPlaybackReporting(expected)
+            }
+            storage.withGraph { reopened ->
+                assertEquals("200", reopened.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                reopened.assertPlaybackReporting(expected)
+            }
+        }
     }
 
     @Test fun watchRoleRoundTripRetiresPendingStatus() = lateStatus(false)

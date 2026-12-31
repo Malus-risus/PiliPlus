@@ -1,6 +1,8 @@
 package com.example.piliplus
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
@@ -53,15 +55,27 @@ internal class IsolatedAppGraphStorage(
     private val files: File,
     private val databaseName: String,
 ) {
-    suspend fun withGraph(block: suspend (AppGraph) -> Unit) {
+    suspend fun withGraph(block: suspend (AppGraph) -> Unit) = withGraph(null, block = block)
+
+    suspend fun withGraph(
+        beforeSettingsCommit: ((Preferences) -> Unit)?,
+        beforeAccountsCommit: ((Preferences) -> Unit)? = null,
+        block: suspend (AppGraph) -> Unit,
+    ) {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.IO)
+        fun store(name: String, beforeCommit: ((Preferences) -> Unit)?): DataStore<Preferences> {
+            val delegate = PreferenceDataStoreFactory.create(scope = scope) { File(files, "$name.preferences_pb") }
+            if (beforeCommit == null) return delegate
+            return object : DataStore<Preferences> by delegate {
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences) =
+                    delegate.updateData { transform(it).also(beforeCommit) }
+            }
+        }
         var database: PiliDatabase? = null
         try {
-            val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
-                File(files, "settings.preferences_pb")
-            }, scope)
-            val accounts = PreferenceDataStoreFactory.create(scope = scope) { File(files, "accounts.preferences_pb") }
+            val settings = SettingsRepository(store("settings", beforeSettingsCommit), scope)
+            val accounts = store("accounts", beforeAccountsCommit)
             database = PiliDatabase.create(app, databaseName)
             val sessions = SessionRepository(app, scope, store = accounts, deviceBuvid = settings::deviceBuvid,
                 profileCache = database.localDataDao())
