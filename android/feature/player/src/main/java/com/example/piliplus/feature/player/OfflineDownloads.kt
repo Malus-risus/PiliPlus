@@ -2,6 +2,7 @@ package com.example.piliplus.feature.player
 
 import android.app.Notification
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
@@ -49,6 +50,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.Executors
 
 internal fun offlinePlaybackTimeline(partCount: Int, partDurationsMs: List<Long>, durationMs: Long): PlaybackTimeline {
@@ -273,7 +275,8 @@ object OfflineDownloads {
     private val pending = linkedMapOf<String, OfflineDownload>()
     private val cancellationCommands = mutableSetOf<String>()
     private val retries = mutableMapOf<String, Job>()
-    private val replacingFailures = mutableMapOf<String, OfflineDownload>()
+    private class Replacement(val previous: OfflineDownload, var ticket: String? = UUID.randomUUID().toString())
+    private val replacingFailures = mutableMapOf<String, Replacement>()
     private var queueRetry: Job? = null
     private val advanceAfterRemoval = mutableSetOf<String>()
     private var removingBatch = false
@@ -462,8 +465,8 @@ object OfflineDownloads {
                         for (request in requests) {
                             val part = existingParts[request.id]
                             if (part == null || part.failed) {
-                                DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
-                                if (part != null) replacingFailures[part.id] = part
+                                if (part == null) DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
+                                else submitReplacement(context, request, part)
                                 submitted = true
                             } else if (part.state == Download.STATE_STOPPED) {
                                 DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, Download.STOP_REASON_NONE, true)
@@ -513,7 +516,7 @@ object OfflineDownloads {
             if (removedActive || completedDuringBatch) {
                 for (group in groups) {
                     val row = group.first()
-                    if (!row.pendingPreparation) advanceAfterRemoval += row.groupId
+                    if (indexedEntries.any { it.groupId == row.groupId }) advanceAfterRemoval += row.groupId
                 }
                 if (advanceAfterRemoval.isEmpty()) startNextIfIdle(context)
             }
@@ -538,12 +541,22 @@ object OfflineDownloads {
             check(readPreparation(dir)?.sameRequest(first) == true) { "下载记录已变化，请重新选择" }
             val parts = indexedEntries.filter { it.groupId == first.id }
             check(parts.all { it.sameSelection(first) && it.state != Download.STATE_REMOVING }) { "下载记录已变化，请重新选择" }
-            check(pending.getValue(first.id).preparationStatus != PreparationStatus.SUBMITTED) { "下载记录已变化，请重新选择" }
+            val submitted = pending.getValue(first.id).preparationStatus == PreparationStatus.SUBMITTED
+            if (submitted) {
+                // Only a queued replacement is revocable. A missing part or a consumed ADD must reach the index first.
+                val count = parts.firstOrNull()?.partCount ?: 0
+                val replacements = parts.mapNotNull { replacingFailures[it.id] }
+                check(completeOfflineParts(parts.map(OfflineDownload::partIndex), count) &&
+                    parts.all { it.partCount == count && it.id == offlineRequestId(first.id, it.partIndex, count) } &&
+                    replacements.isNotEmpty() && replacements.all { it.ticket != null }
+                ) { "下载记录已变化，请重新选择" }
+            }
             // Persist the cache keys before Media3 can lose the request index.
             saveSidecar(context, first.id, JsonObject(identity(first) + mapOf(
                 "preparationCancelled" to JsonPrimitive(true),
                 "cancelledProgressiveParts" to cancelledProgressiveParts(JsonObject(emptyMap()), parts),
             )), emptyMap())
+            parts.forEach { replacingFailures.remove(it.id) }
             val stopped = stopPreparation(first.id)
             if (stopped != null) cancellingPreparations[first.id] = stopped
             setStatus(first.id, PreparationStatus.CANCELLING)
@@ -555,7 +568,7 @@ object OfflineDownloads {
             }
             finishCancellation(context, first, parts)
             publishPending()
-            return false
+            return submitted
         }
         val completed = first.isCompleteGroup(current)
         for (part in current) {
@@ -792,7 +805,7 @@ object OfflineDownloads {
         val previous = entries.value
         indexedEntries = values
         // ADD is asynchronous. A missing sibling can enter the index before the old failure is replaced.
-        replacingFailures.entries.removeAll { (_, old) -> values.none { it.sameFailure(old) } }
+        replacingFailures.entries.removeAll { (_, replacement) -> values.none { it.sameFailure(replacement.previous) } }
         cancellationCommands.retainAll(values.mapTo(mutableSetOf(), OfflineDownload::id))
         val groups = values.groupBy(OfflineDownload::groupId)
         for (row in pending.values.filter { it.preparationStatus == PreparationStatus.CANCELLING }) {
@@ -934,6 +947,20 @@ object OfflineDownloads {
         }
     }
 
+    private fun submitReplacement(context: Context, request: DownloadRequest, previous: OfflineDownload) {
+        val replacement = Replacement(previous)
+        val intent = DownloadService.buildAddDownloadIntent(context, BiliDownloadService::class.java, request, true)
+            .putExtra(REPLACEMENT_TICKET, replacement.ticket)
+        checkNotNull(context.startForegroundService(intent))
+        replacingFailures[request.id] = replacement
+    }
+
+    internal fun claimReplacement(ticket: String): Boolean {
+        val replacement = replacingFailures.values.firstOrNull { it.ticket == ticket } ?: return false
+        replacement.ticket = null
+        return replacement.previous.id !in cancellationCommands
+    }
+
     /** Refresh signed media URLs before retrying; other completed parts remain in the download index. */
     suspend fun retry(context: Context, repository: BiliRepository, entry: OfflineDownload, automatic: Boolean = false) {
         val activeManager = withContext(Dispatchers.Main.immediate) { manager(context) }
@@ -975,8 +1002,7 @@ object OfflineDownloads {
                         if (automatic) return@synchronized
                         DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
                     }
-                    DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
-                    replacingFailures[id] = entry
+                    submitReplacement(context, request, entry)
                     retries.remove(id)
                     submitted = true
                 }
@@ -1040,8 +1066,19 @@ object OfflineDownloads {
     }
 }
 
+private const val REPLACEMENT_TICKET = "piliplus.replacement"
+
 @UnstableApi
 class BiliDownloadService : DownloadService(7201, DEFAULT_FOREGROUND_NOTIFICATION_UPDATE_INTERVAL, "piliplus-downloads", R.string.download_channel, 0) {
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val ticket = intent?.getStringExtra(REPLACEMENT_TICKET) ?: return super.onStartCommand(intent, flags, startId)
+        return synchronized(OfflineDownloads) {
+            // INIT still lets Media3 satisfy foreground service and idle shutdown obligations.
+            if (!OfflineDownloads.claimReplacement(ticket)) intent.action = ACTION_INIT
+            super.onStartCommand(intent, flags, startId)
+        }
+    }
+
     private val notifications by lazy { DownloadNotificationHelper(this, "piliplus-downloads") }
     override fun getDownloadManager(): DownloadManager = OfflineDownloads.manager(this)
     override fun getScheduler(): Scheduler = PlatformScheduler(this, 7202)

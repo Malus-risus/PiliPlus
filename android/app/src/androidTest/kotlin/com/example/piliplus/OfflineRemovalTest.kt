@@ -38,6 +38,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -54,6 +55,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.download.DownloadScreen
+import com.example.piliplus.feature.player.BiliDownloadService
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflineDownloads
 import com.example.piliplus.feature.player.PreparationStatus
@@ -1709,7 +1711,10 @@ class OfflineRemovalTest {
 
     @Test fun deletingAfterPartialFailureReplacementDoesNotRestoreTheOldPart() = partialFailureHandoff(delete = true)
 
-    private fun partialFailureHandoff(delete: Boolean) {
+    @Test fun deletingBeforePartialFailureReplacementReachesTheServiceRejectsTheLateAdd() =
+        partialFailureHandoff(delete = true, beforeDelivery = true)
+
+    private fun partialFailureHandoff(delete: Boolean, beforeDelivery: Boolean = false) {
         val gate = CountDownLatch(1)
         val original = File.createTempFile("first-part", ".mp4", context.cacheDir).apply { writeBytes(ByteArray(4096) { 3 }) }
         val missing = File(context.cacheDir, "retry-$nextCid.mp4")
@@ -1780,6 +1785,37 @@ class OfflineRemovalTest {
                 assertEquals("下载记录已变化，请重新选择", rejected?.message)
                 assertEquals(2, urls.size)
                 assertEquals(2, adds.size)
+                if (beforeDelivery) {
+                    OfflinePlaybackProgress.save(context, cid, 6_000L, OfflinePlaybackProgress.generation)
+                    removeSingle(title)
+                    awaitText("没有数据")
+                    compose.waitUntil(20_000) { index(firstId) == null && index(secondId) == null && !directory.exists() }
+                    assertTrue(rows().isEmpty())
+                    val marker = DownloadRequest.Builder("$id-fence", Uri.fromFile(File(directory, "fence.mp4"))).build()
+                    try {
+                        release()
+                        // A stopped command through the same service fences delivery without fetching media.
+                        DownloadService.sendAddDownload(context, BiliDownloadService::class.java, marker, 2, false)
+                        compose.waitUntil(20_000) { index(marker.id)?.state == Download.STATE_STOPPED }
+                        OfflineDownloads.refresh(context)
+                        assertNull(index(firstId))
+                        assertNull(index(secondId))
+                        assertTrue(rows().isEmpty())
+                        assertTrue(!directory.exists())
+                        assertTrue(cache.getCachedSpans(saved.request.uri.toString()).isEmpty())
+                        assertEquals(2, urls.size)
+                        assertEquals(6_000L, OfflinePlaybackProgress.read(context, cid))
+                        assertEquals(4_000L, OfflinePlaybackProgress.read(context, neighbor.cid))
+                        assertEquals(neighbor.updateTimeMs, index(neighbor.id)?.updateTimeMs)
+                        assertTrue(cache.isCached(neighbor.uri.toString(), 0, 4096))
+                    } finally {
+                        activity.scenario.onActivity { manager.removeDownload(marker.id) }
+                        compose.waitUntil(20_000) { index(marker.id) == null && OfflineDownloads.entries.value.none { it.id == marker.id } }
+                    }
+                    awaitText("没有数据")
+                    compose.onNodeWithText(title).assertDoesNotExist()
+                    return
+                }
                 release()
                 compose.waitUntil("replacement failed with its new URI", 20_000) {
                     rows().any { it.id == secondId && it.failed && it.uri == Uri.fromFile(missing) }
@@ -1818,6 +1854,7 @@ class OfflineRemovalTest {
                 } catch (cleanup: Throwable) {
                     failure?.addSuppressed(cleanup) ?: throw cleanup
                 } finally {
+                    if (beforeDelivery) OfflinePlaybackProgress.delete(context, cid)
                     original.delete()
                     missing.delete()
                 }
