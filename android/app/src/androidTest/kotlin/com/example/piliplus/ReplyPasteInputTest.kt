@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -40,6 +41,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+
+internal fun ComposeTestRule.chooseReplyMention(name: String) {
+    withInteractiveWindows { automation ->
+        fun keyboardVisible() = automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        waitUntil("editor IME before mention", 5_000) { keyboardVisible() }
+        onNodeWithContentDescription("@").performClick()
+        // The row moves while the editor IME withdraws under the sheet.
+        waitUntil("mention picker without editor IME", 5_000) {
+            onAllNodesWithText(name).fetchSemanticsNodes().size == 1 && !keyboardVisible()
+        }
+    }
+    onNodeWithText(name).assertIsDisplayed().performClick()
+    waitUntil("mention picker dismissed", 5_000) { onAllNodesWithText(name).fetchSemanticsNodes().isEmpty() }
+}
 
 class ReplyPasteInputTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -116,12 +131,6 @@ class ReplyPasteInputTest {
                         compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1
                     }
                 }
-                fun choose(label: String, expected: String) {
-                    compose.waitUntil(10_000) { compose.onAllNodesWithText(label).fetchSemanticsNodes().size == 1 }
-                    compose.onNodeWithText(label).assertIsDisplayed().performClick()
-                    awaitEditor(expected)
-                    assertEditor(expected)
-                }
 
                 compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
                 awaitEditor("")
@@ -129,19 +138,15 @@ class ReplyPasteInputTest {
                 input.performTextInput("前")
                 compose.onNodeWithContentDescription("更多").performClick()
                 compose.onNodeWithText("插入内容").performClick()
-                choose("标题", "前标题 ")
+                compose.waitUntil(10_000) { compose.onAllNodesWithText("标题").fetchSemanticsNodes().size == 1 }
+                compose.onNodeWithText("标题").assertIsDisplayed().performClick()
+                awaitEditor("前标题 ")
+                assertEditor("前标题 ")
                 input.performTextInput("中")
                 assertEditor("前标题 中")
-                withInteractiveWindows { automation ->
-                    fun keyboardVisible() = automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-                    compose.waitUntil("keyboard after inserting title", 5_000) { keyboardVisible() }
-                    compose.onNodeWithContentDescription("@").performClick()
-                    // The mention row moves as the old editor IME withdraws under the sheet.
-                    compose.waitUntil("mention picker without editor IME", 5_000) {
-                        compose.onAllNodesWithText("名字").fetchSemanticsNodes().size == 1 && !keyboardVisible()
-                    }
-                }
-                choose("名字", "前标题 中@名字 ")
+                compose.chooseReplyMention("名字")
+                awaitEditor("前标题 中@名字 ")
+                assertEditor("前标题 中@名字 ")
                 input.performTextInput("后")
                 val text = "前标题 中@名字 后"
                 assertEditor(text)

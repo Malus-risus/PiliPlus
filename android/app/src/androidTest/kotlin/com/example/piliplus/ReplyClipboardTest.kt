@@ -16,7 +16,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -95,16 +94,17 @@ class ReplyClipboardTest {
                     assertEquals(selection, config[SemanticsProperties.TextSelectionRange])
                 }
                 fun awaitDraft(raw: String) {
-                    compose.waitUntil(5_000) {
-                        compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes()
+                    compose.waitUntil("reply draft inserted", 5_000) {
+                        compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
                             .singleOrNull()?.config?.get(SemanticsProperties.InputText)?.text == raw
+                    }
+                    compose.waitUntil("reply editor focused", 5_000) {
+                        compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1
                     }
                     assertDraft(raw)
                 }
                 fun mention(name: String, expected: String) {
-                    compose.onNodeWithContentDescription("@").performClick()
-                    compose.waitUntil(5_000) { compose.onAllNodesWithText(name).fetchSemanticsNodes().size == 1 }
-                    compose.onNodeWithText(name).performClick()
+                    compose.chooseReplyMention(name)
                     awaitDraft(expected)
                 }
 
@@ -120,11 +120,13 @@ class ReplyClipboardTest {
                 compose.onNodeWithContentDescription("输入").performClick()
                 awaitDraft("前Left\uFFFC[笑]")
                 input.performTextInput("右")
+                awaitDraft("前Left\uFFFC[笑]右")
                 val selected = "Left\uFFFC[笑]右@作者 "
                 val plain = "Left[名字][笑]右@作者 "
                 val range = TextRange(1, 1 + selected.length)
                 mention("作者", "前$selected")
                 input.performTextInput("中")
+                awaitDraft("前${selected}中")
                 mention("保留", "前${selected}中@保留 ")
                 input.performTextInput("尾")
                 val original = "前${selected}中@保留 尾"
