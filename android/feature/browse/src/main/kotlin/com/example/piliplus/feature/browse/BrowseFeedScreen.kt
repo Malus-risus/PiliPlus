@@ -66,6 +66,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -99,13 +100,16 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
-internal fun LoadMoreAtLastRow(state: BrowseState, vm: BrowseViewModel, listState: LazyListState) {
+internal fun LoadMoreAtLastRow(
+    state: BrowseState, vm: BrowseViewModel, listState: LazyListState, loadMore: () -> Unit = vm::loadMore,
+) {
     val lastId = state.items.lastOrNull()?.rowId ?: return
     if (!state.hasMore || state.loading) return
+    val onLastRow by rememberUpdatedState(loadMore)
     // A cached row can leave and re-enter the viewport without leaving composition.
     LaunchedEffect(vm, listState, lastId, state.items.size) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == lastId }
-            .collect { visible -> if (visible) vm.loadMore() }
+            .collect { visible -> if (visible) onLastRow() }
     }
 }
 

@@ -84,7 +84,7 @@ internal class BrowseMemberSource(
     private suspend fun loadFollowing(request: BrowseRequest): BrowsePage {
         val mid = targetMid(request, fallbackToCurrent = true)
         val keyword = request.filters["keyword"] ?: request.arguments["keyword"]
-        if (keyword.isNullOrEmpty()) {
+        if (keyword == null) {
             val data = repository.followings(mid, request.page)
             return listPage(data, memberObjects(data).map(::memberItem), request)
         }

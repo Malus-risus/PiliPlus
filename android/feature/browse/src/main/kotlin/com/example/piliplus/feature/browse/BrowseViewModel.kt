@@ -255,6 +255,15 @@ open class BrowseViewModel(
         mutableState.update { if (it.showThread) it.copy(replyTree = it.replyTree?.toggle(id)) else it }
     }
 
+    internal fun loadMoreFollowing(query: String) {
+        val current = state.value
+        if (route != "following" || "keyword" !in current.filters || !current.hasMore ||
+            current.loading || current.loadingMore) return
+        // Flutter samples the editor on last-row entry, even after the user backspaces to empty.
+        mutableState.value = current.copy(filters = current.filters + ("keyword" to query))
+        loadMore()
+    }
+
     fun loadMore() {
         val state = mutableState.value
         if (state.hasMore) appendPage(state.cursor) else if (state.fetchingThread) loadFold()
@@ -359,7 +368,7 @@ open class BrowseViewModel(
                 if (generation != requestGeneration) return@launch
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
-                val followSearch = route == "following" && !request.filters["keyword"].isNullOrEmpty()
+                val followSearch = route == "following" && "keyword" in request.filters
                 if (append && (route == "favorite" || route == "blacklist" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }

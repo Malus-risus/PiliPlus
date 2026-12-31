@@ -1,13 +1,16 @@
 package com.example.piliplus
 
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
@@ -25,6 +28,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,6 +42,7 @@ class FollowSearchNavigationTest {
     private val unexpected = CopyOnWriteArrayList<String>()
     private val releaseOld = CountDownLatch(1)
     private var retrySecondPage = false
+    private var pageTwoName: String? = null
 
     @Test fun ownerSearchAppendsShortPagesUntilTheFirstEmptyPage() = withFollowing {
         submitSearch()
@@ -57,9 +62,7 @@ class FollowSearchNavigationTest {
         withFollowing {
             submitSearch()
             awaitText("匹配1")
-            val list = compose.onNode(hasScrollToIndexAction() and
-                SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
-                hasAnyDescendant(hasText("匹配", substring = true)))
+            val list = searchResults()
             compose.onNodeWithText("匹配20").assertIsNotDisplayed()
             assertEquals(listOf("100:1"), searches.toList())
             list.performScrollToIndex(19)
@@ -89,6 +92,63 @@ class FollowSearchNavigationTest {
             assertEquals(listOf("100:1", "100:2", "100:2", "100:3"), searches.toList())
         }
     }
+
+    @Test fun editingWithoutSubmittingUsesTheCurrentNameOnlyAtTheLastRow() = checkEditedSearch("乙")
+
+    @Test fun deletingAllTextByKeyboardStillPagesThroughFollowSearch() = checkEditedSearch("")
+
+    private fun checkEditedSearch(name: String) = withFullFirstPage(name) { input ->
+        if (name.isEmpty()) {
+            input.performClick().assertIsFocused()
+            input.performSemanticsAction(SemanticsActions.SetSelection) { assertTrue(it(0, QUERY.length, true)) }
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DEL)
+        } else {
+            input.performTextReplacement(name)
+        }
+        assertEquals(name, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        compose.onNodeWithText("匹配1").assertIsDisplayed()
+        compose.onNodeWithText("匹配20").assertIsNotDisplayed()
+        await("edit settled before scrolling") { idle() }
+        assertEquals(listOf("100:1"), searches.toList())
+
+        val list = searchResults()
+        list.performScrollToIndex(19)
+        awaitText("匹配20")
+        await("page two appended after editing") {
+            val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            searches.size >= 2 && (range.value() < range.maxValue() || compose.onNodeWithText("匹配21").isDisplayed())
+        }
+        list.performScrollToIndex(20)
+        awaitText("匹配21")
+        list.performScrollToIndex(0)
+        awaitText("匹配1")
+        assertEquals(listOf("100:1", "100:2"), searches.toList())
+    }
+
+    @Test fun clearButtonDiscardsResultsAndStopsPaging() = withFullFirstPage(QUERY) { input ->
+        compose.onNodeWithContentDescription("清空").assertIsDisplayed().performClick()
+        assertEquals("", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("没有数据")))
+            .performTouchInput { swipeUp() }
+        compose.onAllNodesWithText("匹配", substring = true).assertCountEquals(0)
+        await("clear settled") { idle() }
+        assertEquals(listOf("100:1"), searches.toList())
+    }
+
+    private fun withFullFirstPage(expectedName: String, verify: (SemanticsNodeInteraction) -> Unit) {
+        pageTwoName = expectedName
+        withFollowing {
+            submitSearch()
+            awaitText("匹配1")
+            compose.onNodeWithText("匹配20").assertIsNotDisplayed()
+            assertEquals(listOf("100:1"), searches.toList())
+            verify(compose.onNode(hasSetTextAction()).assertIsDisplayed())
+        }
+    }
+
+    private fun searchResults() = compose.onNode(hasScrollToIndexAction() and
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and
+        hasAnyDescendant(hasText("匹配", substring = true)))
 
     @Test fun ownerOpensBlacklistManagementFromMore() = withFollowing {
         compose.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
@@ -257,24 +317,30 @@ class FollowSearchNavigationTest {
                 """{"card":{"name":"名片$target"}}"""
             }
             BiliEndpoints.followings -> {
+                if (pageTwoName != null && searches.isNotEmpty()) reject("Left follow search for ordinary followings")
                 val target = url.queryParameter("vmid")
                 if (pn != "1" || target !in setOf("100", "200")) reject("Unexpected following list")
                 page(71, "关注列表$target-$credential")
             }
             BiliEndpoints.blackList -> if (credential == 100 && pn == "1") EMPTY else reject("Unexpected blacklist")
             BiliEndpoints.followSearch -> {
-                val fields = mapOf("vmid" to mid.toString(), "name" to QUERY, "ps" to "20", "order" to "desc",
+                val name = if (pn == "2") pageTwoName ?: QUERY else QUERY
+                val fields = mapOf("vmid" to mid.toString(), "name" to name, "ps" to "20", "order" to "desc",
                     "order_type" to "attention", "gaia_source" to "main_web", "web_location" to "333.999")
                 if (url.querySize != fields.size + 3 || fields.any { (k, v) -> url.queryParameterValues(k) != listOf(v) } ||
                     url.queryParameter("wts")?.toLongOrNull() == null || url.queryParameter("w_rid").isNullOrBlank())
-                    reject("Wrong search query ${url.queryParameterNames}")
+                    reject("Wrong search query pn=$pn name=${url.queryParameterValues("name")} ${url.queryParameterNames}")
                 searches += "$credential:$pn"
                 if (credential == 100 && pn == "1" && !releaseOld.await(60, TimeUnit.SECONDS)) reject("Old request timed out")
                 if (retrySecondPage && pn == "2" && searches.size == 2)
                     return@addInterceptor response("""{"code":-500,"message":"续页失败"}""")
                 when (pn) {
-                    "1" -> if (retrySecondPage) members(1..20) else page(42, "结果${credential}甲")
-                    "2" -> if (retrySecondPage) members(20..21) else page(73, "结果${credential}乙")
+                    "1" -> if (retrySecondPage || pageTwoName != null) members(1..20) else page(42, "结果${credential}甲")
+                    "2" -> when {
+                        retrySecondPage -> members(20..21)
+                        pageTwoName != null -> members(21..40)
+                        else -> page(73, "结果${credential}乙")
+                    }
                     "3" -> EMPTY
                     else -> reject("Unexpected page $pn")
                 }
