@@ -140,7 +140,7 @@ internal fun BrowseFeedList(
     }
     val spacing = if (horizontal) 2.dp else 8.dp
     val crossSpacing = if (horizontal) 0.dp else 8.dp
-    val top = state.sections.firstOrNull { it.id == "liveTop" }?.takeIf { !it.loading || it.filters.isNotEmpty() }
+    val top = state.sections.firstOrNull { it.id == "liveTop" }?.takeIf { it.refreshVersion > 0 }
     val follow = top
         ?: state.sections.firstOrNull { it.id == "liveFollow" }
     val areas = top
@@ -237,9 +237,7 @@ internal fun BrowseFeedList(
                 if (live && !tags?.filters.isNullOrEmpty()) stickyHeader(key = "liveTags") {
                     BrowseFeedFilters(tags.filters, state.filters["sort_type"].orEmpty(),
                         headerModifier("liveTags").height((18 + 13 * fontScale).dp).padding(bottom = 8.dp)
-                            .background(MaterialTheme.colorScheme.surface), defaultFirst = true) {
-                            if (!vm.state.value.loading) vm.filters(it)
-                        }
+                            .background(MaterialTheme.colorScheme.surface), liveTags = true, onSelect = vm::filters)
                 }
                 pgcFollow?.let { section -> item("pgcFollow") {
                     Box(headerModifier("pgcFollow").height(followTitleHeight + followHeight)) {
@@ -444,11 +442,7 @@ private fun LiveAreaControls(
         verticalAlignment = Alignment.CenterVertically) {
         BrowseFeedFilters(listOf(BrowseFilter("", "推荐",
             mapOf("area_id" to "", "parent_area_id" to "", "sort_type" to ""))) + section.filters,
-            selected, Modifier.weight(1f)) { values ->
-                if (!vm.state.value.loading && values != vm.state.value.filters.filterKeys {
-                        it in setOf("area_id", "parent_area_id", "sort_type")
-                    }) vm.filters(values)
-            }
+            selected, Modifier.weight(1f), onSelect = vm::filters)
         IconButton(onClick = toggle, Modifier.size(26.dp)) {
             Icon(if (firstFrame) Icons.Default.PlayArrow else Icons.Default.Image,
                 if (firstFrame) "切换封面" else "切换首帧", Modifier.size(18.dp))
@@ -469,17 +463,23 @@ private fun LiveAreaControls(
 @Composable
 private fun BrowseFeedFilters(
     filters: List<BrowseFilter>, selected: String, modifier: Modifier = Modifier,
-    defaultFirst: Boolean = false, onSelect: (Map<String, String>) -> Unit,
+    liveTags: Boolean = false, onSelect: (Map<String, String>) -> Unit,
 ) {
-    LazyRow(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val liveArea = filters.firstOrNull()?.values?.containsKey("area_id") == true
+    LazyRow(modifier, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(end = if (liveArea) 8.dp else 0.dp)) {
         itemsIndexed(filters, key = { index, item -> index.toString() + ":" + item.id }) { index, item ->
-            val active = item.id == selected || defaultFirst && selected.isEmpty() && index == 0
-            Text(item.label, Modifier.clip(RoundedCornerShape(8.dp))
+            val active = if (liveTags && selected.isEmpty()) index == 0 else item.id == selected
+            Text(item.label, Modifier.clip(RoundedCornerShape(if (liveArea || liveTags) 6.dp else 8.dp))
                 .background(if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                .clickable(role = Role.Tab) { if (!active) onSelect(item.values) }
-                .padding(horizontal = 8.dp, vertical = 5.dp), fontSize = if (defaultFirst) 13.sp else 14.sp,
-                lineHeight = if (defaultFirst) 13.sp else 14.sp,
-                color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
+                .clickable(role = Role.Tab) { if (!active || liveTags) onSelect(item.values) }
+                .padding(horizontal = 8.dp, vertical = 5.dp), fontSize = if (liveTags) 13.sp else 14.sp,
+                lineHeight = if (liveTags) 13.sp else 14.sp,
+                color = when {
+                    active -> MaterialTheme.colorScheme.onSecondaryContainer
+                    liveArea || liveTags -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                })
         }
     }
 }

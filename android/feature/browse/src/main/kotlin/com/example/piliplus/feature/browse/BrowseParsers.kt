@@ -261,16 +261,13 @@ internal object BrowseParsers {
     }
 
     private fun liveArea(entry: JsonObject): BrowseFilter {
-        val area = integer(entry, "area_v2_id")
-        val parent = integer(entry, "area_v2_parent_id")
+        val area = integer(entry, "area_v2_id")?.toString().orEmpty()
+        val parent = integer(entry, "area_v2_parent_id")?.toString().orEmpty()
         return BrowseFilter(
             id = "$area:$parent",
             label = text(entry, "title"),
-            values = buildMap {
-                area?.let { put("area_id", it.toString()) }
-                parent?.let { put("parent_area_id", it.toString()) }
-                put("sort_type", "")
-            },
+            // A parent-only selection must also drop the previous child filter.
+            values = mapOf("area_id" to area, "parent_area_id" to parent, "sort_type" to ""),
         )
     }
 

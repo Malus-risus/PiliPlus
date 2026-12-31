@@ -386,6 +386,15 @@ class BrowseParsersTest {
             page.sections.first { it.id == "liveAreas" }.filters.single().values)
     }
 
+    @Test fun liveParentSelectionClearsThePreviousChildAndSort() {
+        val data = json("""{"card_list":[{"card_type":"area_entrance_v3","card_data":{"area_entrance_v3":{
+            "list":[{"title":"娱乐","area_v2_parent_id":1}]}}}]}""")
+        val area = BrowseParsers.liveIndex(data, BrowsePreferences(), 1).sections.single().filters.single()
+        val previous = mapOf("area_id" to "86", "parent_area_id" to "2", "sort_type" to "online")
+        assertEquals(":1", area.id)
+        assertEquals(mapOf("area_id" to "", "parent_area_id" to "1", "sort_type" to ""), previous + area.values)
+    }
+
     @Test fun liveMissingAreaModuleUsesTheExactFourteenBaselineEntrances() {
         val areas = BrowseParsers.liveIndex(json("""{"card_list":[]}"""), BrowsePreferences(), 1)
             .sections.single().filters

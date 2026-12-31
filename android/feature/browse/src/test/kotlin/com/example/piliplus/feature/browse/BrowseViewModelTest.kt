@@ -1392,6 +1392,44 @@ class BrowseViewModelTest {
         assertEquals("2", model.state.value.sections.single().items.single().id)
     }
 
+    @Test fun failedLiveSelectionDropsTheOldAreaButFailedAppendKeepsTheCursor() = runTest(dispatcher) {
+        val calls = mutableListOf<String>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                val area = request.filters.getValue("area_id")
+                calls += "$area/${request.page}/${request.cursor["loaded"].orEmpty()}"
+                if (calls.size == 2 || calls.size == 4) error("网络错误")
+                return BrowsePage(listOf(BrowseItem("$area-${request.page}", area)),
+                    cursor = mapOf("loaded" to request.page.toString()), hasMore = request.page == 1,
+                    sections = if (request.page == 1) listOf(BrowseSection("liveAreas"), BrowseSection("liveTags"))
+                        else emptyList())
+            }
+        }
+        val model = vm(source, mapOf("area_id" to "A"), "liveHome")
+        advanceUntilIdle()
+        model.filters(mapOf("area_id" to "B"))
+        model.filters(mapOf("area_id" to "ignored"))
+        advanceUntilIdle()
+        assertEquals("网络错误", model.state.value.error)
+        assertTrue(model.state.value.items.isEmpty())
+        assertEquals(listOf("liveAreas"), model.state.value.sections.map { it.id })
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("A/1/", "B/1/"), calls)
+        model.retry()
+        advanceUntilIdle()
+        model.loadMore()
+        model.filters(mapOf("area_id" to "ignored"))
+        advanceUntilIdle()
+        assertNull(model.state.value.error)
+        assertEquals(listOf("B-1"), model.state.value.items.map { it.id })
+        assertTrue(model.state.value.sections.any { it.id == "liveTags" })
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("A/1/", "B/1/", "B/1/", "B/2/1", "B/2/1"), calls)
+        assertEquals(listOf("B-1", "B-2"), model.state.value.items.map { it.id })
+    }
+
     @Test fun liveAreaSelectionRetainsTheTopAndOnlyExplicitRefreshQueriesModuleSelect() = runTest(dispatcher) {
         var topLoads = 0
         var baseLoads = 0

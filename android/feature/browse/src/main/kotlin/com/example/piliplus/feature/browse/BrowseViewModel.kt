@@ -104,6 +104,7 @@ open class BrowseViewModel(
 
     fun filters(values: Map<String, String>) {
         if (state.value.showThread) return
+        if (route == "liveHome" && (state.value.loading || state.value.loadingMore)) return
         if (route == "favoriteFolder" && state.value.busy) return
         if (route == "reply" && state.value.featuredReplies && "sort" in values) return
         mutableState.update {
@@ -370,7 +371,7 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (route == "favorite" || route == "blacklist" || systemNotices || followSearch)) {
+                if (append && (route == "favorite" || route == "blacklist" || route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
                 } else if (folded) {
@@ -382,13 +383,16 @@ open class BrowseViewModel(
                         failure is ApiException && (failure.code == 12061 || failure.code == 12002)
                     // CommonListController replaces the list with an error only on a failed refresh.
                     val replaceList = !append && (systemNotices || route in setOf(
-                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later",
+                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
                     ))
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
                             rootText = if (disabled) failure.message else it.rootText,
                             items = if (replaceList) emptyList() else it.items,
+                            hasMore = route != "liveHome" && it.hasMore,
+                            sections = if (route == "liveHome") it.sections.filterNot { section -> section.id == "liveTags" } else it.sections,
+                            liveSelectionVersion = it.liveSelectionVersion + if (liveSelection) 1 else 0,
                             header = if (replaceList) null else it.header,
                             totalResults = if (replaceList) null else it.totalResults,
                             error = if (!append && it.endless && preferences.saveLastRecommend && it.items.isNotEmpty()) null
