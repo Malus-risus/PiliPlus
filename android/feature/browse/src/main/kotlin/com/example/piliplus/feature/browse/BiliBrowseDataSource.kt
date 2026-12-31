@@ -114,6 +114,9 @@ class BiliBrowseDataSource(
             put("cover", item.cover)
             if (!chatVideo) put("title", item.title)
             put("isVertical", item.metadata.isVertical.toString())
+            if (args["viewLater"] == "true" || args["sourceType"] == "watchLater") {
+                putVideoDimension(item.raw.obj("dimension"))
+            }
         }
         if (args["cid"]?.toLongOrNull()?.takeIf { it > 0 } == null) {
             val envelope = reader.get(BiliEndpoints.ab2c,
@@ -128,21 +131,21 @@ class BiliBrowseDataSource(
             val page = (list as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
             val cid = optionalNumber(page, "cid") ?: return null
             resolved["cid"] = cid.toString()
-            if (chatVideo) {
-                val dimension = page.obj("dimension")
-                val width = dimension.number("width")
-                val height = dimension.number("height")
-                if (width > 0 && height > 0) {
-                    val rotated = dimension.number("rotate") == 1L
-                    val displayWidth = if (rotated) height else width
-                    val displayHeight = if (rotated) width else height
-                    resolved["dimensionWidth"] = displayWidth.toString()
-                    resolved["dimensionHeight"] = displayHeight.toString()
-                    resolved["isVertical"] = (displayHeight > displayWidth).toString()
-                }
-            }
+            if (chatVideo) resolved.putVideoDimension(page.obj("dimension"))
         }
         return "video" to resolved.toMap()
+    }
+
+    private fun MutableMap<String, String>.putVideoDimension(dimension: JsonObject) {
+        val width = dimension.number("width")
+        val height = dimension.number("height")
+        if (width <= 0 || height <= 0) return
+        val rotated = dimension.number("rotate") == 1L
+        val displayWidth = if (rotated) height else width
+        val displayHeight = if (rotated) width else height
+        put("dimensionWidth", displayWidth.toString())
+        put("dimensionHeight", displayHeight.toString())
+        put("isVertical", (displayHeight > displayWidth).toString())
     }
 
     override suspend fun perform(action: BrowseAction): BrowseActionResult {

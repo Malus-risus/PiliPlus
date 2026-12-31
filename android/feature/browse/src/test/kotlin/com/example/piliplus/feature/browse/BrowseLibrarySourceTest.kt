@@ -798,6 +798,25 @@ class BrowseLibrarySourceTest {
         assertEquals("false", video.withLibraryPlayback("laterSearch", args, 0, true).arguments["isContinuePlaying"])
     }
 
+    @Test fun watchLaterRowsAndPlayAllUseTheOriginalDisplayRatioEvenBeforeVideoDetailsLoad() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"count":2,"list":[
+            {"aid":1,"bvid":"BV1","cid":11,"dimension":{"width":1200,"height":900,"rotate":1}},
+            {"aid":2,"bvid":"BV2","cid":22,"dimension":{"width":0,"height":900}}
+        ]}}""")
+        val source = BiliBrowseDataSource(BiliRepository(BiliApiClient(session = fixture.session, client = fixture.client)))
+        val rows = source.load(request("later")).items
+        suspend fun dimensions(row: BrowseItem): List<String?> {
+            val args = requireNotNull(source.resolveDestination(row, 42)).second
+            return listOf(args["dimensionWidth"], args["dimensionHeight"], args["isVertical"])
+        }
+        val rotated = listOf("900", "1200", "true")
+        assertEquals(rotated, dimensions(rows.first()))
+        assertEquals(rotated, dimensions(rows.first().withLibraryPlayback("laterSearch", mapOf("mid" to "42"), 0, true)))
+        assertEquals(rotated, dimensions(requireNotNull(BrowseState(items = rows).watchLaterStart(42, 2))))
+        assertEquals(listOf(null, null, "false"), dimensions(rows.last()))
+        assertEquals(1, fixture.libraryRequests().size)
+    }
+
     @Test fun watchLaterPlayAllUsesAllCountAndTabOrderWithoutAnItemAnchor() {
         val rows = listOf(
             BrowseItem("1", "无分P", raw = json("""{"aid":1}""")),
