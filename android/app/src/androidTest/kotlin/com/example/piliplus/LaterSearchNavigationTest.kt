@@ -307,7 +307,7 @@ class LaterSearchNavigationTest {
         await(hasText("已选: 1"))
         compose.onAllNodes(row).onFirst().performClick()
         await(hasText("已选: 2"))
-        click("移除")
+        compose.onNode(hasText("移除") and hasClickAction()).assertIsDisplayed().assertIsEnabled().performClick()
         await(hasText(BATCH))
         compose.onNodeWithText(BATCH).assertIsDisplayed()
         compose.onNodeWithText("确认").assertIsDisplayed()
