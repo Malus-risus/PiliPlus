@@ -36,6 +36,7 @@ class LaterSearchNavigationTest {
 
     private val requests = CopyOnWriteArrayList<String>()
     private val unexpected = CopyOnWriteArrayList<String>()
+    private var episodeRows = false
     private val row = hasText("命中", substring = true)
     private val remove = hasContentDescription("移除")
     private val search = hasContentDescription("搜索")
@@ -71,6 +72,62 @@ class LaterSearchNavigationTest {
     @Test fun videoKeepsItsPlaceButDropsTheOldQueueWhenMainChanges() = checkQueues(reimport = false)
 
     @Test fun renewedCredentialsCannotInheritTheOldVideoQueue() = checkQueues(reimport = true)
+
+    @Test fun laterListResolvesEpisodesAndCoursesWithoutAQueue() = checkEpisodeRows(searching = false)
+
+    @Test fun laterSearchResolvesEpisodesAndCoursesWithoutAQueue() = checkEpisodeRows(searching = true)
+
+    private fun checkEpisodeRows(searching: Boolean) {
+        episodeRows = true
+        withLater {
+            val expected = mutableListOf("100:list")
+            val grid = hasScrollToIndexAction() and hasAnyDescendant(remove) and
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+            val invalid = if (searching) "无效跳转" else "列表100"
+            if (searching) {
+                enterQuery()
+                await(hasText(invalid))
+                compose.onNode(grid).performScrollToIndex(4)
+                expected += listOf("100:search:1", "100:search:2")
+                compose.waitUntil("empty second page", 10_000) {
+                    assertEquals(emptyList<String>(), unexpected.toList())
+                    "100:search:2" in requests && client.dispatcher.runningCallsCount() == 0
+                }
+                compose.onNode(grid).performScrollToIndex(0)
+            }
+            click(invalid)
+            compose.onNodeWithText(invalid).assertIsDisplayed()
+            compose.onNodeWithText("BV4").assertDoesNotExist()
+            assertEquals(expected, requests.toList())
+
+            fun open(title: String, query: String, season: Int, episode: Int, kind: String = "pgc") {
+                compose.onNode(grid).performScrollToNode(hasText(title))
+                click(title)
+                val path = "200:/$kind/view/web/season?"
+                expected += path + query
+                expected += path + "season_id=$season&ep_id=$episode"
+                await(grid, 0)
+                compose.waitUntil("player metadata for $title", 10_000) {
+                    assertEquals(emptyList<String>(), unexpected.toList())
+                    compose.onAllNodesWithText("测试剧集$episode").fetchSemanticsNodes().isNotEmpty()
+                }
+                if (kind == "pgc") {
+                    await(hasText("BV$episode"))
+                    compose.onNodeWithText("BV$episode").assertIsDisplayed()
+                }
+                compose.onNodeWithText("稍后再看").assertDoesNotExist()
+                assertEquals(expected, requests.toList())
+                compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+                await(grid)
+                compose.onNode(if (searching) hasSetTextAction() else hasTestTag("page-frame-title")).assertIsDisplayed()
+            }
+            open("剧集跳转", "ep_id=12", 42, 12)
+            open("整季跳转", "season_id=42", 42, 13)
+            open("直接集号", "ep_id=11", 42, 11)
+            open("课程跳转", "season_id=5", 5, 52, "pugv")
+            expected
+        }
+    }
 
     private fun checkQueues(reimport: Boolean) = withLaterSearch { graph ->
         fun open(credential: Int, aid: Int) {
@@ -179,6 +236,7 @@ class LaterSearchNavigationTest {
                 "navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
                 "mineTabs" to JsonArray(emptyList()),
             ))
+            if (episodeRows) graph.settings.setBoolean("enablePlayAll", true)
             graph.sessions.importAccounts(account(100, AccountRole.MAIN))
             graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
             assertEquals(100L, graph.sessions.accountFor(AccountRole.MAIN)?.mid)
@@ -208,7 +266,7 @@ class LaterSearchNavigationTest {
         compose.onNodeWithText("列表$credential").assertIsDisplayed()
     }
 
-    private fun submitSearch(credential: Int) {
+    private fun enterQuery() {
         compose.onNode(search).assertIsDisplayed().performClick()
         await(hasSetTextAction() and isFocused())
         val input = compose.onNode(hasSetTextAction()).assertIsDisplayed()
@@ -216,6 +274,10 @@ class LaterSearchNavigationTest {
         input.performTextInput(QUERY)
         assertEquals(QUERY, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
         compose.onNode(search).assertIsDisplayed().performClick()
+    }
+
+    private fun submitSearch(credential: Int) {
+        enterQuery()
         compose.waitUntil("empty third page for $credential after two short pages", 10_000) {
             assertEquals(emptyList<String>(), unexpected.toList())
             "$credential:search:3" in requests && client.dispatcher.runningCallsCount() == 0
@@ -271,10 +333,12 @@ class LaterSearchNavigationTest {
             throw IOException(message)
         }
         if (!url.isHttps || url.host != "api.bilibili.com" || url.port != 443) reject("Unexpected host")
+        fun response(body: String) = Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+            .code(200).message("OK").body(body.toResponseBody()).build()
         // Exercise the player queue without fetching any media or starting playback.
         if (request.method == "GET" && url.encodedPath == BiliEndpoints.videoIntro) {
-            return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
-                .code(200).message("OK").body("""{"code":-400,"message":"测试视频"}""".toResponseBody()).build()
+            if (episodeRows) reject("Unexpected UGC video")
+            return@addInterceptor response("""{"code":-400,"message":"测试视频"}""")
         }
         val session = request.tag(NetworkSession::class.java) ?: reject("Missing session")
         val credential = when (session.accessKey) {
@@ -292,7 +356,22 @@ class LaterSearchNavigationTest {
                 """{"isLogin":true,"mid":$mid,"uname":"我的$credential","wbi_img":{
                     "img_url":"https://i.invalid/$IMG.png","sub_url":"https://i.invalid/$SUB.png"}}"""
             get && url.encodedPath == BiliEndpoints.userStatOwner -> """{"dynamic_count":0}"""
+            episodeRows && get && (url.encodedPath == BiliEndpoints.pgcInfo || url.encodedPath == BiliEndpoints.pugvInfo) -> {
+                requests += "$credential:${url.encodedPath}?${url.encodedQuery}"
+                // The player re-reads the resolved season and episode. Stop there, before any stream request.
+                if (url.querySize == 2) {
+                    val ep = url.queryParameter("ep_id") ?: reject("Missing player episode")
+                    return@addInterceptor response("""{"code":-400,"message":"测试剧集$ep"}""")
+                }
+                if (url.encodedPath == BiliEndpoints.pgcInfo) return@addInterceptor response(
+                    """{"code":0,"result":{"season_id":42,"user_status":{"progress":{"last_ep_id":13}},"episodes":[
+                        {"ep_id":11,"cid":110,"bvid":"BV11"},{"ep_id":12,"cid":120,"bvid":"BV12"},
+                        {"ep_id":13,"cid":130,"bvid":"BV13"}]}}""")
+                """{"season_id":5,"user_status":{"progress":{"last_ep_id":52}},"episodes":[
+                    {"id":51,"aid":5,"cid":510},{"id":52,"aid":170001,"cid":520}]}"""
+            }
             get && url.encodedPath == BiliEndpoints.mediaList -> {
+                if (episodeRows) reject("Unexpected watch-later queue")
                 val aid = if (credential == 100) 11 else 33
                 val expected = mapOf("mobi_app" to "web", "type" to "2", "biz_id" to mid.toString(),
                     "oid" to aid.toString(), "ps" to "20", "direction" to "false", "desc" to "false",
@@ -315,11 +394,16 @@ class LaterSearchNavigationTest {
                 if (key.isEmpty() && pn == "1") {
                     requests += "$credential:list"
                     if ("$credential:clear" in requests) """{"count":0,"list":[]}"""
+                    else if (episodeRows) episodePage("列表$credential")
                     else """{"count":1,"list":[{"aid":91,"bvid":"BV91","cid":901,"title":"列表$credential"}]}"""
                 } else {
                     if (key != QUERY) reject("Unexpected keyword")
                     requests += "$credential:search:$pn"
-                    when (pn) {
+                    if (episodeRows) when (pn) {
+                        "1" -> episodePage("无效跳转")
+                        "2" -> page(credential)
+                        else -> reject("Unexpected search page $pn")
+                    } else when (pn) {
                         "1" -> page(credential, 44)
                         "2" -> page(credential, 11, 33, 22)
                         "3" -> page(credential)
@@ -345,8 +429,7 @@ class LaterSearchNavigationTest {
             }
             else -> reject("Unexpected request")
         }
-        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-            .body("""{"code":0,"data":$data}""".toResponseBody()).build()
+        response("""{"code":0,"data":$data}""")
     }.build()
 
     private companion object {
@@ -357,6 +440,13 @@ class LaterSearchNavigationTest {
         const val SUB = "4932caff0ff746eab6f01bf08b70ac45"
 
         fun reads(id: Int) = listOf("$id:list", "$id:search:1", "$id:search:2", "$id:search:3")
+
+        fun episodePage(invalid: String) = """{"count":5,"list":[
+            {"aid":4,"cid":40,"bvid":"BV4","title":"$invalid","is_pgc":true,"redirect_url":"https://www.bilibili.com/video/av4"},
+            {"aid":2,"cid":20,"title":"剧集跳转","is_pgc":true,"redirect_url":"https://www.bilibili.com/bangumi/play/ep12"},
+            {"aid":3,"cid":30,"title":"整季跳转","is_pgc":true,"redirect_url":"https://www.bilibili.com/bangumi/play/ss42"},
+            {"aid":1,"cid":10,"title":"直接集号 第1话","is_pgc":true,"bangumi":{"ep_id":11,"season":{"title":"直接集号"}},"redirect_url":"/play/ep99"},
+            {"aid":5,"cid":50,"title":"课程跳转","is_pugv":true}]}"""
 
         fun page(credential: Int, vararg aids: Int) = aids.joinToString(",", """{"count":1,"list":[""", "]}") { aid ->
             """{"aid":$aid,"bvid":"BV$aid","cid":${aid + 100},"title":"命中$credential-$aid"}"""
