@@ -51,7 +51,6 @@ jobs:
       - &record_checkout
         name: Record and verify checked-out commit
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           sha=$(git rev-parse HEAD)
@@ -66,7 +65,11 @@ jobs:
           cat android/checkout-details.txt >> "$GITHUB_STEP_SUMMARY"
           test "$sha" = "$GITHUB_SHA"
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            test "$parents" = "$PR_BASE $PR_HEAD"
+            # The PR event can report the merge base instead of the target branch tip.
+            target=$(git ls-remote --exit-code --refs origin "refs/heads/$GITHUB_BASE_REF")
+            base=$(cut -f1 <<< "$target")
+            printf 'Target %s: %s, PR head: %s\n' "$GITHUB_BASE_REF" "$base" "$PR_HEAD" | tee -a android/checkout-details.txt
+            test "$parents" = "$base $PR_HEAD"
           fi
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
