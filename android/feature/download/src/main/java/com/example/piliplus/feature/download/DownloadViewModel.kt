@@ -472,8 +472,8 @@ internal class DownloadViewModel private constructor(
     fun resume(id: String) = groupOperation(id, "无法继续下载") { group ->
         for (entry in group.parts.filterNot(OfflineDownload::complete)) {
             if (entry.pendingPreparation) OfflineDownloads.resumePreparation(context, repository, videoDanmaku, entry)
-            else if (entry.failed) OfflineDownloads.retry(context, repository, entry.id)
-            else withContext(Dispatchers.Main.immediate) { OfflineDownloads.resume(context, entry.id) }
+            else if (entry.failed) OfflineDownloads.retry(context, repository, entry)
+            else withContext(Dispatchers.IO) { OfflineDownloads.resume(context, entry) }
         }
     }
     private fun groupOperation(id: String, fallback: String, operation: suspend (DownloadGroup) -> Unit) {

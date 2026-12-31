@@ -269,6 +269,7 @@ object OfflineDownloads {
     private var indexedEntries: List<OfflineDownload> = emptyList()
     private val pending = linkedMapOf<String, OfflineDownload>()
     private val cancellationCommands = mutableSetOf<String>()
+    private val retries = mutableMapOf<String, Job>()
     private val advanceAfterRemoval = mutableSetOf<String>()
     private var removingBatch = false
     private var completedDuringBatch = false
@@ -538,6 +539,9 @@ object OfflineDownloads {
         val completed = first.isCompleteGroup(current)
         for (part in current) {
             DownloadService.sendRemoveDownload(context, BiliDownloadService::class.java, part.id, false)
+            // The index may still show FAILED until the service consumes the command.
+            cancellationCommands += part.id
+            retries.remove(part.id)?.cancel()
         }
         // Flutter clears progress for cached entries, not when cancelling the download queue.
         if (completed) OfflinePlaybackProgress.delete(context, first.cid)
@@ -875,21 +879,47 @@ object OfflineDownloads {
     }
 
     /** Refresh signed media URLs before retrying; other completed parts remain in the download index. */
-    suspend fun retry(context: Context, repository: BiliRepository, id: String) {
+    suspend fun retry(context: Context, repository: BiliRepository, entry: OfflineDownload) {
         val activeManager = withContext(Dispatchers.Main.immediate) { manager(context) }
-        val replacement = withContext(Dispatchers.IO) {
-            val previous = requireNotNull(activeManager.downloadIndex.getDownload(id)) { "下载记录不存在" }
-            val metadata = Json.parseToJsonElement(previous.request.data.decodeToString()).jsonObject
-            val source = downloadSource(metadata, repository.downloadUrl(metadata))
-            val partCount = if (source.video.isEmpty()) source.progressive.size else 1
-            require(partCount.toLong() == metadata.number("parts", 1)) { "播放地址的分段结构已变化，请在播放器中重新添加此视频" }
-            requireNotNull(requests(context, repository, source, metadata).firstOrNull { it.id == id }) {
-                "播放地址的分段结构已变化，请在播放器中重新添加此视频"
+        withContext(Dispatchers.IO) {
+            val job = checkNotNull(coroutineContext[Job])
+            val id = entry.id
+            val previous = synchronized(this@OfflineDownloads) {
+                val current = activeManager.downloadIndex.getDownload(id)
+                check(current != null && current.state == Download.STATE_FAILED &&
+                    current.startTimeMs == entry.startTimeMs && current.updateTimeMs == entry.updateTimeMs &&
+                    current.request.uri == entry.uri && id !in cancellationCommands && id !in retries &&
+                    entries.value.any { it.failed && it.sameRequest(entry) }
+                ) { "下载记录已变化，请重新选择" }
+                retries[id] = job
+                current
             }
-        }
-        withContext(Dispatchers.Main.immediate) {
-            if (activeManager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
-            DownloadService.sendAddDownload(context, BiliDownloadService::class.java, replacement, true)
+            var replacement: DownloadRequest? = null
+            var submitted = false
+            try {
+                val metadata = Json.parseToJsonElement(previous.request.data.decodeToString()).jsonObject
+                val source = downloadSource(metadata, repository.downloadUrl(metadata))
+                job.ensureActive()
+                val partCount = if (source.video.isEmpty()) source.progressive.size else 1
+                require(partCount.toLong() == metadata.number("parts", 1)) { "播放地址的分段结构已变化，请在播放器中重新添加此视频" }
+                val request = requireNotNull(requests(context, repository, source, metadata).firstOrNull { it.id == id }) {
+                    "播放地址的分段结构已变化，请在播放器中重新添加此视频"
+                }
+                replacement = request
+                synchronized(this@OfflineDownloads) {
+                    job.ensureActive()
+                    val current = activeManager.downloadIndex.getDownload(id)
+                    if (retries[id] !== job || current == null || current.state != Download.STATE_FAILED ||
+                        current.startTimeMs != previous.startTimeMs || current.updateTimeMs != previous.updateTimeMs ||
+                        current.request != previous.request) return@synchronized
+                    if (activeManager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+                    DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
+                    submitted = true
+                }
+            } finally {
+                synchronized(this@OfflineDownloads) { if (retries[id] === job) retries.remove(id) }
+                if (!submitted) replacement?.let { deleteManifest(context, it, entry.groupId, it.metadata()) }
+            }
         }
     }
 
@@ -904,12 +934,17 @@ object OfflineDownloads {
             }
         } else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, entry.id, USER_PAUSE, false)
     }
-    fun resume(context: Context, id: String) {
-        val manager = manager(context)
+
+    @Synchronized
+    fun resume(context: Context, entry: OfflineDownload) {
+        val manager = checkNotNull(downloadManager)
+        val current = manager.downloadIndex.getDownload(entry.id)
+        check(current != null && current.startTimeMs == entry.startTimeMs && current.request.uri == entry.uri &&
+            entry.id !in cancellationCommands && current.state != Download.STATE_FAILED &&
+            current.state != Download.STATE_REMOVING && current.state != Download.STATE_COMPLETED
+        ) { "下载记录已变化，请重新选择" }
         if (manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
-        val previous = manager.downloadIndex.getDownload(id)
-        if (previous?.state == Download.STATE_FAILED) DownloadService.sendAddDownload(context, BiliDownloadService::class.java, previous.request, true)
-        else DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, id, Download.STOP_REASON_NONE, true)
+        DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, entry.id, Download.STOP_REASON_NONE, true)
     }
     fun pauseAll(context: Context) { DownloadService.sendPauseDownloads(context, BiliDownloadService::class.java, false) }
     fun resumeAll(context: Context) { DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true) }
