@@ -96,8 +96,17 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: Record runner memory
         run: free -h
+      # Compile with caching before the uncached checks make the same tasks up-to-date.
+      # Keep packaging in a separate process to avoid sharing the test and lint heap.
+      - name: Assemble debug APK
+        id: debug_apk
+        timeout-minutes: 25
+        run: >-
+          gradle --no-daemon --build-cache -p android --stacktrace --no-parallel --max-workers=2
+          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:assembleDebug
       - name: Run JVM tests and lint
         id: checks
+        if: ${{ !cancelled() && steps.debug_apk.outcome != 'skipped' }}
         # Collect fresh results from independent modules even when one check fails.
         run: gradle --no-daemon --no-build-cache -p android --stacktrace --continue testDebugUnitTest lintDebug
       - name: Require JVM test and lint XML reports
@@ -161,12 +170,6 @@ jobs:
               print(*summary, sep='\n', file=output)
           if problems:
               raise SystemExit('\n'.join(problems))
-      # Separate invocations release the test or lint heap before APK packaging.
-      - name: Assemble debug APK
-        timeout-minutes: 25
-        run: >-
-          gradle --no-daemon -p android --stacktrace --no-parallel --max-workers=2
-          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:assembleDebug
       - name: Upload installable debug APK
         if: success()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
