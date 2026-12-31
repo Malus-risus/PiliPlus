@@ -125,7 +125,7 @@ internal fun ReplyEditor(
     frame: (suspend () -> android.graphics.Bitmap?)? = null,
 ) {
     val context = LocalContext.current.applicationContext
-    val emoteOwner = rememberReplyEmoteOwner(api)
+    val editorOwner = rememberReplyEditorOwner(api)
     var panel by remember { mutableStateOf(ReplyPanel.Keyboard) }
     val focus = remember { FocusRequester() }
     val colors = MaterialTheme.colorScheme
@@ -214,7 +214,7 @@ internal fun ReplyEditor(
                         }
                     }) { vm.changeReply(draft.copy(pictures = it)) }
                     if (panel == ReplyPanel.Emote) Box(Modifier.height(panelHeight)) {
-                        ReplyEmotePanel(api, emoteOwner, navigate) { text, url, _ ->
+                        ReplyEmotePanel(api, editorOwner, navigate) { text, url, _ ->
                             vm.changeReply(draft.insertEmote(text, url))
                         }
                     }
@@ -238,14 +238,14 @@ internal fun ReplyEditor(
             } ?: args["uploaderMid"]?.toLongOrNull()?.let {
                 ReplyMention(args["uploaderName"].orEmpty(), it, args["uploaderFace"].orEmpty())
             }
-            ReplyMentionPicker(api, top, mentionScroll, { panel = ReplyPanel.Keyboard }) { users ->
+            ReplyMentionPicker(api, editorOwner, top, mentionScroll, { panel = ReplyPanel.Keyboard }) { users ->
                 vm.changeReply(draft.insertMentions(users, typedAt))
                 typedAt = false
                 panel = ReplyPanel.Keyboard
             }
         }
         if (panel == ReplyPanel.Search && settings != null && oid != null) {
-            ReplySearchPicker(api, settings, oid, type, { panel = ReplyPanel.More }) { title, url ->
+            ReplySearchPicker(api, editorOwner, settings, oid, type, { panel = ReplyPanel.More }) { title, url ->
                 vm.changeReply(draft.insert("$title ", "$url "))
                 panel = ReplyPanel.Keyboard
             }

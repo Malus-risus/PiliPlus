@@ -548,11 +548,12 @@ private fun homeBrowsePreferences(preferences: AppPreferences, tabs: List<Browse
 }
 
 @Composable
-private fun rememberReplySource(graph: AppGraph): BiliBrowseDataSource {
+internal fun rememberReplySource(graph: AppGraph, roleKey: String): BiliBrowseDataSource {
     val context = LocalContext.current.applicationContext
-    return remember(graph) {
-        BiliBrowseDataSource(graph.repository,
-            replyGrpc = com.example.piliplus.core.data.ReplyGrpc(graph.api, graph.settings::deviceBuvid),
+    return remember(graph, roleKey) {
+        val repository = graph.replyRepository(roleKey)
+        BiliBrowseDataSource(repository,
+            replyGrpc = com.example.piliplus.core.data.ReplyGrpc(repository.api, graph.settings::deviceBuvid),
             replyContext = context,
             replyPreferences = { graph.settings.preferences.value })
     }
@@ -584,6 +585,7 @@ private fun AppDestination(
     onFolderResultConsumed: () -> Unit,
     onFolderSaved: (String?) -> Unit,
 ) {
+    val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
     val playerPreferences = remember(preferences) {
         PlayerPreferences(
             videoQuality = preferences.defaultVideoQuality,
@@ -679,7 +681,7 @@ private fun AppDestination(
             onOpenOwner = { mid, _ -> navigate("member", mapOf("mid" to mid.toString())) },
         )
         "video" -> {
-            val replySource = rememberReplySource(graph)
+            val replySource = rememberReplySource(graph, replyRoleKey)
             val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
             val images = MineImages(preferences.int("defaultPicQa", 10), preferences.long("reduceLuxColor", 0xffffffffL))
             val bvid = args["bvid"].orEmpty()
@@ -736,22 +738,26 @@ private fun AppDestination(
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 replies = { target, list, onCount, position, frame, openThread ->
-                    BrowseScreen(
-                        "reply", target - listOf("videoPart", "videoEpisode"), navigate, graph.api, currentMid = main?.mid,
-                        sessionKey = main?.roleKey ?: "guest",
-                        replyOrigin = target,
-                        dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
-                        listState = list, searchSettings = graph.settings, searchFeedback = feedback,
-                        videoReplies = true, onReplyCount = onCount, videoPositionMs = position, videoFrame = frame,
-                        onOpenVideoThread = openThread,
-                    )
+                    key(replyRoleKey) {
+                        BrowseScreen(
+                            "reply", target - listOf("videoPart", "videoEpisode"), navigate, graph.api, currentMid = main?.mid,
+                            sessionKey = replyRoleKey,
+                            replyOrigin = target,
+                            dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                            listState = list, searchSettings = graph.settings, searchFeedback = feedback,
+                            videoReplies = true, onReplyCount = onCount, videoPositionMs = position, videoFrame = frame,
+                            onOpenVideoThread = openThread,
+                        )
+                    }
                 },
                 replyThread = { target, origin, position, dismiss ->
-                    BrowseScreen("replyDetail", target, navigate, graph.api, currentMid = main?.mid,
-                        sessionKey = main?.roleKey ?: "guest",
-                        dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
-                        searchSettings = graph.settings, searchFeedback = feedback, videoPositionMs = position,
-                        replyOrigin = origin, dismissVideoThread = dismiss)
+                    key(replyRoleKey) {
+                        BrowseScreen("replyDetail", target, navigate, graph.api, currentMid = main?.mid,
+                            sessionKey = replyRoleKey,
+                            dataSource = replySource, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                            searchSettings = graph.settings, searchFeedback = feedback, videoPositionMs = position,
+                            replyOrigin = origin, dismissVideoThread = dismiss)
+                    }
                 },
                 onAudio = { videoId, cid, startMs ->
                     navigate("audio", buildMap {
@@ -952,19 +958,23 @@ private fun AppDestination(
                         preferences.barHideType == 1, collapseHeader = false,
                     )
                 }
-                val sessionKey = if (name == "member") main?.roleKey ?: "guest" else null
+                val sessionKey = when (name) {
+                    "reply", "replyDetail" -> replyRoleKey
+                    "member" -> main?.roleKey ?: "guest"
+                    else -> null
+                }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = graph.api,
                         sessionKey = sessionKey,
                         dataSource = when (name) {
-                            "reply", "replyDetail" -> rememberReplySource(graph)
+                            "reply", "replyDetail" -> rememberReplySource(graph, replyRoleKey)
                             "member" -> remember(graph) {
                                 BiliBrowseDataSource(BiliRepository(graph.api.boundTo(BiliEndpoints.memberInfo)))
                             }
                             else -> BrowseDataSource.Unavailable
                         },
-                        currentMid = if (name in setOf("member", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
+                        currentMid = if (name in setOf("reply", "replyDetail", "member", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
                         showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),

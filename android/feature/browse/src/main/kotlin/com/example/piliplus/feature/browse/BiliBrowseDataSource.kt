@@ -31,6 +31,7 @@ class BiliBrowseDataSource(
     private val replyPreferences: () -> AppPreferences = { AppPreferences() },
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
+    internal val replyApi get() = repository.api
     private val dynamicSource = BrowseDynamicSource(repository)
     private val memberSource = BrowseMemberSource(repository)
     private val librarySource = BrowseLibrarySource(repository, clockSeconds)

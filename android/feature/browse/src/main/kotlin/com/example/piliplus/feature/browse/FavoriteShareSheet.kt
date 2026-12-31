@@ -50,7 +50,7 @@ internal fun DynamicShareEditor(
     topMention: ReplyMention? = null, toolbarEnd: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
-    val emoteOwner = rememberReplyEmoteOwner(api)
+    val editorOwner = rememberReplyEditorOwner(api)
     var expanded by rememberSaveable { mutableStateOf(false) }
     var emoji by rememberSaveable { mutableStateOf(false) }
     var mention by rememberSaveable { mutableStateOf(false) }
@@ -124,13 +124,13 @@ internal fun DynamicShareEditor(
                     }
                 }
                 if (emoji) Box(Modifier.height(panelHeight)) {
-                    ReplyEmotePanel(api, emoteOwner, navigate) { text, url, _ ->
+                    ReplyEmotePanel(api, editorOwner, navigate) { text, url, _ ->
                         update(draft.insertEmote(text, url))
                     }
                 }
             }
         }
-        if (mention) ReplyMentionPicker(api, topMention, mentionList, onDismiss = { mention = false }) { users ->
+        if (mention) ReplyMentionPicker(api, editorOwner, topMention, mentionList, onDismiss = { mention = false }) { users ->
             update(draft.insertMentions(users, typedAt))
             typedAt = false
             mention = false

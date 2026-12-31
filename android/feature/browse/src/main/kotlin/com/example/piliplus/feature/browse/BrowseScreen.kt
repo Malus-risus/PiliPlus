@@ -583,6 +583,7 @@ fun BrowseScreen(
                 // A dialogue has its own cursor and scroll target, independent of the opening deep link.
                 val dialogArgs = args - listOf("secondRpId", "comment_secondary_id", "anchor") + ("dialog" to dialog)
                 BrowseScreen("replyDetail", dialogArgs, navigate, api, currentMid = currentMid,
+                    sessionKey = sessionKey,
                     dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                     searchSettings = searchSettings, searchFeedback = searchFeedback, videoPositionMs = videoPositionMs,
                     replyOrigin = replyOrigin)
@@ -621,7 +622,8 @@ fun BrowseScreen(
         dismissButton = { TextButton(onClick = { vm.confirmThread(false) }) { Text("取消") } },
     )
     if (replies) vm.editor.collectAsStateWithLifecycle().value?.let { editor ->
-        ReplyEditor(editor, state, vm, api, searchSettings, args, navigate, videoPositionMs, videoFrame)
+        val editorApi = (source as? BiliBrowseDataSource)?.replyApi ?: api
+        ReplyEditor(editor, state, vm, editorApi, searchSettings, args, navigate, videoPositionMs, videoFrame)
     }
     prompt?.let {
         ActionDialog(it, vm.capabilities, state.busy, onDismiss = { prompt = null }) { values ->

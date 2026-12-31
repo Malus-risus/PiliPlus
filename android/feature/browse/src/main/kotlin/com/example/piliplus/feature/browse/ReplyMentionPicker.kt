@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -151,11 +152,11 @@ internal class ReplyMentionPickerViewModel(
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ReplyMentionPicker(
-    api: BiliApiClient, top: ReplyMention?, listState: LazyListState,
+    api: BiliApiClient, owner: ViewModelStoreOwner, top: ReplyMention?, listState: LazyListState,
     onDismiss: () -> Unit, onChoose: (List<ReplyMention>) -> Unit,
 ) {
     val factory = remember(api) { ReplyMentionPickerViewModel.factory(api) }
-    val model: ReplyMentionPickerViewModel = viewModel(factory = factory)
+    val model: ReplyMentionPickerViewModel = viewModel(viewModelStoreOwner = owner, factory = factory)
     val state by model.state.collectAsStateWithLifecycle()
     val choose: (List<ReplyMention>) -> Unit = { users ->
         onChoose(users)

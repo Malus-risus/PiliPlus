@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -119,10 +120,10 @@ internal class ReplySearchPickerViewModel(
 @Composable
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun ReplySearchPicker(
-    api: BiliApiClient, settings: SettingsRepository, oid: Long, type: Int,
+    api: BiliApiClient, owner: ViewModelStoreOwner, settings: SettingsRepository, oid: Long, type: Int,
     onDismiss: () -> Unit, onChoose: (title: String, url: String) -> Unit,
 ) {
-    val model: ReplySearchPickerViewModel = viewModel(key = "reply-search-$type-$oid-${System.identityHashCode(api)}") {
+    val model: ReplySearchPickerViewModel = viewModel(viewModelStoreOwner = owner, key = "reply-search-$type-$oid") {
         ReplySearchPickerViewModel(ReplyGrpc(api, settings::deviceBuvid)::search, oid, type)
     }
     val states by model.state.collectAsStateWithLifecycle()

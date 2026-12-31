@@ -111,7 +111,7 @@ internal class ReplyEmotePanelViewModel(private val api: BiliApiClient) : ViewMo
 }
 
 @Composable
-internal fun rememberReplyEmoteOwner(api: BiliApiClient): ViewModelStoreOwner {
+internal fun rememberReplyEditorOwner(api: BiliApiClient): ViewModelStoreOwner {
     val owner = remember(api) {
         object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
     }
