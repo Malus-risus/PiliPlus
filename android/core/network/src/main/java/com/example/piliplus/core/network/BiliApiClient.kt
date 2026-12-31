@@ -223,7 +223,8 @@ class BiliApiClient(
                 endpoint.encodedPath == BiliEndpoints.toViewDel || endpoint.encodedPath == BiliEndpoints.toViewClear ||
                 endpoint.encodedPath == BiliEndpoints.copyToview || endpoint.encodedPath == BiliEndpoints.moveToview ||
                 endpoint.encodedPath == BiliEndpoints.delSysMsg ||
-                endpoint.encodedPath == BiliEndpoints.liveLikeReport.toHttpUrl().encodedPath) {
+                endpoint.encodedPath == BiliEndpoints.liveLikeReport.toHttpUrl().encodedPath ||
+                endpoint.encodedPath == BiliEndpoints.roomEntryAction.toHttpUrl().encodedPath) {
                 putIfAbsent("csrf", csrf.orEmpty())
             } else if (!csrf.isNullOrEmpty()) {
                 putIfAbsent("csrf", csrf)

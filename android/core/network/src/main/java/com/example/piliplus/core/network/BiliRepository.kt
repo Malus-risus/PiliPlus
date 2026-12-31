@@ -5,6 +5,7 @@ import java.util.Base64
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -27,7 +28,7 @@ class BiliRepository(
     val api: BiliApiClient,
     private val bindReplyHistory: () -> ReplyHistoryWrite? = { null },
     private val operationScope: CoroutineScope? = null,
-    private val heartbeatApi: () -> BiliApiClient? = { api.takeUnless { it.session === AnonymousSession } },
+    private val heartbeatApi: (String) -> BiliApiClient? = { api.takeUnless { it.session === AnonymousSession } },
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -127,12 +128,12 @@ class BiliRepository(
         throw ApiException(reason.int("code", -1), reason.string("message", "该剧集当前无法播放"), business)
     }
 
-    fun canReportPlayback(): Boolean = heartbeatApi() != null
+    fun canReportPlayback(): Boolean = heartbeatApi(BiliEndpoints.heartBeat) != null
 
     suspend fun heartbeat(
         bvid: String, cid: Long, playedSeconds: Long,
         epId: Long? = null, seasonId: Long? = null, pugvAid: Long? = null,
-    ): JsonObject? = heartbeatApi()?.post(BiliEndpoints.heartBeat, mapOf(
+    ): JsonObject? = heartbeatApi(BiliEndpoints.heartBeat)?.post(BiliEndpoints.heartBeat, mapOf(
         (if (pugvAid != null) "aid" to pugvAid else "bvid" to bvid),
         "cid" to cid, "played_time" to playedSeconds,
         "type" to when { pugvAid != null -> 10; epId != null -> 4; else -> 3 },
@@ -424,6 +425,24 @@ class BiliRepository(
         mapOf("page" to page, "page_size" to 30, "platform" to "web"))
     suspend fun liveFollow(page: Int = 1): JsonObject = api.get(BiliEndpoints.liveFollow,
         mapOf("page" to page, "page_size" to 9, "ignoreRecord" to 1, "hit_ab" to true))
+    suspend fun reportLiveEntry(roomId: Long) {
+        val path = BiliEndpoints.roomEntryAction
+        val client = heartbeatApi(path) ?: return
+        suspend fun send() {
+            try {
+                client.postJson(path, buildJsonObject {
+                    put("room_id", roomId)
+                    put("platform", "pc")
+                })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Flutter leaves live playback unaffected by history failures.
+            }
+        }
+        if (operationScope == null) send() else operationScope.launch(start = CoroutineStart.UNDISPATCHED) { send() }
+    }
+
     suspend fun livePlayInfo(roomId: Long, quality: Int = 10000, onlyAudio: Boolean = false): JsonObject =
         api.get(BiliEndpoints.liveRoomInfo, mapOf("room_id" to roomId, "protocol" to "0,1", "format" to "0,1,2",
             "codec" to "0,1,2", "qn" to quality, "platform" to "web", "ptype" to 8, "dolby" to 5,

@@ -174,6 +174,8 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
     }
 
     fun load(roomId: Long, quality: Int, force: Boolean = false, preferredStream: List<String> = emptyList(), onlyAudio: Boolean = false) {
+        // The screen owns one model per room. Refreshes and quality changes are not new visits.
+        if (request == null && roomId > 0) viewModelScope.launch { repository.reportLiveEntry(roomId) }
         request?.cancel()
         request = viewModelScope.launch {
             mutableState.update { it.copy(loading = true, error = null) }
