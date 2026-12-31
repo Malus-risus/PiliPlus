@@ -213,33 +213,47 @@ jobs:
             bash android/ci/verify-offline-restart.sh || restart=$?;
             echo "Connected exit $connected, restart exit $restart";
             test "$connected" -eq 0 && test "$restart" -eq 0
-      - name: Require executed instrumentation tests in both modules
+      - name: Check both instrumentation reports and all restart pairs
         if: ${{ !cancelled() && steps.instrumentation.outcome != 'skipped' }}
         shell: python
         run: |
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
+          problems = []
           for module in ('app', 'feature/account'):
               results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
               executed = 0
               for report in sorted(results.glob('TEST-*.xml')):
-                  root = ET.parse(report).getroot()
+                  try:
+                      root = ET.parse(report).getroot()
+                  except (OSError, ET.ParseError) as error:
+                      problems.append(f'{report}: {error}')
+                      continue
                   suites = root.findall('testsuite')
                   if root.tag != 'testsuites' or not suites:
-                      raise SystemExit(f'{report}: missing device test suites')
+                      problems.append(f'{report}: missing device test suites')
                   for suite in (root, *suites):
                       name = suite.get('name', suite.tag)
                       cases = suite.findall('testsuite/testcase' if suite is root else 'testcase')
-                      if suite.get('tests') != str(len(cases)):
-                          raise SystemExit(f'{report}: {name} declares {suite.get("tests")} tests, found {len(cases)}')
+                      if not cases or suite.get('tests') != str(len(cases)):
+                          problems.append(f'{report}: {name} declares {suite.get("tests")} tests, found {len(cases)}')
                       for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
                           if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
-                              raise SystemExit(f'{report}: {name} must have zero {field} in declaration and cases')
+                              problems.append(f'{report}: {name} must have zero {field} in declaration and cases')
                   executed += len(root.findall('testsuite/testcase'))
-              print(f'{module}: {executed} tests executed')
+              print(f'{module}: {executed} cases reported')
               if not executed:
-                  raise SystemExit(f'{module}: missing or empty device test results')
+                  problems.append(f'{module}: missing or empty device test results')
+
+          status = Path('android/app/build/outputs/offline-restart/status.txt')
+          pairs = status.read_text().splitlines() if status.is_file() else []
+          print(f'Restarts: {len(pairs)} pairs reported')
+          if len(pairs) != 8 or len(set(pairs)) != 8:
+              problems.append('Expected eight distinct restart pairs')
+          problems.extend(line for line in pairs if not line.endswith(' write=passed read=passed'))
+          if problems:
+              raise SystemExit('\n'.join(problems))
       - name: Upload emulator reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
