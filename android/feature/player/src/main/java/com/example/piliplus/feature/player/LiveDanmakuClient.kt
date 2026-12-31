@@ -207,7 +207,10 @@ private fun JsonObject.copyEmote(): JsonObject? {
 }
 
 /** protover=2 requests zlib; callbacks from a replaced socket cannot alter the new connection. */
-internal class LiveDanmakuClient(private val repository: BiliRepository, private val roomId: Long, private val scope: CoroutineScope) : Closeable {
+internal class LiveDanmakuClient(
+    private val repository: BiliRepository, private val roomId: Long, private val uid: Long,
+    private val scope: CoroutineScope, private val current: () -> Boolean,
+) : Closeable {
     private val client = OkHttpClient.Builder().readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
     private val mutableEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     private val mutableStatus = MutableStateFlow("连接弹幕中")
@@ -227,31 +230,24 @@ internal class LiveDanmakuClient(private val repository: BiliRepository, private
     }
 
     private suspend fun open() {
-        if (closed) return
+        if (closed || !current()) return
         val token = repository.liveDanmakuToken(roomId)
+        currentCoroutineContext().ensureActive()
+        if (closed || !current()) return
         val hosts = token.objects("host_list")
         require(hosts.isNotEmpty() && token.text("token").isNotBlank()) { "未获取到直播弹幕服务器" }
         val host = hosts[hostIndex % hosts.size]
         val url = "wss://${host.text("host")}:${host.number("wss_port", 443)}/sub"
-        val headers = repository.api.mediaHeaders(url, "https://live.bilibili.com/$roomId")
-        val cookie = repository.api.mediaHeaders("https://live.bilibili.com/$roomId")
-            .entries.firstOrNull { it.key.equals("cookie", true) }?.value.orEmpty()
-        val buvid = cookie.split(';').firstOrNull { it.trim().startsWith("buvid3=") }?.trim()?.removePrefix("buvid3=").orEmpty()
-        val uid = try { repository.nav().number("mid") }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { 0L }
-        if (closed) return
         val authentication = buildJsonObject {
             put("uid", uid); put("roomid", roomId); put("protover", 2); put("platform", "web"); put("type", 2); put("key", token.text("token"))
-            if (buvid.isNotBlank()) put("buvid", buvid)
         }.toString().encodeToByteArray()
-        val request = Request.Builder().url(url).apply { headers.forEach { (name, value) -> header(name, value) } }.build()
+        val request = Request.Builder().url(url).build()
         val ready = CompletableDeferred<Unit>()
         val disconnected = CompletableDeferred<IOException>()
         val attempt = ++generation
         heartbeat?.cancel(); socket?.cancel()
         socket = client.newWebSocket(request, object : WebSocketListener() {
-            fun active() = !closed && attempt == generation
+            fun active() = !closed && attempt == generation && current()
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (!active()) { webSocket.cancel(); return }
                 if (!webSocket.send(LiveDanmakuCodec.packet(7, authentication).toByteString())) ready.completeExceptionally(IOException("弹幕认证发送失败"))
@@ -312,7 +308,7 @@ internal class LiveDanmakuClient(private val repository: BiliRepository, private
 
     @Synchronized
     private fun scheduleReconnect(reason: String) {
-        if (closed || reconnect?.isActive == true) return
+        if (closed || !current() || reconnect?.isActive == true) return
         mutableStatus.value = "弹幕连接中断，正在重连：$reason"
         heartbeat?.cancel()
         reconnect = scope.launch {

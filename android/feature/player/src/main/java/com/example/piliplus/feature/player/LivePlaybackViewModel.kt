@@ -2,8 +2,9 @@ package com.example.piliplus.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
@@ -13,6 +14,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
@@ -69,7 +71,8 @@ internal data class LivePlaybackState(
     val editorOpen: Boolean = false,
     val editorEmotes: Boolean = false,
     val sending: Boolean = false,
-    val signedIn: Boolean = false,
+    val mainRoleKey: String? = null,
+    val watchRoleKey: String? = null,
     val likeClicks: Int = 0,
     val report: LiveRoomMessage? = null,
     val reporting: Boolean = false,
@@ -80,9 +83,15 @@ internal data class LivePlaybackState(
     val watched: String = "",
     val onlineCount: Long? = null,
     val notice: String? = null,
-)
+) {
+    val signedIn get() = mainRoleKey != null
+}
 
-internal class LivePlaybackViewModel(private val repository: BiliRepository) : ViewModel() {
+internal class LivePlaybackViewModel(
+    private val repository: BiliRepository,
+    private val roles: StateFlow<Map<AccountRole, Account?>>,
+    private val apiForRole: (AccountRole, String?) -> BiliApiClient,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(LivePlaybackState())
     val state = mutableState.asStateFlow()
     private var request: Job? = null
@@ -104,9 +113,8 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
     private var emotesJob: Job? = null
     private var likeTimer: Job? = null
     private var likeRequest: Job? = null
-    private var mainAccountId: String? = null
     private var mainMid = 0L
-    private var heartbeatAccountId: String? = null
+    private var watchMid = 0L
     var mainRepository: BiliRepository? = null
         private set
     private var returningFromMedals = false
@@ -135,20 +143,32 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
         if (!visible && state.value.danmaku.isNotEmpty()) mutableState.update { it.copy(danmaku = emptyList()) }
     }
 
-    fun bindMain(accountId: String?, apiForAccount: (String?) -> BiliApiClient, mid: Long = 0, heartbeatId: String? = null) {
-        val mainChanged = accountId != mainAccountId || mid != mainMid
-        val heartbeatChanged = heartbeatAccountId != heartbeatId
+    init {
+        viewModelScope.launch {
+            roles.collect { accounts ->
+                bindRoles(accounts[AccountRole.MAIN]?.takeUnless { it.needsLogin },
+                    accounts[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin })
+            }
+        }
+    }
+
+    private fun bindRoles(main: Account?, watch: Account?) {
+        val mainChanged = main?.roleKey != state.value.mainRoleKey
+        val heartbeatChanged = watch?.roleKey != state.value.watchRoleKey
         if (!mainChanged && !heartbeatChanged && heartbeatRepository != null) return
         viewerJob?.cancel()
         medalJob?.cancel()
         likeTimer?.cancel()
         likeTimer = null
         likeRequest?.cancel()
-        heartbeatAccountId = heartbeatId
-        heartbeatRepository = BiliRepository(apiForAccount(heartbeatId))
+        if (heartbeatChanged || heartbeatRepository == null) {
+            watchMid = watch?.mid ?: 0L
+            heartbeatRepository = BiliRepository(apiForRole(AccountRole.HEARTBEAT, watch?.roleKey))
+        }
         blockedWords = emptyList()
         blockedUids = emptySet()
-        mutableState.update { it.copy(medal = null, hasMedal = false, pickingMedal = false, likeClicks = 0) }
+        mutableState.update { it.copy(watchRoleKey = watch?.roleKey, medal = null, hasMedal = false,
+            pickingMedal = false, likeClicks = 0) }
         if (heartbeatChanged && state.value.roomId > 0) {
             val streaming = client != null
             clearChat()
@@ -162,12 +182,11 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
         shieldJob?.cancel()
         reportJob?.cancel()
         emotesJob?.cancel()
-        mainAccountId = accountId
         returningFromMedals = false
-        mainMid = mid
-        mainRepository = accountId?.let { BiliRepository(apiForAccount(it)) }
+        mainMid = main?.mid ?: 0L
+        mainRepository = main?.let { BiliRepository(apiForRole(AccountRole.MAIN, it.roleKey)) }
         mutableState.update {
-            it.copy(signedIn = accountId != null, likeClicks = 0, draft = LiveMessageDraft(), editorOpen = false,
+            it.copy(mainRoleKey = main?.roleKey, likeClicks = 0, draft = LiveMessageDraft(), editorOpen = false,
                 editorEmotes = false, sending = false, report = null, reporting = false, notice = null,
                 emotes = emptyList(), emotesLoading = false, emotesError = null)
         }
@@ -232,20 +251,22 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
         if (!playing) return stopChat()
         val roomId = state.value.roomId
         if (roomId <= 0 || client != null) return
-        val reader = heartbeatRepository ?: repository
-        val connection = LiveDanmakuClient(reader, roomId, viewModelScope)
+        val reader = heartbeatRepository ?: return
+        val owner = state.value.watchRoleKey
+        fun current() = roles.value[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.roleKey == owner
+        val connection = LiveDanmakuClient(reader, roomId, watchMid, viewModelScope, ::current)
         client = connection
         val prefetch = state.value.chats.isEmpty()
         if (prefetch && superChatEnabled && state.value.superChats.isEmpty()) loadSuperChats(roomId)
         chatJob = viewModelScope.launch {
             coroutineScope {
-                launch { connection.status.collect { value -> mutableState.update { it.copy(status = value) } } }
-                launch { connection.events.collect { onLiveEvent(it) } }
+                launch { connection.status.collect { value -> if (current()) mutableState.update { it.copy(status = value) } } }
+                launch { connection.events.collect { if (current()) onLiveEvent(it) } }
                 launch {
                     if (prefetch) try {
                         val history = liveHistory(reader.liveDanmakuHistory(roomId)).filterNot(::blocked)
                         ensureActive()
-                        mutableState.update { it.copy(chats = it.chats + history) }
+                        if (current()) mutableState.update { it.copy(chats = it.chats + history) }
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { }
                 }
@@ -256,7 +277,7 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
 
     private fun loadSuperChats(roomId: Long) {
         historyJob?.cancel()
-        val reader = heartbeatRepository ?: repository
+        val reader = heartbeatRepository ?: return
         historyJob = viewModelScope.launch {
             try {
                 val history = reader.liveSuperChatHistory(roomId, options.bool("showMedal", true))
@@ -567,13 +588,6 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
     fun dismissError() = mutableState.update { it.copy(error = null) }
 
     override fun onCleared() { stopChat(); super.onCleared() }
-
-    companion object {
-        fun factory(repository: BiliRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = LivePlaybackViewModel(repository) as T
-        }
-    }
 }
 
 internal val liveReportReasons = linkedMapOf(

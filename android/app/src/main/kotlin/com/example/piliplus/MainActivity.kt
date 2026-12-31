@@ -801,8 +801,6 @@ private fun AppDestination(
         }
         "live" -> {
             val roomId = args["roomId"]?.toLongOrNull()
-            val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
-            val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
             val writeImage = rememberImageWriter("live-sc")
             if (roomId == null || roomId <= 0) PageNotice("直播", "此链接缺少直播间编号", onBack)
             else LiveRoomScreen(
@@ -810,10 +808,8 @@ private fun AppDestination(
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 preferences = playerPreferences,
                 onNotice = feedback::showNotice,
-                mainAccountId = main?.id,
-                mainMid = main?.mid ?: 0L,
-                heartbeatAccountId = roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id,
-                apiForAccount = graph::apiForAccount,
+                roles = graph.sessions.roleAccounts,
+                apiForRole = graph::apiWhileRole,
                 onRemoteLoading = feedback::setRemoteLoading,
                 onSaveImage = { name, render -> writeImage(false, name, render) },
                 navigate = navigate,

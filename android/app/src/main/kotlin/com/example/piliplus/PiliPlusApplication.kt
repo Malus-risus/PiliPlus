@@ -86,6 +86,8 @@ class AppGraph(
     val history = LocalHistoryRepository(database, sessions, settings)
     internal fun apiForAccount(id: String?) =
         BiliApiClient(id?.let(sessions::requestsForAccount) ?: AnonymousSession, api.httpClient)
+    internal fun apiWhileRole(role: AccountRole, key: String?) =
+        BiliApiClient(sessions.requestsWhileRole(role, key), api.httpClient)
 
     val repository = BiliRepository(api, bindReplyHistory = history::bindReplyHistory, operationScope = operationScope,
         heartbeatApi = { historyReportApi(api, it) })

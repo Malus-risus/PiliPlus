@@ -200,6 +200,7 @@ class DanmakuPanelInteractionTest {
                         DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
                         CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                             if (live.value) LiveRoomScreen(repository, 1, settings,
+                                roles = kotlinx.coroutines.flow.MutableStateFlow(emptyMap()), apiForRole = { _, _ -> repository.api },
                                 onSaveImage = { _, _ -> error("Unexpected export") }, navigate = { _, _ -> error("Unexpected navigation") },
                                 shareToMessage = { _, _ -> }, medalPicker = { _, _, _, _ -> })
                             else VideoScreen(repository, "BV17x411w7KC", settings, video,

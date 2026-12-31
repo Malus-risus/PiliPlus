@@ -3,6 +3,8 @@ package com.example.piliplus.feature.player
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -45,6 +48,7 @@ class LivePlaybackViewModelTest {
     private lateinit var server: MockWebServer
     private lateinit var transport: OkHttpClient
     private lateinit var model: LivePlaybackViewModel
+    private val roles = MutableStateFlow<Map<AccountRole, Account?>>(emptyMap())
     private val requests = CopyOnWriteArrayList<String>()
     private val actions = Channel<RecordedRequest>(Channel.UNLIMITED)
     private val historyRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
@@ -121,7 +125,17 @@ class LivePlaybackViewModelTest {
             val url = request.url.newBuilder().scheme(local.scheme).host(local.host).port(local.port).build()
             chain.proceed(request.newBuilder().url(url).build())
         }.build()
-        model = LivePlaybackViewModel(BiliRepository(BiliApiClient(client = transport, baseUrl = server.url("/").toString())))
+        model = liveModel(BiliApiClient(client = transport, baseUrl = server.url("/").toString()))
+    }
+
+    private fun liveModel(api: BiliApiClient) = LivePlaybackViewModel(BiliRepository(api), roles) { _, key -> mainApi(key) }
+
+    private suspend fun select(main: String?, mid: Long = 0, watch: String? = null) {
+        roles.value = mapOf(
+            AccountRole.MAIN to main?.let { Account(it, mid, it) },
+            AccountRole.HEARTBEAT to watch?.let { Account(it, 200, it) },
+        )
+        withTimeout(5_000) { model.state.first { it.mainRoleKey == main && it.watchRoleKey == watch } }
     }
 
     @After fun tearDown() {
@@ -163,7 +177,8 @@ class LivePlaybackViewModelTest {
     }
 
     @Test fun entryUsesTheShortIdOnceEvenIfHistoryFailsAndTheStreamIsReloaded() = runBlocking(main) {
-        model = LivePlaybackViewModel(BiliRepository(mainApi("watch")))
+        model.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+        model = liveModel(mainApi("watch"))
         stopped = true
         model.load(1, 10000)
         assertEquals("当前直播间未开播", loaded().error)
@@ -242,7 +257,7 @@ class LivePlaybackViewModelTest {
         assertEquals("旧账号草稿", multipart(action(SEND_PATH, "a"))["msg"])
         assertTrue(model.state.value.sending)
 
-        model.bindMain("b", ::mainApi)
+        select("b")
         assertTrue(model.state.value.signedIn)
         assertFalse(model.state.value.sending)
         assertFalse(model.state.value.editorOpen)
@@ -289,7 +304,7 @@ class LivePlaybackViewModelTest {
     }
 
     @Test fun likesBatchClicksWithMainMidAndHeartbeatSession() = runBlocking(main) {
-        model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "watch")
+        select("a", 42, "watch")
         model.load(1, 10000)
         assertNull(loaded().error)
         assertTrue(model.likePress())
@@ -306,7 +321,7 @@ class LivePlaybackViewModelTest {
     }
 
     @Test fun laterPressesSurviveAnInflightLikeAndSwitchingHeartbeatClearsThePendingBatch() = runBlocking(main) {
-        model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "watch")
+        select("a", 42, "watch")
         model.load(1, 10000)
         assertNull(loaded().error)
         likesResponse = { check(releaseOldSend.await(10, TimeUnit.SECONDS)); """{"code":0}""" }
@@ -323,7 +338,7 @@ class LivePlaybackViewModelTest {
         assertEquals(0, denied.likeClicks)
         assertTrue(model.likePress())
         model.likeRelease()
-        model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "new")
+        select("a", 42, "new")
         assertEquals(0, model.state.value.likeClicks)
         assertTrue(model.likePress())
         model.likeRelease()
@@ -339,7 +354,7 @@ class LivePlaybackViewModelTest {
             assertEquals("SESSDATA=fixture-$account", token.headers["Cookie"])
         }
         try {
-            model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "watch")
+            select("a", 42, "watch")
             model.load(1, 10000)
             assertNull(loaded().error)
             assertTrue(tokenRequests.tryReceive().isFailure)
@@ -355,7 +370,7 @@ class LivePlaybackViewModelTest {
             model.onRoomCovered()
             withTimeout(5_000) { cancelledTokens.receive() }
             assertEquals(listOf(row), model.state.value.chats)
-            model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "new")
+            select("a", 42, "new")
             assertTrue(model.state.value.chats.isEmpty())
             assertTrue(tokenRequests.tryReceive().isFailure)
             model.onStreamPlaybackChanged(true)
@@ -369,7 +384,7 @@ class LivePlaybackViewModelTest {
     @Test fun historyOnlyPopulatesSuperChatButRealtimeAlsoReachesChatAndReportsAsMain() = runBlocking(main) {
         scHistory = """{"list":[$SC_ITEM]}"""
         viewerInfo = """{"medal":{"up_medal":{}},"shield_info":{"keyword_list":["SC"],"shield_user_list":[{"uid":42}]}}"""
-        model.bindMain("a", ::mainApi, mid = 66, heartbeatId = "watch")
+        select("a", 66, "watch")
         model.load(1, 10000)
         assertNull(loaded().error)
         model.onStreamPlaybackChanged(true)
@@ -435,7 +450,7 @@ class LivePlaybackViewModelTest {
         viewerInfo = """{"medal":{"curr_show":{"id":1,"ruid":8},"up_medal":{},"lookup_v2":{"ruid":71}}}"""
         userMedal = """{"lookup_v2":{"id":89,"ruid":71}}"""
         model.configure(AppPreferences(buildJsonObject { put("autoWearMedal", true) }), fullPlayer = false, foreground = true)
-        model.bindMain("a", ::mainApi, mid = 66, heartbeatId = "watch")
+        select("a", 66, "watch")
         model.load(1, 10000)
         val lookup = withTimeout(5_000) { medalRequests.receive() }
         assertEquals("SESSDATA=fixture-a", lookup.headers["Cookie"])
@@ -452,7 +467,7 @@ class LivePlaybackViewModelTest {
         assertEquals(8L, model.state.value.medal?.number("level"))
         model.openMedals()
         assertTrue(model.state.value.pickingMedal)
-        model.bindMain(null, ::mainApi, heartbeatId = "watch")
+        select(null, watch = "watch")
         assertFalse(model.state.value.pickingMedal)
         assertNull(model.state.value.medal)
         assertFalse(model.state.value.hasMedal)
@@ -490,7 +505,7 @@ class LivePlaybackViewModelTest {
     )
 
     private suspend fun enterRoom(): LiveChat {
-        model.bindMain("a", ::mainApi)
+        select("a")
         model.load(1, 10000)
         assertNull(loaded().error)
         model.onStreamPlaybackChanged(true)

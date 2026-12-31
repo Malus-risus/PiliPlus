@@ -93,6 +93,8 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import coil3.compose.AsyncImage
+import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.BindModalSheetFeedback
@@ -100,6 +102,7 @@ import com.example.piliplus.core.designsystem.PiliDarkColors
 import com.example.piliplus.core.designsystem.ReportDialog
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -119,8 +122,8 @@ fun LiveRoomScreen(
     repository: BiliRepository, roomId: Long, settingsRepository: SettingsRepository,
     onBack: () -> Unit = {}, onUploader: (Long) -> Unit = {},
     preferences: PlayerPreferences = PlayerPreferences(), modifier: Modifier = Modifier, onNotice: (String) -> Unit = {},
-    mainAccountId: String? = null, mainMid: Long = 0, heartbeatAccountId: String? = null,
-    apiForAccount: (String?) -> BiliApiClient = { repository.api },
+    roles: StateFlow<Map<AccountRole, Account?>>,
+    apiForRole: (AccountRole, String?) -> BiliApiClient,
     onRemoteLoading: (Boolean) -> Unit = {},
     onSaveImage: (String, suspend () -> ImageBitmap) -> Unit,
     navigate: (String, Map<String, String>) -> Unit,
@@ -138,7 +141,7 @@ fun LiveRoomScreen(
     val wifi = remember(context) { context.playerOnWifi() }
     val defaultQuality = saved.int(if (wifi) "liveQuality" else "liveQualityCellular", if (wifi) 10000 else 400)
     val preferredStream = (saved.value("liveStream") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-    val model: LivePlaybackViewModel = viewModel(key = "live-$roomId", factory = LivePlaybackViewModel.factory(repository))
+    val model = viewModel(key = "live-$roomId") { LivePlaybackViewModel(repository, roles, apiForRole) }
     val ui by model.state.collectAsStateWithLifecycle()
     var exporting by remember(roomId) { mutableStateOf<LiveSuperChat?>(null) }
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
@@ -165,8 +168,8 @@ fun LiveRoomScreen(
     val available = ui.streams
     val stream = available.getOrNull(cdn)
     val realRoomId = ui.roomId.takeIf { it > 0 } ?: roomId
-    var ranking by remember(realRoomId, ui.anchorId, mainAccountId) { mutableStateOf(false) }
-    var share by remember(realRoomId, mainAccountId) { mutableStateOf<JsonObject?>(null) }
+    var ranking by remember(realRoomId, ui.anchorId, ui.mainRoleKey) { mutableStateOf(false) }
+    var share by remember(realRoomId, ui.mainRoleKey) { mutableStateOf<JsonObject?>(null) }
     val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val pip = context.activity()?.isInPictureInPictureMode == true
     var expanded by remember { mutableStateOf(false) }
@@ -242,9 +245,6 @@ fun LiveRoomScreen(
         }
         lifecycle.addObserver(observer); runOnMain { player?.addListener(listener) }
         onDispose { runOnMain { lifecycle.removeObserver(observer); player?.removeListener(listener) } }
-    }
-    LaunchedEffect(mainAccountId, mainMid, heartbeatAccountId) {
-        model.bindMain(mainAccountId, apiForAccount, mainMid, heartbeatAccountId)
     }
     LaunchedEffect(roomId, quality, reload, preferredStream, onlyAudio, ready) {
         if (!ready) return@LaunchedEffect
@@ -422,7 +422,7 @@ fun LiveRoomScreen(
                                 }
                             }
                         } else {
-                            var chatMenu by remember(roomId, mainAccountId, heartbeatAccountId) {
+                            var chatMenu by remember(roomId, ui.mainRoleKey, ui.watchRoleKey) {
                                 mutableStateOf<Pair<LiveChat, List<LiveRoomMessage>>?>(null)
                             }
                             val visibleChats = chatMenu?.second ?: ui.chats

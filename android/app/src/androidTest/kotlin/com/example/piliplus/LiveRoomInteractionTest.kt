@@ -3,11 +3,14 @@ package com.example.piliplus
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.media3.common.util.UnstableApi
+import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.player.LiveRoomScreen
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -45,9 +48,10 @@ class LiveRoomInteractionTest {
     private fun show(loggedIn: Boolean, onShare: (JsonObject) -> Unit = { error("Unexpected share") }) {
         val repository = BiliRepository(BiliApiClient(client = client))
         val settings = awaitTestAppGraph().settings
+        val roles = MutableStateFlow(mapOf(AccountRole.MAIN to if (loggedIn) Account("fixture", 66L, "测试") else null))
         compose.setContent {
             PiliPlusTheme {
-                LiveRoomScreen(repository, 1, settings, mainAccountId = if (loggedIn) "fixture" else null, mainMid = if (loggedIn) 66L else 0L,
+                LiveRoomScreen(repository, 1, settings, roles = roles, apiForRole = { _, _ -> repository.api },
                     onNotice = { notices.add(it) }, onSaveImage = { _, _ -> error("Unexpected export") },
                     navigate = { _, _ -> error("Unexpected navigation") },
                     shareToMessage = { content, dismiss ->

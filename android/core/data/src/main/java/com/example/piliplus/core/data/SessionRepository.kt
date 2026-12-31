@@ -292,6 +292,15 @@ class SessionRepository(
         }
     }
 
+    /** Live chat and its signing requests must use the same role assignment, even after A → B → A. */
+    fun requestsWhileRole(role: AccountRole, roleKey: String?): NetworkSession = requestSession {
+        fun current() = accountFor(role)?.takeUnless { it.needsLogin }?.roleKey == roleKey
+        synchronized(lock) {
+            if (!current()) throw IOException("账号已切换")
+            bindAccount(state.accounts.firstOrNull { it.id == effectiveRoleIdLocked(role) }, ::current)
+        }
+    }
+
     /** Account mutations remain bound to the requested account's lifetime. */
     fun sessionForAccount(accountId: String): NetworkSession = synchronized(lock) {
         bindAccount(state.accounts.firstOrNull { it.id == accountId })
@@ -316,7 +325,7 @@ class SessionRepository(
         override fun cookieHeader(url: String): String? = bind(url).cookieHeader(url)
     }
 
-    private fun bindAccount(bound: StoredAccount?): NetworkSession {
+    private fun bindAccount(bound: StoredAccount?, currentRole: () -> Boolean = { true }): NetworkSession {
         if (bound == null || bound.needsLogin) return guestSession
         val id = bound.id
         val generation = accountTokens[id]?.takeUnless { it.deleted } ?: return guestSession
@@ -324,25 +333,27 @@ class SessionRepository(
             override val accountId = id
             override val token = generation
             private val cookies = bound.cookies.mapNotNull(::restoreCookie)
+            private fun active() = synchronized(lock) { currentRole() && isActiveLocked(id, token) }
             override val csrf: String?
-                get() = if (isActive(id, token)) cookies.firstOrNull { it.name == "bili_jct" }?.value else null
+                get() = if (active()) cookies.firstOrNull { it.name == "bili_jct" }?.value else null
             override val accessKey: String?
-                get() = if (isActive(id, token)) bound.accessKey else null
+                get() = if (active()) bound.accessKey else null
             override fun csrfFor(url: String): String? = csrf.takeIf { trustedBiliUrl(url) }
             override fun accessKeyFor(url: String): String? = accessKey.takeIf { trustedBiliUrl(url) }
             override suspend fun buvidFor(url: String): String? {
-                if (!trustedBiliUrl(url) || !isActive(id, token)) return null
-                return bound.buvid ?: inheritedBuvid()?.takeIf { isActive(id, token) }
+                if (!trustedBiliUrl(url) || !active()) return null
+                return bound.buvid ?: inheritedBuvid()?.takeIf { active() }
             }
             override fun cookieHeader(url: String): String? =
-                if (isActive(id, token)) headerFor(cookies, url) else null
+                if (active()) headerFor(cookies, url) else null
             override fun onCookies(url: String, cookies: List<Cookie>) {
-                if (!trustedBiliUrl(url) || !isActive(id, token)) return
+                if (!trustedBiliUrl(url) || !active()) return
                 scope.launch {
                     initialized.await()
-                    if (!isActive(id, token)) return@launch
+                    if (!active()) return@launch
                     try {
                         update(expectedAccountId = id, expectedToken = token) { current ->
+                            if (!currentRole()) return@update current
                             current.copy(accounts = current.accounts.map { account ->
                                 if (account.id != id) account else account.copy(
                                     cookies = mergeCookies(
@@ -359,7 +370,7 @@ class SessionRepository(
                     }
                 }
             }
-            override fun onAuthenticationExpired() { markExpired(id, token) }
+            override fun onAuthenticationExpired() { markExpired(id, token, currentRole) }
         }
     }
 
@@ -785,13 +796,14 @@ class SessionRepository(
         identity?.let { (id, token) -> markExpired(id, token) }
     }
 
-    private fun markExpired(id: String, token: AccountToken) {
-        if (!isActive(id, token)) return
+    private fun markExpired(id: String, token: AccountToken, currentRole: () -> Boolean = { true }) {
+        if (!currentRole() || !isActive(id, token)) return
         scope.launch {
             initialized.await()
             if (!isActive(id, token)) return@launch
             try {
                 update(expectedAccountId = id, expectedToken = token) { current ->
+                    if (!currentRole()) return@update current
                     current.copy(accounts = current.accounts.map {
                         if (it.id == id) it.copy(needsLogin = true) else it
                     })
