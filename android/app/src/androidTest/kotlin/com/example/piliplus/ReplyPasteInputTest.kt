@@ -122,6 +122,7 @@ class ReplyPasteInputTest {
                     assertEquals(text, config[SemanticsProperties.EditableText].text)
                     assertEquals(selection, config[SemanticsProperties.TextSelectionRange])
                 }
+                var editorWindowId: Int? = null
                 fun awaitEditor(text: String) {
                     compose.waitUntil("picker closed and draft inserted: $text", 5_000) {
                         compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
@@ -129,6 +130,18 @@ class ReplyPasteInputTest {
                     }
                     compose.waitUntil("reply editor focused after insertion: $text", 5_000) {
                         compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1
+                    }
+                    // Semantics input can run before the picker returns the IME to the reply dialog.
+                    withInteractiveWindows { automation ->
+                        compose.waitUntil("reply window and IME ready for input: $text", 5_000) {
+                            val windows = automation.windows
+                            val focused = windows.firstOrNull {
+                                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+                            } ?: return@waitUntil false
+                            if (windows.none { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }) return@waitUntil false
+                            if (editorWindowId == null) editorWindowId = focused.id
+                            focused.id == editorWindowId
+                        }
                     }
                 }
 
