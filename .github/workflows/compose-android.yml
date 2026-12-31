@@ -357,7 +357,7 @@ jobs:
           pairs = status.read_text().splitlines() if status.is_file() else []
           print(f'Restarts: {len(pairs)} pairs reported')
           expected = {'cache', 'multipart', 'multipart_cancel', 'reset', 'restore',
-                      'profile_reset', 'queue_complete', 'queue_remove'}
+                      'profile_reset', 'queue_complete', 'queue_remove', 'video_history'}
           reported = {line.partition(' ')[0] for line in pairs}
           if len(pairs) != len(expected) or reported != expected:
               problems.append(f'Restart pairs missing {expected - reported}, unexpected {reported - expected} or duplicated')

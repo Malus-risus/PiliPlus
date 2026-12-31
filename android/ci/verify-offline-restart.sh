@@ -72,4 +72,5 @@ verify_restart "$restore_test" restorePhase restore- restore
 verify_restart "$profile_reset_test" profileResetPhase profile-reset- profile_reset
 verify_restart 'com.example.piliplus.OfflineQueueRestartTest#completedIndexedDownloadStartsRestoredWaiter' queueHandoffPhase queue-complete- queue_complete
 verify_restart 'com.example.piliplus.OfflineQueueRestartTest#removedIndexedDownloadStartsRestoredWaiter' queueHandoffPhase queue-remove- queue_remove
+verify_restart 'com.example.piliplus.VideoHistoryReportingTest#shortPlaybackResumesFromTheReceivedHeartbeatAfterRestart' videoHistoryPhase video-history- video_history
 exit "$failed"
