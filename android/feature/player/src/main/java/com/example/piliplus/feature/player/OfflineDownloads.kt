@@ -230,6 +230,7 @@ data class OfflineDownload(
     val preparationStatus: PreparationStatus? = null,
     internal val progressiveCacheKey: String? = null,
     internal val stopReason: Int = Download.STOP_REASON_NONE,
+    internal val queuedAtMs: Long = startTimeMs,
 ) {
     val pendingPreparation: Boolean get() = preparationStatus != null
     internal fun sameSelection(other: OfflineDownload): Boolean = groupId == other.groupId && cid == other.cid && bvid == other.bvid &&
@@ -244,6 +245,8 @@ data class OfflineDownload(
             parts.all { it.complete && it.cid == cid && it.bvid == bvid && it.partCount == partCount && it.groupId == groupId }
 
     val failed: Boolean get() = state == Download.STATE_FAILED
+    internal fun sameFailure(previous: OfflineDownload) = failed && previous.failed &&
+        updateTimeMs == previous.updateTimeMs && sameRequest(previous)
     val paused: Boolean get() = state == Download.STATE_STOPPED || globallyPaused &&
         (state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING)
     val pageId: String get() = offlinePageId(bvid, seasonId, groupId)
@@ -270,6 +273,8 @@ object OfflineDownloads {
     private val pending = linkedMapOf<String, OfflineDownload>()
     private val cancellationCommands = mutableSetOf<String>()
     private val retries = mutableMapOf<String, Job>()
+    private val replacingFailures = mutableMapOf<String, OfflineDownload>()
+    private var queueRetry: Job? = null
     private val advanceAfterRemoval = mutableSetOf<String>()
     private var removingBatch = false
     private var completedDuringBatch = false
@@ -277,7 +282,8 @@ object OfflineDownloads {
     private var pendingLoaded = false
     private var preparation: Job? = null
     private var activeId: String? = null
-    private var startWaiting: ((OfflineDownload) -> Unit)? = null
+    private class QueueSources(val repository: BiliRepository, val danmaku: VideoDanmakuRepository)
+    private var queueSources: QueueSources? = null
     private fun directory(context: Context, id: String) = offlineSidecarDirectory(File(context.filesDir, "offline-sidecars"), id)
 
     internal fun readDanmaku(context: Context, entry: OfflineDownload): ByteArray? {
@@ -348,8 +354,12 @@ object OfflineDownloads {
         }
     }
 
+    // Media3 assigns its start time after preparation, sometimes after a later row was queued.
+    private fun queueEntries() = (indexedEntries.filterNot { it.groupId in pending } + pending.values)
+        .sortedBy(OfflineDownload::queuedAtMs)
+
     private fun publishPending() {
-        mutableEntries.value = indexedEntries.filterNot { it.groupId in pending } + pending.values
+        mutableEntries.value = queueEntries()
     }
 
     private fun setStatus(id: String, status: PreparationStatus) {
@@ -379,13 +389,24 @@ object OfflineDownloads {
         setStatus(id, PreparationStatus.PAUSED)
     }
 
+    private fun pauseOthers(context: Context, groupId: String) {
+        queueRetry?.cancel()
+        activeId?.takeUnless { it == groupId }?.let(::pausePreparation)
+        // Stop queued siblings before the active part so Media3 cannot start the next part.
+        val others = indexedEntries.filter { it.groupId != groupId }
+        for (part in others.sortedBy { it.state == Download.STATE_DOWNLOADING }) {
+            retries[part.id]?.cancel()
+            if (part.inFlight()) DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, USER_PAUSE, false)
+        }
+    }
+
     private fun startPreparation(
         context: Context, repository: BiliRepository, danmaku: VideoDanmakuRepository, row: OfflineDownload,
         automatic: Boolean = false,
     ) {
         if (activeId == row.id || row.preparationStatus == PreparationStatus.SUBMITTED ||
             row.preparationStatus == PreparationStatus.CANCELLING) return
-        activeId?.let { pausePreparation(it) }
+        if (!automatic) pauseOthers(context, row.id)
         activeId = row.id
         setStatus(row.id, PreparationStatus.DANMAKU)
         preparation = io.launch(start = CoroutineStart.LAZY) {
@@ -442,6 +463,7 @@ object OfflineDownloads {
                             val part = existingParts[request.id]
                             if (part == null || part.failed) {
                                 DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
+                                if (part != null) replacingFailures[part.id] = part
                                 submitted = true
                             } else if (part.state == Download.STATE_STOPPED) {
                                 DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, Download.STOP_REASON_NONE, true)
@@ -532,7 +554,6 @@ object OfflineDownloads {
                 catch (_: Exception) { mutableError.value = "无法清理缓存" }
             }
             finishCancellation(context, first, parts)
-            if (pending.isEmpty()) startWaiting = null
             publishPending()
             return false
         }
@@ -671,6 +692,12 @@ object OfflineDownloads {
     ).also { streamingCache = it }
 
     @Synchronized
+    fun connectQueue(context: Context, repository: BiliRepository, danmaku: VideoDanmakuRepository) {
+        queueSources = QueueSources(repository, danmaku)
+        manager(context)
+    }
+
+    @Synchronized
     fun manager(context: Context): DownloadManager {
         downloadManager?.let { return it }
         val app = context.applicationContext
@@ -742,6 +769,7 @@ object OfflineDownloads {
                     qualityName = metadata.text("qualityName"), globallyPaused = manager.downloadsPaused,
                     episodeId = metadata.number("episodeId").takeIf { it > 0 }, pugvAid = metadata.number("pugvAid").takeIf { it > 0 },
                     startTimeMs = download.startTimeMs, updateTimeMs = download.updateTimeMs,
+                    queuedAtMs = metadata.number("created", download.startTimeMs),
                     localCover = dir?.let { File(it, "cover.jpg") }?.takeIf { it.regularFile() && extra.isNotEmpty() }?.absolutePath,
                     entryPath = dir?.takeIf { extra.isNotEmpty() }?.absolutePath, sidecar = extra,
                     progressiveCacheKey = download.request.progressiveCacheKey(), stopReason = download.stopReason)
@@ -763,6 +791,8 @@ object OfflineDownloads {
         }
         val previous = entries.value
         indexedEntries = values
+        // ADD is asynchronous. A missing sibling can enter the index before the old failure is replaced.
+        replacingFailures.entries.removeAll { (_, old) -> values.none { it.sameFailure(old) } }
         cancellationCommands.retainAll(values.mapTo(mutableSetOf(), OfflineDownload::id))
         val groups = values.groupBy(OfflineDownload::groupId)
         for (row in pending.values.filter { it.preparationStatus == PreparationStatus.CANCELLING }) {
@@ -776,14 +806,13 @@ object OfflineDownloads {
             if (entry.preparationStatus == PreparationStatus.CANCELLING) continue
             val count = parts.first().partCount
             if (!completeOfflineParts(parts.map(OfflineDownload::partIndex), count) || parts.any {
-                !it.sameSelection(entry) || it.state == Download.STATE_REMOVING || it.partCount != count ||
+                !it.sameSelection(entry) || it.id in replacingFailures || it.state == Download.STATE_REMOVING || it.partCount != count ||
                     it.id != offlineRequestId(groupId, it.partIndex, count)
             }) continue
             try {
                 retirePreparation(context, entry)
             } catch (_: Exception) { mutableError.value = "无法保存下载信息" }
         }
-        if (pending.isEmpty()) startWaiting = null
         val justCompleted = previous.any { part ->
             !part.complete && groups[part.groupId]?.let { it.first().isCompleteGroup(it) } == true
         }
@@ -794,27 +823,53 @@ object OfflineDownloads {
     }
 
     private fun startNextIfIdle(context: Context) {
-        if (downloadManager?.downloadsPaused != false || advanceAfterRemoval.isNotEmpty() || activeId != null ||
+        if (downloadManager?.downloadsPaused != false || advanceAfterRemoval.isNotEmpty() || activeId != null || retrying() ||
             indexedEntries.any { it.inFlight() } || pending.values.any { it.inFlight() }) return
-        // The queue displays indexed groups first. Pausing a row leaves it in its original position.
-        val head = indexedEntries.firstOrNull {
-            it.groupId !in pending && it.state == Download.STATE_STOPPED && it.stopReason == USER_PAUSE
-        }
-        if (head != null) {
-            val parts = indexedEntries.filter { it.groupId == head.groupId }
-            if (!completeOfflineParts(parts.map(OfflineDownload::partIndex), head.partCount) ||
-                parts.any { !it.sameSelection(head) || it.partCount != head.partCount ||
-                    !it.complete && (it.state != Download.STATE_STOPPED || it.stopReason != USER_PAUSE) }) return
-            for (part in parts) if (!part.complete) {
-                DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, Download.STOP_REASON_NONE, true)
-            }
+        val head = queueEntries().firstOrNull {
+            it.failed || it.preparationStatus == PreparationStatus.WAITING || it.preparationStatus == PreparationStatus.PAUSED ||
+                it.state == Download.STATE_STOPPED && it.stopReason == USER_PAUSE
+        } ?: return
+        if (head.pendingPreparation) {
+            val sources = queueSources ?: return
+            startPreparation(context, sources.repository, sources.danmaku, head, automatic = true)
             return
         }
-        val next = pending.values.firstOrNull {
-            it.preparationStatus == PreparationStatus.WAITING || it.preparationStatus == PreparationStatus.PAUSED
-        } ?: return
-        startWaiting?.invoke(next)
+        val parts = indexedEntries.filter { it.groupId == head.groupId }
+        if (!completeOfflineParts(parts.map(OfflineDownload::partIndex), head.partCount) ||
+            parts.any { !it.sameSelection(head) || it.partCount != head.partCount || it.id in cancellationCommands ||
+                !it.complete && !it.failed && (it.state != Download.STATE_STOPPED || it.stopReason != USER_PAUSE) }) return
+        if (parts.any { it.failed }) {
+            val repository = queueSources?.repository ?: return
+            queueRetry = io.launch(start = CoroutineStart.LAZY) {
+                try {
+                    for (part in parts.filter { it.failed }) retry(context, repository, part, automatic = true)
+                    synchronized(this@OfflineDownloads) {
+                        coroutineContext.ensureActive()
+                        for (part in parts.filter { it.paused }) resume(context, part, automatic = true)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { mutableError.value = "无法继续下载" }
+                finally {
+                    synchronized(this@OfflineDownloads) {
+                        val job = coroutineContext[Job]
+                        if (queueRetry === job) {
+                            queueRetry = null
+                            // A cached retry can finish before this job releases the queue.
+                            val current = indexedEntries.filter { it.groupId == head.groupId }
+                            if (job?.isActive == true && current.firstOrNull()?.isCompleteGroup(current) == true) {
+                                startNextIfIdle(context)
+                            }
+                        }
+                    }
+                }
+            }
+            queueRetry!!.start()
+        } else for (part in parts) if (!part.complete) {
+            DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, part.id, Download.STOP_REASON_NONE, true)
+        }
     }
+
+    private fun retrying() = retries.isNotEmpty() || replacingFailures.isNotEmpty() || queueRetry?.isActive == true
 
     private fun OfflineDownload.inFlight() = preparationStatus == PreparationStatus.SUBMITTED ||
         !pendingPreparation && !paused && (state == Download.STATE_QUEUED || state == Download.STATE_DOWNLOADING || state == Download.STATE_RESTARTING)
@@ -837,8 +892,8 @@ object OfflineDownloads {
                 val row = requireNotNull(readPreparation(dir))
                 pending[row.id] = row
                 publishPending()
-                startWaiting = { startPreparation(context, repository, videoDanmaku, it, automatic = true) }
-                if (activeId == null && indexedEntries.none { it.inFlight() } && pending.values.none { it.inFlight() }) {
+                queueSources = QueueSources(repository, videoDanmaku)
+                if (activeId == null && !retrying() && indexedEntries.none { it.inFlight() } && pending.values.none { it.inFlight() }) {
                     startPreparation(context, repository, videoDanmaku, row)
                 }
             }
@@ -852,7 +907,7 @@ object OfflineDownloads {
             refresh(context)
             val row = pending[entry.id]
             check(row != null && row.sameRequest(entry)) { "下载记录已变化，请重新选择" }
-            startWaiting = { startPreparation(context, repository, videoDanmaku, it, automatic = true) }
+            queueSources = QueueSources(repository, videoDanmaku)
             startPreparation(context, repository, videoDanmaku, row)
         }
     }
@@ -871,7 +926,8 @@ object OfflineDownloads {
         return urls.mapIndexed { index, url ->
             val id = offlineRequestId(source.downloadId, index, urls.size)
             val actualQuality = if (source.video.isEmpty()) source.videoQuality.takeIf { it > 0 } ?: quality else BiliMediaSources.videoTracks(source, quality, preferredCodecs).first().id
-            val data = offlineDownloadMetadata(source, quality, audioQuality, preferredCodecs, index, urls.size, actualQuality)
+            val metadata = offlineDownloadMetadata(source, quality, audioQuality, preferredCodecs, index, urls.size, actualQuality)
+            val data = selection["created"]?.let { JsonObject(metadata + ("created" to it)) } ?: metadata
             DownloadRequest.Builder(id, Uri.parse(url))
                 .setMimeType(if (source.video.isEmpty()) MimeTypes.VIDEO_MP4 else MimeTypes.APPLICATION_MPD)
                 .setData(data.toString().encodeToByteArray()).build()
@@ -879,7 +935,7 @@ object OfflineDownloads {
     }
 
     /** Refresh signed media URLs before retrying; other completed parts remain in the download index. */
-    suspend fun retry(context: Context, repository: BiliRepository, entry: OfflineDownload) {
+    suspend fun retry(context: Context, repository: BiliRepository, entry: OfflineDownload, automatic: Boolean = false) {
         val activeManager = withContext(Dispatchers.Main.immediate) { manager(context) }
         withContext(Dispatchers.IO) {
             val job = checkNotNull(coroutineContext[Job])
@@ -889,8 +945,11 @@ object OfflineDownloads {
                 check(current != null && current.state == Download.STATE_FAILED &&
                     current.startTimeMs == entry.startTimeMs && current.updateTimeMs == entry.updateTimeMs &&
                     current.request.uri == entry.uri && id !in cancellationCommands && id !in retries &&
-                    entries.value.any { it.failed && it.sameRequest(entry) }
+                    id !in replacingFailures && entry.groupId !in pending && indexedEntries.any { it.sameFailure(entry) }
                 ) { "下载记录已变化，请重新选择" }
+                if (automatic) {
+                    if (activeManager.downloadsPaused || activeId != null) return@withContext
+                } else pauseOthers(context, entry.groupId)
                 retries[id] = job
                 current
             }
@@ -912,8 +971,13 @@ object OfflineDownloads {
                     if (retries[id] !== job || current == null || current.state != Download.STATE_FAILED ||
                         current.startTimeMs != previous.startTimeMs || current.updateTimeMs != previous.updateTimeMs ||
                         current.request != previous.request) return@synchronized
-                    if (activeManager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+                    if (activeManager.downloadsPaused) {
+                        if (automatic) return@synchronized
+                        DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+                    }
                     DownloadService.sendAddDownload(context, BiliDownloadService::class.java, request, true)
+                    replacingFailures[id] = entry
+                    retries.remove(id)
                     submitted = true
                 }
             } finally {
@@ -936,14 +1000,19 @@ object OfflineDownloads {
     }
 
     @Synchronized
-    fun resume(context: Context, entry: OfflineDownload) {
+    fun resume(context: Context, entry: OfflineDownload, automatic: Boolean = false) {
         val manager = checkNotNull(downloadManager)
         val current = manager.downloadIndex.getDownload(entry.id)
         check(current != null && current.startTimeMs == entry.startTimeMs && current.request.uri == entry.uri &&
             entry.id !in cancellationCommands && current.state != Download.STATE_FAILED &&
             current.state != Download.STATE_REMOVING && current.state != Download.STATE_COMPLETED
         ) { "下载记录已变化，请重新选择" }
-        if (manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+        if (automatic) {
+            if (manager.downloadsPaused || activeId != null) return
+        } else {
+            pauseOthers(context, entry.groupId)
+            if (manager.downloadsPaused) DownloadService.sendResumeDownloads(context, BiliDownloadService::class.java, true)
+        }
         DownloadService.sendSetStopReason(context, BiliDownloadService::class.java, entry.id, Download.STOP_REASON_NONE, true)
     }
     fun pauseAll(context: Context) { DownloadService.sendPauseDownloads(context, BiliDownloadService::class.java, false) }

@@ -1,9 +1,14 @@
 package com.example.piliplus
 
+import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.system.Os
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -21,6 +26,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.HasDefaultViewModelProviderFactory
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceInputStream
@@ -79,11 +88,16 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.BufferedSink
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -274,14 +288,19 @@ class OfflineRemovalTest {
         awaitText("没有数据")
     }
 
+    private val wbiNavigation = """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png",
+        "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
+
     private inner class CacheFixture(
         val cid: Long, val seconds: Int, val course: Boolean = false,
         val failSecond: AtomicBoolean = AtomicBoolean(false),
         val delayFirst: CountDownLatch? = null,
         val progressive: List<Uri> = emptyList(),
         val delayTargetUrl: CountDownLatch? = null,
+        val bvid: String = "BV17x411w7KC",
+        val playingMedia: Uri? = null,
+        private val dispatchTarget: Interceptor? = null,
     ) {
-        val bvid = "BV17x411w7KC"
         val id = "$bvid-$cid"
         val directory = File(context.filesDir, "offline-sidecars/$id")
         val playing = nextCid++
@@ -295,7 +314,7 @@ class OfflineRemovalTest {
         val returned = CountDownLatch(1)
         val targetUrlReleased = CountDownLatch(1)
         val registeredAtFetch = AtomicBoolean()
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val client = OkHttpClient.Builder().apply { dispatchTarget?.let { addInterceptor(it) } }.addInterceptor { chain ->
             val request = chain.request()
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
             if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
@@ -335,7 +354,7 @@ class OfflineRemovalTest {
                         targetUrlReleased.countDown()
                     }
                     val video = if (!target) {
-                        """{"timelength":20000,"durl":[{"length":20000,"url":"https://127.0.0.1:1/play.mp4"}]}"""
+                        """{"timelength":20000,"durl":[{"length":20000,"url":"${playingMedia ?: "https://127.0.0.1:1/play.mp4"}"}]}"""
                     } else if (progressive.isNotEmpty()) {
                         val parts = progressive.joinToString(",") { """{"length":10000,"url":"$it"}""" }
                         """{"timelength":20000,"durl":[$parts]}"""
@@ -352,8 +371,7 @@ class OfflineRemovalTest {
                     }
                     "{}"
                 }
-                "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png",
-                    "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
+                "/x/web-interface/nav" -> wbiNavigation
                 else -> "{}"
             }
             response.body("""{"code":0,"data":$data}""".toResponseBody()).build()
@@ -383,12 +401,24 @@ class OfflineRemovalTest {
             compose.onNodeWithText("$title · 已缓存").assertIsNotEnabled()
         }
 
-        fun showDownloads() {
-            activity.scenario.onActivity {
-                it.setContent {
+        fun showDownloads(screenRepository: BiliRepository = repository, fresh: Boolean = false) {
+            activity.scenario.onActivity { host ->
+                host.setContent {
                     PiliPlusTheme {
                         val feedback = rememberRootFeedbackState()
-                        RootFeedbackHost(feedback) { DownloadScreen(repository, danmaku, feedback = feedback) }
+                        RootFeedbackHost(feedback) {
+                            if (fresh) {
+                                val owner = remember {
+                                    object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory by host {
+                                        override val viewModelStore = ViewModelStore()
+                                    }
+                                }
+                                DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                                CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                                    DownloadScreen(screenRepository, danmaku, feedback = feedback)
+                                }
+                            } else DownloadScreen(screenRepository, danmaku, feedback = feedback)
+                        }
                     }
                 }
             }
@@ -1021,6 +1051,617 @@ class OfflineRemovalTest {
         }
     }
 
+    @Test fun tappingWaitingEpisodePreemptsBothActivePartsAndResumesQueueHeadAfterCompletion() =
+        exerciseManualQueuePreemption(returnToHead = false)
+
+    @Test fun tappingPausedHeadCancelsBlockedEpisodeWithoutLettingItsLateResponseReclaimQueue() =
+        exerciseManualQueuePreemption(returnToHead = true)
+
+    @Test fun tappingPausedHeadAfterSelectedEpisodeEntersMedia3ResumesItAfterEarlierWaiter() =
+        exerciseManualQueuePreemption(returnToHead = true, selectedHasMedia = true)
+
+    private fun exerciseManualQueuePreemption(returnToHead: Boolean, selectedHasMedia: Boolean = false) {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val headUris = List(2) { part ->
+                Uri.parse(server.url("/a$part.wav").newBuilder().host("127.0.0.1").build().toString())
+            }
+            val head = CacheFixture(nextCid++, 40, progressive = headUris)
+            val files = File(context.cacheDir, "offline-preemption-${head.cid}")
+            val headFile = File(files, "a.wav")
+            val earlierFile = File(files, "b.wav")
+            val selectedFile = File(files, "c.wav")
+            val earlier = CacheFixture(nextCid++, 20, progressive = listOf(Uri.fromFile(earlierFile)),
+                playingMedia = Uri.fromFile(earlierFile))
+            val selectedUri = if (selectedHasMedia) loopbackDownloadUri(server, "/c.wav") else Uri.fromFile(selectedFile)
+            val selected = CacheFixture(nextCid++, if (selectedHasMedia) 345 else 20, progressive = listOf(selectedUri),
+                bvid = "BV1Q541167Qg", playingMedia = Uri.fromFile(selectedFile))
+            val headIds = headUris.indices.map { "${head.id}-part$it" }
+            val cache = OfflineDownloads.cache(context)
+            val stopInitialBody = CountDownLatch(1)
+            val stopSelectedBody = CountDownLatch(1)
+            val releaseSelected = CountDownLatch(1)
+            val releaseResume = CountDownLatch(1)
+            val firstSelectedResponseClosed = CountDownLatch(1)
+            val events = CopyOnWriteArrayList<String>()
+            val selectedCompleteAtResume = AtomicBoolean()
+            val headCompleteAtEarlierStart = AtomicBoolean()
+            val earlierCompleteAtSelectedRestart = AtomicBoolean()
+
+            fun index(id: String) = manager.downloadIndex.getDownload(id)
+            fun done(id: String) = index(id)?.state == Download.STATE_COMPLETED
+            fun rows(fixture: CacheFixture) = OfflineDownloads.entries.value.filter { it.groupId == fixture.id }
+            fun status(fixture: CacheFixture) = rows(fixture).singleOrNull()?.preparationStatus
+            fun assertPending(fixture: CacheFixture, expected: PreparationStatus) {
+                assertEquals(expected, status(fixture))
+                fixture.assertNoMedia()
+                assertTrue(fixture.requests.isEmpty())
+            }
+            fun assertEvents(vararg expected: String) = assertEquals(expected.toList(), events.toList())
+            fun awaitEvent(expected: String) = compose.waitUntil(20_000) { expected in events }
+            fun assertComplete(id: String, uri: Uri, bytes: ByteArray) {
+                val download = checkNotNull(index(id))
+                assertEquals(Download.STATE_COMPLETED, download.state)
+                assertEquals(Download.STOP_REASON_NONE, download.stopReason)
+                assertEquals(uri, download.request.uri)
+                assertEquals(bytes.size.toLong(), download.bytesDownloaded)
+                val cacheOnly = CacheDataSource.Factory().setCache(cache)
+                    .setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null).createDataSource()
+                val spec = DataSpec.Builder().setUri(uri).setLength(bytes.size.toLong()).build()
+                DataSourceInputStream(cacheOnly, spec).use { assertArrayEquals(bytes, it.readBytes()) }
+            }
+
+            var testFailure: Throwable? = null
+            try {
+                check(files.mkdirs())
+                listOf(headFile, earlierFile).forEach { writeSilentWav(it) }
+                writeSilentWav(selectedFile, selected.seconds)
+                val headBytes = headFile.readBytes()
+                val selectedBytes = selectedFile.readBytes()
+                val initialBytes = 128 * 1024
+                // Send more than one Media3 cache fragment so C has committed bytes while still active.
+                val selectedInitialBytes = 5 * 1024 * 1024 + initialBytes
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.url.encodedPath
+                        val range = request.headers["Range"]
+                        if (path == "/a0.wav" && range != null) selectedCompleteAtResume.set(done(selected.id))
+                        if (path == "/c.wav" && range != null) earlierCompleteAtSelectedRestart.set(done(earlier.id))
+                        events.add("${request.method} $path $range")
+                        val reply = MockResponse.Builder().addHeader("Content-Type", "audio/wav")
+                        if (path == "/a1.wav" && range == null) return reply.body(Buffer().write(headBytes)).build()
+                        val bytes = when (path) {
+                            "/a0.wav" -> headBytes
+                            "/c.wav" -> selectedBytes
+                            else -> return reply.code(404).build()
+                        }
+                        if (range == null) {
+                            val body = if (path == "/c.wav") heldWavBody(bytes, selectedInitialBytes, stopSelectedBody)
+                            else heldWavBody(bytes, initialBytes, stopInitialBody)
+                            return reply.body(body).build()
+                        }
+                        val start = range.substringAfter("bytes=", "").substringBefore('-').toIntOrNull()
+                        if (start == null || start !in 1 until bytes.size) return reply.code(416).build()
+                        if (path == "/a0.wav" && !releaseResume.await(25, TimeUnit.SECONDS)) return reply.code(503).build()
+                        return reply.code(206).addHeader("Content-Range", "bytes $start-${bytes.lastIndex}/${bytes.size}")
+                            .body(Buffer().write(bytes, start, bytes.size - start)).build()
+                    }
+                }
+                // Both C's manual start and the later handoff to B use this same download screen client.
+                val downloadClient = OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                    if (request.url.encodedPath == "/bilibili.community.service.dm.v1.DM/DmSegMobile") {
+                        val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
+                        val bytes = grpcPayload(body.readByteArray())
+                        val episode = when {
+                            bytes.contentEquals(earlier.first) -> earlier
+                            bytes.contentEquals(selected.first) -> selected
+                            else -> error("Unexpected download danmaku request ${bytes.toList()}")
+                        }
+                        val event = if (episode === selected) "C danmaku" else "B danmaku"
+                        if (episode === earlier) headCompleteAtEarlierStart.set(headIds.all(::done))
+                        val firstSelected = episode === selected && event !in events
+                        if (episode === selected && !firstSelected) earlierCompleteAtSelectedRestart.set(done(earlier.id))
+                        events.add(event)
+                        if (firstSelected) check(releaseSelected.await(90, TimeUnit.SECONDS)) { "C danmaku was not released" }
+                        val frame = grpcFrame(grpcProto(1 to grpcProto(1 to 1, 7 to "fixture")))
+                        val reply = if (firstSelected) object : ResponseBody() {
+                            private val data = object : ForwardingSource(Buffer().write(frame)) {
+                                override fun close() {
+                                    super.close()
+                                    firstSelectedResponseClosed.countDown()
+                                }
+                            }.buffer()
+                            override fun contentType(): MediaType? = null
+                            override fun contentLength() = frame.size.toLong()
+                            override fun source() = data
+                        } else frame.toResponseBody()
+                        return@addInterceptor response.header("grpc-status", "0").body(reply).build()
+                    }
+                    val path = request.url.encodedPath
+                    val episode = listOf(earlier, selected).singleOrNull { request.url.queryParameter("cid") == it.cid.toString() }
+                    val data = when (path) {
+                        BiliEndpoints.ugcUrl -> {
+                            val target = checkNotNull(episode)
+                            check(target.bvid == request.url.queryParameter("bvid")) { "Unexpected BV for ${target.cid}" }
+                            events.add(if (target === selected) "C URL" else "B URL")
+                            val duration = target.seconds * 1_000
+                            """{"timelength":$duration,"durl":[{"length":$duration,"url":"${target.progressive.single()}"}]}"""
+                        }
+                        "/x/web-interface/nav" -> wbiNavigation
+                        BiliEndpoints.playInfo -> return@addInterceptor response
+                            .body("""{"code":-1,"message":"可选字幕不可用"}""".toResponseBody()).build()
+                        else -> "{}"
+                    }
+                    response.body("""{"code":0,"data":$data}""".toResponseBody()).build()
+                }.build()
+                val repository = BiliRepository(BiliApiClient(client = downloadClient))
+                activity.scenario.onActivity {
+                    headUris.forEachIndexed { part, uri ->
+                        val metadata = """{"group":"${head.id}","bvid":"${head.bvid}","cid":${head.cid},"title":"${head.title}","durationMs":40000,"parts":2,"part":$part,"progressiveDurationsMs":[20000,20000]}"""
+                        val request = DownloadRequest.Builder(headIds[part], uri).setMimeType(MimeTypes.AUDIO_WAV)
+                            .setData(metadata.encodeToByteArray()).build()
+                        manager.addDownload(request, Download.STOP_REASON_NONE)
+                    }
+                }
+                val initialRequest = "GET /a0.wav null"
+                compose.waitUntil(20_000) {
+                    var receiving = false
+                    activity.scenario.onActivity {
+                        val first = manager.currentDownloads.singleOrNull { it.request.id == headIds[0] }
+                        receiving = first != null && first.state == Download.STATE_DOWNLOADING &&
+                            first.bytesDownloaded >= initialBytes
+                    }
+                    receiving && index(headIds[1])?.state == Download.STATE_QUEUED && headIds.size == rows(head).size
+                }
+                val originalParts = headIds.map { checkNotNull(index(it)) }
+                earlier.select()
+                selected.select()
+                assertPending(earlier, PreparationStatus.WAITING)
+                assertPending(selected, PreparationStatus.WAITING)
+                assertEvents(initialRequest)
+                selected.showDownloads(repository, fresh = true)
+                awaitText("正在缓存 (3)")
+                tap(head.title)
+                awaitText("正在缓存")
+                if (selectedHasMedia) assertQueueOrder(head.title, earlier.title, selected.title)
+                awaitText(selected.title)
+                tap(selected.title)
+                awaitEvent("C danmaku")
+                compose.waitUntil(20_000) { headIds.all { index(it)?.state == Download.STATE_STOPPED } }
+                val stopped = headIds.map { checkNotNull(index(it)) }
+                val stoppedBytes = stopped.first().bytesDownloaded
+                assertTrue(stoppedBytes in 1L until headBytes.size.toLong())
+                compose.waitUntil(20_000) { cache.isCached(headUris[0].toString(), 0, stoppedBytes) }
+                stopInitialBody.countDown()
+                val prefix = cache.getCachedLength(headUris[0].toString(), 0, headBytes.size.toLong())
+                assertTrue("A's first part must have a nonzero partial cache: $prefix", prefix in 1L until headBytes.size.toLong())
+                assertEquals(0L, stopped[1].bytesDownloaded)
+                assertTrue(cache.getCachedSpans(headUris[1].toString()).isEmpty())
+                assertTrue(stopped.all { it.stopReason == 1 })
+                activity.scenario.onActivity { assertTrue(!manager.downloadsPaused) }
+                assertPending(earlier, PreparationStatus.WAITING)
+                assertPending(selected, PreparationStatus.DANMAKU)
+                assertEquals(1L, firstSelectedResponseClosed.count)
+                assertEvents(initialRequest, "C danmaku")
+
+                val selectedInitialRequest = "GET /c.wav null"
+                var stoppedSelected: Download? = null
+                var selectedPrefix = 0L
+                if (selectedHasMedia) {
+                    releaseSelected.countDown()
+                    awaitReceiving(selected.id, selectedInitialBytes.toLong())
+                    compose.waitUntil(20_000) {
+                        rows(selected).singleOrNull()?.state == Download.STATE_DOWNLOADING &&
+                            cache.isCached(selectedUri.toString(), 0, 1)
+                    }
+                    assertQueueOrder(head.title, earlier.title, selected.title)
+                    assertEvents(initialRequest, "C danmaku", "C URL", selectedInitialRequest)
+                    tap(head.title)
+                    compose.waitUntil(20_000) {
+                        val paused = index(selected.id)
+                        paused?.state == Download.STATE_STOPPED && paused.bytesDownloaded >= selectedInitialBytes &&
+                            cache.isCached(selectedUri.toString(), 0, paused.bytesDownloaded)
+                    }
+                    stoppedSelected = checkNotNull(index(selected.id))
+                    assertEquals(1, stoppedSelected.stopReason)
+                    assertEquals(selectedUri, stoppedSelected.request.uri)
+                    selectedPrefix = cache.getCachedLength(selectedUri.toString(), 0, selectedBytes.size.toLong())
+                    // Consecutive cache spans can split at fragment boundaries.
+                    while (selectedPrefix in 1L until selectedBytes.size.toLong()) {
+                        val length = cache.getCachedLength(selectedUri.toString(), selectedPrefix, selectedBytes.size - selectedPrefix)
+                        if (length <= 0) break
+                        selectedPrefix += length
+                    }
+                    assertTrue(selectedPrefix in selectedInitialBytes.toLong() until selectedBytes.size.toLong())
+                    stopSelectedBody.countDown()
+                } else if (returnToHead) {
+                    awaitText("暂停中")
+                    tap(head.title)
+                    compose.waitUntil(20_000) { status(selected) == PreparationStatus.PAUSED }
+                    assertPending(selected, PreparationStatus.PAUSED)
+                } else {
+                    releaseSelected.countDown()
+                    compose.waitUntil(20_000) { done(selected.id) }
+                    assertComplete(selected.id, selected.progressive.single(), selectedFile.readBytes())
+                    assertTrue(File(selected.directory, "danmaku.pb").isFile)
+                }
+                val beforeResume = listOf(initialRequest, "C danmaku") + when {
+                    selectedHasMedia -> listOf("C URL", selectedInitialRequest)
+                    returnToHead -> emptyList()
+                    else -> listOf("C URL")
+                }
+                compose.waitUntil(20_000) { events.size > beforeResume.size }
+                val suffixRequest = events[beforeResume.size]
+                // Media3 may bound the Range using the resource length already recorded in its cache.
+                assertTrue("Expected one Range from A's cached prefix $prefix, got $suffixRequest",
+                    suffixRequest == "GET /a0.wav bytes=$prefix-" || suffixRequest == "GET /a0.wav bytes=$prefix-${headBytes.lastIndex}")
+                assertEquals(!returnToHead, selectedCompleteAtResume.get())
+                assertEquals(Download.STATE_DOWNLOADING, index(headIds[0])?.state)
+                assertEquals(Download.STATE_QUEUED, index(headIds[1])?.state)
+                assertTrue(headIds.all { index(it)?.stopReason == Download.STOP_REASON_NONE })
+                assertTrue(cache.isCached(headUris[0].toString(), 0, prefix))
+                if (returnToHead) releaseSelected.countDown()
+                compose.waitUntil(20_000) { firstSelectedResponseClosed.count == 0L }
+                assertEquals(beforeResume + suffixRequest, events.toList())
+                assertPending(earlier, PreparationStatus.WAITING)
+                if (selectedHasMedia) {
+                    assertEquals(Download.STATE_STOPPED, index(selected.id)?.state)
+                    assertTrue(cache.isCached(selectedUri.toString(), 0, selectedPrefix))
+                    assertEquals(Download.STATE_DOWNLOADING, index(headIds[0])?.state)
+                } else if (returnToHead) {
+                    assertPending(selected, PreparationStatus.PAUSED)
+                    assertTrue(cache.getCachedSpans(selected.progressive.single().toString()).isEmpty())
+                    assertEquals(Download.STATE_DOWNLOADING, index(headIds[0])?.state)
+                }
+
+                releaseResume.countDown()
+                compose.waitUntil(20_000) { headIds.all(::done) && done(earlier.id) && done(selected.id) }
+                headIds.forEachIndexed { part, id ->
+                    assertComplete(id, headUris[part], headBytes)
+                    val completed = checkNotNull(index(id))
+                    assertEquals(originalParts[part].request, completed.request)
+                    assertEquals(originalParts[part].startTimeMs, completed.startTimeMs)
+                }
+                assertComplete(earlier.id, earlier.progressive.single(), earlierFile.readBytes())
+                assertComplete(selected.id, selected.progressive.single(), selectedFile.readBytes())
+                assertTrue("B must start after both of A's parts complete", headCompleteAtEarlierStart.get())
+                if (returnToHead) assertTrue("C must restart after B completes", earlierCompleteAtSelectedRestart.get())
+                val resumedQueue = beforeResume + listOf(suffixRequest, "GET /a1.wav null", "B danmaku", "B URL")
+                if (selectedHasMedia) {
+                    val before = checkNotNull(stoppedSelected)
+                    val after = checkNotNull(index(selected.id))
+                    assertEquals(before.request, after.request)
+                    assertEquals(before.startTimeMs, after.startTimeMs)
+                    val sequence = events.toList()
+                    assertEquals(resumedQueue, sequence.dropLast(1))
+                    val cRange = sequence.last()
+                    assertTrue("Expected one Range from C's cached prefix $selectedPrefix, got $cRange",
+                        cRange == "GET /c.wav bytes=$selectedPrefix-" ||
+                            cRange == "GET /c.wav bytes=$selectedPrefix-${selectedBytes.lastIndex}")
+                } else {
+                    val expected = resumedQueue + (if (returnToHead) listOf("C danmaku", "C URL") else emptyList())
+                    assertEquals(expected, events.toList())
+                }
+                assertTrue(listOf(earlier, selected).all { it.requests.isEmpty() && it.urls.isEmpty() })
+            } catch (failure: Throwable) {
+                testFailure = failure
+                throw failure
+            } finally {
+                var cleanupFailure = testFailure
+                fun cleanup(action: () -> Unit) {
+                    try { action() } catch (failure: Throwable) {
+                        cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
+                    }
+                }
+                stopInitialBody.countDown()
+                stopSelectedBody.countDown()
+                releaseSelected.countDown()
+                cleanup { selected.remove() }
+                cleanup { earlier.remove() }
+                releaseResume.countDown()
+                cleanup { head.remove() }
+                cleanup { check(!files.exists() || files.deleteRecursively()) }
+                if (testFailure == null) cleanupFailure?.let { throw it }
+            }
+        }
+    }
+
+    private fun assertQueueOrder(vararg titles: String) {
+        val cards = titles.map { title -> compose.onNodeWithText(title).assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+        assertEquals(titles.indices.toList(), cards.indices.sortedWith(compareBy({ cards[it].top }, { cards[it].left })))
+    }
+
+    private fun loopbackDownloadUri(server: MockWebServer, path: String): Uri {
+        val uri = server.url(path).newBuilder().host("127.0.0.1").build().toString()
+        // The fixture serves cleartext on loopback. URL accepts HTTP case-insensitively.
+        return Uri.parse("HTTP://" + uri.removePrefix("http://"))
+    }
+
+    private fun heldWavBody(bytes: ByteArray, initial: Int, release: CountDownLatch, finish: Boolean = false) =
+        object : MockResponseBody {
+            override val contentLength = bytes.size.toLong()
+
+            override fun writeTo(sink: BufferedSink) {
+                var sent = initial
+                sink.write(bytes, 0, sent).flush()
+                // Keep the active connection inside Media3's read timeout between assertions.
+                while (sent + 1024 < bytes.size && !release.await(4, TimeUnit.SECONDS)) {
+                    sink.write(bytes, sent, 1024).flush()
+                    sent += 1024
+                }
+                if (finish && release.count == 0L) sink.write(bytes, sent, bytes.size - sent).flush()
+            }
+        }
+
+    private fun awaitReceiving(id: String, minimumBytes: Long) {
+        compose.waitUntil(20_000) {
+            var receiving = false
+            activity.scenario.onActivity {
+                val current = manager.currentDownloads.singleOrNull { it.request.id == id }
+                receiving = current != null && current.state == Download.STATE_DOWNLOADING &&
+                    current.bytesDownloaded >= minimumBytes
+            }
+            receiving
+        }
+    }
+
+    @Test fun failedQueueHeadRetriesBeforeWaiterWhenActiveEpisodeCompletes() =
+        exerciseFailedQueueHead(removeActive = false, includeWaiting = true)
+
+    @Test fun failedQueueHeadRetriesBeforeWaiterWhenActiveEpisodeIsRemoved() =
+        exerciseFailedQueueHead(removeActive = true, includeWaiting = true)
+
+    @Test fun failedQueueHeadRetriesWhenOnlyOtherEpisodeCompletes() =
+        exerciseFailedQueueHead(removeActive = false, includeWaiting = false)
+
+    @Test fun failedQueueHeadRetriesWhenOnlyOtherEpisodeIsRemoved() =
+        exerciseFailedQueueHead(removeActive = true, includeWaiting = false)
+
+    @Test fun failedDanmakuQueueHeadRefetchesDanmakuBeforeUrlAndWaiterWhenActiveEpisodeCompletes() =
+        exerciseFailedQueueHead(removeActive = false, includeWaiting = true, firstFailure = PreparationStatus.FAILED_DANMAKU)
+
+    @Test fun repeatedQueueHeadUrlFailureKeepsSelectionAndWaiterUntilManualRetrySucceeds() =
+        exerciseFailedQueueHead(removeActive = false, includeWaiting = true, failRetry = true)
+
+    private fun exerciseFailedQueueHead(
+        removeActive: Boolean, includeWaiting: Boolean,
+        firstFailure: PreparationStatus = PreparationStatus.FAILED_URL, failRetry: Boolean = false,
+    ) {
+        MockWebServer().use { server ->
+            server.start(InetAddress.getByName("127.0.0.1"), 0)
+            val files = File(context.cacheDir, "offline-failed-head-$nextCid")
+            val headFile = File(files, "a.wav")
+            val activeFile = File(files, "b.wav")
+            val waitingFile = File(files, "c.wav")
+            val activeUri = loopbackDownloadUri(server, "/b.wav")
+            val finishActive = CountDownLatch(1)
+            val finishHeadUrl = CountDownLatch(1)
+            val events = CopyOnWriteArrayList<String>()
+            val headUrls = CopyOnWriteArrayList<HttpUrl>()
+            val retryDanmaku = firstFailure == PreparationStatus.FAILED_DANMAKU
+            val handoffUrlAttempt = if (retryDanmaku) 1 else 2
+            val danmakuBytes = grpcProto(1 to grpcProto(1 to 1, 7 to "fixture"))
+            val cache = OfflineDownloads.cache(context)
+            val targets = mutableMapOf<String, CacheFixture>()
+            val activeEndedAtHeadRetry = AtomicBoolean()
+            val headCompletedAtWaitingStart = AtomicBoolean()
+
+            fun index(fixture: CacheFixture) = manager.downloadIndex.getDownload(fixture.id)
+            fun row(fixture: CacheFixture) = OfflineDownloads.entries.value.singleOrNull { it.id == fixture.id }
+            fun assertEvents(expected: List<String>) = assertEquals(expected, events.toList())
+            fun recordHeadRetry() {
+                val activeState = index(targets.getValue("B"))?.state
+                activeEndedAtHeadRetry.set(if (removeActive) activeState == null else activeState == Download.STATE_COMPLETED)
+            }
+            fun assertCompleted(fixture: CacheFixture, media: File) {
+                val entry = checkNotNull(index(fixture))
+                assertEquals(Download.STATE_COMPLETED, entry.state)
+                assertEquals(Download.STOP_REASON_NONE, entry.stopReason)
+                assertEquals(fixture.progressive.single(), entry.request.uri)
+                assertEquals(media.length(), entry.bytesDownloaded)
+                assertTrue(cache.isCached(entry.request.uri.toString(), 0, media.length()))
+                val cacheOnly = CacheDataSource.Factory().setCache(cache)
+                    .setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null).createDataSource()
+                val spec = DataSpec.Builder().setUri(entry.request.uri).setLength(media.length()).build()
+                DataSourceInputStream(cacheOnly, spec).use { assertArrayEquals(media.readBytes(), it.readBytes()) }
+            }
+
+            val dispatch = Interceptor { chain ->
+                val request = chain.request()
+                val path = request.url.encodedPath
+                val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                when (path) {
+                    "/bilibili.community.service.dm.v1.DM/DmSegMobile" -> {
+                        val body = Buffer().also { checkNotNull(request.body).writeTo(it) }
+                        val payload = grpcPayload(body.readByteArray())
+                        val episode = targets.entries.singleOrNull { payload.contentEquals(it.value.first) }?.key
+                            ?: return@Interceptor chain.proceed(request)
+                        if (episode == "C") {
+                            headCompletedAtWaitingStart.set(index(targets.getValue("A"))?.state == Download.STATE_COMPLETED)
+                        }
+                        val failDanmaku = episode == "A" && retryDanmaku && "A danmaku" !in events
+                        if (episode == "A" && retryDanmaku && !failDanmaku) recordHeadRetry()
+                        events.add("$episode danmaku")
+                        response.header("grpc-status", if (failDanmaku) "14" else "0")
+                            .body(grpcFrame(danmakuBytes).toResponseBody()).build()
+                    }
+                    BiliEndpoints.ugcUrl -> {
+                        val match = targets.entries.singleOrNull { request.url.queryParameter("cid") == it.value.cid.toString() }
+                            ?: return@Interceptor chain.proceed(request)
+                        val (episode, target) = match
+                        check(target.bvid == request.url.queryParameter("bvid")) { "Unexpected BV for ${target.cid}" }
+                        if (episode == "A") headUrls.add(request.url)
+                        val headAttempt = if (episode == "A") headUrls.size else 0
+                        if (!retryDanmaku && headAttempt == 2) recordHeadRetry()
+                        events.add("$episode URL")
+                        if (headAttempt == handoffUrlAttempt) {
+                            check(finishHeadUrl.await(90, TimeUnit.SECONDS)) { "A URL was not released" }
+                        }
+                        if ((!retryDanmaku && headAttempt == 1) || (failRetry && headAttempt == 2)) {
+                            response.body("""{"code":-404,"message":"fixture URL failure"}""".toResponseBody()).build()
+                        } else {
+                            val url = target.progressive.single()
+                            response.body("""{"code":0,"data":{"timelength":20000,"durl":[{"length":20000,"url":"$url"}]}}"""
+                                .toResponseBody()).build()
+                        }
+                    }
+                    else -> chain.proceed(request)
+                }
+            }
+            val head = CacheFixture(nextCid++, 20, progressive = listOf(Uri.fromFile(headFile)),
+                playingMedia = Uri.fromFile(headFile), dispatchTarget = dispatch)
+            val active = CacheFixture(nextCid++, 20, progressive = listOf(activeUri),
+                bvid = "BV1Q541167Qg", playingMedia = Uri.fromFile(activeFile), dispatchTarget = dispatch)
+            val waiting = CacheFixture(nextCid++, 20, progressive = listOf(Uri.fromFile(waitingFile)),
+                bvid = "BV1xx411c7mD", playingMedia = Uri.fromFile(waitingFile), dispatchTarget = dispatch)
+            targets.putAll(mapOf("A" to head, "B" to active, "C" to waiting))
+            val initial = if (retryDanmaku) listOf("A danmaku") else listOf("A danmaku", "A URL")
+            val activeTransfer = initial + listOf("B danmaku", "B URL", "GET /b.wav null")
+            val retriedHead = activeTransfer + if (retryDanmaku) listOf("A danmaku", "A URL") else listOf("A URL")
+            val savedDanmaku = File(head.directory, "danmaku.pb")
+            fun selection() = Json.parseToJsonElement(File(head.directory, "entry.json").readText())
+                .jsonObject.getValue("preparation").jsonObject
+            val initialBytes = 128 * 1024
+
+            var testFailure: Throwable? = null
+            try {
+                check(files.mkdirs())
+                listOf(headFile, activeFile, waitingFile).forEach { writeSilentWav(it) }
+                val activeBytes = activeFile.readBytes()
+                server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        val path = request.url.encodedPath
+                        val range = request.headers["Range"]
+                        events.add("${request.method} $path $range")
+                        if (request.method != "GET" || path != "/b.wav" || range != null) {
+                            return MockResponse.Builder().code(416).build()
+                        }
+                        return MockResponse.Builder().addHeader("Content-Type", "audio/wav")
+                            .body(heldWavBody(activeBytes, initialBytes, finishActive, finish = true)).build()
+                    }
+                }
+                head.select()
+                compose.waitUntil(20_000) { row(head)?.preparationStatus == firstFailure }
+                val originalSelection = selection()
+                assertEquals(head.cid, originalSelection.getValue("cid").jsonPrimitive.long)
+                assertEquals(head.bvid, originalSelection.getValue("bvid").jsonPrimitive.content)
+                if (retryDanmaku) head.assertNoMedia() else assertArrayEquals(danmakuBytes, savedDanmaku.readBytes())
+                assertNull(index(head))
+                assertTrue(cache.getCachedSpans(head.progressive.single().toString()).isEmpty())
+                assertEvents(initial)
+
+                active.select()
+                awaitReceiving(active.id, initialBytes.toLong())
+                compose.waitUntil(20_000) { row(active)?.state == Download.STATE_DOWNLOADING }
+                if (includeWaiting) waiting.select()
+                val screen = if (includeWaiting) waiting else active
+                screen.showDownloads(fresh = true)
+                awaitText("正在缓存 (${if (includeWaiting) 3 else 2})")
+                tap(active.title)
+                awaitText("正在缓存")
+                awaitText(firstFailure.label)
+                assertEquals(firstFailure, row(head)?.preparationStatus)
+                assertEquals(Download.STATE_DOWNLOADING, index(active)?.state)
+                assertNull(index(head))
+                if (includeWaiting) {
+                    assertEquals(PreparationStatus.WAITING, row(waiting)?.preparationStatus)
+                    waiting.assertNoMedia()
+                }
+                assertEvents(activeTransfer)
+
+                if (removeActive) removeSingle(active.title) else finishActive.countDown()
+                compose.waitUntil(20_000) { events.size >= retriedHead.size || "C danmaku" in events }
+                assertEvents(retriedHead)
+                assertTrue("B must end before A retries", activeEndedAtHeadRetry.get())
+                assertEquals(PreparationStatus.URL, row(head)?.preparationStatus)
+                assertNull(index(head))
+                assertEquals(originalSelection, selection())
+                assertArrayEquals(danmakuBytes, savedDanmaku.readBytes())
+                if (removeActive) {
+                    compose.waitUntil(20_000) {
+                        index(active) == null && row(active) == null && !active.directory.exists() &&
+                            cache.getCachedSpans(activeUri.toString()).isEmpty()
+                    }
+                    finishActive.countDown()
+                } else assertCompleted(active, activeFile)
+                if (includeWaiting) {
+                    assertEquals(PreparationStatus.WAITING, row(waiting)?.preparationStatus)
+                    waiting.assertNoMedia()
+                }
+
+                if (failRetry) awaitText(PreparationStatus.URL.label)
+                finishHeadUrl.countDown()
+                if (failRetry) {
+                    compose.waitUntil(20_000) {
+                        row(head)?.preparationStatus == PreparationStatus.FAILED_URL || events.size > retriedHead.size
+                    }
+                    assertEvents(retriedHead)
+                    awaitText(PreparationStatus.FAILED_URL.label)
+                    OfflineDownloads.refresh(context)
+                    assertEquals(PreparationStatus.FAILED_URL, row(head)?.preparationStatus)
+                    assertNull(index(head))
+                    assertTrue(cache.getCachedSpans(head.progressive.single().toString()).isEmpty())
+                    assertEquals(originalSelection, selection())
+                    assertArrayEquals(danmakuBytes, savedDanmaku.readBytes())
+                    assertEquals(PreparationStatus.WAITING, row(waiting)?.preparationStatus)
+                    waiting.assertNoMedia()
+                    // Reopen only after the failed handoff. A third request from the old client cannot pass as a tap.
+                    val client = screen.client.newBuilder()
+                    client.interceptors().add(0, Interceptor { chain ->
+                        val url = chain.request().url
+                        if (url.encodedPath == BiliEndpoints.ugcUrl && url.queryParameter("cid") == head.cid.toString()) {
+                            events.add("manual retry")
+                        }
+                        chain.proceed(chain.request())
+                    })
+                    screen.showDownloads(BiliRepository(BiliApiClient(client = client.build())), fresh = true)
+                    awaitText("正在缓存 (2)")
+                    tap(head.title)
+                    awaitText(PreparationStatus.FAILED_URL.label)
+                    assertEvents(retriedHead)
+                    tap(head.title)
+                }
+                compose.waitUntil(20_000) {
+                    index(head)?.state == Download.STATE_COMPLETED &&
+                        (!includeWaiting || index(waiting)?.state == Download.STATE_COMPLETED)
+                }
+                assertCompleted(head, headFile)
+                assertArrayEquals(danmakuBytes, savedDanmaku.readBytes())
+                if (includeWaiting) {
+                    assertCompleted(waiting, waitingFile)
+                    assertTrue("C must start after A completes", headCompletedAtWaitingStart.get())
+                } else {
+                    assertNull(index(waiting))
+                    assertNull(row(waiting))
+                }
+                val successfulHead = if (failRetry) retriedHead + listOf("manual retry", "A URL") else retriedHead
+                assertEvents(successfulHead + if (includeWaiting) listOf("C danmaku", "C URL") else emptyList())
+                val quality = originalSelection.getValue("quality").jsonPrimitive.content
+                assertEquals(List(successfulHead.count { it == "A URL" }) { quality }, headUrls.map { it.queryParameter("qn") })
+                assertTrue(targets.values.all { it.requests.isEmpty() && it.urls.isEmpty() })
+            } catch (failure: Throwable) {
+                testFailure = failure
+                throw failure
+            } finally {
+                var cleanupFailure = testFailure
+                fun cleanup(action: () -> Unit) {
+                    try { action() } catch (failure: Throwable) {
+                        cleanupFailure?.addSuppressed(failure) ?: run { cleanupFailure = failure }
+                    }
+                }
+                if (includeWaiting) cleanup { waiting.remove() }
+                finishHeadUrl.countDown()
+                cleanup { head.remove() }
+                finishActive.countDown()
+                cleanup { active.remove() }
+                cleanup { check(!files.exists() || files.deleteRecursively()) }
+                if (testFailure == null) cleanupFailure?.let { throw it }
+            }
+        }
+    }
+
     @Test fun failedCourseSegmentCanRetryFromQueueWithOriginalSelection() {
         val phase = InstrumentationRegistry.getArguments().getString("cachePhase")
         val fixture = CacheFixture(8_001_000_202L, 361, course = true, failSecond = AtomicBoolean(true))
@@ -1058,6 +1699,126 @@ class OfflineRemovalTest {
                 if (phase != "write") {
                     process.delete()
                     remove()
+                }
+            }
+        }
+    }
+
+    @Test fun failedPartCannotBeRetriedUntilThePreparationAddReplacesIt() = partialFailureHandoff(delete = false)
+
+    @Test fun deletingAfterPartialFailureReplacementDoesNotRestoreTheOldPart() = partialFailureHandoff(delete = true)
+
+    private fun partialFailureHandoff(delete: Boolean) {
+        val gate = CountDownLatch(1)
+        val original = File.createTempFile("first-part", ".mp4", context.cacheDir).apply { writeBytes(ByteArray(4096) { 3 }) }
+        val missing = File(context.cacheDir, "retry-$nextCid.mp4")
+        val fixture = CacheFixture(nextCid++, 20, progressive = listOf(Uri.fromFile(original), Uri.fromFile(missing)),
+            delayTargetUrl = gate)
+        val neighbor = seed("保留的缓存").single()
+        val adds = CopyOnWriteArrayList<Intent>()
+        // Accept the second command, but keep it out of the service until the first part is indexed.
+        val delayed = object : ContextWrapper(context) {
+            override fun startForegroundService(service: Intent): ComponentName? {
+                adds.add(Intent(service))
+                return if (adds.size == 2) service.component else super.startForegroundService(service)
+            }
+        }
+        var released = false
+        fun release() {
+            if (!released && adds.size >= 2) {
+                context.startForegroundService(adds[1])
+                released = true
+            }
+        }
+        with(fixture) {
+            val firstId = "$id-part0"
+            val secondId = "$id-part1"
+            fun index(key: String) = manager.downloadIndex.getDownload(key)
+            fun rows() = OfflineDownloads.entries.value.filter { it.groupId == id }
+            val cache = OfflineDownloads.cache(context)
+            var failure: Throwable? = null
+            try {
+                select()
+                compose.waitUntil(15_000) { urls.size == 1 }
+                val pending = rows().single()
+                val selection = pending.sidecar.getValue("preparation").jsonObject
+                val metadata = JsonObject(selection + mapOf(
+                    "part" to JsonPrimitive(1), "parts" to JsonPrimitive(2),
+                    "progressiveDurationsMs" to JsonArray(List(2) { JsonPrimitive(10_000) }),
+                ))
+                val stale = DownloadRequest.Builder(secondId, Uri.fromFile(File(directory, "expired.mp4")))
+                    .setMimeType(MimeTypes.VIDEO_MP4).setData(metadata.toString().encodeToByteArray()).build()
+                activity.scenario.onActivity { manager.addDownload(stale) }
+                compose.waitUntil(20_000) { index(secondId)?.state == Download.STATE_FAILED }
+                assertNull(index(firstId))
+                val old = checkNotNull(index(secondId))
+                OfflineDownloads.pause(context, pending)
+                gate.countDown()
+                assertTrue(targetUrlReleased.await(10, TimeUnit.SECONDS))
+                runBlocking { OfflineDownloads.resumePreparation(delayed, repository, danmaku, rows().single()) }
+                compose.waitUntil("missing part indexed before FAILED replacement", 20_000) {
+                    adds.size == 2 && index(firstId)?.state == Download.STATE_COMPLETED
+                }
+                OfflineDownloads.refresh(context)
+                val saved = checkNotNull(index(firstId))
+                assertEquals(stale, index(secondId)?.request)
+                assertEquals(old.updateTimeMs, index(secondId)?.updateTimeMs)
+                assertEquals(PreparationStatus.SUBMITTED, rows().single().preparationStatus)
+                showDownloads(fresh = true)
+                awaitText("正在缓存 (1)")
+                tap(title)
+                awaitText("正在缓存")
+                awaitText("等待中")
+                tap(title)
+                awaitText("等待中")
+                // Also exercise a caller that already holds the old index row.
+                val previous = OfflineDownload(secondId, title, bvid, cid, old.state, old.percentDownloaded,
+                    old.bytesDownloaded, old.contentLength, old.failureReason, stale.uri, stale.mimeType,
+                    id, 1, 2, startTimeMs = old.startTimeMs, updateTimeMs = old.updateTimeMs)
+                val rejected = runCatching { runBlocking { OfflineDownloads.retry(context, repository, previous) } }.exceptionOrNull()
+                assertEquals("下载记录已变化，请重新选择", rejected?.message)
+                assertEquals(2, urls.size)
+                assertEquals(2, adds.size)
+                release()
+                compose.waitUntil("replacement failed with its new URI", 20_000) {
+                    rows().any { it.id == secondId && it.failed && it.uri == Uri.fromFile(missing) }
+                }
+                awaitText("下载失败")
+                assertEquals(2, urls.size)
+                assertEquals(saved.updateTimeMs, index(firstId)?.updateTimeMs)
+                assertTrue(cache.isCached(saved.request.uri.toString(), 0, 4096))
+                if (delete) {
+                    removeSingle(title)
+                    awaitText("没有数据")
+                    compose.waitUntil(20_000) { index(firstId) == null && index(secondId) == null && !directory.exists() }
+                    OfflineDownloads.refresh(context)
+                    assertTrue(rows().isEmpty())
+                    assertEquals(2, urls.size)
+                } else {
+                    missing.writeBytes(ByteArray(8192) { 4 })
+                    tap(title)
+                    compose.waitUntil(20_000) { rows().count { it.complete } == 2 }
+                    assertEquals(3, urls.size)
+                    assertEquals(saved.updateTimeMs, index(firstId)?.updateTimeMs)
+                    assertTrue(cache.isCached(saved.request.uri.toString(), 0, 4096))
+                    assertTrue(cache.isCached(Uri.fromFile(missing).toString(), 0, 8192))
+                }
+                assertEquals(neighbor.updateTimeMs, index(neighbor.id)?.updateTimeMs)
+                assertTrue(cache.isCached(neighbor.uri.toString(), 0, 4096))
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            } finally {
+                gate.countDown()
+                try {
+                    release()
+                    if (released) compose.waitUntil(20_000) { rows().none { it.preparationStatus == PreparationStatus.SUBMITTED } }
+                    remove()
+                } catch (cleanup: Throwable) {
+                    failure?.addSuppressed(cleanup) ?: throw cleanup
+                } finally {
+                    original.delete()
+                    missing.delete()
                 }
             }
         }

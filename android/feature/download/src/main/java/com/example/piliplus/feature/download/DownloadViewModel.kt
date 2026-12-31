@@ -300,7 +300,7 @@ internal class DownloadViewModel private constructor(
             }
         }
         viewModelScope.launch {
-            try { OfflineDownloads.manager(context) }
+            try { OfflineDownloads.connectQueue(context, repository, videoDanmaku) }
             catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { showError(failure, "无法读取下载") }
             while (isActive) {
