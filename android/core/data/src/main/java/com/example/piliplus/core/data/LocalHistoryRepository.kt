@@ -104,6 +104,7 @@ class LocalHistoryRepository(
         operation: HistoryOperation = acceptOperation(),
     ) {
         require(searchGate.owns(operation.ticket))
+        val offlineReset = OfflinePlaybackProgress.beginClear()
         // Queue both clears at confirmation. Search edits do not take the snapshot lock.
         clearIndependentStores(
             {
@@ -114,11 +115,11 @@ class LocalHistoryRepository(
                     }
                 }
             },
-            { clearSnapshot(context, operation.ticket.sequence) },
+            { clearSnapshot(context, operation.ticket.sequence, offlineReset) },
         )
     }
 
-    private suspend fun clearSnapshot(context: Context, cutoff: Long) {
+    private suspend fun clearSnapshot(context: Context, cutoff: Long, offlineReset: Long) {
         snapshotWrites.withLock {
             withContext(Dispatchers.IO) {
                 clearIndependentStores(
@@ -144,7 +145,7 @@ class LocalHistoryRepository(
                             deletePreservedReplies(context.filesDir)
                         }
                     },
-                    { OfflinePlaybackProgress.clear(context) },
+                    { OfflinePlaybackProgress.clear(context, offlineReset) },
                 )
             }
         }

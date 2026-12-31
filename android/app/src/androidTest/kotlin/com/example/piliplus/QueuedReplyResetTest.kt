@@ -33,6 +33,7 @@ import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
+import com.example.piliplus.core.data.OfflinePlaybackProgress
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.feature.browse.MyReplyScreen
@@ -55,6 +56,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -92,6 +94,9 @@ class QueuedReplyResetTest {
                 storage.withGraph { reopened ->
                     reopened.openReplyHistory(isolated)
                     reopened.assertPostResetHistory()
+                    assertEquals(8_000L, OfflinePlaybackProgress.read(isolated, 42))
+                    assertNull(OfflinePlaybackProgress.read(isolated, 43))
+                    assertNull(OfflinePlaybackProgress.read(isolated, 44))
                 }
             }
         } finally {
@@ -109,6 +114,9 @@ class QueuedReplyResetTest {
         assertEquals(listOf("重置前的搜索"), history.searches.first().map { it.term })
         val oldSearch = history.acceptOperation()
         val oldProgress = graph.progress.bind()
+        val oldOffline = OfflinePlaybackProgress.generation
+        for (cid in 42L..44L) OfflinePlaybackProgress.save(context, cid, 2_000L, oldOffline)
+        assertEquals(2_000L, OfflinePlaybackProgress.read(context, 42))
         val sample = PlaybackPosition("BV17x411w7KC", 42, 3_000, 20_000, "重置前", "")
         oldProgress.write(sample)
         assertEquals(3_000L, graph.progress.read(sample.bvid, sample.cid))
@@ -172,6 +180,16 @@ class QueuedReplyResetTest {
                     compose.onNode(reset).performClick()
                     compose.onNodeWithText("重置所有数据（含登录信息）").performClick()
                     resetRequested = true
+                    // While Room is still locked, offline playback must see the confirmed reset immediately.
+                    val fresh = OfflinePlaybackProgress.generation
+                    assertTrue(fresh > oldOffline)
+                    assertNull(OfflinePlaybackProgress.read(context, 42))
+                    OfflinePlaybackProgress.save(context, 42, 8_000L, fresh)
+                    OfflinePlaybackProgress.save(context, 43, 6_000L, fresh)
+                    OfflinePlaybackProgress.delete(context, 43)
+                    OfflinePlaybackProgress.save(context, 42, 9_000L, oldOffline)
+                    assertEquals(8_000L, OfflinePlaybackProgress.read(context, 42))
+                    assertNull(OfflinePlaybackProgress.read(context, 43))
                     compose.onNodeWithContentDescription("返回").performClick()
                     compose.onNodeWithText("我的评论").performClick()
                     compose.onNodeWithContentDescription("导入").performClick()
@@ -208,6 +226,11 @@ class QueuedReplyResetTest {
             // About delivers the result from a Compose LaunchedEffect after it comes back on screen.
             compose.waitUntil(10_000) { resetNotice.isCompleted }
             assertEquals("重置成功", resetNotice.await())
+            OfflinePlaybackProgress.save(context, 42, 10_000L, oldOffline)
+            val offline = context.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
+            assertEquals(8_000L, offline.getLong("42", -1))
+            assertFalse(offline.contains("43"))
+            assertFalse(offline.contains("44"))
             oldProgress.write(sample.copy(positionMs = 9_000, title = "迟到的旧进度"))
             assertFalse(history.addSearch("重置前受理的迟到搜索", oldSearch))
             assertTrue(history.addSearch("确认后受理的迟到搜索", delayedSearch))

@@ -7,6 +7,8 @@ object OfflinePlaybackProgress {
     private const val LEGACY_HANDLED = "legacy-watchprogress-handled"
     @Volatile var generation: Long = 0
         private set
+    private var oldestValidGeneration = 0L
+    private val pending = mutableMapOf<Long, MutableSet<String>>()
 
     private fun preferences(context: Context) =
         context.applicationContext.getSharedPreferences("playback-progress", Context.MODE_PRIVATE)
@@ -14,16 +16,19 @@ object OfflinePlaybackProgress {
     @Synchronized
     fun read(context: Context, cid: Long): Long? {
         if (cid <= 0) return null
-        val store = preferences(context)
         val key = cid.toString()
+        if (pending.values.any { key !in it }) return null
+        val store = preferences(context)
         return if (store.contains(key)) store.getLong(key, 0L) else null
     }
 
     @Synchronized
     fun save(context: Context, cid: Long, positionMs: Long, sampledGeneration: Long) {
-        if (cid > 0 && sampledGeneration == generation) {
-            preferences(context).edit().putLong(cid.toString(), positionMs).apply()
-        }
+        if (cid <= 0 || sampledGeneration !in oldestValidGeneration..generation ||
+            pending.keys.any { it > sampledGeneration }) return
+        val key = cid.toString()
+        preferences(context).edit().putLong(key, positionMs).apply()
+        pending.values.forEach { it.add(key) }
     }
 
     @Synchronized
@@ -32,10 +37,22 @@ object OfflinePlaybackProgress {
     }
 
     @Synchronized
-    internal fun clear(context: Context) {
-        val persisted = preferences(context).edit().clear().putBoolean(LEGACY_HANDLED, true).commit()
-        // commit updates the in-memory state even when the disk write fails.
+    internal fun beginClear(): Long {
+        // The Room snapshot lock may be held long after the user confirms a reset.
         generation++
+        pending[generation] = mutableSetOf()
+        return generation
+    }
+
+    @Synchronized
+    internal fun clear(context: Context, ticket: Long) {
+        val saved = checkNotNull(pending.remove(ticket))
+        val store = preferences(context)
+        val editor = store.edit()
+        for (key in store.all.keys) if (key !in saved) editor.remove(key)
+        val persisted = editor.putBoolean(LEGACY_HANDLED, true).commit()
+        // commit updates the in-memory state even when the disk write fails.
+        oldestValidGeneration = maxOf(oldestValidGeneration, ticket)
         check(persisted)
     }
 

@@ -145,6 +145,50 @@ class PlaybackProgressResetTest {
                 application.getSharedPreferences("$fixture-$name", mode)
         }
 
+    @Test fun twoQueuedResetsRetainOnlyOfflineSamplesFromTheLastConfirmation() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val fixture = "overlapping-progress-" + UUID.randomUUID()
+        val directory = File(app.cacheDir, fixture).apply { check(mkdir()) }
+        val context = progressContext(app, fixture, directory)
+        try {
+            val client = okhttp3.OkHttpClient.Builder().addInterceptor { throw IOException("Unexpected network request") }.build()
+            withIsolatedAppGraph(client) { graph -> coroutineScope {
+                val history = graph.history
+                val entered = CompletableDeferred<Unit>()
+                val release = CompletableDeferred<Unit>()
+                val archive = async {
+                    history.withArchiveTransaction(history.acceptOperation()) {
+                        entered.complete(Unit)
+                        release.await()
+                    }
+                }
+                val resets = try {
+                    withTimeout(10_000) { entered.await() }
+                    val first = async(start = CoroutineStart.UNDISPATCHED) { history.clearLocalData(context) }
+                    val between = OfflinePlaybackProgress.generation
+                    OfflinePlaybackProgress.save(context, CID, 2_000, between)
+                    assertEquals(2_000L, OfflinePlaybackProgress.read(context, CID))
+                    val second = async(start = CoroutineStart.UNDISPATCHED) { history.clearLocalData(context) }
+                    assertNull(OfflinePlaybackProgress.read(context, CID))
+                    OfflinePlaybackProgress.save(context, CID + 1, 6_000, OfflinePlaybackProgress.generation)
+                    assertTrue(!first.isCompleted && !second.isCompleted)
+                    listOf(first, second)
+                } finally {
+                    release.complete(Unit)
+                }
+                withTimeout(10_000) {
+                    archive.await()
+                    resets.forEach { it.await() }
+                }
+                assertNull(OfflinePlaybackProgress.read(context, CID))
+                assertEquals(6_000L, OfflinePlaybackProgress.read(context, CID + 1))
+            } }
+        } finally {
+            app.deleteSharedPreferences("$fixture-playback-progress")
+            directory.deleteRecursively()
+        }
+    }
+
     @Test fun fullResetClearsBothProgressStoresWithoutReplayingLegacyOrStaleWrites() = runBlocking {
         val application = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val graph = withTimeout(30_000) { application.graph.filterNotNull().first() }
@@ -216,11 +260,14 @@ class PlaybackProgressResetTest {
                 override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
                     throw IOException("Preferences are unavailable")
             }
+            val beforeFailure = OfflinePlaybackProgress.generation
             val failure = runCatching { history.clearLocalData(unreadablePreferences) }
             assertTrue(failure.exceptionOrNull() is IOException)
             fresh.save(BVID, CID, 9_000, 60_000, "Video", "")
             assertNull(fresh.read(BVID, CID))
             assertEquals(8_000L, OfflinePlaybackProgress.read(context, CID))
+            OfflinePlaybackProgress.save(context, CID, 9_000, beforeFailure)
+            assertEquals(9_000L, OfflinePlaybackProgress.read(context, CID))
         } finally {
             database.close()
             application.deleteDatabase("$fixture.db")
