@@ -20,6 +20,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -28,9 +29,21 @@ import org.junit.runner.RunWith
 class HistoryPauseTest {
     private val calls = CopyOnWriteArrayList<String>()
     private val started = CompletableDeferred<Unit>()
-    private val release = CountDownLatch(1)
 
-    private fun client(delayStatus: Boolean = false, pausedKey: String? = null) = OkHttpClient.Builder().addInterceptor { chain ->
+    private class PendingResponse {
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+
+        fun hold() {
+            started.complete(Unit)
+            check(release.await(30, TimeUnit.SECONDS))
+        }
+    }
+
+    private fun client(
+        pausedKey: String? = null,
+        beforeResponse: (String) -> Unit = {},
+    ) = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val session = checkNotNull(request.tag(NetworkSession::class.java))
         val key = session.accessKey
@@ -47,20 +60,17 @@ class HistoryPauseTest {
         } else if (path == "/x/v2/history/shadow") {
             assertEquals("GET", request.method)
             assertEquals("jsonp=jsonp", request.url.encodedQuery)
-            if (delayStatus) {
-                started.complete(Unit)
-                check(release.await(30, TimeUnit.SECONDS))
-            }
         } else {
             assertEquals("POST", request.method)
             assertEquals("csrf-$key", fields?.get("csrf"))
             assertEquals(fields?.size, form?.size)
             assertEquals(false, fields?.containsKey("csrf_token"))
         }
+        beforeResponse(path)
         val body = when {
             path == BiliEndpoints.userInfo && key == "101" -> """{"code":-500,"message":"测试失败"}"""
             path == BiliEndpoints.userInfo -> """{"code":0,"data":{"mid":100,"isLogin":true}}"""
-            else -> """{"code":0,"data":${delayStatus || key == pausedKey}}"""
+            else -> """{"code":0,"data":${key == pausedKey}}"""
         }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
             .body(body.toResponseBody()).build()
@@ -133,29 +143,90 @@ class HistoryPauseTest {
             "200:${BiliEndpoints.heartBeat}:"), calls.toList())
     }
 
-    @Test fun watchRoleRoundTripRetiresPendingStatus() = lateStatus(false)
-    @Test fun sameUidNewCredentialsRetirePendingStatus() = lateStatus(true)
+    @Test fun pauseSurvivesStaleStatusReturningFirst() = overlappingStatus(paused = true, statusFirst = true)
+    @Test fun pauseSurvivesStaleStatusReturningLast() = overlappingStatus(paused = true, statusFirst = false)
+    @Test fun resumeSurvivesStaleStatusReturningFirst() = overlappingStatus(paused = false, statusFirst = true)
+    @Test fun resumeSurvivesStaleStatusReturningLast() = overlappingStatus(paused = false, statusFirst = false)
 
-    private fun lateStatus(reimport: Boolean) = runBlocking {
-        withIsolatedAppGraphStorage(client(delayStatus = true)) { storage ->
+    private fun overlappingStatus(paused: Boolean, statusFirst: Boolean) = runBlocking {
+        val post = PendingResponse()
+        val get = PendingResponse()
+        val http = client(pausedKey = if (paused) null else "200") { path ->
+            if (path == BiliEndpoints.pauseHistory) post.hold()
+            if (path == "/x/v2/history/shadow" && post.started.isCompleted) get.hold()
+        }
+        withIsolatedAppGraphStorage(http) { storage ->
             storage.withGraph { graph ->
                 graph.sessions.importAccounts(account(100, AccountRole.MAIN))
                 graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
-                val pending = async { graph.history.syncHistoryPause(graph.api) }
+                assertEquals(!paused, graph.history.syncHistoryPause(graph.api))
+                assertEquals(listOf("200:/x/v2/history/shadow:"), calls.toList())
+                graph.assertPlaybackReporting(!paused)
+                val before = calls.size
+                withTimeout(10_000) {
+                    try {
+                        val toggle = async { graph.history.syncHistoryPause(graph.api, paused) }
+                        post.started.await()
+                        val status = async { graph.history.syncHistoryPause(graph.api) }
+                        get.started.await()
+                        if (statusFirst) {
+                            get.release.countDown()
+                            assertEquals(!paused, status.await())
+                        }
+                        post.release.countDown()
+                        assertEquals(paused, toggle.await())
+                        if (!statusFirst) {
+                            assertEquals(JsonPrimitive(paused), graph.settings.preferences.value.value("historyPause"))
+                            get.release.countDown()
+                            assertNull(status.await())
+                        }
+                    } finally {
+                        post.release.countDown()
+                        get.release.countDown()
+                    }
+                }
+                assertEquals(listOf("200:${BiliEndpoints.pauseHistory}:$paused", "200:/x/v2/history/shadow:"), calls.drop(before))
+                graph.assertPlaybackReporting(paused)
+            }
+            storage.withGraph { it.assertPlaybackReporting(paused) }
+        }
+    }
+
+    private suspend fun AppGraph.assertPlaybackReporting(paused: Boolean) {
+        assertEquals(JsonPrimitive(paused), settings.preferences.value.value("historyPause"))
+        val before = calls.size
+        val response = repository.heartbeat(BVID, 42, 5)
+        if (paused) assertNull(response) else assertNotNull(response)
+        assertEquals(if (paused) emptyList() else listOf("200:${BiliEndpoints.heartBeat}:"), calls.drop(before))
+    }
+
+    @Test fun watchRoleRoundTripRetiresPendingStatus() = lateStatus(false)
+    @Test fun sameUidNewCredentialsRetirePendingStatus() = lateStatus(true)
+    @Test fun watchRoleRoundTripRetiresPendingPause() = lateStatus(false, paused = true)
+    @Test fun sameUidNewCredentialsRetirePendingPause() = lateStatus(true, paused = true)
+
+    private fun lateStatus(reimport: Boolean, paused: Boolean? = null) = runBlocking {
+        val response = PendingResponse()
+        withIsolatedAppGraphStorage(client(pausedKey = "200") { response.hold() }) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                val pending = async { graph.history.syncHistoryPause(graph.api, paused) }
                 try {
-                    withTimeout(10_000) { started.await() }
+                    withTimeout(10_000) { response.started.await() }
                     if (reimport) graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT, 201))
                     else {
                         graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
                         graph.sessions.selectTemporarily("200", AccountRole.HEARTBEAT)
                     }
-                } finally { release.countDown() }
+                } finally { response.release.countDown() }
                 assertNull(pending.await())
                 assertNull(graph.settings.preferences.value.value("historyPause"))
             }
             storage.withGraph { assertNull(it.settings.preferences.value.value("historyPause")) }
         }
-        assertEquals(listOf("200:/x/v2/history/shadow:"), calls.toList())
+        val expected = if (paused == null) "200:/x/v2/history/shadow:" else "200:${BiliEndpoints.pauseHistory}:$paused"
+        assertEquals(listOf(expected), calls.toList())
     }
 
     private fun account(mid: Int, role: AccountRole, key: Int = mid) = """{"$mid":{"type":[${role.ordinal}],
