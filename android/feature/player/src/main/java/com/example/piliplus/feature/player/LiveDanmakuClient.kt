@@ -262,7 +262,7 @@ internal class LiveDanmakuClient(
                         when (packet.operation) {
                             8 -> {
                                 val result = Json.parseToJsonElement(packet.body.decodeToString()).jsonObject
-                                if (result.number("code") != 0L) return finish()
+                                if (result.number("code", -1L) != 0L) return finish()
                                 ready.complete(true)
                             }
                             5 -> mutableEvents.tryEmit(Json.parseToJsonElement(packet.body.decodeToString()).jsonObject)
@@ -276,7 +276,7 @@ internal class LiveDanmakuClient(
         })
         try {
             if (!opened.await()) return false
-            if (withTimeoutOrNull(20_000) { ready.await() } != true) return true
+            if (!ready.await()) return true
             var sequence = 1
             while (active()) {
                 if (withTimeoutOrNull(30_000) { disconnected.await() } != null || !active()) break
