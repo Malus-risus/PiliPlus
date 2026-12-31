@@ -50,6 +50,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - &record_checkout
         name: Record and verify checked-out commit
+        id: checkout_info
         env:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
@@ -73,6 +74,7 @@ jobs:
               echo '::error::Merge parents differ from the live target and PR head. Verify a fresh merge before accepting results.'
               exit 1
             fi
+            echo "target=$base" >> "$GITHUB_OUTPUT"
           fi
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -163,6 +165,19 @@ jobs:
           name: PiliPlus-Compose-release-unsigned
           path: android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+      - &recheck_target
+        name: Check for a target branch update during the job
+        if: ${{ !cancelled() && steps.checkout_info.outputs.target != '' }}
+        env:
+          START_TIP: ${{ steps.checkout_info.outputs.target }}
+        run: |
+          target=$(git ls-remote --exit-code --refs origin "refs/heads/$GITHUB_BASE_REF")
+          tip=$(cut -f1 <<< "$target")
+          printf 'Final target %s: %s\n' "$GITHUB_BASE_REF" "$tip" | tee -a android/checkout-details.txt "$GITHUB_STEP_SUMMARY"
+          if [[ "$tip" != "$START_TIP" ]]; then
+            echo '::error::Target changed during the job. Discard this run and verify a fresh merge.'
+            exit 1
+          fi
       - name: Upload verification reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -247,6 +262,11 @@ jobs:
           summary = []
           for module in ('app', 'feature/account'):
               results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
+              exit_file = results / 'test-result-exit-code.txt'
+              exit_code = exit_file.read_text().strip() if exit_file.is_file() else 'missing'
+              if exit_code != '0':
+                  problems.append(f'{module}: instrumentation exit code {exit_code!r}, expected 0')
+                  summary.append(f'- {module} instrumentation exit code {exit_code!r}')
               seen = set()
               passed = 0
               for report in sorted(results.glob('TEST-*.xml')):
@@ -304,6 +324,7 @@ jobs:
               print(*summary, sep='\n', file=output)
           if problems:
               raise SystemExit('\n'.join(problems))
+      - *recheck_target
       - name: Upload emulator reports
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
