@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -31,6 +32,14 @@ internal fun SystemNoticeList(
     modifier: Modifier,
 ) {
     var selected by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    val lastId = state.items.lastOrNull()?.rowId
+    if (lastId != null && state.hasMore && !state.loading) {
+        // A cached row can leave and re-enter the viewport without leaving composition.
+        LaunchedEffect(vm, listState, lastId) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == lastId }
+                .collect { visible -> if (visible) vm.loadMore() }
+        }
+    }
     PullToRefreshBox(
         isRefreshing = state.loading && state.items.isNotEmpty(),
         onRefresh = { vm.refresh() },
@@ -46,9 +55,6 @@ internal fun SystemNoticeList(
                         color = Color(0xff9e9e9e).copy(alpha = .1f),
                     )
                     SystemNoticeItem(row, navigate) { if (!state.busy && !state.loading) selected = row }
-                    if (index == state.items.lastIndex && state.hasMore && !state.loading) {
-                        LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
-                    }
                 }
                 if (state.error != null || state.items.isEmpty() && !state.loadingMore) {
                     item { BrowseFeedError(state.error, onRetry = vm::retry) }

@@ -6,6 +6,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -91,11 +92,19 @@ class SystemNoticeNavigationTest {
             compose.onNodeWithText("点击重试").assertDoesNotExist()
             list.performScrollToIndex(0)
             awaitText("通知甲")
+            compose.onNodeWithText("通知乙").assertIsNotDisplayed()
             assertEquals(listOf("100:first", "100:400"), fixture.pages.toList())
             list.performScrollToIndex(19)
-            await("retried continuation and empty last page") { fixture.pages.size >= 4 && fixture.idle() }
+            awaitText("通知乙")
+            await("second request for cursor 400") { fixture.pages.size >= 3 }
+            assertEquals(listOf("100:first", "100:400", "100:400"), fixture.pages.take(3))
+            await("appended row visible or scrollable beyond 乙") {
+                val range = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+                range.value() < range.maxValue() || compose.onNodeWithText("通知丙").isDisplayed()
+            }
             list.performScrollToIndex(20)
             awaitText("通知丙")
+            await("empty page at cursor 300") { fixture.pages.size >= 4 && fixture.idle() }
             assertEquals(listOf("100:first", "100:400", "100:400", "100:300"), fixture.pages.toList())
             assertEquals(listOf("100:500"), fixture.reads.toList())
         }
@@ -350,9 +359,18 @@ class SystemNoticeNavigationTest {
         assertEquals("Unexpected HTTP requests", emptyList<String>(), fixture.unexpected.toList())
     }
 
-    private fun await(reason: String, ready: () -> Boolean) = compose.waitUntil(reason, 10_000) {
-        assertEquals("Unexpected HTTP requests", emptyList<String>(), fixture.unexpected.toList())
-        ready()
+    private fun await(reason: String, ready: () -> Boolean) {
+        try {
+            compose.waitUntil(reason, 10_000) {
+                assertEquals("Unexpected HTTP requests", emptyList<String>(), fixture.unexpected.toList())
+                ready()
+            }
+        } catch (timeout: ComposeTimeoutException) {
+            val last = compose.onAllNodes(hasText("通知", substring = true) and hasAnyAncestor(hasScrollToIndexAction()),
+                useUnmergedTree = true).fetchSemanticsNodes(atLeastOneRootRequired = false)
+                .lastOrNull { !it.boundsInRoot.isEmpty }?.config?.get(SemanticsProperties.Text)
+            throw AssertionError("$reason pages=${fixture.pages} reads=${fixture.reads} lastVisible=$last", timeout)
+        }
     }
 
     private fun awaitText(text: String) {
