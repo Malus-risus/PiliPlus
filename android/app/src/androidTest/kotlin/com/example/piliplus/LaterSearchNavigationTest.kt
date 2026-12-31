@@ -1,7 +1,9 @@
 package com.example.piliplus
 
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -78,7 +80,10 @@ class LaterSearchNavigationTest {
 
     @Test fun laterSearchResolvesEpisodesAndCoursesWithoutAQueue() = checkEpisodeRows(searching = true)
 
-    private fun checkEpisodeRows(searching: Boolean) {
+    @Test fun laterSearchOpensTheNextEpisodeAndCourseWithTheKeyboardVisibleAfterReturn() =
+        checkEpisodeRows(searching = true, keepImeOpen = true)
+
+    private fun checkEpisodeRows(searching: Boolean, keepImeOpen: Boolean = false) {
         episodeRows = true
         withLater {
             val expected = mutableListOf("100:list")
@@ -101,9 +106,14 @@ class LaterSearchNavigationTest {
             compose.onNodeWithText("BV4").assertDoesNotExist()
             assertEquals(expected, requests.toList())
 
-            fun open(title: String, query: String, season: Int, episode: Int, kind: String = "pgc") {
-                compose.onNode(grid).performScrollToNode(hasText(title))
-                click(title)
+            fun open(
+                title: String, query: String, season: Int, episode: Int, kind: String = "pgc",
+                withIme: Boolean = keepImeOpen,
+            ) {
+                if (withIme) tapWithKeyboard(compose.onNode(grid), title) else {
+                    compose.onNode(grid).performScrollToNode(hasText(title))
+                    click(title)
+                }
                 val path = "200:/$kind/view/web/season?"
                 expected += path + query
                 expected += path + "season_id=$season&ep_id=$episode"
@@ -121,15 +131,47 @@ class LaterSearchNavigationTest {
                 compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
                 await(grid)
                 compose.onNode(if (searching) hasSetTextAction() else hasTestTag("page-frame-title")).assertIsDisplayed()
-                // Returning refocuses search and the IME resizes the grid under the next tap.
-                if (searching) closeSoftKeyboard()
+                if (keepImeOpen) {
+                    val input = compose.onNode(hasSetTextAction()).fetchSemanticsNode()
+                    assertEquals(QUERY, input.config[SemanticsProperties.EditableText].text)
+                } else if (searching) closeSoftKeyboard()
             }
-            open("剧集跳转", "ep_id=12", 42, 12)
+            open("剧集跳转", "ep_id=12", 42, 12, withIme = false)
             open("整季跳转", "season_id=42", 42, 13)
             open("直接集号", "ep_id=11", 42, 11)
             open("课程跳转", "season_id=5", 5, 52, "pugv")
+            if (keepImeOpen) {
+                compose.onNode(grid).performScrollToIndex(0)
+                compose.onNodeWithText(invalid).assertIsDisplayed()
+            }
             expected
         }
+    }
+
+    private fun tapWithKeyboard(grid: SemanticsNodeInteraction, title: String) = withInteractiveWindows { automation ->
+        fun imeVisible() = automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        // The search field's initial autofocus does not guarantee the IME will reopen on return.
+        if (!imeVisible()) compose.onNode(hasSetTextAction()).performTouchInput { click() }
+        await(hasSetTextAction() and isFocused())
+
+        fun awaitStable(target: SemanticsNodeInteraction) {
+            var previous: Pair<Rect, Rect>? = null
+            compose.waitUntil("visible IME and stable search grid for $title", 10_000) {
+                val viewport = grid.fetchSemanticsNode().boundsInRoot
+                val bounds = target.fetchSemanticsNode().boundsInRoot
+                val current = if (imeVisible() && !bounds.isEmpty && bounds.center in viewport) {
+                    viewport to bounds
+                } else null
+                val stable = current != null && current == previous
+                previous = current
+                stable
+            }
+        }
+        awaitStable(grid)
+        grid.performScrollToNode(hasText(title))
+        val row = compose.onNodeWithText(title)
+        awaitStable(row)
+        row.assertIsDisplayed().performTouchInput { click() }
     }
 
     private fun checkQueues(reimport: Boolean) = withLaterSearch { graph ->
