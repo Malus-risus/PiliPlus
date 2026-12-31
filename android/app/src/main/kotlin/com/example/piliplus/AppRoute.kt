@@ -3,6 +3,7 @@ package com.example.piliplus
 import android.net.Uri
 import androidx.navigation3.runtime.NavKey
 import java.util.UUID
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -10,18 +11,26 @@ data class AppRoute(
     val name: String,
     val arguments: Map<String, String> = emptyMap(),
     val instanceId: String = UUID.randomUUID().toString(),
-    val profileOwnerKey: String? = null,
+    @SerialName("profileOwnerKey") val mainOwnerKey: String? = null,
 ) : NavKey {
-    internal fun forEntry(mainKey: String?): AppRoute? = when {
-        name != "editProfile" -> this
+    internal fun followingMid(mainMid: Long?): Long? {
+        val target = listOf("mid", "uid", "vmid").firstNotNullOfOrNull { arguments[it]?.trim()?.takeIf(String::isNotEmpty) }
+        return if (target == null) mainMid else target.toLongOrNull()?.takeIf { it > 0 }
+    }
+
+    private val requiresMain get() = name == "editProfile" || name == "followSearch"
+
+    internal fun forEntry(mainKey: String?, mainMid: Long? = null): AppRoute? = when {
+        !requiresMain -> this
         mainKey == null -> null
-        profileOwnerKey == null -> copy(profileOwnerKey = mainKey)
-        profileOwnerKey == mainKey -> this
+        name == "followSearch" && (mainMid == null || followingMid(mainMid) != mainMid) -> null
+        mainOwnerKey == null -> copy(mainOwnerKey = mainKey)
+        mainOwnerKey == mainKey -> this
         else -> null
     }
 
-    internal fun expiredEditor(mainKey: String?) =
-        name == "editProfile" && (mainKey == null || profileOwnerKey != mainKey)
+    internal fun expiredForMain(mainKey: String?) =
+        requiresMain && (mainKey == null || mainOwnerKey != mainKey)
 }
 
 internal fun routeFromTarget(target: String, arguments: Map<String, String> = emptyMap()): AppRoute {

@@ -18,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -25,28 +26,29 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.network.BiliRepository
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FollowSearchScreen(
-    repository: BiliRepository, args: Map<String, String>, currentMid: Long?,
+    repository: BiliRepository, currentMid: Long, sessionKey: String,
     onBack: () -> Unit, onMember: (String) -> Unit,
 ) {
-    val vm: BrowseViewModel = viewModel(key = "followSearch:$currentMid:$args") {
-        BrowseViewModel(BiliBrowseDataSource(repository), "following", args - "keyword", currentMid, loadImmediately = false)
+    val vm: BrowseViewModel = viewModel(key = "followSearch:$sessionKey") {
+        BrowseViewModel(BiliBrowseDataSource(repository), "following", mapOf("mid" to currentMid.toString()),
+            currentMid, loadImmediately = false)
     }
     val state by vm.state.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val list = rememberLazyListState()
     LaunchedEffect(Unit) { focus.requestFocus() }
+    LoadMoreAtLastRow(state, vm, list)
     val submit = {
-        if (query.isNotBlank()) {
-            keyboard?.hide()
-            list.requestScrollToItem(0)
-            vm.filters(mapOf("keyword" to query))
-        }
+        if (query.isNotEmpty()) vm.filters(mapOf("keyword" to query))
     }
     Scaffold(topBar = {
         TopAppBar(
@@ -54,7 +56,10 @@ fun FollowSearchScreen(
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
             },
             title = {
-                MemberSearchInput(query, focus, { query = it }, submit) {
+                MemberSearchInput(query, focus, { query = it }, {
+                    focusManager.clearFocus()
+                    submit()
+                }) {
                     if (query.isEmpty()) onBack() else {
                         query = ""
                         vm.clearSearch()
@@ -74,7 +79,7 @@ fun FollowSearchScreen(
                 if (state.loading || state.filters["keyword"] == null) BrowseFeedError()
                 else BrowseFeedError(state.error, onRetry = submit)
             }
-            items(state.items) { member ->
+            items(state.items, key = { requireNotNull(it.rowId) }) { member ->
                 Row(Modifier.fillMaxWidth().clickable { onMember(member.id) }.padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(Modifier.size(45.dp)) {
@@ -88,19 +93,13 @@ fun FollowSearchScreen(
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(member.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (member.raw.str("sign").isNotEmpty()) Text(member.subtitle, fontSize = 13.sp,
-                            color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        (member.raw["sign"] as? JsonPrimitive)?.contentOrNull?.let { sign ->
+                            Text(sign, fontSize = 13.sp, color = MaterialTheme.colorScheme.outline,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
-            if (state.items.isNotEmpty() && state.error != null) item { BrowseFeedError(state.error, onRetry = vm::retry) }
-        }
-    }
-    LaunchedEffect(vm, state.items.size, state.hasMore, state.error) {
-        val count = state.items.size
-        if (count > 0 && state.hasMore && state.error == null) {
-            snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index == count - 1 }
-                .collect { if (it) vm.loadMore() }
         }
     }
 }

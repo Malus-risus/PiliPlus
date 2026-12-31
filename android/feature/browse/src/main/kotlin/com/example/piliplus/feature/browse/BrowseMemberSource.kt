@@ -83,14 +83,20 @@ internal class BrowseMemberSource(
 
     private suspend fun loadFollowing(request: BrowseRequest): BrowsePage {
         val mid = targetMid(request, fallbackToCurrent = true)
-        val keyword = firstText(request.filters["keyword"].orEmpty(), request.arguments["keyword"].orEmpty()).trim()
-        val data = if (keyword.isBlank()) repository.followings(mid, request.page) else repository.api.get(
+        val keyword = request.filters["keyword"] ?: request.arguments["keyword"]
+        if (keyword.isNullOrEmpty()) {
+            val data = repository.followings(mid, request.page)
+            return listPage(data, memberObjects(data).map(::memberItem), request)
+        }
+        require(mid == request.currentMid && isCurrent()) { "账号已切换" }
+        val data = repository.api.get(
             BiliEndpoints.followSearch,
             mapOf("vmid" to mid, "pn" to request.page, "ps" to PAGE_SIZE, "order" to "desc",
                 "order_type" to "attention", "gaia_source" to "main_web", "name" to keyword, "web_location" to "333.999"),
             wbi = true,
         )
-        return listPage(data, memberObjects(data).map(::memberItem), request)
+        val items = BrowseParsers.objects(data, "list").map(::memberItem)
+        return BrowsePage(items, hasMore = items.isNotEmpty(), advancePage = items.isNotEmpty(), retainDuplicates = true)
     }
 
     private suspend fun loadFans(request: BrowseRequest): BrowsePage {

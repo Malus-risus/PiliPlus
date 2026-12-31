@@ -112,7 +112,7 @@ open class BrowseViewModel(
                 sections = if (changedArea) it.sections.filterNot { section -> section.id == "liveTags" } else it.sections)
         }
         if (route == "liveHome") beginRefresh(clear = false, liveSelection = true)
-        else refresh(clear = true)
+        else refresh(clear = route != "following" || "keyword" !in values)
     }
 
     internal fun selectWeeklyEdition(number: Long) {
@@ -288,7 +288,8 @@ open class BrowseViewModel(
                 val incoming = result.items.map { item ->
                     val row = snapshotBrowseItem(item)
                     // Byte-identical rows still have distinct actions. Keep identity out of navigation arguments.
-                    if (result.retainDuplicates && (route == "history" || route == "message" || route == "blacklist")) row.copy(rowId = ++nextRowId) else row
+                    if (result.retainDuplicates && (route == "history" || route == "message" || route == "blacklist" || route == "following"))
+                        row.copy(rowId = ++nextRowId) else row
                 }
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
@@ -358,7 +359,8 @@ open class BrowseViewModel(
                 if (generation != requestGeneration) return@launch
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
-                if (append && (route == "favorite" || route == "blacklist" || systemNotices)) {
+                val followSearch = route == "following" && !request.filters["keyword"].isNullOrEmpty()
+                if (append && (route == "favorite" || route == "blacklist" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
                 } else if (folded) {

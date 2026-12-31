@@ -136,7 +136,23 @@ class BrowseMemberSourceTest {
         assertEquals("7", page.items.single().id)
         assertEquals("member", page.items.single().destination)
         assertTrue(page.items.single().metadata.followed)
-        assertFalse(page.hasMore)
+        assertTrue(page.hasMore)
+        assertTrue(page.retainDuplicates)
+    }
+
+    @Test fun followSearchStopsOnlyAtAnEmptyPageAndRejectsOtherOwnersBeforeSigning() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"total":90,"list":[]}}""")
+        val filters = mapOf("keyword" to " UP ")
+        for (mid in listOf(null, 73L)) {
+            val failure = runCatching { fixture.source.load("following", request("following", filters = filters, mid = mid)) }
+            assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(fixture.requests.isEmpty())
+        val last = fixture.source.load("following", request("following", filters = filters, page = 3))
+        assertFalse(last.hasMore)
+        assertFalse(last.advancePage)
+        assertEquals("3", fixture.apiRequests().single().url.queryParameter("pn"))
+        assertEquals(" UP ", fixture.apiRequests().single().url.queryParameter("name"))
     }
 
     @Test fun fansBlacklistAndFollowGroupsUseRealListEndpoints() = runBlocking {

@@ -33,13 +33,27 @@ class RouteIntentTest {
         val unbound = routeFromTarget("editProfile", mapOf("profileOwnerKey" to "other"))
         assertNull(unbound.forEntry(null))
         val editor = checkNotNull(unbound.forEntry("first"))
-        assertEquals("first", editor.profileOwnerKey)
+        assertEquals("first", editor.mainOwnerKey)
         assertEquals(editor, editor.forEntry("first"))
         assertNull(editor.forEntry("other"))
         val stack = listOf(space, editor, web)
         for (current in listOf(null, "other", "first-reimported")) {
-            assertEquals(listOf(space, web), stack.filterNot { it.expiredEditor(current) })
+            assertEquals(listOf(space, web), stack.filterNot { it.expiredForMain(current) })
         }
+    }
+
+    @Test fun followSearchRequiresTheOriginalMainAndItsOwnList() {
+        for (key in listOf("mid", "uid", "vmid")) {
+            val search = routeFromTarget("/followSearch", mapOf(key to "42", "mainOwnerKey" to "other"))
+            assertNull(search.forEntry(null, null))
+            assertNull(search.forEntry("other", 84))
+            val bound = checkNotNull(search.forEntry("first", 42))
+            assertEquals("first", bound.mainOwnerKey)
+            assertNull(bound.forEntry("reimported", 42))
+            assertTrue(bound.expiredForMain("reimported"))
+            assertTrue(bound.expiredForMain(null))
+        }
+        assertNull(routeFromTarget("/followSearch?mid=invalid").forEntry("first", 42))
     }
 
     @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {

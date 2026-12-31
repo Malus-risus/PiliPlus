@@ -334,7 +334,7 @@ internal fun PiliPlusApp(
     val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
     val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
     LaunchedEffect(main?.roleKey) {
-        stacks.forEach { stack -> stack.removeAll { it is AppRoute && it.expiredEditor(main?.roleKey) } }
+        stacks.forEach { stack -> stack.removeAll { it is AppRoute && it.expiredForMain(main?.roleKey) } }
     }
     val navigate: (String, Map<String, String>) -> Unit = { name, arguments ->
         val route = routeFromTarget(name, arguments)
@@ -342,7 +342,7 @@ internal fun PiliPlusApp(
         when {
             route.name == "back" -> back()
             tab != null && route.arguments.isEmpty() -> select(tab)
-            else -> route.forEntry(main?.roleKey)?.let { backStack.add(it) }
+            else -> route.forEntry(main?.roleKey, main?.mid)?.let { backStack.add(it) }
         }
     }
     val mine: () -> Unit = { navigate("profile", emptyMap()) }
@@ -355,7 +355,7 @@ internal fun PiliPlusApp(
         incoming?.let { route ->
             val tab = tabs.firstOrNull { it.route == route.name }
             if (tab != null && route.arguments.isEmpty()) select(tab)
-            else route.forEntry(main?.roleKey)?.let { stacks[selectedTab.id].add(it) }
+            else route.forEntry(main?.roleKey, main?.mid)?.let { stacks[selectedTab.id].add(it) }
             onIntentConsumed(route.instanceId)
         }
     }
@@ -853,13 +853,16 @@ private fun AppDestination(
                 graph.api, route.name, args, account?.mid, onBack, navigate, feedback,
                 preferences.double("smallCardWidth", 240.0).toFloat(), preferences.bool("enablePlayAll", true),
             )
-        "followSearch" -> {
-            val view = androidx.compose.ui.platform.LocalView.current
+        "followSearch" -> if (main != null && !route.expiredForMain(main.roleKey)) {
+            val view = LocalView.current
+            val page = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
             com.example.piliplus.feature.browse.FollowSearchScreen(
-                graph.repository, args, account?.mid, onBack,
+                page, main.mid, replyRoleKey, onBack,
                 onMember = { mid ->
-                    if (preferences.feedBackEnable) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    navigate("member", mapOf("mid" to mid))
+                    if (isCurrentMain()) {
+                        if (preferences.feedBackEnable) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        navigate("member", mapOf("mid" to mid))
+                    }
                 },
             )
         }
@@ -879,7 +882,7 @@ private fun AppDestination(
                 onNotice = feedback::showNotice,
             )
         }
-        "editProfile" -> if (main != null && !route.expiredEditor(main.roleKey)) {
+        "editProfile" -> if (main != null && !route.expiredForMain(main.roleKey)) {
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             val owner = remember(graph, route) { graph.mine.bindProfile(main) } ?: return
             val editor = remember(owner) { graph.mine.profileEditorRepository(owner) }
@@ -1032,6 +1035,21 @@ private fun AppDestination(
                     )
                 } }
                 if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "dynamicDetail", "popularWeekly")) browse()
+                else if (name == "following") key(replyRoleKey) {
+                    val mid = route.followingMid(main?.mid)
+                    val owner = mid != null && mid == main?.mid
+                    val title = when {
+                        owner -> "我的关注"
+                        mid == null -> ""
+                        else -> followingTitle(graph, mid, args["name"], replyRoleKey)
+                    }
+                    PageFrame(title, onBack, actions = {
+                        if (owner) FollowListActions { target ->
+                            if (isCurrentMain()) navigate(target,
+                                if (target == "followSearch") mapOf("mid" to mid.toString()) else emptyMap())
+                        }
+                    }, content = browse)
+                }
                 else PageFrame(if (name == "message" && args["type"] == "sys") "系统通知" else BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)

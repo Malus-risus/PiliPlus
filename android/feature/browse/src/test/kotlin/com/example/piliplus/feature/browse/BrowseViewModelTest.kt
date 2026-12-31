@@ -797,6 +797,45 @@ class BrowseViewModelTest {
         advanceUntilIdle()
     }
 
+    @Test fun followSearchKeepsRepeatedMembersAndRetriesFailedPagesInOrder() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val row = BrowseItem("7", "作者")
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                if (pages.size == 2) error("续页失败")
+                if (request.page == 3) return BrowsePage(emptyList(), hasMore = false, advancePage = false)
+                return BrowsePage(listOf(row), hasMore = true, retainDuplicates = true)
+            }
+        }
+        val model = BrowseViewModel(source, "following", mapOf("mid" to "123"), 123L, loadImmediately = false)
+        model.filters(mapOf("keyword" to "作者"))
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        val failed = model.state.value
+        assertNull(failed.error)
+        assertTrue(failed.hasMore)
+        assertEquals("7", failed.items.single().id)
+        model.loadMore()
+        advanceUntilIdle()
+        val items = model.state.value.items
+        assertEquals(listOf("7", "7"), items.map { it.id })
+        assertEquals(2, items.mapNotNull { it.rowId }.distinct().size)
+        assertEquals(failed.items.single().rowId, items.first().rowId)
+        model.loadMore()
+        advanceUntilIdle()
+        assertFalse(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2, 3), pages)
+        model.filters(mapOf("keyword" to "同名"))
+        assertEquals(items, model.state.value.items)
+        advanceUntilIdle()
+        assertEquals(1, pages.last())
+        assertEquals(1, model.state.value.items.size)
+    }
+
     @Test fun followSearchWaitsForSubmitAndClearDiscardsAnInFlightPage() = runTest(dispatcher) {
         val requests = mutableListOf<BrowseRequest>()
         val source = object : BrowseDataSource {
@@ -806,7 +845,7 @@ class BrowseViewModelTest {
                 return BrowsePage(listOf(BrowseItem("7", "作者")))
             }
         }
-        val model = BrowseViewModel(source, "following", mapOf("mid" to "123"), 42L, loadImmediately = false)
+        val model = BrowseViewModel(source, "following", mapOf("mid" to "123"), 123L, loadImmediately = false)
         runCurrent()
         assertTrue(requests.isEmpty())
         model.filters(mapOf("keyword" to "作者"))

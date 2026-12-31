@@ -862,7 +862,7 @@ private fun BrowseControls(
         )
         "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
             "member" to "主页", "memberVideos" to "投稿", "memberDynamics" to "动态",
-            "following" to "关注", "fans" to "粉丝", "followGroups" to "分组", "blacklist" to "黑名单",
+            "following" to "关注", "fans" to "粉丝", "followGroups" to "分组",
         )
         "message", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
         "dynamic", "topic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
@@ -916,9 +916,6 @@ private fun BrowseControls(
             }) { Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp)) }
         }
         when (route) {
-            "following" -> IconButton(onClick = { navigate("followSearch", args) }) {
-                Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
-            }
             "followGroups" -> TextButton(onClick = {
                 prompt(ActionPrompt("createGroup", "新建关注分组", fields = listOf("name" to "分组名")))
             }, enabled = "createGroup" in vm.capabilities) { Text("新建") }
