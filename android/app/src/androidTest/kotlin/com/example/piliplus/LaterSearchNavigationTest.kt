@@ -7,6 +7,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.espresso.Espresso.closeSoftKeyboard
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -120,6 +121,8 @@ class LaterSearchNavigationTest {
                 compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
                 await(grid)
                 compose.onNode(if (searching) hasSetTextAction() else hasTestTag("page-frame-title")).assertIsDisplayed()
+                // Returning refocuses search and the IME resizes the grid under the next tap.
+                if (searching) closeSoftKeyboard()
             }
             open("剧集跳转", "ep_id=12", 42, 12)
             open("整季跳转", "season_id=42", 42, 13)
