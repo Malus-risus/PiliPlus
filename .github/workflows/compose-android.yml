@@ -97,12 +97,15 @@ jobs:
       - name: Record runner memory
         run: free -h
       - name: Run JVM tests and lint
-        # Require fresh results even if the ref still has an older Gradle task cache.
-        run: gradle --no-daemon --no-build-cache -p android --stacktrace testDebugUnitTest lintDebug
+        id: checks
+        # Collect fresh results from independent modules even when one check fails.
+        run: gradle --no-daemon --no-build-cache -p android --stacktrace --continue testDebugUnitTest lintDebug
       - name: Require JVM test and lint XML reports
+        if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
         shell: python
         run: |
           from pathlib import Path
+          import os
           import xml.etree.ElementTree as ET
 
           modules = (
@@ -110,36 +113,54 @@ jobs:
               'feature/account', 'feature/settings', 'feature/browse',
               'feature/player', 'feature/download', 'feature/tools',
           )
-          for module in modules:
-              build = Path('android', module, 'build')
+          def check_lint(build):
               lint_report = build / 'reports/lint-results-debug.xml'
               lint = ET.parse(lint_report).getroot()
               if lint.tag != 'issues' or any(
                   issue.get('severity', '').lower() in ('error', 'fatal') for issue in lint.iter('issue')
               ):
-                  raise SystemExit(f'{lint_report}: expected a lint report without Error/Fatal issues')
-              print(f'{module}: lint XML verified')
+                  raise ValueError(f'{lint_report}: expected a lint report without Error/Fatal issues')
+              return 'passed'
 
+          def check_jvm(build):
               reports = sorted((build / 'test-results/testDebugUnitTest').glob('TEST-*.xml'))
               # Account currently has instrumentation tests only.
-              if not reports and module != 'feature/account':
-                  raise SystemExit(f'{module}: missing JVM test XML')
+              if not reports:
+                  if build == Path('android/feature/account/build'):
+                      return 'instrumentation only'
+                  raise FileNotFoundError(f'{build}: missing JVM test XML')
               seen = set()
               for report in reports:
                   suite = ET.parse(report).getroot()
                   cases = suite.findall('testcase')
                   if suite.tag != 'testsuite' or not cases or suite.get('tests') != str(len(cases)):
-                      raise SystemExit(f'{report}: expected a nonempty JVM suite with matching test count')
+                      raise ValueError(f'{report}: expected a nonempty JVM suite with matching test count')
                   for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
                       if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
-                          raise SystemExit(f'{report}: expected zero {field} in declaration and cases')
+                          raise ValueError(f'{report}: expected zero {field} in declaration and cases')
                   for case in cases:
                       key = (case.get('classname'), case.get('name'))
                       if not all(key) or key in seen:
-                          raise SystemExit(f'{report}: missing or duplicate JVM test identity {key}')
+                          raise ValueError(f'{report}: missing or duplicate JVM test identity {key}')
                       seen.add(key)
-              if reports:
-                  print(f'{module}: {len(seen)} JVM tests passed')
+              return f'{len(seen)} tests passed in {len(reports)} suites'
+
+          problems = []
+          summary = ['| Module | JVM XML | Lint XML |', '| --- | --- | --- |']
+          for module in modules:
+              row = [module]
+              for check in (check_jvm, check_lint):
+                  try:
+                      row.append(check(Path('android', module, 'build')))
+                  except (OSError, ET.ParseError, ValueError) as error:
+                      problems.append(str(error))
+                      row.append('missing' if isinstance(error, FileNotFoundError) else 'failed')
+              summary.append('| ' + ' | '.join(row) + ' |')
+          print(*summary, sep='\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              print(*summary, sep='\n', file=output)
+          if problems:
+              raise SystemExit('\n'.join(problems))
       # Separate invocations release the test or lint heap before APK packaging.
       - name: Assemble debug APK
         timeout-minutes: 25
