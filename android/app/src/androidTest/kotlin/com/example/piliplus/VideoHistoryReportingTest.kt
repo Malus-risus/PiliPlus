@@ -92,23 +92,26 @@ class VideoHistoryReportingTest {
     }
 
     @Test fun pauseWhileTheVideoIsOpenSuppressesBothReportsButKeepsRoomUntilReplay() {
-        withVideo { player, graph ->
+        val declared = DURATION_MS + 1_500
+        withVideo(declaredDurationMs = declared) { player, graph ->
             assertEquals(true, graph.history.syncHistoryPause(graph.api, true))
             clickControl("播放")
             awaitEnd(player)
             withTimeout(10_000) {
                 graph.database.historyDao().history("200").first { rows ->
-                    rows.any { it.bvid == BVID && it.cid == 42L && it.positionMs > 0 }
+                    rows.any { it.bvid == BVID && it.cid == 42L && it.positionMs == declared && it.durationMs == declared }
                 }
             }
             assertReports()
             assertEquals(false, graph.history.syncHistoryPause(graph.api, false))
             clickControl("播放")
-            compose.waitUntil("replay after resuming history", 5_000) { compose.runOnUiThread { player.isPlaying } }
+            compose.waitUntil("replay from the start despite the longer declared duration", 5_000) {
+                compose.runOnUiThread { player.isPlaying && player.currentPosition in 0L..1_000L }
+            }
             awaitEnd(player)
             assertReports(42 to 5, 42 to -1)
             clickControl("返回")
-            graph.awaitSaved(42, DURATION_MS)
+            graph.awaitSaved(42, declared, durationMs = declared)
         }
         assertReports(42 to 5, 42 to -1)
     }
@@ -231,8 +234,8 @@ class VideoHistoryReportingTest {
             assertEquals(DURATION_MS, player.duration)
             player.currentPosition
         }
-        // Check the controller's last second separately from the exact Room position on exit.
-        assertTrue("Ended at $endPosition ms", endPosition / 1_000 in (DURATION_MS / 1_000 - 1)..(DURATION_MS / 1_000))
+        // Mirror the 50 ms replay boundary in PlayerSurface on both sides of the WAV end.
+        assertTrue("Ended at $endPosition ms for $DURATION_MS ms", endPosition in (DURATION_MS - 50)..(DURATION_MS + 50))
     }
 
     private fun awaitPaused(player: MediaController, cid: Long, position: Long) {
@@ -269,11 +272,11 @@ class VideoHistoryReportingTest {
         compose.waitForIdle()
     }
 
-    private suspend fun AppGraph.awaitSaved(cid: Long, position: Long, owner: String = "200") {
+    private suspend fun AppGraph.awaitSaved(cid: Long, position: Long, owner: String = "200", durationMs: Long = DURATION_MS) {
         compose.onNodeWithTag("player-surface").assertDoesNotExist()
         withTimeout(10_000) {
             database.historyDao().history(owner).first { rows ->
-                rows.any { it.bvid == BVID && it.cid == cid && it.positionMs == position && it.durationMs == DURATION_MS }
+                rows.any { it.bvid == BVID && it.cid == cid && it.positionMs == position && it.durationMs == durationMs }
             }
         }
         assertEquals(position, progress.read(BVID, cid))
@@ -300,13 +303,14 @@ class VideoHistoryReportingTest {
     }
 
     private fun withVideo(
-        resume: Long = 0, failSecondPart: Boolean = false, checks: suspend (MediaController, AppGraph) -> Unit,
+        resume: Long = 0, failSecondPart: Boolean = false, declaredDurationMs: Long = DURATION_MS,
+        checks: suspend (MediaController, AppGraph) -> Unit,
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val wav = File.createTempFile("video-history-", ".wav", context.cacheDir)
         try {
             writeSilentWav(wav, seconds = (DURATION_MS / 1_000).toInt())
-            withIsolatedAppGraphStorage(client(Uri.fromFile(wav), resume, failSecondPart)) { storage ->
+            withIsolatedAppGraphStorage(client(Uri.fromFile(wav), resume, failSecondPart, declaredDurationMs)) { storage ->
                 storage.withGraph { graph ->
                     graph.sessions.importAccounts("""{
                         "100":{"type":[${AccountRole.MAIN.ordinal}],"accessKey":"100","cookies":{"SESSDATA":"cookie-100","bili_jct":"csrf-100"}},
@@ -351,7 +355,7 @@ class VideoHistoryReportingTest {
         }
     }
 
-    private fun client(wave: Uri, resume: Long, failSecondPart: Boolean) = OkHttpClient.Builder().addInterceptor { chain ->
+    private fun client(wave: Uri, resume: Long, failSecondPart: Boolean, declaredDurationMs: Long) = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val data = when (request.url.encodedPath) {
             BiliEndpoints.heartBeat -> {
@@ -360,7 +364,7 @@ class VideoHistoryReportingTest {
             }
             BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"$BVID","cid":42,"title":"视频上报",
                 "pages":[{"page":1,"cid":42,"part":"P1"},{"page":2,"cid":84,"part":"P2"}]}"""
-            BiliEndpoints.ugcUrl -> """{"timelength":$DURATION_MS,"last_play_time":$resume,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}"""
+            BiliEndpoints.ugcUrl -> """{"timelength":$declaredDurationMs,"last_play_time":$resume,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}"""
             BiliEndpoints.userInfo -> """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png",
                 "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
             else -> "{}"
