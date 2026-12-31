@@ -22,18 +22,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import com.example.piliplus.core.designsystem.BindModalSheetFeedback
 import com.example.piliplus.core.network.BiliApiClient
-import kotlinx.coroutines.delay
 
 @Composable
 internal fun FavoriteShareSheet(
@@ -68,38 +63,8 @@ internal fun DynamicShareEditor(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         BindModalSheetFeedback()
-        val keyboard = LocalSoftwareKeyboardController.current
-        val focusManager = LocalFocusManager.current
         val panelHeight = rememberPublishPanelHeight()
-        var initialFocus by remember { mutableStateOf(true) }
-        var stopped by remember { mutableStateOf(false) }
-        var resumeCount by remember { mutableIntStateOf(0) }
-        LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-            stopped = true
-            focusManager.clearFocus(force = true)
-        }
-        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-            if (stopped) {
-                stopped = false
-                resumeCount++
-            }
-        }
-        LaunchedEffect(expanded, emoji, mention, resumeCount) {
-            if (emoji || mention) {
-                focusManager.clearFocus(force = true)
-                if (emoji && !mention) keyboard?.hide()
-            } else if (expanded) {
-                if (initialFocus) {
-                    initialFocus = false
-                    delay(300)
-                } else {
-                    withFrameNanos { }
-                }
-                if (stopped) return@LaunchedEffect
-                focus.requestFocus()
-                keyboard?.show()
-            }
-        }
+        if (expanded) PublishKeyboardEffect(focus, showKeyboard = !emoji && !mention, pickerOpen = mention)
         Column(Modifier.fillMaxWidth().imePadding().animateContentSize(tween(300))) {
             if (!expanded) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),

@@ -78,6 +78,46 @@ private val replyEmoteSize = 22.dp
 private val replyEmotePadding = 2.dp
 
 @Composable
+internal fun PublishKeyboardEffect(focus: FocusRequester, showKeyboard: Boolean, pickerOpen: Boolean = false) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    val window = LocalWindowInfo.current
+    var initialFocus by remember { mutableStateOf(true) }
+    var stopped by remember { mutableStateOf(false) }
+    var resumeCount by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        stopped = true
+        focusManager.clearFocus(force = true)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (stopped) {
+            stopped = false
+            resumeCount++
+        }
+    }
+    LaunchedEffect(showKeyboard, pickerOpen, stopped, resumeCount) {
+        if (stopped) return@LaunchedEffect
+        if (showKeyboard) {
+            if (initialFocus) {
+                initialFocus = false
+                delay(300)
+            }
+            // ON_RESUME can precede the dialog regaining its input window.
+            snapshotFlow { window.isWindowFocused }.first { it }
+            withFrameNanos { }
+            if (stopped) return@LaunchedEffect
+            focus.requestFocus()
+            withFrameNanos { }
+            if (stopped || !window.isWindowFocused) return@LaunchedEffect
+            keyboard?.show()
+        } else {
+            focusManager.clearFocus(force = true)
+            if (!pickerOpen) keyboard?.hide()
+        }
+    }
+}
+
+@Composable
 internal fun ReplyEditor(
     draft: ReplyDraft, state: BrowseState, vm: BrowseViewModel, api: BiliApiClient,
     settings: SettingsRepository?, args: Map<String, String>, navigate: (String, Map<String, String>) -> Unit,
@@ -105,46 +145,11 @@ internal fun ReplyEditor(
     val type = (args["type"] ?: args["replyType"])?.toIntOrNull() ?: 1
     Dialog(onDismissRequest = vm::closeReplyEditor,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val keyboard = LocalSoftwareKeyboardController.current
-        val focusManager = LocalFocusManager.current
-        val window = LocalWindowInfo.current
         val panelHeight = rememberPublishPanelHeight()
         var visible by remember { mutableStateOf(false) }
-        var initialFocus by remember { mutableStateOf(true) }
-        var stopped by remember { mutableStateOf(false) }
-        var resumeCount by remember { mutableIntStateOf(0) }
         val offset by animateFloatAsState(if (visible) 0f else 1f, tween(500, easing = LinearEasing), label = "publish")
         LaunchedEffect(Unit) { visible = true }
-        LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-            stopped = true
-            focusManager.clearFocus(force = true)
-        }
-        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-            if (stopped) {
-                stopped = false
-                resumeCount++
-            }
-        }
-        LaunchedEffect(panel, stopped, resumeCount) {
-            if (stopped) return@LaunchedEffect
-            if (panel == ReplyPanel.Keyboard) {
-                if (initialFocus) {
-                    initialFocus = false
-                    delay(300)
-                }
-                // ON_RESUME can precede the dialog regaining its input window.
-                snapshotFlow { window.isWindowFocused }.first { it }
-                withFrameNanos { }
-                if (stopped) return@LaunchedEffect
-                focus.requestFocus()
-                withFrameNanos { }
-                if (stopped || !window.isWindowFocused) return@LaunchedEffect
-                keyboard?.show()
-            } else {
-                focusManager.clearFocus(force = true)
-                keyboard?.hide()
-            }
-        }
+        PublishKeyboardEffect(focus, showKeyboard = panel == ReplyPanel.Keyboard)
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
             vm.closeReplyEditor()
         }.safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
