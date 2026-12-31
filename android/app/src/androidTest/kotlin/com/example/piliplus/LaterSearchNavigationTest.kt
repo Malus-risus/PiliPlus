@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -24,6 +25,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -128,7 +130,50 @@ class LaterSearchNavigationTest {
         }
     }
 
-    private fun withLaterSearch(verify: suspend (AppGraph) -> List<String>) = runBlocking {
+    @Test fun clearAllCannotUseTheNewMainFromAnOldDialog() = staleClear(false)
+
+    @Test fun clearAllCannotUseNewCredentialsForTheSameMidFromAnOldDialog() = staleClear(true)
+
+    private fun staleClear(reimport: Boolean) = withLater { graph ->
+        val confirm = compose.onNode(hasAnyAncestor(isDialog()) and hasText("确认") and hasClickAction())
+        fun open() {
+            click("清空")
+            click("清空全部")
+            await(hasText("确定清空稍后再看列表吗？"))
+            confirm.assertIsDisplayed()
+        }
+        open()
+        val staleClick = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val role = AccountRole.MAIN
+        val previous = checkNotNull(graph.sessions.accountFor(role)).roleKey
+        compose.mainClock.autoAdvance = false
+        try {
+            if (reimport) graph.sessions.importAccounts(account(100, role, credential = 300))
+            else graph.sessions.selectTemporarily("200", role)
+            assertNotEquals(previous, checkNotNull(graph.sessions.accountFor(role)).roleKey)
+            compose.runOnUiThread { assertTrue(staleClick()) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        val next = if (reimport) 300 else 200
+        awaitLater(next)
+        confirm.assertDoesNotExist()
+        val reads = listOf("100:list", "$next:list")
+        assertEquals(reads, requests.toList())
+        open()
+        confirm.performClick()
+        await(hasText("全部(0)"))
+        compose.onNodeWithText("列表$next").assertDoesNotExist()
+        reads + listOf("$next:clear", "$next:list")
+    }
+
+    private fun withLaterSearch(verify: suspend (AppGraph) -> List<String>) = withLater { graph ->
+        submitSearch(100)
+        assertEquals(reads(100), requests.toList())
+        verify(graph)
+    }
+
+    private fun withLater(verify: suspend (AppGraph) -> List<String>) = runBlocking {
         withIsolatedAppGraph(client) { graph ->
             graph.settings.setAll(mapOf(
                 "navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
@@ -147,8 +192,6 @@ class LaterSearchNavigationTest {
                 click("稍后再看")
                 awaitLater(100)
                 assertEquals(listOf("100:list"), requests.toList())
-                submitSearch(100)
-                assertEquals(reads(100), requests.toList())
                 verify(graph)
             } finally {
                 compose.activityRule.scenario.close()
@@ -271,7 +314,8 @@ class LaterSearchNavigationTest {
                     reject("Wrong watch later query")
                 if (key.isEmpty() && pn == "1") {
                     requests += "$credential:list"
-                    """{"count":1,"list":[{"aid":91,"bvid":"BV91","cid":901,"title":"列表$credential"}]}"""
+                    if ("$credential:clear" in requests) """{"count":0,"list":[]}"""
+                    else """{"count":1,"list":[{"aid":91,"bvid":"BV91","cid":901,"title":"列表$credential"}]}"""
                 } else {
                     if (key != QUERY) reject("Unexpected keyword")
                     requests += "$credential:search:$pn"
@@ -282,6 +326,13 @@ class LaterSearchNavigationTest {
                         else -> reject("Unexpected search page $pn")
                     }
                 }
+            }
+            request.method == "POST" && url.encodedPath == BiliEndpoints.toViewClear -> {
+                val form = request.body as? FormBody ?: reject("Missing clear form")
+                if (url.querySize != 0 || form.size != 1 || form.name(0) != "csrf" || form.value(0) != "csrf-$credential")
+                    reject("Wrong clear form")
+                requests += "$credential:clear"
+                "{}"
             }
             request.method == "POST" && url.encodedPath == BiliEndpoints.toViewDel -> {
                 val form = request.body as? FormBody ?: reject("Expected removal form")
