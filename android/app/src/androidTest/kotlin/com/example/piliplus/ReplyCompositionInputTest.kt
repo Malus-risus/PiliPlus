@@ -90,7 +90,7 @@ class ReplyCompositionInputTest {
                     assertEquals(text, config[SemanticsProperties.EditableText].text)
                     assertEquals(TextRange(caret), config[SemanticsProperties.TextSelectionRange])
                 }
-                fun awaitConnection(prefix: String) = compose.waitUntil(5_000) {
+                fun awaitConnection(prefix: String) = compose.waitUntil("input connection at caret ${prefix.length}", 5_000) {
                     compose.runOnUiThread {
                         connection?.getTextBeforeCursor(prefix.length + 1, 0)?.toString() == prefix
                     }
@@ -101,7 +101,14 @@ class ReplyCompositionInputTest {
                 input.performTextInput("前")
                 compose.onNodeWithContentDescription("@").performClick()
                 compose.waitUntil(5_000) { compose.onAllNodesWithText("名字").fetchSemanticsNodes().size == 1 }
-                compose.onNodeWithText("名字").performClick()
+                compose.tapEditorTarget(compose.onNodeWithText("名字"), withIme = false)
+                compose.waitUntil("mention picker dismissed", 5_000) {
+                    compose.onAllNodesWithText("名字").fetchSemanticsNodes().isEmpty()
+                }
+                compose.waitUntil("reply field focused after mention selection", 5_000) {
+                    input.fetchSemanticsNode().config[SemanticsProperties.Focused]
+                }
+                assertEditor("前@名字 ", 5)
                 awaitConnection("前@名字 ")
                 assertEditor("前@名字 ", 5)
                 input.performTextInput("后文")

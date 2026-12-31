@@ -103,7 +103,7 @@ class MainReplyScreenTest {
         input.performTextReplacement(expected)
 
         for ((button, panelItem) in listOf("更多" to "视频截图", "表情" to "夹具表情")) {
-            compose.onNodeWithContentDescription(button).performClick()
+            compose.openEditorPanel(compose.onNodeWithContentDescription(button))
             compose.waitUntil(5_000) { compose.onAllNodesWithText(panelItem).fetchSemanticsNodes().isNotEmpty() }
             awaitKeyboard(false)
             input.assertIsNotFocused()
@@ -160,7 +160,7 @@ class MainReplyScreenTest {
                 val send = compose.onNodeWithText("发送")
                 val panelEmote = hasText("[笑]") and !hasSetTextAction()
                 fun insertPanelEmote() {
-                    compose.onNodeWithContentDescription("表情").performClick()
+                    compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
                     awaitKeyboard(false)
                     compose.waitUntil(5_000) {
                         compose.onAllNodes(panelEmote, useUnmergedTree = true).fetchSemanticsNodes().size == 1
@@ -234,7 +234,7 @@ class MainReplyScreenTest {
         compose.onNode(hasSetTextAction() and isFocused()).assertTextEquals("恢复输入")
         compose.onNodeWithText("发送").assertIsEnabled()
 
-        compose.onNodeWithContentDescription("更多").performClick()
+        compose.openEditorPanel(compose.onNodeWithContentDescription("更多"))
         awaitKeyboard(false)
         scenario.moveToState(Lifecycle.State.CREATED)
         scenario.moveToState(Lifecycle.State.RESUMED)
@@ -260,7 +260,7 @@ class MainReplyScreenTest {
         }
         awaitKeyboard(true)
         compose.onNodeWithText("发送").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("更多").performClick()
+        compose.openEditorPanel(compose.onNodeWithContentDescription("更多"))
         awaitKeyboard(false)
         compose.onNodeWithText("视频截图").performClick()
         try {
@@ -284,7 +284,7 @@ class MainReplyScreenTest {
         compose.onNodeWithText("发送").assertIsNotEnabled()
         input.performTextReplacement("保留草稿")
         compose.onNodeWithText("发送").assertIsEnabled()
-        compose.onNodeWithContentDescription("更多").performClick()
+        compose.openEditorPanel(compose.onNodeWithContentDescription("更多"))
         awaitKeyboard(false)
         openAndCloseScreenshot()
         input.assertTextEquals("保留草稿")

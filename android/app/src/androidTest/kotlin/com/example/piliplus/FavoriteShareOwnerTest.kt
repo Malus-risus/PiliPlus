@@ -131,7 +131,7 @@ class FavoriteShareOwnerTest {
         compose.onNodeWithText("分享至动态").performClick()
         compose.onNodeWithText("说点什么吧").performTouchInput { click() }
         awaitDraft("")
-        compose.onNodeWithContentDescription("表情").performClick()
+        compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
     }
 
     private fun insertAndOpenMentions(owner: String) {

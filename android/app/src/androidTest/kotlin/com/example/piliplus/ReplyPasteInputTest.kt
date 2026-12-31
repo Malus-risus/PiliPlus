@@ -149,7 +149,7 @@ class ReplyPasteInputTest {
                 awaitEditor("")
                 if (pasteTitle || pasteMention) compose.runOnIdle { clipboard.setPrimaryClip(baseline) }
                 input.performTextInput("前")
-                compose.onNodeWithContentDescription("更多").performClick()
+                compose.openEditorPanel(compose.onNodeWithContentDescription("更多"))
                 compose.onNodeWithText("插入内容").performClick()
                 compose.waitUntil(10_000) { compose.onAllNodesWithText("标题").fetchSemanticsNodes().size == 1 }
                 compose.onNodeWithText("标题").assertIsDisplayed().performClick()

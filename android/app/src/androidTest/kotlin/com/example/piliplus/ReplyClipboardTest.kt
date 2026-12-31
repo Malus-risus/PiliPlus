@@ -119,7 +119,7 @@ class ReplyClipboardTest {
                 compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
                 awaitDraft("")
                 input.performTextInput("前Left")
-                compose.onNodeWithContentDescription("表情").performClick()
+                compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
                 val tile = hasContentDescription("[名字]") and hasClickAction()
                 compose.waitUntil(5_000) { compose.onAllNodes(tile).fetchSemanticsNodes().size == 1 }
                 compose.onNode(tile).performClick()

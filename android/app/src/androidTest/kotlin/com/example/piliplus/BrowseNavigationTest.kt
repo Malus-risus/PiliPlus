@@ -582,7 +582,7 @@ class BrowseNavigationTest {
                 editor.assertIsDisplayed().assertIsEnabled().assertIsFocused()
                 if (typeDraft) editor.performTextReplacement(expected)
                 assertEquals(expected, editor.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
-                compose.onNode(hasContentDescription("更多") and inDialog).performClick()
+                compose.openEditorPanel(compose.onNode(hasContentDescription("更多") and inDialog))
                 compose.onNode(hasText("视频进度") and inDialog).assertIsDisplayed()
                 compose.waitUntil("IME dismissed with editor window still focused", 5_000) {
                     val current = automation.windows

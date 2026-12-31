@@ -234,7 +234,7 @@ class ReplyEntryOwnerTest {
             editorWindowId = focusedWindow(windows)?.id
             editorWindowId != null && windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         }
-        compose.onNode(hasContentDescription("更多") and inDialog).performClick()
+        compose.openEditorPanel(compose.onNode(hasContentDescription("更多") and inDialog))
         compose.onNode(hasText("插入内容") and inDialog).assertIsDisplayed()
         compose.waitUntil("IME hidden while the editor window remains focused", 5_000) {
             val windows = automation.windows

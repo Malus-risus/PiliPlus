@@ -178,7 +178,7 @@ class DynamicShareInputTest {
                     node?.get(SemanticsProperties.Focused) == true && node[SemanticsProperties.InputText].text == raw
                 }
                 fun insertImageAndMention(name: String, expected: String) {
-                    compose.onNodeWithContentDescription("表情").performClick()
+                    compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
                     awaitText(EMOTE)
                     compose.onNodeWithContentDescription("表情包 2").performClick()
                     val tile = hasContentDescription(IMAGE) and hasClickAction() and !hasSetTextAction()
@@ -225,7 +225,7 @@ class DynamicShareInputTest {
         input.assertIsFocused().performTextInput("ABCD")
         input.assertTextEquals("ABCD")
 
-        compose.onNodeWithContentDescription("表情").performTouchInput { click() }
+        compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
         awaitText(EMOTE)
         compose.onNodeWithText(EMOTE).assertIsDisplayed()
         awaitKeyboard(automation, visible = false)
@@ -261,7 +261,7 @@ class DynamicShareInputTest {
         val clipboard = compose.runOnUiThread { checkNotNull(context.getSystemService(ClipboardManager::class.java)) }
         val empty = ClipData.newPlainText("share clipboard", "")
         try {
-            compose.onNodeWithContentDescription("表情").performClick()
+            compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
             compose.onNodeWithContentDescription("表情包 2").performClick()
             compose.onNodeWithContentDescription(IMAGE).performClick()
             compose.onNodeWithContentDescription("输入").performClick()

@@ -93,7 +93,7 @@ class ReplyImageEmoteScrollTest {
                         }
                         val input = compose.onNode(hasSetTextAction())
                         fun insertEmote(token: String) {
-                            compose.onNodeWithContentDescription("表情").performClick()
+                            compose.openEditorPanel(compose.onNodeWithContentDescription("表情"))
                             awaitKeyboard(false)
                             val tile = hasContentDescription(token) and hasClickAction()
                             compose.waitUntil(5_000) { compose.onAllNodes(tile).fetchSemanticsNodes().size == 1 }
