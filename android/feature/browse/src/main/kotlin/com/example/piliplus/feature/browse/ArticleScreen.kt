@@ -192,7 +192,10 @@ fun ArticleScreen(
                     if (vm != null) TextButton(onClick = vm::retry) { Text("重试") }
                 }
             } else {
-            val replyArgs = remember(args, page.resolvedId, page.resolvedType, page.commentId, page.commentType, page.author?.mid, page.author?.name, page.author?.face) {
+                val replyArgs = remember(
+                    args, page.resolvedId, page.resolvedType, page.commentId, page.commentType,
+                    page.author?.mid, page.author?.name, page.author?.face,
+                ) {
                     articleReplyArgs(args, page)
                 }
                 val body: @Composable () -> Unit = {
@@ -254,14 +257,12 @@ internal fun articleReplyArgs(args: Map<String, String>, page: BrowseArticlePage
     putAll(args.filterKeys { it in setOf("rootRpId", "secondRpId", "viewComment", "comment_root_id", "comment_secondary_id", "anchor") })
     put("oid", page.commentId.toString())
     put("type", page.commentType.toString())
-    page.author?.let { author ->
-        author.mid?.let { mid ->
-            put("upMid", mid.toString())
-            if (mid > 0L) {
-                put("uploaderMid", mid.toString())
-                put("uploaderName", author.name.orEmpty())
-                put("uploaderFace", author.face.orEmpty())
-            }
+    page.author?.mid?.let { mid ->
+        put("upMid", mid.toString())
+        if (mid > 0L) {
+            put("uploaderMid", mid.toString())
+            put("uploaderName", page.author.name.orEmpty())
+            put("uploaderFace", page.author.face.orEmpty())
         }
     }
     put("enterUri", articleUrl(page.resolvedId, page.resolvedType))
