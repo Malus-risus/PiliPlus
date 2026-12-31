@@ -51,7 +51,7 @@ class ArticleRouteTest {
         val read = BrowseArticlePage(88L, "read", 88L, 12,
             read = ReadArticleDetail(null, null, null, null, null, null, null, dynIdStr = "dyn-read"))
         val opus = BrowseArticlePage(89L, "opus", 89L, 12,
-            opus = ArticleOpusDetail(null, "dyn-opus", null, null, null, null, null, null, null))
+            opus = OpusArticleDetail(null, "dyn-opus", null, null, null, null, null, null, null))
 
         assertEquals(mapOf("repostId" to "dyn-read"), articleRepostArgs(read))
         assertEquals(mapOf("repostId" to "dyn-opus"), articleRepostArgs(opus))
