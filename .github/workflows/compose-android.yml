@@ -68,8 +68,11 @@ jobs:
             # The PR event can report the merge base instead of the target branch tip.
             target=$(git ls-remote --exit-code --refs origin "refs/heads/$GITHUB_BASE_REF")
             base=$(cut -f1 <<< "$target")
-            printf 'Target %s: %s, PR head: %s\n' "$GITHUB_BASE_REF" "$base" "$PR_HEAD" | tee -a android/checkout-details.txt
-            test "$parents" = "$base $PR_HEAD"
+            printf 'Target %s: %s, PR head: %s\n' "$GITHUB_BASE_REF" "$base" "$PR_HEAD" | tee -a android/checkout-details.txt "$GITHUB_STEP_SUMMARY"
+            if [[ "$parents" != "$base $PR_HEAD" ]]; then
+              echo '::error::Merge parents differ from the live target and PR head. Verify a fresh merge before accepting results.'
+              exit 1
+            fi
           fi
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
