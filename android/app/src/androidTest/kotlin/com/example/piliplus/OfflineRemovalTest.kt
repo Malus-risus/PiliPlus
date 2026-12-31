@@ -7,7 +7,6 @@ import android.net.Uri
 import android.system.Os
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
@@ -26,10 +25,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
-import androidx.lifecycle.HasDefaultViewModelProviderFactory
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceInputStream
@@ -405,16 +402,14 @@ class OfflineRemovalTest {
 
         fun showDownloads(screenRepository: BiliRepository = repository, fresh: Boolean = false) {
             activity.scenario.onActivity { host ->
-                // setContent can reuse the existing ComposeView even when the fixture reopens the screen.
-                val owner = if (fresh) object : ViewModelStoreOwner, HasDefaultViewModelProviderFactory by host {
-                    override val viewModelStore = ViewModelStore()
-                } else null
+                // Each new entry needs its own SavedStateHandle as well as a fresh ViewModelStore.
+                val entry = if (fresh) Any() else null
                 host.setContent {
                     PiliPlusTheme {
                         val feedback = rememberRootFeedbackState()
                         RootFeedbackHost(feedback) {
-                            if (owner != null) key(owner) {
-                                DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+                            if (entry != null) key(entry) {
+                                val owner = rememberViewModelStoreOwner()
                                 CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
                                     DownloadScreen(screenRepository, danmaku, feedback = feedback)
                                 }
@@ -1618,7 +1613,13 @@ class OfflineRemovalTest {
                         chain.proceed(chain.request())
                     })
                     screen.showDownloads(BiliRepository(BiliApiClient(client = client.build())), fresh = true)
-                    awaitText("正在缓存 (2)")
+                    try {
+                        awaitText("正在缓存 (2)")
+                    } catch (failure: ComposeTimeoutException) {
+                        val titles = listOf("离线缓存", "正在缓存", "正在缓存 (1)", "正在缓存 (2)", "正在缓存 (3)")
+                        val counts = titles.associateWith { compose.onAllNodesWithText(it).fetchSemanticsNodes().size }
+                        throw AssertionError("Reopened download screen: $counts, events=$events", failure)
+                    }
                     compose.onNodeWithText("离线缓存").assertIsDisplayed()
                     tap(head.title)
                     awaitText("正在缓存")
