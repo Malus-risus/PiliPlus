@@ -11,7 +11,10 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -79,6 +82,40 @@ class VideoHistoryReportingTest {
         assertReports(42 to 1, 84 to 3)
     }
 
+    @Test fun failedPartSwitchKeepsReportingTheOriginalVideoWithoutSeeking() {
+        withVideo(failSecondPart = true) { player, graph ->
+            clickControl("播放")
+            compose.waitUntil("CID 42 playing", 10_000) { compose.runOnUiThread { player.isPlaying } }
+            compose.onNodeWithTag("player-surface").performTouchInput { click(Offset(width * 0.7f, height * 0.23f)) }
+            compose.waitUntil("next control while playing CID 42", 5_000) {
+                compose.onAllNodes(hasContentDescription("下一集")).fetchSemanticsNodes().size == 1 &&
+                    compose.runOnUiThread { player.isPlaying && player.currentPosition >= 1_150 }
+            }
+            clickControl("下一集")
+            val failure = hasText("第二分P加载失败") and hasAnyAncestor(hasTestTag("player-surface"))
+            compose.waitUntil("CID 84 playurl failure with CID 42 paused", 10_000) {
+                compose.onAllNodes(failure).fetchSemanticsNodes().size == 1 &&
+                    compose.runOnUiThread {
+                        !player.playWhenReady && player.playbackState == Player.STATE_READY &&
+                            player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid") == 42L
+                    }
+            }
+            compose.onNode(failure).assertIsDisplayed()
+            assertReports(42 to 1)
+            clickControl("播放")
+            compose.waitUntil("CID 42 resumes without a seek", 5_000) {
+                compose.runOnUiThread { player.isPlaying && player.currentPosition >= 2_000 }
+            }
+            assertReports(42 to 1, 42 to 5)
+            val endPosition = awaitEnd(player)
+            assertReports(42 to 1, 42 to 5, 42 to -1)
+            clickControl("返回")
+            graph.awaitSaved(42, endPosition)
+            assertNull(graph.progress.read(BVID, 84))
+        }
+        assertReports(42 to 1, 42 to 5, 42 to -1)
+    }
+
     @Test fun playingFromZeroReportsFiveSecondsThenCompletionOnlyOnce() {
         withVideo { player, graph ->
             assertReports()
@@ -86,12 +123,8 @@ class VideoHistoryReportingTest {
             compose.waitUntil("playing CID 42", 10_000) { compose.runOnUiThread { player.isPlaying } }
             assertReports(42 to 5)
             assertTrue("Five-second report arrived after playback stopped", compose.runOnUiThread { player.isPlaying })
-            compose.waitUntil("natural end of CID 42", 10_000) {
-                compose.runOnUiThread { player.playbackState == Player.STATE_ENDED }
-            }
+            val endPosition = awaitEnd(player)
             assertReports(42 to 5, 42 to -1)
-            val endPosition = compose.runOnUiThread { player.currentPosition }
-            assertTrue("Ended at $endPosition ms", endPosition in (DURATION_MS - 1_000)..DURATION_MS)
             clickControl("返回")
             graph.awaitSaved(42, endPosition)
         }
@@ -130,6 +163,15 @@ class VideoHistoryReportingTest {
             receipt.writeText(form.value((0 until form.size).single { form.name(it) == "played_time" }))
         }
         reportRestartPhase("video_history", phase)
+    }
+
+    private fun awaitEnd(player: MediaController): Long {
+        compose.waitUntil("natural end of CID 42", 10_000) {
+            compose.runOnUiThread { player.playbackState == Player.STATE_ENDED }
+        }
+        val endPosition = compose.runOnUiThread { player.currentPosition }
+        assertTrue("Ended at $endPosition ms", endPosition in (DURATION_MS - 1_000)..DURATION_MS)
+        return endPosition
     }
 
     private fun awaitPaused(player: MediaController, cid: Long, position: Long) {
@@ -195,12 +237,14 @@ class VideoHistoryReportingTest {
         }, actual)
     }
 
-    private fun withVideo(resume: Long = 0, checks: suspend (MediaController, AppGraph) -> Unit) = runBlocking {
+    private fun withVideo(
+        resume: Long = 0, failSecondPart: Boolean = false, checks: suspend (MediaController, AppGraph) -> Unit,
+    ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val wav = File.createTempFile("video-history-", ".wav", context.cacheDir)
         try {
             writeSilentWav(wav, seconds = (DURATION_MS / 1_000).toInt())
-            withIsolatedAppGraphStorage(client(Uri.fromFile(wav), resume)) { storage ->
+            withIsolatedAppGraphStorage(client(Uri.fromFile(wav), resume, failSecondPart)) { storage ->
                 storage.withGraph { graph ->
                     graph.sessions.importAccounts("""{
                         "100":{"type":[${AccountRole.MAIN.ordinal}],"accessKey":"100","cookies":{"SESSDATA":"cookie-100","bili_jct":"csrf-100"}},
@@ -245,7 +289,7 @@ class VideoHistoryReportingTest {
         }
     }
 
-    private fun client(wave: Uri, resume: Long) = OkHttpClient.Builder().addInterceptor { chain ->
+    private fun client(wave: Uri, resume: Long, failSecondPart: Boolean) = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val data = when (request.url.encodedPath) {
             BiliEndpoints.heartBeat -> {
@@ -259,8 +303,11 @@ class VideoHistoryReportingTest {
                 "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
             else -> "{}"
         }
+        val body = if (failSecondPart && request.url.encodedPath == BiliEndpoints.ugcUrl && request.url.queryParameter("cid") == "84") {
+            """{"code":-500,"message":"第二分P加载失败"}"""
+        } else """{"code":0,"data":$data}"""
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-            .body("""{"code":0,"data":$data}""".toResponseBody()).build()
+            .body(body.toResponseBody()).build()
     }.build()
 
     private companion object {

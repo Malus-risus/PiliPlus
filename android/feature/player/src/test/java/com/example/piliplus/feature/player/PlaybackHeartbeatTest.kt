@@ -47,6 +47,26 @@ class PlaybackHeartbeatTest {
         assertEquals(-1L, clock.complete())
     }
 
+    @Test fun failedPartSwitchOnlyReopensTheClockWhenTheOriginalMediaResumes() {
+        val clock = PlaybackHeartbeat()
+        assertEquals(3L, clock.leave(3_200, 20_000))
+        assertNull(clock.leave(3_200, 20_000))
+        assertNull(clock.playing(5_000))
+        assertEquals(3L, clock.playing(3_200, resumed = true))
+        assertEquals(8L, clock.playing(8_000))
+        assertEquals(9L, clock.leave(9_200, 20_000))
+        assertNull(clock.playing(9_200, resumed = true))
+        assertEquals(-1L, clock.complete())
+        assertNull(clock.complete())
+    }
+
+    @Test fun lastSecondExitDoesNotDuplicateCompletionOnResume() {
+        val clock = PlaybackHeartbeat()
+        assertEquals(-1L, clock.leave(19_200, 20_000))
+        assertNull(clock.playing(19_200, resumed = true))
+        assertNull(clock.complete())
+    }
+
     @Test fun naturalCompletionReportsOnceUntilReplay() {
         val clock = PlaybackHeartbeat()
         assertEquals(-1L, clock.complete())
