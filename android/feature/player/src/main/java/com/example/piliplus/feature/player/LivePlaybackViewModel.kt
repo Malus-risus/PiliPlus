@@ -88,7 +88,6 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
     private var request: Job? = null
     private var metadataRoomId = 0L
     private var client: LiveDanmakuClient? = null
-    private var clientRoomId = 0L
     private var chatJob: Job? = null
     private var viewerJob: Job? = null
     private var medalJob: Job? = null
@@ -129,8 +128,8 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
             expired.clear()
             mutableState.update { it.copy(superChats = emptyList(), fullscreenChat = null,
                 chats = it.chats.filterIsInstance<LiveChat>()) }
-        } else if (superChatEnabled && !wasEnabled && clientRoomId > 0) {
-            loadSuperChats(clientRoomId)
+        } else if (superChatEnabled && !wasEnabled && client != null) {
+            loadSuperChats(state.value.roomId)
         }
         if (!fullscreen && state.value.fullscreenChat != null) mutableState.update { it.copy(fullscreenChat = null) }
         if (!visible && state.value.danmaku.isNotEmpty()) mutableState.update { it.copy(danmaku = emptyList()) }
@@ -150,8 +149,10 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
         blockedWords = emptyList()
         blockedUids = emptySet()
         mutableState.update { it.copy(medal = null, hasMedal = false, pickingMedal = false, likeClicks = 0) }
-        if (heartbeatChanged && clientRoomId > 0) {
-            startChat(clientRoomId, force = true, clear = true)
+        if (heartbeatChanged && state.value.roomId > 0) {
+            val streaming = client != null
+            clearChat()
+            if (streaming) onStreamPlaybackChanged(true)
         }
         if (!mainChanged) {
             if (state.value.roomId > 0) loadViewer(state.value.roomId)
@@ -194,29 +195,43 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
                 val names = response.obj("playurl_info").obj("playurl").objects("g_qn_desc").associate { it.number("qn").toInt() to it.text("desc") }
                 if (info != null) metadataRoomId = roomId
                 val anchor = response.number("uid").takeIf { it > 0 } ?: info?.obj("room_info")?.number("uid") ?: 0
+                val changedRoom = actualRoom != state.value.roomId
+                if (changedRoom) clearChat()
                 mutableState.update { it.copy(info = info, roomId = actualRoom, anchorId = anchor, streams = streams, qualityNames = names,
                     vertical = (response["is_portrait"] as? JsonPrimitive)?.booleanOrNull == true,
                     liveTime = (response["live_time"] as? JsonPrimitive)?.longOrNull,
                     title = info?.obj("room_info")?.text("title").orEmpty(), watched = info?.obj("watched_show")?.text("text_large").orEmpty(), loading = false, error = null) }
-                val changedRoom = actualRoom != clientRoomId
-                startChat(actualRoom, force)
                 if (changedRoom) loadViewer(actualRoom)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { mutableState.update { it.copy(loading = false, error = failure.message ?: "直播地址加载失败") } }
         }
     }
 
-    private fun startChat(roomId: Long, force: Boolean, clear: Boolean = clientRoomId != roomId) {
-        if (clientRoomId == roomId && client != null && !force) return
-        chatJob?.cancel(); client?.close()
-        if (clear) {
-            historyJob?.cancel()
-            expiryJob?.cancel()
-            expired.clear()
-            oldestVisibleIndexFromEnd = 0
-            mutableState.update { it.copy(chats = emptyList(), danmaku = emptyList(), superChats = emptyList(), fullscreenChat = null) }
-        }
-        clientRoomId = roomId
+    private fun stopChat() {
+        chatJob?.cancel()
+        chatJob = null
+        client?.close()
+        client = null
+    }
+
+    fun onRoomCovered() {
+        stopChat()
+        mutableState.update { it.copy(danmaku = emptyList()) }
+    }
+
+    private fun clearChat() {
+        stopChat()
+        historyJob?.cancel()
+        expiryJob?.cancel()
+        expired.clear()
+        oldestVisibleIndexFromEnd = 0
+        mutableState.update { it.copy(chats = emptyList(), danmaku = emptyList(), superChats = emptyList(), fullscreenChat = null) }
+    }
+
+    fun onStreamPlaybackChanged(playing: Boolean) {
+        if (!playing) return stopChat()
+        val roomId = state.value.roomId
+        if (roomId <= 0 || client != null) return
         val reader = heartbeatRepository ?: repository
         val connection = LiveDanmakuClient(reader, roomId, viewModelScope)
         client = connection
@@ -259,8 +274,8 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
             "WATCHED_CHANGE" -> mutableState.update { it.copy(watched = message.obj("data").text("text_large", it.watched)) }
             "ONLINE_RANK_COUNT" -> mutableState.update { it.copy(onlineCount = message.obj("data").number("count")) }
             "SUPER_CHAT_MESSAGE" -> {
-                if (!superChatEnabled || clientRoomId <= 0) return
-                val item = liveSuperChat(message, clientRoomId, options.bool("showMedal", true)) ?: return
+                if (!superChatEnabled || state.value.roomId <= 0) return
+                val item = liveSuperChat(message, state.value.roomId, options.bool("showMedal", true)) ?: return
                 mutableState.update {
                     it.copy(chats = appendChat(it.chats, item), superChats = listOf(item) + it.superChats,
                         fullscreenChat = if (fullscreen && visible) item.copy(endTime = minOf(item.endTime, now + 10))
@@ -551,7 +566,7 @@ internal class LivePlaybackViewModel(private val repository: BiliRepository) : V
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
     fun dismissError() = mutableState.update { it.copy(error = null) }
 
-    override fun onCleared() { client?.close(); super.onCleared() }
+    override fun onCleared() { stopChat(); super.onCleared() }
 
     companion object {
         fun factory(repository: BiliRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {

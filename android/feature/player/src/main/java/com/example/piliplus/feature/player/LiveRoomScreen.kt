@@ -191,6 +191,7 @@ fun LiveRoomScreen(
     DisposableEffect(ownershipToken) {
         PlaybackTransport.ownerToken = ownershipToken
         onDispose {
+            model.onRoomCovered()
             runOnMain {
                 if (!background && context.activity()?.isInPictureInPictureMode != true && ownsPlayer()) controller?.pause()
                 controller?.release()
@@ -222,9 +223,16 @@ fun LiveRoomScreen(
             }
         }
         val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (ownsPlayer()) model.onStreamPlaybackChanged(playWhenReady)
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && ownsPlayer()) model.onStreamPlaybackChanged(false)
+            }
             override fun onPlayerError(exception: PlaybackException) {
                 runOnMain {
                     if (!ownsPlayer()) return@runOnMain
+                    model.onStreamPlaybackChanged(false)
                     error = "直播播放失败 ${exception.errorCodeName}"
                     val current = available.getOrNull(cdn)
                     val next = available.indices.firstOrNull { it > cdn && available[it].key == current?.key }
@@ -263,6 +271,7 @@ fun LiveRoomScreen(
                 player.setPlaybackSpeed(1f); player.repeatMode = Player.REPEAT_MODE_OFF
                 player.setMediaItem(item); configuredMediaId = item.mediaId
                 player.prepare(); player.play()
+                model.onStreamPlaybackChanged(player.playWhenReady)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { error = failure.message ?: "直播播放失败" }
         }
