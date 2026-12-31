@@ -82,35 +82,40 @@ internal class SettingsDataArchive(
     suspend fun importArchive(
         contents: SettingsArchiveContents,
         operation: LocalHistoryRepository.HistoryOperation,
-    ): String = withContext(Dispatchers.IO) {
-        val errors = mutableListOf<String>()
-        suspend fun restore(name: String, action: suspend () -> Unit) {
-            if (name !in contents.files) return
-            try { action() }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) { errors += "$name：${error.message ?: error.javaClass.simpleName}" }
-        }
-        restore("setting.json") { settings.importJson(SettingsArchiveCodec.utf8(contents.files.getValue("setting.json"))) }
-        restore("account.json") { sessions.importAccounts(SettingsArchiveCodec.utf8(contents.files.getValue("account.json"))) }
-        restore("blacklist.json") {
-            val mids = requireNotNull(contents.json("blacklist.json") as? JsonArray) { "黑名单数据格式不正确" }
-            settings.restoreBlockedUsers(mids)
-        }
-        restore("reply.json") {
-            val replies = requireNotNull(contents.json("reply.json") as? JsonArray) { "历史评论数据格式不正确" }
-            history.importSavedReplies(replies, operation)
-        }
-        restore(if ("search.json" in contents.files) "search.json" else "local_data.json") {
-            SettingsArchiveCodec.searchTerms(contents)?.let { terms ->
-                check(history.replaceSearches(terms, operation)) { "搜索记录已更改，已取消导入" }
+    ): String {
+        val accountRoleSnapshot = sessions.accountRoleImportSnapshot()
+        return withContext(Dispatchers.IO) {
+            val errors = mutableListOf<String>()
+            suspend fun restore(name: String, action: suspend () -> Unit) {
+                if (name !in contents.files) return
+                try { action() }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { errors += "$name：${error.message ?: error.javaClass.simpleName}" }
             }
+            restore("setting.json") { settings.importJson(SettingsArchiveCodec.utf8(contents.files.getValue("setting.json"))) }
+            restore("account.json") {
+                sessions.importAccounts(SettingsArchiveCodec.utf8(contents.files.getValue("account.json")), accountRoleSnapshot)
+            }
+            restore("blacklist.json") {
+                val mids = requireNotNull(contents.json("blacklist.json") as? JsonArray) { "黑名单数据格式不正确" }
+                settings.restoreBlockedUsers(mids)
+            }
+            restore("reply.json") {
+                val replies = requireNotNull(contents.json("reply.json") as? JsonArray) { "历史评论数据格式不正确" }
+                history.importSavedReplies(replies, operation)
+            }
+            restore(if ("search.json" in contents.files) "search.json" else "local_data.json") {
+                SettingsArchiveCodec.searchTerms(contents)?.let { terms ->
+                    check(history.replaceSearches(terms, operation)) { "搜索记录已更改，已取消导入" }
+                }
+            }
+            restore("local_data.json") { restoreSnapshot(contents.json("local_data.json") as JsonObject, operation) }
+            restore(SettingsArchiveCodec.FONT_FILE) {
+                require(settings.preferences.value.string("appFont").contains('/')) { "无法获取字体名" }
+                writeFile(File(context.filesDir, SettingsArchiveCodec.FONT_FILE), contents.files.getValue(SettingsArchiveCodec.FONT_FILE))
+            }
+            if (errors.isEmpty()) "导入成功" else "导入成功，但${errors.joinToString("\n")}"
         }
-        restore("local_data.json") { restoreSnapshot(contents.json("local_data.json") as JsonObject, operation) }
-        restore(SettingsArchiveCodec.FONT_FILE) {
-            require(settings.preferences.value.string("appFont").contains('/')) { "无法获取字体名" }
-            writeFile(File(context.filesDir, SettingsArchiveCodec.FONT_FILE), contents.files.getValue(SettingsArchiveCodec.FONT_FILE))
-        }
-        if (errors.isEmpty()) "导入成功" else "导入成功，但${errors.joinToString("\n")}"
     }
 
     private fun snapshot(database: PiliDatabase): JsonObject {

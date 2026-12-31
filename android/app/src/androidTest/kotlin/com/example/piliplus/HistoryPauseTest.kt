@@ -11,15 +11,20 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -143,6 +148,168 @@ class HistoryPauseTest {
             "100:${BiliEndpoints.userInfo}:", "200:/x/v2/history/shadow:",
             "100:${BiliEndpoints.userInfo}:", "301:/x/v2/history/shadow:",
             "301:${BiliEndpoints.heartBeat}:", "301:${BiliEndpoints.heartBeat}:"), calls.toList())
+    }
+
+    @Test fun mainOnlyImportRecomputesTemporaryAnonymityFromAnExistingHeartbeat() = runBlocking {
+        withIsolatedAppGraphStorage(client(pausedKey = null)) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN, 101))
+
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
+                    exported.getValue("200").jsonObject.getValue("type").jsonArray.single())
+                assertTrue(graph.repository.canReportPlayback())
+                assertEquals(false, graph.history.syncHistoryPause(graph.api))
+                assertNotNull(graph.repository.heartbeat(BVID, 42, 10))
+            }
+            storage.withGraph { graph ->
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertTrue(graph.repository.canReportPlayback())
+                assertNotNull(graph.repository.heartbeat(BVID, 42, 15))
+            }
+        }
+        assertEquals(listOf("200:/x/v2/history/shadow:", "200:${BiliEndpoints.heartBeat}:",
+            "200:${BiliEndpoints.heartBeat}:"), calls.toList())
+    }
+
+    @Test fun failedWatchImportLeavesTheTemporaryGuestAndPreviousRolesIntact() = runBlocking {
+        val failImport = AtomicBoolean(false)
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                if (failImport.get()) throw IOException("account import failed")
+            }) { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+                failImport.set(true)
+                val failure = runCatching { graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT)) }
+                    .exceptionOrNull()
+                assertEquals("account import failed", failure?.message)
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(graph.repository.canReportPlayback())
+                assertNull(graph.repository.heartbeat(BVID, 42, 5))
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertFalse("200" in exported)
+            }
+            storage.withGraph { graph ->
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(graph.repository.canReportPlayback())
+            }
+        }
+    }
+
+    @Test fun temporaryGuestSelectedDuringAccountCommitSurvivesTheStaleImport() = runBlocking {
+        val committing = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                if (committing.get()) {
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }) { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                committing.set(true)
+                val pending = async { graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT)) }
+                try {
+                    withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
+                    graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+                } finally {
+                    release.countDown()
+                }
+                pending.await()
+
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
+                    exported.getValue("200").jsonObject.getValue("type").jsonArray.single())
+                assertFalse(graph.repository.canReportPlayback())
+                assertNull(graph.repository.heartbeat(BVID, 42, 5))
+                graph.sessions.selectTemporarily("200", AccountRole.HEARTBEAT)
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            }
+            storage.withGraph { graph ->
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            }
+        }
+    }
+
+    @Test fun removalStartedDuringAccountCommitWinsAndKeepsTheTemporaryGuest() = runBlocking {
+        val committing = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                if (committing.get()) {
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }) { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+                assertEquals("SESSDATA=cookie-200",
+                    graph.sessions.sessionForAccount("200").cookieHeader("https://api.bilibili.com/"))
+                committing.set(true)
+                val pendingImport = async { graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT, 201)) }
+                var pendingRemoval: Deferred<Unit>? = null
+                try {
+                    withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
+                    pendingRemoval = async { graph.sessions.removeAccounts(setOf("200")) }
+                    withTimeout(10_000) {
+                        while (graph.sessions.sessionForAccount("200").cookieHeader("https://api.bilibili.com/") != null) {
+                            delay(10)
+                        }
+                    }
+                } finally {
+                    release.countDown()
+                }
+                pendingImport.await()
+                pendingRemoval?.await()
+
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(graph.repository.canReportPlayback())
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertFalse("200" in exported)
+            }
+            storage.withGraph { graph ->
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(graph.repository.canReportPlayback())
+            }
+        }
+    }
+
+    @Test fun accountImportStartedBeforeFullResetCannotRestoreTheRetiredRoles() = runBlocking {
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                val snapshot = graph.sessions.accountRoleImportSnapshot()
+                graph.sessions.resetAccounts()
+
+                val failure = runCatching {
+                    graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT), snapshot)
+                }.exceptionOrNull()
+                assertEquals("账号数据已重置，请重新登录", failure?.message)
+                assertTrue(graph.sessions.accounts.value.isEmpty())
+                assertFalse(graph.repository.canReportPlayback())
+
+                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            }
+            storage.withGraph { graph ->
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            }
+        }
     }
 
     @Test fun guestStartupAndFailedLoginLookupDoNotFetchStatusOrStopTheNextLogin() = runBlocking {

@@ -55,6 +55,9 @@ import com.example.piliplus.feature.settings.AboutScreen
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
@@ -226,6 +229,111 @@ class SearchArchiveRestoreTest {
         restoreCombinedZip(failProfileWrite = false)
     }
 
+    @Test fun combinedZipImportRefreshesTheHeartbeatRoleFromItsBackup() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"main"},"type":[0]}}""")
+                graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+
+                val feedback = importCombinedZip(graph, MineProfile(200, "Archived 200", ""))
+
+                assertTrue(feedback, feedback.startsWith("导入成功"))
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertTrue(graph.repository.canReportPlayback())
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
+                    exported.getValue("200").jsonObject.getValue("type").jsonArray.single())
+            }
+            storage.withGraph { graph ->
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertTrue(graph.repository.canReportPlayback())
+            }
+        }
+    }
+
+    @Test fun combinedZipImportKeepsANewerTemporaryGuestChoiceAndPersistsItsHeartbeatBackup() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        val archiveStarted = AtomicBoolean(false)
+        val settingsEntered = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph(beforeSettingsCommit = { if (archiveStarted.get()) {
+                settingsEntered.countDown()
+                check(releaseSettings.await(10, TimeUnit.SECONDS))
+            } }) { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"main"},"type":[0]}}""")
+                archiveStarted.set(true)
+                val feedback = importCombinedZip(
+                    graph,
+                    MineProfile(200, "Archived 200", ""),
+                    settingsJson = """{"setting":{"themeMode":1},"video":{}}""",
+                    afterContinue = {
+                        try {
+                            assertTrue(settingsEntered.await(10, TimeUnit.SECONDS))
+                            runBlocking { graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT) }
+                        } finally {
+                            releaseSettings.countDown()
+                        }
+                    },
+                )
+
+                assertTrue(feedback, feedback.startsWith("导入成功"))
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                assertFalse(graph.repository.canReportPlayback())
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
+                    exported.getValue("200").jsonObject.getValue("type").jsonArray.single())
+            }
+            storage.withGraph { graph ->
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertTrue(graph.repository.canReportPlayback())
+            }
+        }
+    }
+
+    @Test fun combinedZipImportDoesNotOverrideAHeartbeatRoleChosenDuringSettingsRestore() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        val archiveStarted = AtomicBoolean(false)
+        val settingsEntered = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph(beforeSettingsCommit = { if (archiveStarted.get()) {
+                settingsEntered.countDown()
+                check(releaseSettings.await(10, TimeUnit.SECONDS))
+            } }) { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"main"},"type":[0]}}""")
+                archiveStarted.set(true)
+                val feedback = importCombinedZip(
+                    graph,
+                    MineProfile(200, "Archived 200", ""),
+                    settingsJson = """{"setting":{"themeMode":1},"video":{}}""",
+                    afterContinue = {
+                        try {
+                            assertTrue(settingsEntered.await(10, TimeUnit.SECONDS))
+                            runBlocking { graph.sessions.select("100", AccountRole.HEARTBEAT) }
+                        } finally {
+                            releaseSettings.countDown()
+                        }
+                    },
+                )
+
+                assertTrue(feedback, feedback.startsWith("导入成功"))
+                assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertEquals(setOf(JsonPrimitive(AccountRole.MAIN.ordinal), JsonPrimitive(AccountRole.HEARTBEAT.ordinal)),
+                    exported.getValue("100").jsonObject.getValue("type").jsonArray.toSet())
+                assertEquals(emptyList(), exported.getValue("200").jsonObject.getValue("type").jsonArray)
+            }
+            storage.withGraph { graph ->
+                assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            }
+        }
+    }
+
     private suspend fun restoreCombinedZip(failProfileWrite: Boolean) {
         val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
         val retired = MineProfile(100, "Retired 100", "")
@@ -311,7 +419,12 @@ class SearchArchiveRestoreTest {
         assertEquals(expected, graph.mine.cachedProfile(graph.bindMainProfile(200)))
     }
 
-    private fun importCombinedZip(graph: AppGraph, restored: MineProfile): String {
+    private fun importCombinedZip(
+        graph: AppGraph,
+        restored: MineProfile,
+        settingsJson: String? = null,
+        afterContinue: (() -> Unit)? = null,
+    ): String {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val zip = File(instrumentation.targetContext.cacheDir, "combined-archive-${UUID.randomUUID()}.zip")
         val owner = object : ViewModelStoreOwner {
@@ -321,7 +434,7 @@ class SearchArchiveRestoreTest {
         try {
             val archived100 = JsonPrimitive(Json.encodeToString(MineProfile(100, "Archived 100", "")))
             val archived200 = JsonPrimitive(Json.encodeToString(restored))
-            writeArchive(zip, mapOf(
+            val archiveFiles = mutableMapOf(
                 "account.json" to """{
                   "100":{"cookies":{"SESSDATA":"archived-100"},"type":[0]},
                   "200":{"cookies":{"SESSDATA":"archived-200"},"type":[1]}
@@ -334,7 +447,9 @@ class SearchArchiveRestoreTest {
                     {"accountId":"200","key":"userInfoCache:200","json":$archived200,"expiresAt":9223372036854775807}
                   ]
                 }""".trimIndent(),
-            ))
+            )
+            settingsJson?.let { archiveFiles["setting.json"] = it }
+            writeArchive(zip, archiveFiles)
             val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
             val notices = CopyOnWriteArrayList<String>()
             fun waitForStage(stage: String, timeoutMillis: Long, condition: () -> Boolean) {
@@ -365,6 +480,7 @@ class SearchArchiveRestoreTest {
                     compose.onAllNodes(continueImport).fetchSemanticsNodes(atLeastOneRootRequired = false).size == 1
             }
             compose.onNode(continueImport).performClick()
+            afterContinue?.invoke()
             waitForStage("import confirmation to close", 10_000) {
                 compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
             }
