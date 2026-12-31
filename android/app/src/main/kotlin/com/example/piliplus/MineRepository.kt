@@ -9,10 +9,10 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
-import com.example.piliplus.core.network.array
 import com.example.piliplus.core.network.boolean
 import com.example.piliplus.core.network.long
-import com.example.piliplus.core.network.resolveEpisode
+import com.example.piliplus.feature.browse.BiliBrowseDataSource
+import com.example.piliplus.feature.browse.BrowseItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -20,7 +20,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 internal data class MineAccounts(
@@ -138,27 +137,14 @@ internal class MineRepository(private val graph: AppGraph) {
         return data.minePage(tab, previous)
     }
 
-    suspend fun resolve(target: MineTarget): MineTarget? {
+    suspend fun resolve(owner: MineAccounts, tab: MineTab, card: MineCard): MineTarget? {
+        val target = card.target ?: return null
         if (target.route != "video") return target
-        val args = target.args
-        if ("seasonId" in args || "epId" in args) {
-            val data = api.get(
-                if (args["videoType"] == "pugv") BiliEndpoints.pugvInfo else BiliEndpoints.pgcInfo,
-                mapOf("season_id" to args["seasonId"], "ep_id" to args["epId"]),
-            )
-            return data.mineEpisode(args)
-        }
-        if ("cid" in args) return target
-        val pages = try {
-            api.get(BiliEndpoints.ab2c, mapOf("aid" to args["aid"], "bvid" to args["bvid"])).array("items")
-        } catch (error: ApiException) {
-            error("ab2c error: ${error.message}")
-        }
-        val index = (args["p"]?.toIntOrNull() ?: 1) - 1
-        val page = (pages.getOrNull(index) ?: pages.firstOrNull()) as? JsonObject ?: return null
-        val cid = page.long("cid").takeIf { it > 0 } ?: return null
-        return target.copy(args = (args - "p") + ("cid" to cid.toString()))
+        val main = requireNotNull(owner.main)
+        val client = graph.apiWhileMain(main.roleKey, owner.historyRoleKey.takeIf { tab == MineTab.HISTORY })
+        val item = BrowseItem(target.args["aid"].orEmpty(), card.title, cover = card.cover,
+            destination = target.route, arguments = target.args, raw = card.raw)
+        return BiliBrowseDataSource(BiliRepository(client)).resolveDestination(item, main.mid)
+            ?.let { MineTarget(it.first, it.second) }
     }
 }
-
-internal fun JsonObject.mineEpisode(args: Map<String, String>) = MineTarget("video", resolveEpisode(args))

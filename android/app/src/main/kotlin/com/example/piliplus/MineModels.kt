@@ -6,6 +6,8 @@ import com.example.piliplus.core.network.int
 import com.example.piliplus.core.network.long
 import com.example.piliplus.core.network.obj
 import com.example.piliplus.core.network.string
+import com.example.piliplus.feature.browse.historyDestination
+import com.example.piliplus.feature.browse.offlineHistoryRoom
 import com.example.piliplus.feature.browse.watchLaterArguments
 import java.util.Locale
 import kotlinx.serialization.Serializable
@@ -73,6 +75,7 @@ internal data class MineCard(
     val badgeStyle: MineBadge = MineBadge.PRIMARY,
     val time: String? = null,
     val progress: Float? = null,
+    val raw: JsonObject = JsonObject(emptyMap()),
 )
 
 internal data class MineSection(
@@ -143,8 +146,7 @@ private fun JsonObject.mineCard(tab: MineTab): MineCard {
     }
 
     val history = tab == MineTab.HISTORY
-    val record = obj("history")
-    val offline = record.string("business") == "live" && int("live_status") != 1
+    val offline = history && offlineHistoryRoom()
     val charging = obj("charging_pay").string("level").isNotEmpty()
     val saved = int("is_fav") == 1
     val badge = when {
@@ -166,7 +168,9 @@ private fun JsonObject.mineCard(tab: MineTab): MineCard {
     }
     return MineCard(
         title, cover,
-        target = if (history) historyTarget(record, offline) else watchLaterArguments()?.let { MineTarget("video", it) },
+        target = if (history) historyDestination()?.let { MineTarget(it.first, it.second) }
+            else watchLaterArguments()?.let { MineTarget("video", it) },
+        raw = this,
         notice = if (offline) "直播未开播" else null,
         badge = badge,
         badgeStyle = when {
@@ -182,45 +186,4 @@ private fun JsonObject.mineCard(tab: MineTab): MineCard {
             else -> null
         },
     )
-}
-
-private val episodeLink = Regex("(ep|ss)([0-9]+)")
-
-private fun episodeArgs(uri: String): Map<String, String>? {
-    val (kind, id) = episodeLink.find(uri)?.destructured ?: return null
-    return mapOf((if (kind == "ss") "seasonId" else "epId") to id)
-}
-
-private fun JsonObject.historyTarget(record: JsonObject, offline: Boolean): MineTarget? {
-    val business = record.string("business")
-    val oid = record.long("oid")
-    if ("article" in business) {
-        val id = if (business == "article-list") record.long("cid") else oid
-        return if (id > 0) MineTarget("article", mapOf("id" to id.toString())) else null
-    }
-    if (business == "live") {
-        return if (offline || oid <= 0) null else MineTarget("live", mapOf("roomId" to oid.toString()))
-    }
-    val args = buildMap {
-        numberOrNull("progress")?.let { put("startMs", (it.coerceAtLeast(0) * 1000).toString()) }
-        when (business) {
-            "pgc" -> {
-                if (record.long("epid") <= 0) return null
-                put("epId", record.string("epid"))
-            }
-            "cheese" -> {
-                putAll(episodeArgs(string("uri")) ?: return null)
-                put("videoType", "pugv")
-                if (oid > 0) put("aid", oid.toString())
-            }
-            else -> {
-                if (oid > 0) put("aid", oid.toString())
-                if (record.string("bvid").isNotBlank()) put("bvid", record.string("bvid"))
-                if ("bvid" !in this && "aid" !in this) return null
-                if (record.long("cid") > 0) put("cid", record.string("cid"))
-                else if (record.int("page") > 0) put("p", record.string("page"))
-            }
-        }
-    }
-    return MineTarget("video", args)
 }

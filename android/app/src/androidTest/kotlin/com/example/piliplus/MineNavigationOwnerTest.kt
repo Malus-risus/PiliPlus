@@ -5,6 +5,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.core.network.avToBv
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -103,7 +104,8 @@ class MineNavigationOwnerTest {
         withContext(Dispatchers.Main) { open(tab, card) }
 
     private suspend fun MineViewModel.destinationsBefore(sentinel: MineCard): List<MineTarget> {
-        val target = checkNotNull(sentinel.target)
+        val target = MineTarget("video", mapOf("aid" to "100", "cid" to "102", "bvid" to avToBv(100L),
+            "title" to sentinel.title, "cover" to "", "isVertical" to "false"))
         return navigation.takeWhile { it != target }.toList()
     }
 }

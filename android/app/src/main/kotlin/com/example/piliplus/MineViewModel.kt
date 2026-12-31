@@ -184,7 +184,7 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
             val loading = "epId" in target.args || "seasonId" in target.args
             if (loading) mutable.update { it.copy(resolving = true) }
             try {
-                val resolved = repository.resolve(target) ?: return@launch
+                val resolved = repository.resolve(owner, tab, card) ?: return@launch
                 if (owner.owns(tab, repository.current())) destinations.send(visit to resolved)
             } catch (cancelled: CancellationException) {
                 throw cancelled
