@@ -639,7 +639,14 @@ open class BrowseViewModel(
         val unblock = route == "blacklist" && name == "unblock"
         val removeRow = route == "history" && name == "removeHistory"
         if ((unblock || removeRow) && (state.value.loading || item == null || item !in state.value.items)) return
-        val historyGeneration = if (removeRow) generation else null
+        val viewed = if (name == "removeViewedHistory") {
+            if (route != "history" || state.value.loading) return
+            state.value.items.filter { it.raw.number("progress") == -1L }.ifEmpty {
+                mutableState.update { it.copy(notice = "无已看记录") }
+                return
+            }
+        } else emptyList()
+        val historyGeneration = if (removeRow || viewed.isNotEmpty()) generation else null
         if (route == "favoriteFolder") {
             if (state.value.loading) return
             if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
@@ -658,7 +665,7 @@ open class BrowseViewModel(
         val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem),
             if (draft == null) values.toMap() else mapOf("message" to draft.message), currentMid,
             mentions = draft?.mentions.orEmpty(), pictureUris = draft?.pictures.orEmpty().toList(),
-            syncToDynamic = draft?.sync == true)
+            syncToDynamic = draft?.sync == true, historyRows = viewed.map(::snapshotBrowseItem))
         mutableState.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
             try {
@@ -671,11 +678,14 @@ open class BrowseViewModel(
                     drafts.remove(item?.id)
                     setReplyDraft(null)
                 }
+                if (viewed.isNotEmpty()) discardItems(viewed.toSet())
                 if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow)) {
                     discardItems(setOf(item))
+                }
+                if (historyGeneration != null) {
                     // The next page still uses the same cursor. Reload an empty list only if no page is in flight.
                     val current = state.value
-                    if (removeRow && current.items.isEmpty() && current.hasMore && !current.loadingMore) refresh()
+                    if (current.items.isEmpty() && current.hasMore && !current.loadingMore) refresh()
                 }
                 if (route == "history" && name == "clearHistory") {
                     generation++

@@ -143,6 +143,35 @@ class BrowseViewModelTest {
         assertEquals(listOf(rows.first(), rows.last()), model.state.value.items)
     }
 
+    @Test fun removeViewedHistoryKeepsDuplicateRowsInOrderAndRetriesOnlyAfterFailure() = runTest(dispatcher) {
+        val watched = BrowseItem("a", "视频", raw = JsonObject(mapOf("progress" to JsonPrimitive(-1))))
+        val partial = watched.copy(raw = JsonObject(mapOf("progress" to JsonPrimitive(3))))
+        val calls = mutableListOf<List<Long>>()
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("removeViewedHistory")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(
+                listOf(watched, partial, watched), hasMore = false, retainDuplicates = true)
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                calls += action.historyRows.map { requireNotNull(it.rowId) }
+                if (calls.size == 1) error("删除失败")
+                return BrowseActionResult("已删除", refresh = false)
+            }
+        }, route = "history")
+        advanceUntilIdle()
+        val rows = model.state.value.items
+        model.perform("removeViewedHistory")
+        advanceUntilIdle()
+        assertEquals(rows, model.state.value.items)
+        assertEquals("删除失败", model.state.value.notice)
+        model.perform("removeViewedHistory")
+        advanceUntilIdle()
+        assertEquals(listOf(rows[1]), model.state.value.items)
+        model.perform("removeViewedHistory")
+        advanceUntilIdle()
+        assertEquals("无已看记录", model.state.value.notice)
+        assertEquals(List(2) { listOf(1L, 3L) }, calls)
+    }
+
     @Test fun historyRemovesOnlyTheTappedDuplicateWhileTheNextPageArrives() = runTest(dispatcher) {
         val a = BrowseItem("archive_11", "A", arguments = mapOf("kid" to "1"))
         val b = a.copy(title = "B", arguments = mapOf("kid" to "2"))

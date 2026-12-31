@@ -80,7 +80,7 @@ class BrowseLibrarySourceTest {
         assertEquals(setOf("favorite", "favoriteFolder", "subscription", "subscriptionDetail", "later", "history"),
             fixture.source.routes)
         assertEquals(setOf("createFolder", "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite",
-            "removeLater", "clearLater", "removeHistory", "clearHistory"), fixture.source.capabilities)
+            "removeLater", "clearLater", "removeHistory", "removeViewedHistory", "clearHistory"), fixture.source.capabilities)
     }
 
     @Test fun favoriteFoldersUseTheBaselineListEndpointAndNextPage() = runBlocking {

@@ -24,7 +24,7 @@ internal class BrowseLibrarySource(
     )
     val capabilities: Set<String> = setOf(
         "createFolder", "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite",
-        "removeLater", "clearLater", "removeHistory", "clearHistory",
+        "removeLater", "clearLater", "removeHistory", "removeViewedHistory", "clearHistory",
     )
 
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
@@ -48,7 +48,7 @@ internal class BrowseLibrarySource(
             "removeFavorite" -> removeFavorite(action)
             "removeLater" -> removeLater(action)
             "clearLater" -> clearLater(action)
-            "removeHistory" -> removeHistory(action)
+            "removeHistory", "removeViewedHistory" -> removeHistory(action)
             "clearHistory" -> clearHistory()
             else -> throw UnsupportedOperationException("此操作尚未迁移")
         }
@@ -389,8 +389,9 @@ internal class BrowseLibrarySource(
     }
 
     private suspend fun removeHistory(action: BrowseAction): BrowseActionResult {
-        val item = requireNotNull(action.item) { "观看历史标识缺失" }
-        editSelection("history", listOf(item), null, null)
+        val rows = if (action.name == "removeViewedHistory") action.historyRows
+            else listOf(requireNotNull(action.item) { "观看历史标识缺失" })
+        editSelection("history", rows, null, null)
         return BrowseActionResult("已删除", refresh = false)
     }
 
