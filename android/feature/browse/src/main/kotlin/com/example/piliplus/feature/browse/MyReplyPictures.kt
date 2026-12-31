@@ -120,13 +120,20 @@ internal fun MyReplyPictures(content: JsonObject, onPictureAction: ((List<String
             }
         }
     }
-    if (preview >= 0) Dialog(onDismissRequest = { preview = -1 },
+    if (preview >= 0) BrowseImagePreview(pictures.map { it.first }, preview) { preview = -1 }
+}
+
+@Composable
+internal fun BrowseImagePreview(images: List<String>, initialPage: Int, onDismiss: () -> Unit) {
+    if (initialPage !in images.indices) return
+    val count = images.size
+    Dialog(onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val pager = rememberPagerState(initialPage = preview) { count }
+        val pager = rememberPagerState(initialPage = initialPage) { count }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(pager, Modifier.fillMaxSize()) { index ->
-                AsyncImage(pictures[index].first, "图片 ${index + 1}/$count",
-                    Modifier.fillMaxSize().clickable(onClickLabel = "关闭") { preview = -1 }, contentScale = ContentScale.Fit)
+                AsyncImage(images[index], "图片 ${index + 1}/$count",
+                    Modifier.fillMaxSize().clickable(onClickLabel = "关闭", onClick = onDismiss), contentScale = ContentScale.Fit)
             }
             if (count > 1) Text("${pager.currentPage + 1}/$count", Modifier.align(Alignment.BottomCenter)
                 .navigationBarsPadding().padding(16.dp), color = Color.White)

@@ -161,7 +161,7 @@ internal fun ArticleOpusMetadata(tribees: JsonArray?, collection: JsonObject?, o
 
 @Composable
 private fun Modifier.opusMetadataCard(radius: Int, onClick: (() -> Unit)?): Modifier {
-    val base = clip(RoundedCornerShape(radius.dp)).background(MaterialTheme.colorScheme.onInverseSurface)
+    val base = clip(RoundedCornerShape(radius.dp)).background(MaterialTheme.colorScheme.inverseOnSurface)
     return if (onClick == null) base else base.clickable(role = Role.Button, onClick = onClick)
 }
 
@@ -189,7 +189,7 @@ private fun OpusHeaderImage(
     val loading = if (loadingId != 0) painterResource(loadingId) else null
     var previous by remember(url) { mutableStateOf<Painter?>(null) }
     val imageModifier = if (tile && previous == null) {
-        modifier.background(MaterialTheme.colorScheme.onInverseSurface.copy(alpha = .4f))
+        modifier.background(MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = .4f))
     } else modifier
     AsyncImage(request, description, imageModifier, contentScale = contentScale, placeholder = previous ?: loading,
         error = loading.takeIf { tile }, fallback = loading.takeIf { tile }, onSuccess = { previous = it.painter })

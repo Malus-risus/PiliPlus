@@ -99,7 +99,6 @@ fun ArticleScreen(
     var showRatio by rememberSaveable { mutableStateOf(false) }
     var ratio by rememberSaveable { mutableFloatStateOf(preferences.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)) }
     var preview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
-    var repost by remember { mutableStateOf(false) }
     val openLink: (String) -> Unit = { value ->
         replyLink(value)?.let { navigate(it.route.removePrefix("/"), it.arguments) }
     }
@@ -166,8 +165,9 @@ fun ArticleScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .08f))
                         Row(Modifier.fillMaxWidth()) {
                             ArticleStatButton("转发", Icons.Outlined.Share, stats.forward, Modifier.weight(1f)) {
-                                if (articleDynamicId(page) == null) feedback.showNotice("err: ${page.resolvedId}")
-                                else repost = true
+                                val repostArgs = articleRepostArgs(page)
+                                if (repostArgs == null) feedback.showNotice("err: ${page.resolvedId}")
+                                else navigate("dynamicEditor", repostArgs)
                             }
                             ArticleStatButton("收藏", if (stats.favorite?.status == true) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                 stats.favorite, Modifier.weight(1f), !state.favoritePending) { vm?.toggleFavorite() }
@@ -235,8 +235,6 @@ fun ArticleScreen(
     }
     state.message?.let { message -> shareToMessage(message) { vm?.dismissMessage() } }
     preview?.let { (images, index) -> BrowseImagePreview(images, index) { preview = null } }
-    if (page != null && repost) ArticleRepostSheet(repository, currentMid ?: 0L, page, navigate, publications, feedback,
-        onPublished = { vm?.reposted() }, onDismiss = { repost = false })
 }
 
 internal fun articleRouteId(args: Map<String, String>): Long? =
@@ -249,6 +247,9 @@ internal fun articleUrl(id: Long, type: String) =
 
 internal fun articleDynamicId(page: BrowseArticlePage): String? = page.opus?.idStr ?: page.read?.dynIdStr
 
+internal fun articleRepostArgs(page: BrowseArticlePage): Map<String, String>? =
+    articleDynamicId(page)?.takeIf(String::isNotBlank)?.let { mapOf("repostId" to it) }
+
 // Embedded posters refer to the original route. Standalone details keep the resolved source button.
 internal fun articleReplyOrigin(args: Map<String, String>, replies: Map<String, String>) =
     replies + ("articleRouteId" to requireNotNull(articleRouteId(args)).toString())
@@ -257,12 +258,13 @@ internal fun articleReplyArgs(args: Map<String, String>, page: BrowseArticlePage
     putAll(args.filterKeys { it in setOf("rootRpId", "secondRpId", "viewComment", "comment_root_id", "comment_secondary_id", "anchor") })
     put("oid", page.commentId.toString())
     put("type", page.commentType.toString())
-    page.author?.mid?.let { mid ->
+    val author = page.author
+    author?.mid?.let { mid ->
         put("upMid", mid.toString())
         if (mid > 0L) {
             put("uploaderMid", mid.toString())
-            put("uploaderName", page.author.name.orEmpty())
-            put("uploaderFace", page.author.face.orEmpty())
+            put("uploaderName", author.name.orEmpty())
+            put("uploaderFace", author.face.orEmpty())
         }
     }
     put("enterUri", articleUrl(page.resolvedId, page.resolvedType))

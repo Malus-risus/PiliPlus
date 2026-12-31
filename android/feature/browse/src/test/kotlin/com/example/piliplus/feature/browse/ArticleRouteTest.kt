@@ -47,6 +47,17 @@ class ArticleRouteTest {
         )
     }
 
+    @Test fun articleRepostUsesTheExistingDynamicEditorRoute() {
+        val read = BrowseArticlePage(88L, "read", 88L, 12,
+            read = ReadArticleDetail(null, null, null, null, null, null, null, dynIdStr = "dyn-read"))
+        val opus = BrowseArticlePage(89L, "opus", 89L, 12,
+            opus = ArticleOpusDetail(null, "dyn-opus", null, null, null, null, null, null, null))
+
+        assertEquals(mapOf("repostId" to "dyn-read"), articleRepostArgs(read))
+        assertEquals(mapOf("repostId" to "dyn-opus"), articleRepostArgs(opus))
+        assertNull(articleRepostArgs(BrowseArticlePage(90L, "read", 90L, 12)))
+    }
+
     @Test fun articlePosterRoundTripsTheRouteAndReplyIdsAcrossRedirects() {
         val original = "9007199254740993"
         for (from in listOf("read", "opus")) for (to in listOf("read", "opus")) {
