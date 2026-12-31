@@ -4,10 +4,13 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 class ReplyHistoryWrite(
@@ -19,6 +22,7 @@ class ReplyHistoryWrite(
 class BiliRepository(
     val api: BiliApiClient,
     private val bindReplyHistory: () -> ReplyHistoryWrite? = { null },
+    private val operationScope: CoroutineScope? = null,
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -316,8 +320,50 @@ class BiliRepository(
         return api.get(path, mapOf("id" to id, timeKey to timestamp, "platform" to "web", "build" to 0,
             "mobi_app" to "web", "web_location" to "333.40164"))
     }
-    suspend fun systemMessages(cursor: Long? = null): JsonObject = api.get(BiliEndpoints.msgSysNotify,
-        mapOf("cursor" to cursor, "page_size" to 20, "mobi_app" to "web", "build" to 0, "web_location" to "333.40164"))
+    suspend fun <T> systemMessages(cursor: Long? = null, parse: (JsonObject) -> T): T {
+        val client = api.boundTo(BiliEndpoints.msgSysNotify)
+        val data = client.get(BiliEndpoints.msgSysNotify,
+            mapOf("cursor" to cursor, "page_size" to 20, "mobi_app" to "web", "build" to 0, "web_location" to "333.40164"))
+        // A malformed later row must not mark an unreadable page as read.
+        val page = parse(data)
+        if (cursor == null) {
+            val first = data.array("items").firstOrNull() as? JsonObject
+            val readCursor = (first?.get("cursor") as? JsonPrimitive)?.longOrNull
+            if (readCursor != null) {
+                // The inbox need not wait for the best-effort write, even when it closes.
+                if (operationScope == null) acknowledgeSystemMessages(client, readCursor)
+                else operationScope.launch { acknowledgeSystemMessages(client, readCursor) }
+            }
+        }
+        return page
+    }
+
+    private suspend fun acknowledgeSystemMessages(client: BiliApiClient, cursor: Long) {
+        val path = BiliEndpoints.msgSysUpdateCursor
+        val csrf = client.session.csrfFor(path)?.takeIf(String::isNotBlank) ?: return
+        try {
+            client.get(path, mapOf("csrf" to csrf, "cursor" to cursor))
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            Logger.getLogger("BiliRepository").warning("Unable to acknowledge system notices")
+        }
+    }
+
+    suspend fun deleteSystemNotice(id: Long) {
+        val path = BiliHttp.messageBaseUrl + BiliEndpoints.delSysMsg
+        val client = api.boundTo(path)
+        val csrf = client.session.csrfFor(path)?.takeIf(String::isNotBlank)
+            ?: throw IllegalStateException("请先登录")
+        client.postJson(path, buildJsonObject {
+            put("csrf", csrf)
+            put("ids", JsonArray(listOf(JsonPrimitive(id))))
+            put("station_ids", JsonArray(emptyList()))
+            put("type", 4)
+            put("mobi_app", "android")
+        }, mapOf("mobi_app" to "android"))
+    }
+
     suspend fun messageSessions(timestamp: Long? = null): JsonObject = api.get(BiliEndpoints.sessionList,
         mapOf("session_type" to 1, "group_fold" to 1, "unfollow_fold" to 0, "sort_rule" to 2,
             "begin_ts" to timestamp, "build" to 0, "mobi_app" to "web"))

@@ -231,7 +231,7 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
     val uri = intent.data
     if (uri?.scheme == "piliplus") {
         val arguments = uri.queryParameterNames.associateWith { uri.getQueryParameter(it).orEmpty() }
-        return AppRoute(canonicalRoute(uri.host.orEmpty()), arguments)
+        return routeFromTarget(uri.host.orEmpty(), arguments)
     }
     if (intent.action == "com.example.piliplus.SHORTCUT" && uri?.host in setOf("search", "download")) {
         return AppRoute(uri?.host.orEmpty())
@@ -242,7 +242,7 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
     if (shared.isNullOrBlank()) return null
     val target = (if (intent.action == Intent.ACTION_VIEW) DeepLinkParser.parseRegionalViewLink(shared) else null)
         ?: DeepLinkParser.parseSharedText(shared)
-    return target?.let { AppRoute(canonicalRoute(it.route), it.arguments) }
+    return target?.let { routeFromTarget(it.route, it.arguments) }
         ?: AppRoute("unavailable", mapOf("reason" to "无法识别此链接"))
 }
 
@@ -971,14 +971,17 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail", "favoriteFolder", "dynamic" -> replyRoleKey
+                    "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper" -> replyRoleKey
                     "member" -> main?.roleKey ?: "guest"
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
-                    val pageApi = if (name == "favoriteFolder" || name == "dynamic") remember(graph, replyRoleKey) {
-                        graph.apiWhileMain(replyRoleKey)
-                    } else graph.api
+                    val pageApi = when (name) {
+                        "favoriteFolder", "dynamic", "message", "whisper" -> remember(graph, replyRoleKey) {
+                            graph.apiWhileMain(replyRoleKey)
+                        }
+                        else -> graph.api
+                    }
                     BrowseScreen(
                         route = name, args = args, navigate = navigate, api = pageApi,
                         sessionKey = sessionKey,
@@ -987,9 +990,14 @@ private fun AppDestination(
                             "member" -> remember(graph) {
                                 BiliBrowseDataSource(BiliRepository(graph.api.boundTo(BiliEndpoints.memberInfo)))
                             }
+                            "message", "whisper" -> remember(graph, pageApi) {
+                                BiliBrowseDataSource(BiliRepository(pageApi, operationScope = graph.operationScope),
+                                    replyPreferences = { graph.settings.preferences.value },
+                                    inbox = com.example.piliplus.core.data.ShareGrpc(pageApi, graph.settings::deviceBuvid))
+                            }
                             else -> BrowseDataSource.Unavailable
                         },
-                        currentMid = if (name in setOf("reply", "replyDetail", "member", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch")) main?.mid else account?.mid,
+                        currentMid = if (name in setOf("reply", "replyDetail", "member", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper")) main?.mid else account?.mid,
                         showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),
@@ -1011,7 +1019,7 @@ private fun AppDestination(
                     )
                 } }
                 if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "dynamicDetail", "popularWeekly")) browse()
-                else PageFrame(BrowseRoutes.title(name), onBack, actions = {
+                else PageFrame(if (name == "message" && args["type"] == "sys") "系统通知" else BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)
             } else PageNotice("页面", args["reason"] ?: "此页面暂未完成迁移", onBack)

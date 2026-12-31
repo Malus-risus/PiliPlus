@@ -57,7 +57,7 @@ class BrowseMessageSourceTest {
     @Test fun routesAndCapabilitiesAreExact() {
         val fixture = Fixture()
         assertEquals(setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList"), fixture.source.routes)
-        assertEquals(setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession"), fixture.source.capabilities)
+        assertEquals(setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession", "deleteSystemNotice"), fixture.source.capabilities)
     }
 
     @Test fun messageFeedsAndSystemNoticesUseRepositoryEndpointsAndCursors() = runBlocking {
@@ -66,6 +66,7 @@ class BrowseMessageSourceTest {
             """{"code":0,"data":{"cursor":{"is_end":true},"items":[]}}""",
             """{"code":0,"data":{"latest":{"items":[{"id":21,"users":[{"nickname":"乙"}],"item":{"title":"赞了视频"}}]},"total":{"cursor":{"is_end":true,"id":9,"time":1800},"items":[]}}}""",
             """{"code":0,"data":[{"id":31,"cursor":500,"title":"系统","content":"{\"web\":\"通知内容\"}"}]}""",
+            OK,
         )
         val first = fixture.source.load("message", request("message", filters = mapOf("type" to "reply")))
         val second = fixture.source.load("message", request("message", filters = mapOf("type" to "reply"), page = 2, cursor = first.cursor))
@@ -78,6 +79,83 @@ class BrowseMessageSourceTest {
         assertEquals("https://b/1", first.items.single().arguments["url"]); assertEquals(mapOf("id" to "7", "time" to "1700"), first.cursor)
         assertTrue(first.hasMore); assertFalse(second.hasMore); assertEquals("21", like.items.single().id)
         assertEquals("通知内容", sys.items.single().content); assertEquals(mapOf("cursor" to "500"), sys.cursor); assertTrue(sys.hasMore)
+    }
+
+    @Test fun systemNoticeAcknowledgementUsesFirstCursorWhilePagingUsesLast() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":[{"id":1,"cursor":500},{"id":2,"cursor":400}]}""", OK,
+            """{"code":0,"data":[{"id":3,"cursor":300}]}""",
+            """{"code":0,"data":[{"id":4,"cursor":600}]}""",
+            """{"code":-1,"message":"确认失败"}""",
+            """{"code":0,"data":[]}""",
+            """{"code":0,"data":[{"id":5},{"id":6,"cursor":700}]}""",
+        )
+        val initial = request("message", filters = mapOf("type" to "sys"))
+        val first = fixture.source.load("message", initial)
+        val more = fixture.source.load("message", initial.copy(page = 2, cursor = first.cursor))
+        val refreshed = fixture.source.load("message", initial)
+        val empty = fixture.source.load("message", initial)
+        val missingFirstCursor = fixture.source.load("message", initial)
+        assertEquals(listOf("1", "2"), first.items.map { it.id })
+        assertTrue(first.retainDuplicates && more.retainDuplicates)
+        assertEquals("400", first.cursor["cursor"])
+        assertEquals("300", more.cursor["cursor"])
+        assertEquals("4", refreshed.items.single().id)
+        assertTrue(empty.items.isEmpty())
+        assertFalse(empty.hasMore)
+        assertEquals("700", missingFirstCursor.cursor["cursor"])
+        val sent = fixture.api()
+        assertEquals(listOf("query_notify_list", "update_cursor", "query_notify_list", "query_notify_list",
+            "update_cursor", "query_notify_list", "query_notify_list"), sent.map { it.url.pathSegments.last() })
+        assertEquals(listOf(null, "500", "400", null, "600", null, null), sent.map { it.url.queryParameter("cursor") })
+        for (index in listOf(1, 4)) {
+            assertEquals("GET", sent[index].method)
+            assertEquals("main-csrf", sent[index].url.queryParameter("csrf"))
+        }
+    }
+
+    @Test fun malformedLaterNoticePreventsAcknowledgementOfTheWholePage() = runBlocking {
+        val initial = request("message", filters = mapOf("type" to "sys"))
+        for (bad in listOf("null", """{"id":"11"}""", """{"cursor":true}""", """{"content":42}""")) {
+            val fixture = Fixture("""{"code":0,"data":[{"id":1,"cursor":500},$bad]}""", OK)
+            val failure = runCatching { fixture.source.load("message", initial) }.exceptionOrNull()
+            assertTrue(failure is com.example.piliplus.core.network.ApiException)
+            assertEquals("/x/sys-msg/query_notify_list", fixture.api().single().url.encodedPath)
+        }
+    }
+
+    @Test fun nonemptyNoticesContinueEvenWhenTheLastCursorRepeatsOrIsMissing() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":[{"id":2,"cursor":400}]}""",
+            """{"code":0,"data":[{"id":3}]}""",
+            """{"code":0,"data":[]}""",
+        )
+        val next = request("message", filters = mapOf("type" to "sys"), page = 2, cursor = mapOf("cursor" to "400"))
+        val repeated = fixture.source.load("message", next)
+        assertTrue(repeated.hasMore)
+        val missing = fixture.source.load("message", next.copy(page = 3, cursor = repeated.cursor))
+        assertTrue(missing.hasMore)
+        assertFalse(fixture.source.load("message", next.copy(page = 4, cursor = missing.cursor)).hasMore)
+        assertEquals(listOf("400", "400", null), fixture.api().map { it.url.queryParameter("cursor") })
+    }
+
+    @Test fun systemNoticeDeleteUsesTheMessageHostAndOneCsrfInEachLocation() = runBlocking {
+        val fixture = Fixture(OK)
+        val action = BrowseAction("deleteSystemNotice", "message", mapOf("type" to "sys"),
+            BrowseItem("9007199254740993", "通知", kind = BrowseKind.Message))
+        val result = fixture.source.perform(action)
+        assertFalse(result.refresh)
+        assertEquals("删除成功", result.message)
+        val sent = fixture.api().single()
+        assertEquals("POST", sent.method)
+        assertEquals("https://message.bilibili.com/x/sys-msg/del_notify_list", sent.url.newBuilder().query(null).build().toString())
+        assertEquals(2, sent.url.querySize)
+        assertEquals("main-csrf", sent.url.queryParameter("csrf"))
+        assertEquals("android", sent.url.queryParameter("mobi_app"))
+        val buffer = okio.Buffer()
+        requireNotNull(sent.body).writeTo(buffer)
+        assertEquals(json("""{"csrf":"main-csrf","ids":[9007199254740993],"station_ids":[],"type":4,"mobi_app":"android"}"""),
+            json(buffer.readUtf8()))
     }
 
     @Test fun whisperListAndDetailUseSessionEndpointsAndCursors() = runBlocking {

@@ -29,6 +29,7 @@ class BiliBrowseDataSource(
     replyGrpc: com.example.piliplus.core.data.ReplyGrpc? = null,
     replyContext: android.content.Context? = null,
     private val replyPreferences: () -> AppPreferences = { AppPreferences() },
+    private val inbox: com.example.piliplus.core.data.ShareGrpc? = null,
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
@@ -38,6 +39,7 @@ class BiliBrowseDataSource(
     private val messageSource = BrowseMessageSource(repository, replyPreferences, replyGrpc, replyContext?.applicationContext)
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
+    override suspend fun feedUnread(): Map<String, Long> = inbox?.feedUnread().orEmpty()
     override val preferences: BrowsePreferences get() = preferenceProvider()
     override val replySettings: AppPreferences get() = replyPreferences()
     override fun initialReplySort(detail: Boolean): Int {

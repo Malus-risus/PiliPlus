@@ -41,6 +41,17 @@ class ShareGrpcTest {
         Response.Builder().request(this).protocol(Protocol.HTTP_2).code(200).message("OK")
             .header("grpc-status", status.toString()).body(grpcFrame(payload).toResponseBody()).build()
 
+    @Test fun unreadUsesTheMessageFeedMapAndIgnoresPrivateTotals() = runBlocking {
+        val api = client("GetTotalUnread") { request, bytes ->
+            assertArrayEquals(byteArrayOf(8, 2, 16, 1), bytes)
+            request.reply(grpcProto(1 to grpcProto(1 to 101), 2 to grpcProto(
+                1 to grpcProto(1 to "sys_msg", 2 to receiver), 1 to grpcProto(1 to "reply", 2 to 8),
+                1 to grpcProto(1 to "at"), 1 to grpcProto(1 to "like", 2 to 3),
+            ), 4 to 123))
+        }
+        assertEquals(mapOf("sys_msg" to receiver, "reply" to 8L, "at" to 0L, "like" to 3L), api.feedUnread())
+    }
+
     @Test fun recentRequestsFiveAndPreservesOrderAndDefaults() = runBlocking {
         val api = client("ShareList") { request, bytes ->
             assertEquals("test-device", request.header("buvid"))

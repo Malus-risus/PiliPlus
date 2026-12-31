@@ -135,7 +135,7 @@ fun LibrarySearchScreen(
                             onSelect = if (selecting) ::toggle else null) {
                             if (!vm.canEdit) cover = item else if (!selecting) toggle()
                         }
-                        if (!selecting && route == "historySearch") key(item.historyRowId) {
+                        if (!selecting && route == "historySearch") key(item.rowId) {
                             var expanded by remember { mutableStateOf(false) }
                             Box(Modifier.align(Alignment.TopEnd)) {
                                 IconButton(onClick = { expanded = true }) {
@@ -170,7 +170,7 @@ fun LibrarySearchScreen(
             }
         }
     }
-    LaunchedEffect(vm, state.items.size, state.items.lastOrNull()?.historyRowId, state.hasMore, state.error) {
+    LaunchedEffect(vm, state.items.size, state.items.lastOrNull()?.rowId, state.hasMore, state.error) {
         val count = state.items.size
         if (count > 0 && state.hasMore && state.error == null) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index == count - 1 }

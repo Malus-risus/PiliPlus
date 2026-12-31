@@ -14,6 +14,7 @@ interface BrowseDataSource {
     suspend fun load(request: BrowseRequest): BrowsePage
     suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? =
         item.destination?.let { it to item.arguments }
+    suspend fun feedUnread(): Map<String, Long> = emptyMap()
     fun sectionIds(request: BrowseRequest): List<String> = emptyList()
     suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection =
         throw UnsupportedOperationException("此内容尚未迁移")

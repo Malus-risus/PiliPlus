@@ -17,7 +17,7 @@ internal class BrowseMessageSource(
     private val context: android.content.Context? = null,
 ) {
     val routes: Set<String> = setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList")
-    val capabilities: Set<String> = setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession")
+    val capabilities: Set<String> = setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession", "deleteSystemNotice")
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
         require(request.page > 0) { "页码无效" }
         return when (BrowseRoutes.normalize(route)) {
@@ -39,18 +39,24 @@ internal class BrowseMessageSource(
             "deleteReply" -> deleteReply(action)
             "sendMessage" -> sendMessage(action)
             "deleteSession" -> deleteSession(action)
+            "deleteSystemNotice" -> {
+                require(action.route == "message" && action.arguments["type"] == "sys")
+                repository.deleteSystemNotice(positiveId(action.item?.id.orEmpty(), "通知标识无效"))
+                BrowseActionResult("删除成功", refresh = false)
+            }
             else -> throw UnsupportedOperationException("此操作尚未迁移")
         }
     }
     private suspend fun loadMessage(request: BrowseRequest): BrowsePage {
         val type = firstText(request.parameters["type"].orEmpty(), "reply").trim()
         if (type == "sys") {
-            val data = repository.systemMessages(request.cursor["cursor"]?.toLongOrNull())
-            val raw = BrowseParsers.objects(data, "items")
-            val items = raw.map(::messageItem)
-            val next = raw.lastOrNull()?.str("cursor").orEmpty()
-            val cursor = if (next.isBlank()) emptyMap() else mapOf("cursor" to next)
-            return BrowsePage(items, cursor, items.isNotEmpty() && cursor.isNotEmpty() && cursor != request.cursor, advancePage = items.isNotEmpty())
+            return repository.systemMessages(request.cursor["cursor"]?.toLongOrNull()) { data ->
+                val items = BrowseParsers.objects(data, "items").map(BrowseParsers::systemNotice)
+                val next = items.lastOrNull()?.raw?.str("cursor")?.toLongOrNull()
+                val cursor = if (next == null) emptyMap() else mapOf("cursor" to next.toString())
+                BrowsePage(items, cursor, hasMore = items.isNotEmpty(),
+                    retainDuplicates = true, advancePage = items.isNotEmpty())
+            }
         }
         require(type in setOf("reply", "at", "like")) { "消息类型无效" }
         val previous = request.cursor

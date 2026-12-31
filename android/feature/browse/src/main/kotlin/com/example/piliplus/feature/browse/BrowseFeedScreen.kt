@@ -341,7 +341,14 @@ internal fun BrowseFeedSkeleton(horizontal: Boolean, modifier: Modifier, type: S
             end = Offset(size.width * (phase + 1), size.height * .95f),
         ), blendMode = BlendMode.SrcAtop)
     }
-    if (type == "bili_user") {
+    if (type == "sys") {
+        Column(skeleton.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.width(125.dp).padding(bottom = 2.dp).height(16.dp).background(color))
+            repeat(2) { Box(Modifier.fillMaxWidth().height(12.dp).background(color)) }
+            Box(Modifier.width(100.dp).height(12.dp).background(color))
+            Box(Modifier.align(Alignment.End).width(100.dp).height(10.dp).background(color))
+        }
+    } else if (type == "bili_user") {
         Row(skeleton.padding(horizontal = 15.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(42.dp).clip(CircleShape).background(color))
             Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

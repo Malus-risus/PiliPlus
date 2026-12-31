@@ -18,6 +18,16 @@ private const val IM_SERVICE = "bilibili.im.interface.v1.ImInterface"
 data class ShareContact(val mid: Long, val name: String, val avatar: String)
 
 class ShareGrpc(private val api: BiliApiClient, private val buvid: suspend () -> String) {
+    suspend fun feedUnread(): Map<String, Long> {
+        val response = BiliGrpc(api, buvid).request(IM_SERVICE, "GetTotalUnread", grpcProto(1 to 2, 2 to 1))
+        return UnknownFieldSet.parseFrom(response).blobs(2).flatMap { feed ->
+            UnknownFieldSet.parseFrom(feed).blobs(1)
+        }.associate { bytes ->
+            val entry = UnknownFieldSet.parseFrom(bytes)
+            entry.text(1).orEmpty() to (entry.number(2) ?: 0L)
+        }
+    }
+
     suspend fun recent(): List<ShareContact> {
         val response = BiliGrpc(api, buvid).request(IM_SERVICE, "ShareList", grpcProto(1 to 5))
         currentCoroutineContext().ensureActive()

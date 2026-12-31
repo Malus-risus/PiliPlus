@@ -27,7 +27,15 @@ data class AppRoute(
 internal fun routeFromTarget(target: String, arguments: Map<String, String> = emptyMap()): AppRoute {
     val uri = Uri.parse(target)
     val query = uri.queryParameterNames.associateWith { uri.getQueryParameter(it).orEmpty() }
-    return AppRoute(canonicalRoute(target), query + arguments)
+    val parameters = query + arguments
+    val type = when (target.trimStart('/').substringBefore('?')) {
+        "sysMsg" -> "sys"
+        "replyMe" -> "reply"
+        "atMe" -> "at"
+        "likeMe" -> "like"
+        else -> null
+    }
+    return AppRoute(canonicalRoute(target), if (type == null) parameters else parameters + ("type" to type))
 }
 
 /** Normalize legacy names; unsupported destinations remain explicit in the native router. */

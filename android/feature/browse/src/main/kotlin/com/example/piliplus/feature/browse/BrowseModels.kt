@@ -21,7 +21,7 @@ data class BrowseItem(
     val raw: JsonObject = JsonObject(emptyMap()),
     val metadata: BrowseCardMetadata = BrowseCardMetadata(),
     val chatShare: ChatShareContent? = null,
-    internal val historyRowId: Long? = null,
+    internal val rowId: Long? = null,
 )
 
 data class ChatShareContent(
@@ -97,6 +97,7 @@ data class BrowseState(
     val showThread: Boolean = false,
     val removedReplies: List<BrowseItem> = emptyList(),
     val replyUpperMid: Long = 0,
+    val feedUnread: Map<String, Long> = emptyMap(),
 ) {
     internal val featuredReplies: Boolean get() = replyTitle == "精选评论"
     internal val threadReady: Boolean get() = replyTree != null
@@ -171,7 +172,7 @@ object BrowseRoutes {
         "later" -> "稍后再看"
         "history" -> "观看历史"
         "message" -> "消息"
-        "whisper" -> "私信"
+        "whisper" -> "消息"
         "whisperDetail" -> "私信会话"
         "reply" -> "查看评论"
         "replyDetail" -> "评论详情"

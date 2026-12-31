@@ -38,6 +38,57 @@ class BrowseViewModelTest {
         return vm
     }
 
+    @Test fun systemNoticesRetryTheSameCursorAndDeleteOnlyOneOccurrence() = runTest(dispatcher) {
+        val duplicate = BrowseItem("11", "甲", kind = BrowseKind.Message)
+        val other = duplicate.copy(id = "22", title = "乙")
+        val cursors = mutableListOf<String?>()
+        val removed = mutableListOf<BrowseItem>()
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("deleteSystemNotice")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                cursors += request.cursor["cursor"]
+                if (cursors.size == 2 || cursors.size == 5) error("网络错误")
+                return if (request.page == 1) BrowsePage(listOf(duplicate, other), mapOf("cursor" to "400"),
+                    hasMore = true, retainDuplicates = true)
+                else BrowsePage(listOf(duplicate), mapOf("cursor" to "300"), retainDuplicates = true)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                removed += requireNotNull(action.item)
+                return BrowseActionResult("删除成功", refresh = false)
+            }
+        }, mapOf("type" to "sys"), route = "message")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertNull(model.state.value.error)
+        assertFalse(model.state.value.loadingMore)
+        assertEquals(listOf("甲", "乙"), model.state.value.items.map { it.title })
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(null, "400", "400"), cursors)
+        val rows = model.state.value.items
+        assertEquals(listOf("甲", "乙", "甲"), rows.map { it.title })
+        assertNotEquals(rows.first().rowId, rows.last().rowId)
+        model.perform("deleteSystemNotice", rows.last())
+        advanceUntilIdle()
+        assertEquals(rows.take(2), model.state.value.items)
+        model.refresh()
+        advanceUntilIdle()
+        model.perform("deleteSystemNotice", rows.first())
+        advanceUntilIdle()
+        assertEquals(listOf(rows.last()), removed)
+        assertEquals(listOf(null, "400", "400", null), cursors)
+        assertEquals(listOf("甲", "乙"), model.state.value.items.map { it.title })
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals("网络错误", model.state.value.error)
+        assertTrue(model.state.value.items.isEmpty())
+        model.retry()
+        advanceUntilIdle()
+        assertEquals(listOf(null, "400", "400", null, null, null), cursors)
+        assertEquals(listOf("甲", "乙"), model.state.value.items.map { it.title })
+    }
+
     private fun threadSource(count: Int?, calls: MutableList<Int>, failOnce: Boolean = false) =
         object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest): BrowsePage {

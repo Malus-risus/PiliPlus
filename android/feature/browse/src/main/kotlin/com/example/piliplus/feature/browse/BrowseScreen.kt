@@ -295,9 +295,10 @@ fun BrowseScreen(
             if (measured != null) scrollPixels = measured
         }
     }
-    LaunchedEffect(state.notice) {
+    LaunchedEffect(vm, state.notice) {
         state.notice?.let {
-            if ((replies || dynamicDetail || normalized == "dynamic" || normalized == "whisperDetail") && searchFeedback != null) searchFeedback.showNotice(it)
+            if ((replies || dynamicDetail || normalized == "dynamic" || normalized == "whisperDetail" ||
+                    normalized == "message" || normalized == "whisper") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
         }
@@ -385,14 +386,16 @@ fun BrowseScreen(
             },
             contentWindowInsets = if (showTopBar || weekly) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         ) { padding ->
-            if (normalized == "dynamicEditor") {
+            if (normalized == "message" && args["type"] == "sys") {
+                SystemNoticeList(state, vm, listState, navigate, Modifier.padding(padding).consumeWindowInsets(padding))
+            } else if (normalized == "dynamicEditor") {
                 DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
-                    BrowseControls(normalized, args, state, vm, currentMid, navigate, showTopBar, showRouteLinks,
+                    if (normalized != "whisper") BrowseControls(normalized, args, state, vm, currentMid, navigate, showTopBar, showRouteLinks,
                         showRefreshControl && !homeFeed && !replies && !weekly) { prompt = it }
-                    if (!homeFeed && !replies && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
                         BrowseFeedList(normalized, state, vm, navigate, listState,
                             Modifier.weight(1f).nestedScroll(scrollConnection),
@@ -404,9 +407,12 @@ fun BrowseScreen(
                         val list: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
                             modifier = listModifier.nestedScroll(scrollConnection),
                             state = listState,
-                            contentPadding = PaddingValues(if (replies) 0.dp else 12.dp),
+                            contentPadding = PaddingValues(if (replies || normalized == "whisper") 0.dp else 12.dp),
                             verticalArrangement = Arrangement.spacedBy(if (replies) 0.dp else 10.dp),
                         ) {
+                            if (normalized == "whisper") item(key = "inbox-feeds") {
+                                InboxFeeds(state.feedUnread, vm, navigate)
+                            }
                             state.header?.let { header ->
                                 if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
@@ -563,7 +569,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || replies && !state.showThread) {
+                        if (weekly || normalized == "whisper" || replies && !state.showThread) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -858,7 +864,7 @@ private fun BrowseControls(
             "member" to "主页", "memberVideos" to "投稿", "memberDynamics" to "动态",
             "following" to "关注", "fans" to "粉丝", "followGroups" to "分组", "blacklist" to "黑名单",
         )
-        "message", "whisper", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
+        "message", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
         "dynamic", "topic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
         else -> emptyList()
     }
@@ -884,7 +890,7 @@ private fun BrowseControls(
         "dynamic" -> FilterRow(state.filters["type"] ?: "all", listOf("all" to "全部", "video" to "视频")) { vm.filters(mapOf("type" to it)) }
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
-        )) { vm.filters(mapOf("type" to it)) }
+        )) { if (it == "sys") navigate("/sysMsg", emptyMap()) else vm.filters(mapOf("type" to it)) }
         "later" -> FilterRow(state.filters["viewed"] ?: "0", listOf("0" to "全部", "1" to "未看", "2" to "已看")) { vm.filters(mapOf("viewed" to it)) }
         "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
             "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",

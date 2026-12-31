@@ -3,9 +3,11 @@ package com.example.piliplus.core.network
 import java.net.InetAddress
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -387,6 +389,55 @@ class BiliApiClientTest {
             assertEquals("fresh", first.received.single().value)
             assertTrue(second.received.isEmpty())
         }
+    }
+
+    @Test fun systemNoticeAcknowledgementKeepsTheOriginalAccountAndDoesNotBlockTheList() = runBlocking {
+        val first = SnapshotSession("first")
+        val second = SnapshotSession("second")
+        val session = object : NetworkSession by AnonymousSession {
+            @Volatile var active: NetworkSession = first
+            override fun bind(url: String) = active
+        }
+        val releaseList = CountDownLatch(1)
+        val releaseAcknowledgement = CountDownLatch(1)
+        val listStarted = CompletableDeferred<Unit>()
+        val acknowledgementStarted = CompletableDeferred<Unit>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val gate = if (request.url.encodedPath.endsWith("/query_notify_list")) {
+                listStarted.complete(Unit)
+                releaseList
+            } else {
+                acknowledgementStarted.complete(Unit)
+                releaseAcknowledgement
+            }
+            check(gate.await(10, TimeUnit.SECONDS))
+            chain.proceed(request.newBuilder().url(server.url("/").newBuilder()
+                .encodedPath(request.url.encodedPath).encodedQuery(request.url.encodedQuery).build()).build())
+        }.build()
+        val repository = BiliRepository(BiliApiClient(session = session, client = client),
+            operationScope = CoroutineScope(coroutineContext + Dispatchers.IO))
+        server.enqueue(response("""{"code":0,"data":[{"id":1,"cursor":500},{"id":2,"cursor":400}]}"""))
+        server.enqueue(response("""{"code":0}"""))
+        val load = async { repository.systemMessages { it } }
+        try {
+            withTimeout(5_000) { listStarted.await() }
+            session.active = second
+            releaseList.countDown()
+            withTimeout(5_000) { acknowledgementStarted.await() }
+            assertEquals(2, withTimeout(5_000) { load.await() }.array("items").size)
+            val list = server.takeRequest(5, TimeUnit.SECONDS)!!
+            assertEquals("/x/sys-msg/query_notify_list", list.url.encodedPath)
+            assertEquals("SESSDATA=first", list.headers["Cookie"])
+        } finally {
+            releaseList.countDown()
+            releaseAcknowledgement.countDown()
+        }
+        val ack = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/x/sys-msg/update_cursor", ack.url.encodedPath)
+        assertEquals("500", ack.url.queryParameter("cursor"))
+        assertEquals("csrf-first", ack.url.queryParameter("csrf"))
+        assertEquals("SESSDATA=first", ack.headers["Cookie"])
     }
 
     @Test fun explicitCookiesAndAccountHeadersAreNotForwardedToAnotherHostOnRedirect() = runBlocking {

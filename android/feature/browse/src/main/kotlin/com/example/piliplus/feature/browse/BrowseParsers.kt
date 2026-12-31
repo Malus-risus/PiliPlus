@@ -558,6 +558,18 @@ internal object BrowseParsers {
         )
     }
 
+    fun systemNotice(row: JsonObject): BrowseItem {
+        val id = integer(row, "id")
+        integer(row, "cursor")
+        text(row, "title")
+        text(row, "time_at")
+        val content = text(row, "content")
+        val decoded = runCatching { json.parseToJsonElement(content) as? JsonObject }.getOrNull()
+        val web = (decoded?.get("web") as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return BrowseItem(id?.toString().orEmpty(), row.str("title", "null"), content = web ?: content,
+            kind = BrowseKind.Message, raw = row)
+    }
+
     fun message(item: JsonObject): BrowseItem {
         val detail = item.obj("item")
         val user = item.obj("user").ifEmpty { item.list("users").firstOrNull() ?: JsonObject(emptyMap()) }

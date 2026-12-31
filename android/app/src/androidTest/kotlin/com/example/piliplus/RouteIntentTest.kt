@@ -15,6 +15,18 @@ import org.junit.runner.RunWith
 /** Tests Android intent delivery without launching screens or making network requests. */
 @RunWith(AndroidJUnit4::class)
 class RouteIntentTest {
+    @Test fun inboxAliasesKeepTheirOwnFeedAndUnrelatedArguments() {
+        for ((alias, type) in mapOf("sysMsg" to "sys", "replyMe" to "reply", "atMe" to "at", "likeMe" to "like")) {
+            val route = routeFromTarget("/$alias?from=inbox", mapOf("type" to "other"))
+            assertEquals("message", route.name)
+            assertEquals(mapOf("type" to type, "from" to "inbox"), route.arguments)
+        }
+        val incoming = routeFromIntent(Intent(Intent.ACTION_VIEW, Uri.parse("piliplus://sysMsg?from=shortcut")))
+        assertEquals("message", incoming?.name)
+        assertEquals(mapOf("type" to "sys", "from" to "shortcut"), incoming?.arguments)
+        assertEquals(mapOf("type" to "at"), routeFromTarget("message?type=at").arguments)
+    }
+
     @Test fun anEditorCannotBeReassignedOrRemoveAnotherDestination() {
         val space = routeFromTarget("member", mapOf("mid" to "42"))
         val web = routeFromTarget("webview")

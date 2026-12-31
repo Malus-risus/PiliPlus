@@ -50,7 +50,7 @@ open class BrowseViewModel(
     private var threadDelay: Job? = null
     private var resumeThreadOnRetry = false
     private var nextPage = 1
-    private var nextHistoryRowId = 0L
+    private var nextRowId = 0L
     private val sectionJobs = mutableMapOf<String, Job>()
     private val sectionGenerations = mutableMapOf<String, Int>()
     private var generation = 0
@@ -180,12 +180,27 @@ open class BrowseViewModel(
                 sections = it.sections.map { section -> section.copy(loading = false) },
             )
         }
+        if (route == "whisper") sectionJobs["feedUnread"] = viewModelScope.launch {
+            val requested = generation
+            try {
+                val counts = source.feedUnread()
+                if (generation == requested) mutableState.update { it.copy(feedUnread = counts) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (generation == requested) mutableState.update { it.copy(notice = failure.message ?: "加载失败，请重试") }
+            }
+        }
         load(1, emptyMap(), append = false, liveSelection = liveSelection)
         val request = request(1, emptyMap())
         source.sectionIds(request).forEach { id ->
             // LiveController queries the top only on refresh, retaining it during area/tag selection.
             if (!(liveSelection && id == "liveTop")) loadSection(id, request, append = false)
         }
+    }
+
+    internal fun clearUnread(key: String) {
+        mutableState.update { it.copy(feedUnread = it.feedUnread - key) }
     }
 
     internal fun missingReplyParent() = mutableState.update { it.copy(notice = "评论可能已被删除") }
@@ -263,8 +278,8 @@ open class BrowseViewModel(
                 if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
                 val incoming = result.items.map { item ->
                     val row = snapshotBrowseItem(item)
-                    // History can contain byte-identical rows. Keep identity out of navigation arguments.
-                    if (route == "history" && result.retainDuplicates) row.copy(historyRowId = ++nextHistoryRowId) else row
+                    // Byte-identical rows still have distinct actions. Keep identity out of navigation arguments.
+                    if (result.retainDuplicates && (route == "history" || route == "message")) row.copy(rowId = ++nextRowId) else row
                 }
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
@@ -333,7 +348,8 @@ open class BrowseViewModel(
             } catch (failure: Exception) {
                 if (generation != requestGeneration) return@launch
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
-                if (append && route == "favorite") {
+                val systemNotices = route == "message" && arguments["type"] == "sys"
+                if (append && (route == "favorite" || systemNotices)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
                 } else if (folded) {
@@ -344,9 +360,9 @@ open class BrowseViewModel(
                     val disabled = !append && replies &&
                         failure is ApiException && (failure.code == 12061 || failure.code == 12002)
                     // CommonListController replaces the list with an error only on a failed refresh.
-                    val replaceList = !append && route in setOf(
+                    val replaceList = !append && (systemNotices || route in setOf(
                         "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later",
-                    )
+                    ))
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
@@ -579,6 +595,7 @@ open class BrowseViewModel(
 
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
         if (mutableState.value.busy) return
+        if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         if (route == "favoriteFolder") {
             if (state.value.loading) return
             if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
@@ -606,7 +623,7 @@ open class BrowseViewModel(
                     drafts.remove(item?.id)
                     setReplyDraft(null)
                 }
-                if (name == "removeFavorite" && item != null) discardItems(setOf(item))
+                if ((name == "removeFavorite" || name == "deleteSystemNotice") && item != null) discardItems(setOf(item))
                 if (name == "cleanFolder" && result.refresh) {
                     mutableState.update { it.copy(notice = result.message) }
                     delay(200)
