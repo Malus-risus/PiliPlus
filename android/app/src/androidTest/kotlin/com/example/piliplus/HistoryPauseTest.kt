@@ -93,6 +93,9 @@ class HistoryPauseTest {
                 assertNull(graph.repository.heartbeat(BVID, 42, 5))
                 graph.progress.write(PlaybackPosition(BVID, 42, 5_000, 60_000, "视频", ""))
                 graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT, 201))
+                graph.awaitPause(false)
+                graph.assertPlaybackReporting(false, "201")
+                assertEquals(true, graph.history.syncHistoryPause(graph.api, true))
                 graph.sessions.importAccounts(account(100, AccountRole.MAIN, 102))
                 graph.awaitPause(false)
                 graph.repository.heartbeat(BVID, 42, 10)
@@ -100,7 +103,37 @@ class HistoryPauseTest {
             }
         }
         assertEquals(listOf("200:${BiliEndpoints.pauseHistory}:false", "200:/x/v2/history/shadow:",
-            "102:${BiliEndpoints.userInfo}:", "201:/x/v2/history/shadow:", "201:${BiliEndpoints.heartBeat}:"), calls.toList())
+            "100:${BiliEndpoints.userInfo}:", "201:/x/v2/history/shadow:", "201:${BiliEndpoints.heartBeat}:",
+            "201:${BiliEndpoints.pauseHistory}:true", "102:${BiliEndpoints.userInfo}:", "201:/x/v2/history/shadow:", "201:${BiliEndpoints.heartBeat}:"), calls.toList())
+    }
+
+    @Test fun explicitWatchImportsRefreshBothDirectionsWhileManualSelectionKeepsTheCache() = runBlocking {
+        withIsolatedAppGraphStorage(client(pausedKey = "200")) { storage ->
+            storage.withGraph { graph ->
+                val sessions = graph.sessions
+                sessions.importAccounts(account(100, AccountRole.MAIN))
+                sessions.importAccounts(account(300, AccountRole.HEARTBEAT))
+                val owner = sessions.accountFor(AccountRole.MAIN)?.roleKey
+                graph.observeHistoryPause()
+                graph.awaitPause(false)
+                sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                graph.awaitPause(true)
+                graph.assertPlaybackReporting(true)
+                val revision = sessions.mainLoginRevision.value
+                sessions.select("300", AccountRole.HEARTBEAT)
+                assertEquals(revision, sessions.mainLoginRevision.value)
+                graph.assertPlaybackReporting(true)
+                sessions.importAccounts(account(300, AccountRole.HEARTBEAT, 301))
+                graph.awaitPause(false)
+                graph.assertPlaybackReporting(false, "301")
+                assertEquals(owner, sessions.accountFor(AccountRole.MAIN)?.roleKey)
+            }
+            storage.withGraph { it.assertPlaybackReporting(false, "301") }
+        }
+        assertEquals(listOf("300:/x/v2/history/shadow:",
+            "100:${BiliEndpoints.userInfo}:", "200:/x/v2/history/shadow:",
+            "100:${BiliEndpoints.userInfo}:", "301:/x/v2/history/shadow:",
+            "301:${BiliEndpoints.heartBeat}:", "301:${BiliEndpoints.heartBeat}:"), calls.toList())
     }
 
     @Test fun guestStartupAndFailedLoginLookupDoNotFetchStatusOrStopTheNextLogin() = runBlocking {
@@ -192,16 +225,17 @@ class HistoryPauseTest {
         }
     }
 
-    private suspend fun AppGraph.assertPlaybackReporting(paused: Boolean) {
+    private suspend fun AppGraph.assertPlaybackReporting(paused: Boolean, key: String = "200") {
         assertEquals(JsonPrimitive(paused), settings.preferences.value.value("historyPause"))
         val before = calls.size
         val response = repository.heartbeat(BVID, 42, 5)
         if (paused) assertNull(response) else assertNotNull(response)
-        assertEquals(if (paused) emptyList() else listOf("200:${BiliEndpoints.heartBeat}:"), calls.drop(before))
+        assertEquals(if (paused) emptyList() else listOf("$key:${BiliEndpoints.heartBeat}:"), calls.drop(before))
     }
 
     @Test fun watchRoleRoundTripRetiresPendingStatus() = lateStatus(false)
     @Test fun sameUidNewCredentialsRetirePendingStatus() = lateStatus(true)
+    @Test fun sameUidNewCredentialsRetirePendingResume() = lateStatus(true, paused = false)
     @Test fun watchRoleRoundTripRetiresPendingPause() = lateStatus(false, paused = true)
     @Test fun sameUidNewCredentialsRetirePendingPause() = lateStatus(true, paused = true)
 
