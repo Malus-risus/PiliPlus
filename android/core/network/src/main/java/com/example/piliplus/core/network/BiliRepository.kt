@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
@@ -252,6 +253,13 @@ class BiliRepository(
     suspend fun deleteHistory(keys: List<String>): JsonObject = api.post(BiliEndpoints.delHistory,
         mapOf("kid" to keys.joinToString(","), "jsonp" to "jsonp"))
     suspend fun clearHistory(): JsonObject = api.post(BiliEndpoints.clearHistory, mapOf("jsonp" to "jsonp"))
+    suspend fun historyStatus(): Boolean {
+        val response = api.getEnvelope(BiliEndpoints.historyStatus)
+        val code = response.int("code")
+        if (code != 0) throw ApiException(code, response.string("message", "请求失败（$code）"), response)
+        return (response["data"] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+            ?: throw ApiException(-32700, "服务器返回格式错误", response)
+    }
     suspend fun pauseHistory(paused: Boolean): JsonObject = api.post(BiliEndpoints.pauseHistory,
         mapOf("switch" to paused, "jsonp" to "jsonp"))
     suspend fun watchLater(): JsonObject = api.get(BiliEndpoints.seeYouLater)

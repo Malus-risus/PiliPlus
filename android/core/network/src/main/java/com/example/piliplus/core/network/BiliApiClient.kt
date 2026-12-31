@@ -219,6 +219,7 @@ class BiliApiClient(
                 endpoint.encodedPath == BiliEndpoints.replyDel || endpoint.encodedPath == BiliEndpoints.replyReport ||
                 endpoint.encodedPath == BiliEndpoints.replyTop || endpoint.encodedPath == BiliEndpoints.relationMod ||
                 endpoint.encodedPath == BiliEndpoints.delHistory || endpoint.encodedPath == BiliEndpoints.clearHistory ||
+                endpoint.encodedPath == BiliEndpoints.pauseHistory || endpoint.encodedPath == BiliEndpoints.heartBeat ||
                 endpoint.encodedPath == BiliEndpoints.toViewDel || endpoint.encodedPath == BiliEndpoints.toViewClear ||
                 endpoint.encodedPath == BiliEndpoints.copyToview || endpoint.encodedPath == BiliEndpoints.moveToview ||
                 endpoint.encodedPath == BiliEndpoints.delSysMsg ||
