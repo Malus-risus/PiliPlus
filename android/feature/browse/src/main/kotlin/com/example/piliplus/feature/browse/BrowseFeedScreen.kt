@@ -664,6 +664,10 @@ internal fun HorizontalFeedCard(
     }, onClickLabel = if (checked) "取消选择" else null, onLongClick = onCover)
         .then(if (checked) Modifier.semantics { selected = true } else Modifier)
         .padding(horizontal = 12.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (libraryRoute == "history" || libraryRoute == "historySearch") {
+            HistoryCard(item, checked)
+            return@Row
+        }
         Box(Modifier.width(if (season) 75.dp else 160.dp).height(100.dp).clip(RoundedCornerShape(if (later) 10.dp else 6.dp))) {
             AsyncImage(item.cover, item.title, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             if (metadata.badge.isNotEmpty()) FeedBadge(metadata.badge, Modifier.align(Alignment.TopEnd).padding(6.dp),
@@ -690,20 +694,6 @@ internal fun HorizontalFeedCard(
                     color = MaterialTheme.colorScheme.outline, fontSize = 13.sp, lineHeight = 18.sp)
                 Spacer(Modifier.weight(1f))
                 FeedStats(metadata, showDanmaku = false)
-                return@Column
-            }
-            if (libraryRoute == "historySearch") {
-                val muted = MaterialTheme.colorScheme.outline
-                Text(item.title, modifier = Modifier.padding(end = 32.dp), maxLines = if (item.raw.number("videos") > 1) 1 else 2,
-                    overflow = TextOverflow.Ellipsis, fontSize = 14.sp, lineHeight = 20.sp, letterSpacing = .3.sp)
-                val episode = item.raw.str("show_title")
-                if (item.arguments["business"] == "pgc" && episode.isNotEmpty()) {
-                    Text(episode, maxLines = 2, overflow = TextOverflow.Ellipsis, color = muted, fontSize = 13.sp, lineHeight = 16.sp)
-                }
-                Spacer(Modifier.weight(1f))
-                if (metadata.ownerName.isNotEmpty()) Text(metadata.ownerName, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis, color = muted, style = MaterialTheme.typography.labelMedium)
-                Text(historyViewTime(item.raw.number("view_at")), color = muted, style = MaterialTheme.typography.labelMedium)
                 return@Column
             }
             Text(if (search) searchTitle(item.raw.str("title")) else androidx.compose.ui.text.AnnotatedString(item.title),
