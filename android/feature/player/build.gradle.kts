@@ -19,6 +19,7 @@ dependencies {
     testImplementation(libs.okhttp.mockwebserver)
     implementation(project(":core:network"))
     implementation(libs.okhttp)
+    implementation("org.brotli:dec:0.1.2")
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
     implementation(libs.androidx.media3.common)

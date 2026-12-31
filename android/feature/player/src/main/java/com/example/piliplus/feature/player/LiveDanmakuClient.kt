@@ -1,21 +1,20 @@
 package com.example.piliplus.feature.player
 
+import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.*
 import okhttp3.*
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import org.brotli.dec.BrotliInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.io.Closeable
-import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.InflaterInputStream
@@ -59,10 +58,10 @@ internal data class LivePacket(val operation: Int, val body: ByteArray)
 internal object LiveDanmakuCodec {
     private const val MAX_BYTES = 8 * 1024 * 1024
 
-    fun packet(operation: Int, body: ByteArray): ByteArray {
+    fun packet(operation: Int, body: ByteArray, sequence: Int = 1): ByteArray {
         require(body.size <= MAX_BYTES - 16) { "弹幕包过大" }
         return ByteBuffer.allocate(16 + body.size).order(ByteOrder.BIG_ENDIAN)
-            .putInt(16 + body.size).putShort(16).putShort(1).putInt(operation).putInt(1).put(body).array()
+            .putInt(16 + body.size).putShort(16).putShort(1).putInt(operation).putInt(sequence).put(body).array()
     }
 
     fun decode(bytes: ByteArray): List<LivePacket> {
@@ -80,7 +79,7 @@ internal object LiveDanmakuCodec {
                 val operation = buffer.int
                 require(header >= 16 && length >= header && length <= data.size - offset) { "弹幕包头错误" }
                 val body = data.copyOfRange(offset + header, offset + length)
-                if (version == 2) read(inflate(body), depth + 1) else {
+                if (version == 2 || version == 3) read(inflate(body, version), depth + 1) else {
                     require(version in 0..1) { "不支持的弹幕压缩格式" }
                     decodedBytes += body.size
                     require(decodedBytes <= MAX_BYTES) { "弹幕包过大" }
@@ -93,9 +92,11 @@ internal object LiveDanmakuCodec {
         return packets
     }
 
-    private fun inflate(bytes: ByteArray): ByteArray {
+    private fun inflate(bytes: ByteArray, version: Int): ByteArray {
         val output = ByteArrayOutputStream()
-        InflaterInputStream(ByteArrayInputStream(bytes)).use { input ->
+        val source = ByteArrayInputStream(bytes)
+        val stream = if (version == 3) BrotliInputStream(source) else InflaterInputStream(source)
+        stream.use { input ->
             val chunk = ByteArray(8192)
             while (true) {
                 val count = input.read(chunk)
@@ -206,125 +207,85 @@ private fun JsonObject.copyEmote(): JsonObject? {
     }
 }
 
-/** protover=2 requests zlib; callbacks from a replaced socket cannot alter the new connection. */
+/** Try the hosts in token order and stop after the first successful upgrade. */
 internal class LiveDanmakuClient(
     private val repository: BiliRepository, private val roomId: Long, private val uid: Long,
-    private val scope: CoroutineScope, private val current: () -> Boolean,
-) : Closeable {
-    private val client = OkHttpClient.Builder().readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
+    private val current: () -> Boolean,
+) {
     private val mutableEvents = MutableSharedFlow<JsonObject>(extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    private val mutableStatus = MutableStateFlow("连接弹幕中")
     val events: SharedFlow<JsonObject> = mutableEvents
-    val status: StateFlow<String> = mutableStatus
-    private var socket: WebSocket? = null
-    private var heartbeat: Job? = null
-    private var reconnect: Job? = null
-    private var hostIndex = 0
-    @Volatile private var generation = 0
-    @Volatile private var closed = false
 
-    suspend fun connect() {
-        try { open() }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (failure: Exception) { scheduleReconnect(failure.message ?: "网络中断") }
+    suspend fun connect(token: JsonObject): String? {
+        val hosts = token.objects("host_list")
+        if (hosts.isEmpty() || token.text("token").isBlank()) return null
+        val authentication = buildJsonObject {
+            put("roomid", roomId); put("uid", uid); put("protover", 3); put("platform", "web"); put("type", 2); put("key", token.text("token"))
+        }.toString().encodeToByteArray()
+        val frame = try { LiveDanmakuCodec.packet(7, authentication).toByteString() }
+        catch (_: IllegalArgumentException) { return null }
+        for (host in hosts) {
+            currentCoroutineContext().ensureActive()
+            if (!current()) return null
+            val port = host.number("wss_port", 443)
+            if (port !in 1L..65535L) continue
+            val url = try {
+                HttpUrl.Builder().scheme("https").host(host.text("host")).port(port.toInt()).addPathSegment("sub").build()
+            } catch (_: IllegalArgumentException) { continue }
+            if (open(url, frame)) return null
+        }
+        return "弹幕地址链接失败: Exception: all servers connect failed"
     }
 
-    private suspend fun open() {
-        if (closed || !current()) return
-        val token = repository.liveDanmakuToken(roomId)
-        currentCoroutineContext().ensureActive()
-        if (closed || !current()) return
-        val hosts = token.objects("host_list")
-        require(hosts.isNotEmpty() && token.text("token").isNotBlank()) { "未获取到直播弹幕服务器" }
-        val host = hosts[hostIndex % hosts.size]
-        val url = "wss://${host.text("host")}:${host.number("wss_port", 443)}/sub"
-        val authentication = buildJsonObject {
-            put("uid", uid); put("roomid", roomId); put("protover", 2); put("platform", "web"); put("type", 2); put("key", token.text("token"))
-        }.toString().encodeToByteArray()
-        val request = Request.Builder().url(url).build()
-        val ready = CompletableDeferred<Unit>()
-        val disconnected = CompletableDeferred<IOException>()
-        val attempt = ++generation
-        heartbeat?.cancel(); socket?.cancel()
-        socket = client.newWebSocket(request, object : WebSocketListener() {
-            fun active() = !closed && attempt == generation && current()
+    private suspend fun open(url: HttpUrl, authentication: ByteString): Boolean {
+        // Only the binary authentication frame carries the watch identity.
+        val request = Request.Builder().url(url).tag(NetworkSession::class.java, AnonymousSession).build()
+        val owner = currentCoroutineContext().job
+        val opened = CompletableDeferred<Boolean>()
+        val ready = CompletableDeferred<Boolean>()
+        val disconnected = CompletableDeferred<Unit>()
+        fun active() = owner.isActive && !disconnected.isCompleted && current()
+        fun finish() {
+            disconnected.complete(Unit)
+            opened.complete(false)
+            ready.complete(false)
+        }
+        val socket = repository.api.httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                if (!active()) { webSocket.cancel(); return }
-                if (!webSocket.send(LiveDanmakuCodec.packet(7, authentication).toByteString())) ready.completeExceptionally(IOException("弹幕认证发送失败"))
+                opened.complete(true)
+                if (!active() || !webSocket.send(authentication)) finish()
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                if (!active()) return
-                if (bytes.size > 8 * 1024 * 1024) { mutableStatus.value = "弹幕包过大"; return }
+                if (!active() || bytes.size > 8 * 1024 * 1024) return
                 try {
-                    for (packet in LiveDanmakuCodec.decode(bytes.toByteArray())) when (packet.operation) {
-                        8 -> {
-                            val result = Json.parseToJsonElement(packet.body.decodeToString()).jsonObject
-                            if (result.number("code") != 0L) { ready.completeExceptionally(IOException("弹幕认证失败 ${result.number("code")}")); webSocket.cancel() }
-                            else {
-                                ready.complete(Unit)
-                                mutableStatus.value = "弹幕已连接"
-                                heartbeat?.cancel()
-                                heartbeat = scope.launch {
-                                    while (isActive && active()) {
-                                        if (!webSocket.send(LiveDanmakuCodec.packet(2, "[object Object]".encodeToByteArray()).toByteString())) {
-                                            disconnected.complete(IOException("心跳发送失败")); webSocket.cancel(); break
-                                        }
-                                        delay(30_000)
-                                    }
-                                }
+                    for (packet in LiveDanmakuCodec.decode(bytes.toByteArray())) {
+                        if (!active()) return
+                        when (packet.operation) {
+                            8 -> {
+                                val result = Json.parseToJsonElement(packet.body.decodeToString()).jsonObject
+                                if (result.number("code") != 0L) return finish()
+                                ready.complete(true)
                             }
-                        }
-                        3 -> if (packet.body.size >= 4) mutableStatus.value = "弹幕已连接 · 人气 ${ByteBuffer.wrap(packet.body).int}"
-                        5 -> {
-                            val message = Json.parseToJsonElement(packet.body.decodeToString()).jsonObject
-                            mutableEvents.tryEmit(message)
-                            when (message.text("cmd")) {
-                                "PREPARING" -> mutableStatus.value = "主播已下播"
-                                "LIVE" -> mutableStatus.value = "主播已开播，请刷新播放地址"
-                            }
+                            5 -> mutableEvents.tryEmit(Json.parseToJsonElement(packet.body.decodeToString()).jsonObject)
                         }
                     }
-                } catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { mutableStatus.value = "弹幕数据异常：${failure.message.orEmpty()}" }
+                } catch (_: Exception) { /* Ignore malformed messages without dropping the stream. */ }
             }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val failure = IOException(t.message ?: "网络中断", t)
-                ready.completeExceptionally(failure); disconnected.complete(failure)
-            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = finish()
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                val failure = IOException(reason.ifBlank { "弹幕连接已关闭" })
-                ready.completeExceptionally(failure); disconnected.complete(failure)
-            }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
         })
         try {
-            if (withTimeoutOrNull(20_000) { ready.await(); true } != true) throw IOException("弹幕认证超时")
-            // Keep the connection job alive so a failure immediately after authentication cannot lose its retry.
-            throw disconnected.await()
-        } finally {
-            if (attempt == generation) { generation++; heartbeat?.cancel(); socket?.cancel(); socket = null }
-        }
-    }
-
-    @Synchronized
-    private fun scheduleReconnect(reason: String) {
-        if (closed || !current() || reconnect?.isActive == true) return
-        mutableStatus.value = "弹幕连接中断，正在重连：$reason"
-        heartbeat?.cancel()
-        reconnect = scope.launch {
-            var wait = 2000L
-            while (isActive && !closed) {
-                delay(wait)
-                hostIndex = if (hostIndex == Int.MAX_VALUE) 0 else hostIndex + 1
-                try { open(); return@launch }
-                catch (cancelled: CancellationException) { throw cancelled }
-                catch (failure: Exception) { mutableStatus.value = failure.message ?: "弹幕重连失败"; wait = (wait * 2).coerceAtMost(30_000) }
+            if (!opened.await()) return false
+            if (withTimeoutOrNull(20_000) { ready.await() } != true) return true
+            var sequence = 1
+            while (active()) {
+                if (withTimeoutOrNull(30_000) { disconnected.await() } != null || !active()) break
+                if (!socket.send(LiveDanmakuCodec.packet(2, byteArrayOf(), sequence++).toByteString())) break
             }
+            return true
+        } finally {
+            finish()
+            socket.cancel()
         }
-    }
-
-    override fun close() {
-        closed = true; generation++; heartbeat?.cancel(); reconnect?.cancel(); socket?.cancel()
-        client.connectionPool.evictAll(); client.dispatcher.executorService.shutdown()
     }
 }

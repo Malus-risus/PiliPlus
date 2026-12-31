@@ -9,6 +9,7 @@ import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -66,7 +67,6 @@ internal data class LivePlaybackState(
     val hasMedal: Boolean = false,
     val pickingMedal: Boolean = false,
     val danmaku: List<Danmaku> = emptyList(),
-    val status: String = "连接弹幕中",
     val draft: LiveMessageDraft = LiveMessageDraft(),
     val editorOpen: Boolean = false,
     val editorEmotes: Boolean = false,
@@ -96,8 +96,8 @@ internal class LivePlaybackViewModel(
     val state = mutableState.asStateFlow()
     private var request: Job? = null
     private var metadataRoomId = 0L
-    private var client: LiveDanmakuClient? = null
     private var chatJob: Job? = null
+    private var chatToken: JsonObject? = null
     private var viewerJob: Job? = null
     private var medalJob: Job? = null
     private var historyJob: Job? = null
@@ -136,7 +136,7 @@ internal class LivePlaybackViewModel(
             expired.clear()
             mutableState.update { it.copy(superChats = emptyList(), fullscreenChat = null,
                 chats = it.chats.filterIsInstance<LiveChat>()) }
-        } else if (superChatEnabled && !wasEnabled && client != null) {
+        } else if (superChatEnabled && !wasEnabled && chatJob != null) {
             loadSuperChats(state.value.roomId)
         }
         if (!fullscreen && state.value.fullscreenChat != null) mutableState.update { it.copy(fullscreenChat = null) }
@@ -170,7 +170,7 @@ internal class LivePlaybackViewModel(
         mutableState.update { it.copy(watchRoleKey = watch?.roleKey, medal = null, hasMedal = false,
             pickingMedal = false, likeClicks = 0) }
         if (heartbeatChanged && state.value.roomId > 0) {
-            val streaming = client != null
+            val streaming = chatJob != null
             clearChat()
             if (streaming) onStreamPlaybackChanged(true)
         }
@@ -229,8 +229,6 @@ internal class LivePlaybackViewModel(
     private fun stopChat() {
         chatJob?.cancel()
         chatJob = null
-        client?.close()
-        client = null
     }
 
     fun onRoomCovered() {
@@ -240,6 +238,7 @@ internal class LivePlaybackViewModel(
 
     private fun clearChat() {
         stopChat()
+        chatToken = null
         historyJob?.cancel()
         expiryJob?.cancel()
         expired.clear()
@@ -250,18 +249,16 @@ internal class LivePlaybackViewModel(
     fun onStreamPlaybackChanged(playing: Boolean) {
         if (!playing) return stopChat()
         val roomId = state.value.roomId
-        if (roomId <= 0 || client != null) return
+        if (roomId <= 0 || chatJob != null) return
         val reader = heartbeatRepository ?: return
         val owner = state.value.watchRoleKey
         fun current() = roles.value[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.roleKey == owner
-        val connection = LiveDanmakuClient(reader, roomId, watchMid, viewModelScope, ::current)
-        client = connection
+        val connection = LiveDanmakuClient(reader, roomId, watchMid, ::current)
         val prefetch = state.value.chats.isEmpty()
         if (prefetch && superChatEnabled && state.value.superChats.isEmpty()) loadSuperChats(roomId)
         chatJob = viewModelScope.launch {
             coroutineScope {
-                launch { connection.status.collect { value -> if (current()) mutableState.update { it.copy(status = value) } } }
-                launch { connection.events.collect { if (current()) onLiveEvent(it) } }
+                launch(start = CoroutineStart.UNDISPATCHED) { connection.events.collect { if (current()) onLiveEvent(it) } }
                 launch {
                     if (prefetch) try {
                         val history = liveHistory(reader.liveDanmakuHistory(roomId)).filterNot(::blocked)
@@ -270,7 +267,18 @@ internal class LivePlaybackViewModel(
                     } catch (cancelled: CancellationException) { throw cancelled }
                     catch (_: Exception) { }
                 }
-                connection.connect()
+                val token = chatToken ?: try {
+                    reader.liveDanmakuToken(roomId).also {
+                        ensureActive()
+                        if (!current()) return@coroutineScope
+                        chatToken = it
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { return@coroutineScope }
+                connection.connect(token)?.let { failure ->
+                    ensureActive()
+                    if (current()) mutableState.update { it.copy(notice = failure) }
+                }
             }
         }
     }
