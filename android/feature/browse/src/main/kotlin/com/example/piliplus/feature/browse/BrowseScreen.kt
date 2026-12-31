@@ -590,7 +590,7 @@ fun BrowseScreen(
             }
         }
     }
-    if (searchSettings != null) menuItem?.let { item ->
+    if (searchSettings != null) (vm.replyReport.item ?: menuItem)?.let { item ->
         val main = mainReplies && item.id == item.arguments["root"]
         val chain = if (thread && item.id != threadRoot?.id) state.parentChain(item) else emptyList()
         ReplyMenu(item, currentMid, state.replyUpperMid.takeIf { it > 0 } ?: args["upMid"]?.toLongOrNull() ?: 0L,
@@ -600,7 +600,7 @@ fun BrowseScreen(
             deleted = { vm.perform("deleteReply", item) },
             pinned = { vm.pinReply(item, it) },
             notice = vm::replyNotice,
-            onReportLoading = { searchFeedback?.setRemoteLoading(it) })
+            report = vm.replyReport, feedback = searchFeedback, sessionKey = sessionKey)
     }
     dynamicMenu?.let { item ->
         DynamicAuthorMenu(

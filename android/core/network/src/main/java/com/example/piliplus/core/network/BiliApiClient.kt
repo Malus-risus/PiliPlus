@@ -217,6 +217,7 @@ class BiliApiClient(
             val csrf = bound.csrfFor(endpoint.toString())
             if (endpoint.encodedPath == BiliEndpoints.addFavPugv || endpoint.encodedPath == BiliEndpoints.delFavPugv ||
                 endpoint.encodedPath == BiliEndpoints.replyDel || endpoint.encodedPath == BiliEndpoints.replyReport ||
+                endpoint.encodedPath == BiliEndpoints.replyTop ||
                 endpoint.encodedPath == BiliEndpoints.liveLikeReport.toHttpUrl().encodedPath) {
                 putIfAbsent("csrf", csrf.orEmpty())
             } else if (!csrf.isNullOrEmpty()) {

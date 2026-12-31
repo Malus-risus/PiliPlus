@@ -23,10 +23,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.SpanStyle
@@ -34,11 +38,15 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.AlertDialog
+import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -47,6 +55,7 @@ import com.example.piliplus.core.network.ReplyVisibility
 import com.example.piliplus.core.network.checkReply
 import com.example.piliplus.feature.tools.DeepLinkParser
 import com.example.piliplus.feature.tools.ReplyPoster
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -115,9 +124,44 @@ internal fun replyPosterUri(rows: List<BrowseItem>, origin: Map<String, String> 
 internal suspend fun <T> replyMenuAction(action: suspend () -> T, success: (T) -> Unit) = success(action())
 internal fun replyMenuShouldDismiss(completed: Boolean, dismissOnSuccess: Boolean) = !completed || dismissOnSuccess
 
-internal class ReplyMenuViewModel(private val api: BiliApiClient, private val settings: SettingsRepository) : ViewModel() {
-    private val repository = BiliRepository(api)
+val LocalReplyReportPageActive = compositionLocalOf { true }
+val LocalOnReplyReportStarted = compositionLocalOf<((Job) -> Unit)?> { null }
+
+/** One open report per BrowseViewModel, retained while its navigation entry is covered. */
+internal class ReplyReportState {
+    internal class Form(val item: BrowseItem, val api: BiliApiClient, val ownsMain: () -> Boolean) {
+        val saveKey: String = UUID.randomUUID().toString()
+    }
+
+    var form by mutableStateOf<Form?>(null)
+        private set
+    val item: BrowseItem? get() = form?.item
+    fun open(item: BrowseItem, api: BiliApiClient, sessionKey: String?): Boolean {
+        val sessions = api.session as? SessionRepository ?: return false
+        val role = AccountRole.MAIN
+        val owner = sessions.accountFor(role)?.takeUnless { it.needsLogin } ?: return false
+        if (sessionKey != null && sessionKey != owner.roleKey) return false
+        val bound = api.boundTo(BiliEndpoints.replyReport)
+        val ownsMain = { sessions.isCurrent(bound.session, role) && sessions.accountFor(role)?.roleKey == owner.roleKey }
+        if (!ownsMain()) return false
+        form = Form(item, bound, ownsMain)
+        return true
+    }
+
+    fun isCurrent(form: Form): Boolean = this.form === form && form.ownsMain()
+
+    fun close(form: Form) {
+        if (this.form === form) this.form = null
+    }
+}
+
+internal class ReplyMenuViewModel(api: BiliApiClient, private val settings: SettingsRepository, sessionKey: String? = null) : ViewModel() {
+    private val api = if (sessionKey != null && api.session is SessionRepository) {
+        BiliApiClient((api.session as SessionRepository).requestsWhileMain(sessionKey), api.httpClient)
+    } else api
+    private val repository = BiliRepository(this.api)
     private var reportJob: Job? = null
+    private var reportIsCurrent: (() -> Boolean)? = null
 
     private fun <T> act(notice: (String) -> Unit, dismiss: () -> Unit, dismissOnSuccess: Boolean = true, success: (T) -> Unit = {}, action: suspend () -> T) {
         viewModelScope.launch {
@@ -138,32 +182,36 @@ internal class ReplyMenuViewModel(private val api: BiliApiClient, private val se
 
     fun report(item: BrowseItem, reason: Int, description: String?, blacklist: Boolean,
         notice: (String) -> Unit, dismiss: () -> Unit, remove: () -> Unit, onLoading: (Boolean) -> Unit,
+        reportApi: BiliApiClient = api.boundTo(BiliEndpoints.replyReport), isCurrent: () -> Boolean = { true },
     ): Job? {
-        if (reportJob?.isActive == true) return null
+        if (!isCurrent() || reportJob?.isActive == true && reportIsCurrent?.invoke() == true) return null
         return viewModelScope.launch(start = CoroutineStart.LAZY) {
+            if (!isCurrent()) return@launch
             try {
                 try {
                     onLoading(true)
                     val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
                     val id = replyId(item)
                     require(oid > 0 && id > 0) { "评论标识缺失" }
-                    repository.reportReply(oid, id, reason, description, blacklist)
+                    BiliRepository(reportApi).reportReply(oid, id, reason, description, blacklist)
                 } finally {
                     onLoading(false)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiException) {
-                notice(error.message.orEmpty())
+                if (isCurrent()) notice(error.message.orEmpty())
                 return@launch
             } catch (error: Exception) {
-                notice("提交失败：" + error.message.orEmpty())
+                if (isCurrent()) notice("提交失败：" + error.message.orEmpty())
                 return@launch
             }
+            if (!isCurrent()) return@launch
             remove()
             notice("举报成功")
             dismiss()
         }.also {
+            reportIsCurrent = isCurrent
             reportJob = it
             it.start()
         }
@@ -171,7 +219,7 @@ internal class ReplyMenuViewModel(private val api: BiliApiClient, private val se
 
     fun pin(item: BrowseItem, currentlyPinned: Boolean, notice: (String) -> Unit, dismiss: () -> Unit,
         pinned: (Boolean) -> Unit) = act(notice, dismiss, success = { _ ->
-        pinned(!currentlyPinned); notice(if (currentlyPinned) "已取消置顶" else "置顶成功")
+        pinned(!currentlyPinned); notice(if (currentlyPinned) "取消置顶成功" else "置顶成功")
     }) { api.post(BiliEndpoints.replyTop, replyTopParameters(item, currentlyPinned)) }
 
     fun check(item: BrowseItem, main: Boolean, notice: (String) -> Unit, dismiss: () -> Unit, result: (ReplyVisibility) -> Unit) = act(notice, dismiss, dismissOnSuccess = false, success = {
@@ -193,9 +241,9 @@ internal fun ReplyMenu(
     item: BrowseItem, mid: Long?, upMid: Long, main: Boolean, chain: List<BrowseItem>, origin: Map<String, String>, api: BiliApiClient,
     settings: SettingsRepository, preferences: AppPreferences, navigate: (String, Map<String, String>) -> Unit,
     dismiss: () -> Unit, remove: () -> Unit, deleted: () -> Unit, pinned: (Boolean) -> Unit, notice: (String) -> Unit,
-    onReportLoading: (Boolean) -> Unit = {},
+    report: ReplyReportState, feedback: RootFeedbackState?, sessionKey: String?,
 ) {
-    val vm: ReplyMenuViewModel = viewModel(key = "reply-menu-" + item.id) { ReplyMenuViewModel(api, settings) }
+    val vm: ReplyMenuViewModel = viewModel(key = "reply-menu-$sessionKey-${item.id}") { ReplyMenuViewModel(api, settings, sessionKey) }
     val context = LocalContext.current
     val theme = replyWebTheme(preferences)
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
@@ -207,11 +255,8 @@ internal fun ReplyMenu(
     val message = item.raw.textAt("content", "message")
     val member = item.raw.obj("member")
     var dialog by remember { mutableStateOf("") }
-    fun closeReport() {
-        if (dialog != "report") return
-        dialog = ""
-        dismiss()
-    }
+    val form = report.form
+    val reportFields = rememberSaveableStateHolder()
     var checkResult by remember { mutableStateOf<ReplyVisibility?>(null) }
     var showMenu by remember { mutableStateOf(true) }
     var poster by remember { mutableStateOf<Pair<String, List<BrowseItem>>?>(null) }
@@ -224,7 +269,7 @@ internal fun ReplyMenu(
             dismiss()
         }
     }
-    if (showMenu) ModalBottomSheet(onDismissRequest = dismiss) {
+    if (showMenu && form == null) ModalBottomSheet(onDismissRequest = dismiss) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             if (permission.delete) ListItem({ Text("删除", color = MaterialTheme.colorScheme.error) },
                 Modifier.clickable { showMenu = false; dialog = "delete" },
@@ -234,7 +279,12 @@ internal fun ReplyMenu(
                 vm.block(item, notice, dismiss, remove)
             }, leadingContent = { Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error) })
             if (permission.report) ListItem({ Text("举报", color = MaterialTheme.colorScheme.error) },
-                Modifier.clickable { showMenu = false; dialog = "report" },
+                Modifier.clickable {
+                    if (report.open(item, api, sessionKey)) {
+                        showMenu = false
+                        dismiss()
+                    }
+                },
                 leadingContent = { Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error) })
             if (permission.pin) {
                 val isPinned = item.raw.obj("reply_control").flag("is_up_top") == true
@@ -269,19 +319,45 @@ internal fun ReplyMenu(
             }) },
             dismissButton = { TextButton({ dialog = ""; dismiss() }) { Text("取消", color = MaterialTheme.colorScheme.outline) } },
             confirmButton = { TextButton({ dialog = ""; dismiss(); deleted() }) { Text("确定") } })
-        "report" -> MyReplyReport(dismiss = ::closeReport, web = {
-            val oid = item.raw.number("oid", item.arguments["oid"]?.toLongOrNull() ?: 0L)
-            val type = item.raw.number("type", item.arguments["type"]?.toLongOrNull() ?: 0L)
-            val url = "https://www.bilibili.com/h5/comment/report?oid=$oid&pageType=$type&rpid=${replyId(item)}&platform=android&build=8430300&$theme"
-            navigate("webview", mapOf("url" to url))
-            closeReport()
-        }, block = { dialog = ""; vm.block(item, notice, dismiss, remove) }) { reason, description, blacklist ->
-            if (dialog == "report") {
-                vm.report(item, reason, description, blacklist, notice, ::closeReport, remove, onReportLoading)
-            }
-        }
         "copy" -> MyReplyCopyDialog(item.raw.obj("content"), preferences, { dialog = ""; dismiss() }, navigate,
             { before, selected -> vm.addFilter(before, selected, notice, dismiss) }, notice)
+    }
+    if (form != null) {
+        val sessions = api.session as? SessionRepository
+        val roles = sessions?.roleAccounts?.collectAsStateWithLifecycle()?.value
+        fun closeReport() {
+            if (report.form !== form) return
+            reportFields.removeState(form.saveKey)
+            report.close(form)
+            dismiss()
+        }
+        LaunchedEffect(form, roles?.get(AccountRole.MAIN)?.roleKey) {
+            if (!report.isCurrent(form)) closeReport()
+        }
+        DisposableEffect(form) {
+            onDispose { if (report.form !== form) reportFields.removeState(form.saveKey) }
+        }
+        if (LocalReplyReportPageActive.current && report.isCurrent(form)) reportFields.SaveableStateProvider(form.saveKey) {
+            val onReportStarted = LocalOnReplyReportStarted.current
+            MyReplyReport(dismiss = ::closeReport, web = {
+                val oid = form.item.raw.number("oid", form.item.arguments["oid"]?.toLongOrNull() ?: 0L)
+                val type = form.item.raw.number("type", form.item.arguments["type"]?.toLongOrNull() ?: 0L)
+                val url = "https://www.bilibili.com/h5/comment/report?oid=$oid&pageType=$type&rpid=${replyId(form.item)}&platform=android&build=8430300&$theme"
+                if (report.isCurrent(form)) navigate("webview", mapOf("url" to url))
+            }, block = {
+                if (report.isCurrent(form)) {
+                    closeReport()
+                    vm.block(form.item, notice, {}, remove)
+                }
+            }) { reason, description, blacklist ->
+                var finishLoading: (() -> Unit)? = null
+                val job = vm.report(form.item, reason, description, blacklist, notice, ::closeReport, remove,
+                    { visible ->
+                        if (visible) finishLoading = feedback?.beginRemoteLoading() else finishLoading?.invoke()
+                    }, form.api, { report.isCurrent(form) })
+                if (job != null) onReportStarted?.invoke(job)
+            }
+        }
     }
     poster?.let { (uri, rows) ->
         ReplyPoster(uri, dismiss) { rows.forEach { MyReplyItem(it.raw, preferences, navigate) } }

@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -99,6 +100,7 @@ import com.example.piliplus.feature.browse.BrowsePreferences
 import com.example.piliplus.feature.browse.BrowseRecommendSource
 import com.example.piliplus.feature.browse.BrowseRoutes
 import com.example.piliplus.feature.browse.BrowseScreen
+import com.example.piliplus.feature.browse.LocalReplyReportPageActive
 import com.example.piliplus.feature.browse.BrowseScrollAction
 import com.example.piliplus.feature.browse.BubbleScreen
 import com.example.piliplus.feature.browse.CreateFavScreen
@@ -389,21 +391,24 @@ internal fun PiliPlusApp(
                             }
                             stack.removeAt(stack.lastIndex)
                         }
-                        AppDestination(
-                            route, graph, preferences, { name, args ->
-                                if (route.name == "favoriteFolder" && name == "back" && "deletedFolderId" in args) returnFolder(args)
-                                else navigate(name, args)
-                            }, back,
-                            stack.firstOrNull() == route, tab.route, feedback,
-                            bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
-                            onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
-                            account = account,
-                            main = main,
-                            publications = publications,
-                            folderResult = folderResults[resultKey],
-                            onFolderResultConsumed = { folderResults = folderResults - resultKey },
-                            onFolderSaved = { raw -> returnFolder(if (raw == null) emptyMap() else mapOf("folder" to raw)) },
-                        )
+                        val active = tab == selectedTab && stack.lastOrNull() == route
+                        CompositionLocalProvider(LocalReplyReportPageActive provides active) {
+                            AppDestination(
+                                route, graph, preferences, { name, args ->
+                                    if (route.name == "favoriteFolder" && name == "back" && "deletedFolderId" in args) returnFolder(args)
+                                    else navigate(name, args)
+                                }, back,
+                                stack.firstOrNull() == route, tab.route, feedback,
+                                bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
+                                onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
+                                account = account,
+                                main = main,
+                                publications = publications,
+                                folderResult = folderResults[resultKey],
+                                onFolderResultConsumed = { folderResults = folderResults - resultKey },
+                                onFolderSaved = { raw -> returnFolder(if (raw == null) emptyMap() else mapOf("folder" to raw)) },
+                            )
+                        }
                     }
                 },
             )

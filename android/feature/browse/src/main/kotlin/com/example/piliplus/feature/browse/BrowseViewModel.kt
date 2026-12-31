@@ -37,6 +37,7 @@ open class BrowseViewModel(
     }
     private val mutableState = MutableStateFlow(BrowseState(filters = initialFilters))
     private val drafts = mutableMapOf<String?, ReplyDraft>()
+    internal val replyReport = ReplyReportState()
     private val mutableEditor = MutableStateFlow<ReplyDraft?>(null)
     internal val editor = mutableEditor.asStateFlow()
     val state: StateFlow<BrowseState> = mutableState.asStateFlow()
