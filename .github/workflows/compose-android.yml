@@ -186,7 +186,7 @@ jobs:
       - name: Build app and instrumentation APKs before boot
         timeout-minutes: 20
         run: >-
-          gradle --no-daemon -p android --stacktrace --no-parallel --max-workers=2
+          gradle --no-daemon --no-build-cache -p android --stacktrace --no-parallel --max-workers=2
           "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS"
           :app:assembleDebug :app:assembleDebugAndroidTest :feature:account:assembleDebugAndroidTest
       - name: Enable KVM
@@ -201,9 +201,15 @@ jobs:
           arch: x86_64
           target: google_apis
           disable-animations: true
-          script: |
-            gradle --no-daemon -p android --stacktrace --continue --no-parallel --max-workers=2 "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
-            bash android/ci/verify-offline-restart.sh
+          # The runner starts a new shell per line. Keep both exit codes in one shell so a
+          # connected assertion failure still yields independent restart evidence.
+          script: >-
+            connected=0;
+            gradle --no-daemon --no-build-cache -p android --stacktrace --continue --no-parallel --max-workers=2
+            "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
+            || connected=$?;
+            bash android/ci/verify-offline-restart.sh || exit $?;
+            exit "$connected"
       - name: Require executed instrumentation tests in both modules
         shell: python
         run: |
