@@ -21,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -37,6 +38,11 @@ import okhttp3.Cookie
 import okhttp3.EventListener
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -55,6 +61,9 @@ class LivePlaybackViewModelTest {
     private val tokenRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
     private val cancelledTokens = Channel<Unit>(Channel.UNLIMITED)
     @Volatile private var holdTokens: CountDownLatch? = null
+    @Volatile private var socketListener: WebSocketListener? = null
+    private val upgrades = Channel<RecordedRequest>(Channel.UNLIMITED)
+    @Volatile private var rejectBoth = false
     private val medalRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
     private val cancelledSends = Channel<String>(Channel.UNLIMITED)
     private val releaseOldSend = CountDownLatch(1)
@@ -74,6 +83,11 @@ class LivePlaybackViewModelTest {
                 val target = request.requestLine.substringAfter(' ').substringBefore(' ')
                 requests += target
                 val path = server.url(target).encodedPath
+                if (path == "/sub") {
+                    upgrades.trySend(request)
+                    if (request.headers["Test-Host"] == "first.invalid" || rejectBoth) return MockResponse.Builder().code(403).build()
+                    return MockResponse.Builder().webSocketUpgrade(checkNotNull(socketListener)).build()
+                }
                 if (path == ENTRY_PATH) {
                     actions.trySend(request)
                     return MockResponse.Builder().body("""{"code":-500,"message":"History unavailable"}""").build()
@@ -94,7 +108,10 @@ class LivePlaybackViewModelTest {
                     TOKEN_PATH -> {
                         tokenRequests.trySend(request)
                         holdTokens?.let { check(it.await(20, TimeUnit.SECONDS)) }
-                        """{"token":"","host_list":[]}"""
+                        if (socketListener == null) """{"token":"","host_list":[]}""" else {
+                            val key = request.headers["Cookie"]?.substringAfter("fixture-")
+                            """{"token":"token-$key","host_list":[{"host":"first.invalid"},{"host":"chat.invalid","wss_port":443}]}"""
+                        }
                     }
                     "/xlive/web-room/v1/index/getInfoByUser" -> viewerInfo
                     "/xlive/app-ucenter/v1/fansMedal/user_medal_info" -> {
@@ -123,7 +140,7 @@ class LivePlaybackViewModelTest {
             val request = chain.request()
             val local = server.url("/")
             val url = request.url.newBuilder().scheme(local.scheme).host(local.host).port(local.port).build()
-            chain.proceed(request.newBuilder().url(url).build())
+            chain.proceed(request.newBuilder().url(url).header("Test-Host", request.url.host).build())
         }.build()
         model = liveModel(BiliApiClient(client = transport, baseUrl = server.url("/").toString()))
     }
@@ -379,6 +396,95 @@ class LivePlaybackViewModelTest {
             model.onRoomCovered()
             withTimeout(5_000) { cancelledTokens.receive() }
         } finally { release.countDown() }
+    }
+
+    @Test fun openSocketFollowsWatchGenerationsAndStopsWhenCovered() = runBlocking(main) {
+        val frames = Channel<Pair<WebSocket, ByteString>>(Channel.UNLIMITED)
+        val retired = Channel<WebSocket>(Channel.UNLIMITED)
+        socketListener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) { frames.trySend(webSocket to bytes) }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { retired.trySend(webSocket) }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { retired.trySend(webSocket) }
+        }
+        fun watch(mid: Long, key: String) {
+            roles.value = roles.value + (AccountRole.HEARTBEAT to Account(mid.toString(), mid, "viewer", roleKey = key))
+        }
+        suspend fun connected(mid: Long, key: String, label: String = key): WebSocket = withTimeout(10_000) {
+            if (label == key) assertEquals("SESSDATA=fixture-$key", tokenRequests.receive().headers["Cookie"])
+            val rejected = upgrades.receive()
+            assertEquals("first.invalid", rejected.headers["Test-Host"])
+            assertNull(rejected.headers["Cookie"])
+            val upgrade = upgrades.receive()
+            assertEquals("chat.invalid", upgrade.headers["Test-Host"])
+            assertNull(upgrade.headers["Cookie"])
+            assertEquals("websocket", upgrade.headers["Upgrade"]?.lowercase())
+            val (peer, bytes) = frames.receive()
+            val auth = LiveDanmakuCodec.decode(bytes.toByteArray()).single()
+            assertEquals(7, auth.operation)
+            assertEquals(Json.parseToJsonElement("""{"roomid":99,"uid":$mid,"protover":3,"platform":"web","type":2,"key":"token-$key"}"""),
+                Json.parseToJsonElement(auth.body.decodeToString()))
+            val ready = LiveDanmakuCodec.packet(8, """{"code":0}""".encodeToByteArray())
+            val event = LiveDanmakuCodec.packet(5, """{"cmd":"ROOM_CHANGE","data":{"title":"$label"}}""".encodeToByteArray())
+            assertTrue(peer.send((ready + event).toByteString()))
+            model.state.first { it.watchRoleKey == key && it.title == label }
+            peer
+        }
+        watch(200, "initial")
+        withTimeout(5_000) { model.state.first { it.watchRoleKey == "initial" } }
+        model.load(1, 10000)
+        assertNull(loaded().error)
+        model.onStreamPlaybackChanged(true)
+        try {
+            var peer = connected(200, "initial")
+            for (label in listOf("resumed", "uncovered")) {
+                if (label == "resumed") model.onStreamPlaybackChanged(false) else model.onRoomCovered()
+                assertSame(peer, withTimeout(5_000) { retired.receive() })
+                model.onStreamPlaybackChanged(true)
+                peer = connected(200, "initial", label)
+                assertTrue(tokenRequests.tryReceive().isFailure)
+            }
+            for ((mid, key) in listOf(200L to "renewed", 300L to "other", 200L to "returned")) {
+                watch(mid, key)
+                assertSame(peer, withTimeout(5_000) { retired.receive() })
+                peer = connected(mid, key)
+            }
+            assertTrue(frames.tryReceive().isFailure)
+            model.onRoomCovered()
+            assertSame(peer, withTimeout(5_000) { retired.receive() })
+            assertEquals(12, requests.count { it == "/sub" })
+            assertEquals(4, requests.count { it.startsWith(TOKEN_PATH) })
+        } finally {
+            model.onRoomCovered()
+        }
+    }
+
+    @Test fun exhaustionNotifiesOnceAndAnEstablishedStreamDoesNotReconnectOnClose() = runBlocking(main) {
+        val closed = Channel<Unit>(Channel.UNLIMITED)
+        socketListener = object : WebSocketListener() {
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                webSocket.send(LiveDanmakuCodec.packet(8, """{"code":0}""".encodeToByteArray()).toByteString())
+                webSocket.close(1000, "done")
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { closed.trySend(Unit) }
+        }
+        rejectBoth = true
+        select("a", 42, "watch")
+        model.load(1, 10000)
+        assertNull(loaded().error)
+        model.onStreamPlaybackChanged(true)
+        val failure = withTimeout(5_000) { model.state.first { it.notice != null } }
+        assertEquals("弹幕地址链接失败: Exception: all servers connect failed", failure.notice)
+        assertEquals(2, requests.count { it == "/sub" })
+        model.clearNotice()
+        rejectBoth = false
+        model.onStreamPlaybackChanged(false)
+        model.onStreamPlaybackChanged(true)
+        withTimeout(5_000) { closed.receive() }
+        delay(2_500) // The previous retry loop reopened the stream after two seconds.
+        assertNull(model.state.value.notice)
+        assertEquals(1, requests.count { it.startsWith(TOKEN_PATH) })
+        assertEquals(4, requests.count { it == "/sub" })
+        model.onRoomCovered()
     }
 
     @Test fun historyOnlyPopulatesSuperChatButRealtimeAlsoReachesChatAndReportsAsMain() = runBlocking(main) {

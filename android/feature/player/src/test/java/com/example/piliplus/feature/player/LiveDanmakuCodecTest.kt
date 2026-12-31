@@ -23,6 +23,19 @@ class LiveDanmakuCodecTest {
         assertEquals("{\"code\":0}", packets[1].body.decodeToString())
     }
 
+    @Test fun brotliEnvelopePreservesBothPacketsAndHeartbeatHasOnlyASequencedHeader() {
+        // A single uncompressed Brotli block containing 38 bytes, followed by the empty final block.
+        val body = byteArrayOf(0x8b.toByte(), 0x12, 0x80.toByte()) +
+            LiveDanmakuCodec.packet(5, "你好".encodeToByteArray()) + LiveDanmakuCodec.packet(8, byteArrayOf()) + 3.toByte()
+        val frame = LiveDanmakuCodec.packet(5, body).also { ByteBuffer.wrap(it).putShort(6, 3) }
+        val packets = LiveDanmakuCodec.decode(frame)
+        assertEquals(listOf(5, 8), packets.map(LivePacket::operation))
+        assertEquals("你好", packets.first().body.decodeToString())
+        assertTrue(packets.last().body.isEmpty())
+        val heartbeat = LiveDanmakuCodec.packet(2, byteArrayOf(), sequence = 2)
+        assertArrayEquals(byteArrayOf(0, 0, 0, 16, 0, 16, 0, 1, 0, 0, 0, 2, 0, 0, 0, 2), heartbeat)
+    }
+
     @Test fun invalidHeadersTrailingBytesAndCompressionDepthAreRejected() {
         val valid = LiveDanmakuCodec.packet(5, "{}".encodeToByteArray())
         assertThrows(IllegalArgumentException::class.java) { LiveDanmakuCodec.decode(valid.copyOf(valid.size - 1)) }
