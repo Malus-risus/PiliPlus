@@ -48,11 +48,26 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Record checked-out commit
+      - &record_checkout
+        name: Record and verify checked-out commit
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           sha=$(git rev-parse HEAD)
+          # A shallow checkout hides parents from git log, but the commit object retains them.
+          parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p' | paste -sd ' ' -)
           printf '%s\n' "$sha" > android/checkout-sha.txt
-          printf 'Checked-out commit: `%s`\n' "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            printf 'Checked-out commit: `%s`\n' "$sha"
+            printf 'Parents: `%s`\n' "$parents"
+            printf 'Run %s, attempt %s, job %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB"
+          } | tee android/checkout-details.txt
+          cat android/checkout-details.txt >> "$GITHUB_STEP_SUMMARY"
+          test "$sha" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            test "$parents" = "$PR_BASE $PR_HEAD"
+          fi
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -149,6 +164,7 @@ jobs:
           name: compose-verification-reports
           path: |
             android/checkout-sha.txt
+            android/checkout-details.txt
             android/**/build/reports/
             android/**/build/test-results/
           if-no-files-found: warn
@@ -166,11 +182,7 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Record checked-out commit
-        run: |
-          sha=$(git rev-parse HEAD)
-          printf '%s\n' "$sha" > android/checkout-sha.txt
-          printf 'Checked-out commit: `%s`\n' "$sha" | tee -a "$GITHUB_STEP_SUMMARY"
+      - *record_checkout
       - name: Set up Java
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
@@ -293,6 +305,7 @@ jobs:
           name: compose-emulator-api-${{ matrix.api }}
           path: |
             android/checkout-sha.txt
+            android/checkout-details.txt
             android/app/build/reports/androidTests/
             android/app/build/outputs/androidTest-results/
             android/app/build/outputs/offline-restart/
