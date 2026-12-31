@@ -926,21 +926,24 @@ private fun openExternal(context: Context, url: String, onError: (String) -> Uni
 
 private fun openSupportedLinks(context: Context, onError: (String) -> Unit) {
     val packageUri = Uri.parse("package:${context.packageName}")
-    val actions = if (Build.VERSION.SDK_INT >= 31) {
-        listOf(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-    } else {
-        listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-    }
-    var failure: Exception? = null
-    for (action in actions) {
+    try {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, packageUri)
+        } else {
+            Intent(Intent.ACTION_MAIN, packageUri).setClassName(
+                "com.android.settings",
+                "com.android.settings.applications.InstalledAppOpenByDefaultActivity",
+            )
+        }
+        context.startActivity(intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
         try {
-            context.startActivity(Intent(action, packageUri))
-            return
+            val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+            context.startActivity(details.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (error: Exception) {
-            failure = error
+            onError("无法打开系统设置：${error.message ?: "没有可用的系统页面"}")
         }
     }
-    onError("无法打开系统设置：${failure?.message ?: "没有可用的系统页面"}")
 }
 
 private fun openRouteUrl(context: Context, url: String, onError: (String) -> Unit) {
