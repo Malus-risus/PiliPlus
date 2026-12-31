@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.delete
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
@@ -42,8 +43,9 @@ internal data class ReplyDraft(
         if (!input.originalText.contentEquals(value.text)) {
             return edit(TextFieldValue(input.originalText.toString(), input.originalSelection)).edit(input)
         }
-        val next = TextFieldValue(input.toString(), input.selection)
         val changes = input.changes
+        if (blocks.isNotEmpty() && changes.changeCount > 1) removePartialTokens(input)
+        val next = TextFieldValue(input.toString(), input.selection)
         if (changes.changeCount == 0) return edit(next)
         if (changes.changeCount == 1) return edit(next, changes.getOriginalRange(0))
 
@@ -58,6 +60,25 @@ internal data class ReplyDraft(
             }
             block.copy(start = block.start + shift, end = block.end + shift)
         })
+    }
+
+    private fun removePartialTokens(input: TextFieldBuffer) {
+        // Deletions update the live change list. Snapshot the untouched gaps, then work right to left.
+        val changes = input.changes
+        val gaps = List(changes.changeCount + 1) { i ->
+            val start = if (i == 0) 0 else changes.getOriginalRange(i - 1).max
+            val end = if (i == changes.changeCount) value.text.length else changes.getOriginalRange(i).min
+            val shift = if (i == 0) 0 else changes.getRange(i - 1).max - start
+            TextRange(start, end) to shift
+        }
+        for ((gap, shift) in gaps.asReversed()) {
+            for (block in blocks.asReversed()) {
+                if (block.start >= gap.min && block.end <= gap.max) continue
+                val from = maxOf(block.start, gap.min)
+                val to = minOf(block.end, gap.max)
+                if (from < to) input.delete(from + shift, to + shift)
+            }
+        }
     }
 
     fun edit(next: TextFieldValue, replaced: TextRange? = null): ReplyDraft {

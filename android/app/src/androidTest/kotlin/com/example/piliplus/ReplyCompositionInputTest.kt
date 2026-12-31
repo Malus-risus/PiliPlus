@@ -41,7 +41,11 @@ import org.junit.Test
 class ReplyCompositionInputTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun deletingComposingSpaceBeforeCaretRemovesEntireMentionFromReply() = runBlocking {
+    @Test fun deletingComposingSpaceBeforeCaretRemovesEntireMentionFromReply() = deleteMention(batch = false)
+
+    @Test fun batchedInsertionAndComposingDeletionKeepOnlyThePlainTextAndInsertion() = deleteMention(batch = true)
+
+    private fun deleteMention(batch: Boolean) = runBlocking {
         val submissions = CopyOnWriteArrayList<FormBody>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -102,22 +106,37 @@ class ReplyCompositionInputTest {
                 awaitConnection(before)
                 assertEditor(before, 7)
 
-                compose.runOnIdle { assertTrue(checkNotNull(connection).setComposingRegion(4, 5)) }
-                // Observe the composing span in a rendered frame before committing the deletion.
-                assertEditor(before, 7)
-                val layouts = mutableListOf<TextLayoutResult>()
-                input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-                assertTrue("Expected composition on the mention's trailing space", layouts.single().layoutInput.text.spanStyles.any {
-                    it.start == 4 && it.end == 5 && it.item.textDecoration == TextDecoration.Underline
-                })
-                compose.runOnIdle { assertTrue(checkNotNull(connection).commitText("", 1)) }
-                assertEditor("前后文", 1)
+                if (batch) {
+                    compose.runOnIdle {
+                        val ime = checkNotNull(connection)
+                        assertTrue(ime.beginBatchEdit())
+                        try {
+                            assertTrue(ime.commitText("!", 1))
+                            assertTrue(ime.setComposingRegion(4, 5))
+                            assertTrue(ime.commitText("", 1))
+                        } finally {
+                            ime.endBatchEdit()
+                        }
+                    }
+                } else {
+                    compose.runOnIdle { assertTrue(checkNotNull(connection).setComposingRegion(4, 5)) }
+                    // Observe the composing span in a rendered frame before committing the deletion.
+                    assertEditor(before, 7)
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                    assertTrue("Expected composition on the mention's trailing space", layouts.single().layoutInput.text.spanStyles.any {
+                        it.start == 4 && it.end == 5 && it.item.textDecoration == TextDecoration.Underline
+                    })
+                    compose.runOnIdle { assertTrue(checkNotNull(connection).commitText("", 1)) }
+                }
+                val expected = if (batch) "前后文!" else "前后文"
+                assertEditor(expected, 1)
                 assertTrue(submissions.isEmpty())
                 compose.onNodeWithText("发送").assertIsEnabled().performClick()
                 compose.waitUntil(5_000) { submissions.isNotEmpty() }
                 compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
                 val form = submissions.single()
-                assertEquals(listOf("前后文"), (0 until form.size)
+                assertEquals(listOf(expected), (0 until form.size)
                     .filter { form.name(it) == "message" }.map { form.value(it) })
                 assertFalse((0 until form.size).any { form.name(it) == "at_name_to_mid" })
             } finally {

@@ -172,6 +172,36 @@ class ReplyDraftTest {
         assertEquals(draft.value.text, plain.message)
     }
 
+    @Test fun batchedPartialDeletionRemovesTheWholeMentionAndKeepsTheOtherEdit() {
+        val draft = ReplyDraft().insert("前").insert("@名字 ", "名字", mid = 42).insert("后文")
+        val input = TextFieldState(draft.value.text).toTextFieldBuffer().apply {
+            replace(7, 7, "!")
+            replace(4, 5, "")
+            selection = TextRange(4)
+        }
+        assertEquals(2, input.changes.changeCount)
+        val edited = draft.edit(input)
+        assertEquals(TextFieldValue("前后文!", TextRange(1)), edited.value)
+        assertEquals("前后文!", edited.message)
+        assertTrue(edited.mentions.isEmpty())
+    }
+
+    @Test fun twoReplacementsInsideOneTokenKeepBothInsertionsAndTheNextToken() {
+        val draft = ReplyDraft().insert("前").insert("@名字 ", "名字", mid = 42)
+            .insert("标题 ", "https://example.com/42 ")
+        val input = TextFieldState(draft.value.text).toTextFieldBuffer().apply {
+            replace(4, 5, "乙")
+            replace(1, 2, "甲甲")
+            selection = TextRange(3)
+        }
+        assertEquals(2, input.changes.changeCount)
+        val edited = draft.edit(input)
+        assertEquals(TextFieldValue("前甲甲乙标题 ", TextRange(3)), edited.value)
+        assertEquals("前甲甲乙https://example.com/42 ", edited.message)
+        assertTrue(edited.mentions.isEmpty())
+        assertEquals(4, edited.blocks.single().start)
+    }
+
     @Test fun independentEditsOnBothSidesKeepTheUnchangedMention() {
         val draft = ReplyDraft().insert("前").insert("@名字 ", "名字", mid = 42).insert("后")
         val input = TextFieldState(draft.value.text).toTextFieldBuffer().apply {
