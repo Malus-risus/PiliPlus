@@ -288,6 +288,35 @@ class RootFeedbackHostTest {
     }
 
     @Test
+    fun lateReportCannotDismissTheNextLoadingWindowOrClearItsBackCallback() {
+        showAccountDialog()
+        val finishReport = compose.runOnIdle { feedback.beginRemoteLoading() }
+        compose.mainClock.advanceTimeBy(250)
+        pressBackThroughWindowManager()
+        compose.mainClock.advanceTimeBy(250)
+        var dismissals = 0
+        compose.runOnIdle {
+            assertFalse(feedback.loadingIsExist)
+            feedback.showLoading("第二项操作") { dismissals++ }
+        }
+        compose.mainClock.advanceTimeBy(250)
+        compose.runOnIdle { finishReport() }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("第二项操作").assertExists()
+        compose.runOnIdle {
+            assertTrue(feedback.loadingIsExist)
+            assertEquals(0, dismissals)
+        }
+        pressBackThroughWindowManager()
+        compose.mainClock.advanceTimeBy(250)
+        compose.runOnIdle {
+            assertEquals(1, dismissals)
+            assertFalse(feedback.loadingIsExist)
+            assertTrue(accountDialogVisible)
+        }
+    }
+
+    @Test
     fun sameTurnLoadingDismissRetainsTheNativeTouchMaskFor200Millis() {
         showAccountDialog()
         compose.runOnIdle {

@@ -67,6 +67,14 @@ class RootFeedbackState internal constructor(private val scope: CoroutineScope) 
         }
     }
 
+    /** A late response may dismiss only the loading window opened for its request. */
+    @MainThread
+    fun beginRemoteLoading(message: String = "loading..."): () -> Unit {
+        showLoading(message)
+        val opened = loading
+        return { if (loading === opened) setRemoteLoading(false) }
+    }
+
     @MainThread
     internal fun dismissLoading() {
         if (!loadingIsExist) return
