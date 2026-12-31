@@ -106,6 +106,14 @@ class ReplyClipboardTest {
                 fun mention(name: String, expected: String) {
                     compose.chooseReplyMention(name)
                     awaitDraft(expected)
+                    // Semantics input can edit the draft before the picker returns the IME to the editor.
+                    withInteractiveWindows { automation ->
+                        compose.waitUntil("editor window and IME restored after @$name", 5_000) {
+                            val windows = automation.windows
+                            windows.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused } &&
+                                windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                        }
+                    }
                 }
 
                 compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
