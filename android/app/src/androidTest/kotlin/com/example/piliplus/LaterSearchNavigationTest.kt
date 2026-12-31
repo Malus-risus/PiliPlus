@@ -1,0 +1,272 @@
+package com.example.piliplus
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.core.network.WbiSigner
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class LaterSearchNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val requests = CopyOnWriteArrayList<String>()
+    private val unexpected = CopyOnWriteArrayList<String>()
+    private val row = hasText("命中", substring = true)
+    private val remove = hasContentDescription("移除")
+    private val search = hasContentDescription("搜索")
+
+    @Test fun shortPagesIgnoreCountAndRemovalUsesDisplayOrderAfterSingleDelete() = withLaterSearch {
+        openSingle(1)
+        click("取消")
+        assertRows(100, 44, 11, 33, 22)
+        assertEquals(reads(100), requests.toList())
+
+        openSingle(1)
+        assertEquals(reads(100), requests.toList())
+        click("确认移除")
+        assertRows(100, 44, 33, 22)
+        val afterSingle = reads(100) + "100:delete:11"
+        assertEquals(afterSingle, requests.toList())
+
+        openBatch()
+        assertEquals(afterSingle, requests.toList())
+        click("确认")
+        assertRows(100, 33)
+        afterSingle + "100:delete:44,22"
+    }
+
+    @Test fun temporaryMainDropsSingleConfirmation() = changeOwner(reimport = false, batch = false)
+
+    @Test fun temporaryMainDropsBatchConfirmation() = changeOwner(reimport = false, batch = true)
+
+    @Test fun sameMidNewCredentialsDropSingleConfirmation() = changeOwner(reimport = true, batch = false)
+
+    @Test fun sameMidNewCredentialsDropBatchConfirmation() = changeOwner(reimport = true, batch = true)
+
+    private fun changeOwner(reimport: Boolean, batch: Boolean) = withLaterSearch { graph ->
+        if (batch) openBatch() else openSingle(1)
+        val sessions = graph.sessions
+        val role = AccountRole.MAIN
+        val old = checkNotNull(sessions.accountFor(role))
+        if (reimport) sessions.importAccounts(account(100, role, credential = 300))
+        else sessions.selectTemporarily("200", role)
+        val current = checkNotNull(sessions.accountFor(role))
+        assertNotEquals(old.roleKey, current.roleKey)
+        assertEquals(if (reimport) 100L else 200L, current.mid)
+        val credential = if (reimport) 300 else 200
+        awaitLater(credential)
+        await(hasText(if (batch) BATCH else SINGLE), 0)
+        compose.onNodeWithText(if (batch) "确认" else "确认移除").assertDoesNotExist()
+        compose.onNode(row).assertDoesNotExist()
+        assertEquals(reads(100) + "$credential:list", requests.toList())
+
+        submitSearch(credential)
+        val beforeDelete = reads(100) + reads(credential)
+        if (batch) openBatch() else openSingle(2)
+        assertEquals(beforeDelete, requests.toList())
+        if (batch) {
+            click("确认")
+            assertRows(credential, 11, 33)
+            beforeDelete + "$credential:delete:44,22"
+        } else {
+            click("确认移除")
+            assertRows(credential, 44, 11, 22)
+            beforeDelete + "$credential:delete:33"
+        }
+    }
+
+    private fun withLaterSearch(verify: suspend (AppGraph) -> List<String>) = runBlocking {
+        withIsolatedAppGraph(client) { graph ->
+            graph.settings.setAll(mapOf(
+                "navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
+                "mineTabs" to JsonArray(emptyList()),
+            ))
+            graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+            graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+            assertEquals(100L, graph.sessions.accountFor(AccountRole.MAIN)?.mid)
+            assertEquals(200L, graph.sessions.accountFor(AccountRole.HEARTBEAT)?.mid)
+            val expected = try {
+                compose.setContent {
+                    val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
+                    PiliPlusTheme { PiliPlusApp(graph, preferences, null) {} }
+                }
+                await(hasText("我的100"))
+                click("稍后再看")
+                awaitLater(100)
+                assertEquals(listOf("100:list"), requests.toList())
+                submitSearch(100)
+                assertEquals(reads(100), requests.toList())
+                verify(graph)
+            } finally {
+                compose.activityRule.scenario.close()
+            }
+            assertEquals(expected, requests.toList())
+        }
+        assertEquals(emptyList<String>(), unexpected.toList())
+    }
+
+    private fun awaitLater(credential: Int) {
+        await(hasText("列表$credential"))
+        await(hasSetTextAction(), 0)
+        compose.onNodeWithTag("page-frame-title").assertIsDisplayed().assertTextEquals("稍后再看")
+        compose.onNodeWithText("列表$credential").assertIsDisplayed()
+    }
+
+    private fun submitSearch(credential: Int) {
+        compose.onNode(search).assertIsDisplayed().performClick()
+        await(hasSetTextAction() and isFocused())
+        val input = compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        assertEquals("", input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        input.performTextInput(QUERY)
+        assertEquals(QUERY, input.fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        compose.onNode(search).assertIsDisplayed().performClick()
+        compose.waitUntil("empty third page for $credential after two short pages", 10_000) {
+            assertEquals(emptyList<String>(), unexpected.toList())
+            "$credential:search:3" in requests && client.dispatcher.runningCallsCount() == 0
+        }
+        assertRows(credential, 44, 11, 33, 22)
+    }
+
+    private fun assertRows(credential: Int, vararg aids: Int) {
+        await(row, aids.size)
+        await(remove, aids.size)
+        await(hasText(SINGLE) or hasText(BATCH), 0)
+        val rows = compose.onAllNodes(row)
+        aids.forEachIndexed { index, aid -> rows[index].assertIsDisplayed().assertTextContains("命中$credential-$aid") }
+        compose.onNodeWithText("点击重试").assertDoesNotExist()
+    }
+
+    private fun openSingle(index: Int) {
+        compose.onAllNodes(remove)[index].assertIsDisplayed().performClick()
+        await(hasText(SINGLE))
+        compose.onNodeWithText(SINGLE).assertIsDisplayed()
+        compose.onNodeWithText("确认移除").assertIsDisplayed()
+    }
+
+    private fun openBatch() {
+        // Click 22 before 44 so neither click order nor numeric order matches the expected resources.
+        compose.onAllNodes(row).onLast().assertIsDisplayed().performTouchInput { longClick() }
+        await(hasText("已选: 1"))
+        compose.onAllNodes(row).onFirst().performClick()
+        await(hasText("已选: 2"))
+        click("移除")
+        await(hasText(BATCH))
+        compose.onNodeWithText(BATCH).assertIsDisplayed()
+        compose.onNodeWithText("确认").assertIsDisplayed()
+    }
+
+    private fun click(text: String) {
+        compose.onNodeWithText(text).assertIsDisplayed().performClick()
+    }
+
+    private fun await(matcher: SemanticsMatcher, count: Int = 1) {
+        compose.waitUntil("$count nodes matching $matcher after $requests", 10_000) {
+            assertEquals(emptyList<String>(), unexpected.toList())
+            compose.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).size == count
+        }
+    }
+
+    private val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val url = request.url
+        fun reject(reason: String): Nothing {
+            val message = "$reason: ${request.method} ${url.encodedPath}"
+            unexpected += message
+            throw IOException(message)
+        }
+        if (!url.isHttps || url.host != "api.bilibili.com" || url.port != 443) reject("Unexpected host")
+        val session = request.tag(NetworkSession::class.java) ?: reject("Missing session")
+        val credential = when (session.accessKey) {
+            "key-100" -> 100
+            "key-200" -> 200
+            "key-300" -> 300
+            else -> reject("Unknown credential")
+        }
+        val mid = if (credential == 300) 100 else credential
+        if (session.cookieHeader(url.toString()).orEmpty().split("; ").sorted() !=
+            listOf("SESSDATA=cookie-$credential", "bili_jct=csrf-$credential")) reject("Wrong cookies")
+        val get = request.method == "GET"
+        val data = when {
+            get && url.encodedPath == BiliEndpoints.userInfo ->
+                """{"isLogin":true,"mid":$mid,"uname":"我的$credential","wbi_img":{
+                    "img_url":"https://i.invalid/$IMG.png","sub_url":"https://i.invalid/$SUB.png"}}"""
+            get && url.encodedPath == BiliEndpoints.userStatOwner -> """{"dynamic_count":0}"""
+            get && url.encodedPath == BiliEndpoints.seeYouLater -> {
+                val key = url.queryParameter("key") ?: reject("Missing key")
+                val pn = url.queryParameter("pn") ?: reject("Missing page")
+                val wts = url.queryParameter("wts")?.toLongOrNull() ?: reject("Missing WBI timestamp")
+                val fields = WbiSigner.sign(mapOf(
+                    "pn" to pn, "ps" to 20, "viewed" to 0, "key" to key, "asc" to false,
+                    "need_split" to true, "web_location" to 333.881,
+                ), WbiSigner.mixinKey(IMG, SUB), wts)
+                if (url.querySize != fields.size || fields.any { (k, v) -> url.queryParameterValues(k) != listOf(v) })
+                    reject("Wrong watch later query")
+                if (key.isEmpty() && pn == "1") {
+                    requests += "$credential:list"
+                    """{"count":1,"list":[{"aid":91,"bvid":"BV91","cid":901,"title":"列表$credential"}]}"""
+                } else {
+                    if (key != QUERY) reject("Unexpected keyword")
+                    requests += "$credential:search:$pn"
+                    when (pn) {
+                        "1" -> page(credential, 44)
+                        "2" -> page(credential, 11, 33, 22)
+                        "3" -> page(credential)
+                        else -> reject("Unexpected search page $pn")
+                    }
+                }
+            }
+            request.method == "POST" && url.encodedPath == BiliEndpoints.toViewDel -> {
+                val form = request.body as? FormBody ?: reject("Expected removal form")
+                val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+                val resources = fields["resources"] ?: reject("Missing resources")
+                if (url.querySize != 0 || form.size != 2 || fields["csrf"] != "csrf-$credential")
+                    reject("Wrong removal form")
+                requests += "$credential:delete:$resources"
+                "{}"
+            }
+            else -> reject("Unexpected request")
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body("""{"code":0,"data":$data}""".toResponseBody()).build()
+    }.build()
+
+    private companion object {
+        const val QUERY = "稍后 + 甲"
+        const val SINGLE = "即将移除该视频，确定是否移除"
+        const val BATCH = "确认删除所选稍后再看吗？"
+        const val IMG = "7cd084941338484aae1ad9425b84077c"
+        const val SUB = "4932caff0ff746eab6f01bf08b70ac45"
+
+        fun reads(id: Int) = listOf("$id:list", "$id:search:1", "$id:search:2", "$id:search:3")
+
+        fun page(credential: Int, vararg aids: Int) = aids.joinToString(",", """{"count":1,"list":[""", "]}") { aid ->
+            """{"aid":$aid,"bvid":"BV$aid","cid":${aid + 100},"title":"命中$credential-$aid"}"""
+        }
+
+        fun account(mid: Int, role: AccountRole, credential: Int = mid) = """{"$mid":{"name":"夹具$mid","type":[${role.ordinal}],
+            "accessKey":"key-$credential","cookies":{"SESSDATA":"cookie-$credential","bili_jct":"csrf-$credential"}}}"""
+    }
+}

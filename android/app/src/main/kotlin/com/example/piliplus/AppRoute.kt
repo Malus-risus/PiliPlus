@@ -18,12 +18,15 @@ data class AppRoute(
         return if (target == null) mainMid else target.toLongOrNull()?.takeIf { it > 0 }
     }
 
-    private val requiresMain get() = name == "editProfile" || name == "followSearch"
+    private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch"
 
     internal fun forEntry(mainKey: String?, mainMid: Long? = null): AppRoute? = when {
         !requiresMain -> this
         mainKey == null -> null
         name == "followSearch" && (mainMid == null || followingMid(mainMid) != mainMid) -> null
+        name == "laterSearch" && (mainMid == null || listOf("mid", "mediaId").any {
+            it in arguments && arguments[it]?.toLongOrNull() != mainMid
+        }) -> null
         mainOwnerKey == null -> copy(mainOwnerKey = mainKey)
         mainOwnerKey == mainKey -> this
         else -> null

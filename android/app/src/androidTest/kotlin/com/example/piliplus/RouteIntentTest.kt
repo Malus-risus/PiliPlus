@@ -56,6 +56,20 @@ class RouteIntentTest {
         assertNull(routeFromTarget("/followSearch?mid=invalid").forEntry("first", 42))
     }
 
+    @Test fun laterSearchRejectsOtherListsAndExpiresOnCredentialReplacement() {
+        val list = AppRoute("later")
+        val route = routeFromTarget("/laterSearch?mid=42&mediaId=42&count=7")
+        assertNull(route.forEntry(null))
+        assertNull(route.forEntry("other", 84))
+        assertNull(routeFromTarget("/laterSearch?mid=42&mediaId=84").forEntry("first", 42))
+        val bound = checkNotNull(route.forEntry("first", 42))
+        assertEquals(route.arguments, bound.arguments)
+        assertNull(bound.forEntry("renewed", 42))
+        for (current in listOf(null, "other", "renewed")) {
+            assertEquals(listOf(list), listOf(list, bound).filterNot { it.expiredForMain(current) })
+        }
+    }
+
     @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {
         assertEquals("myReply", routeFromTarget("/myReply").name)
         assertEquals("reply", routeFromTarget("/mainReply?oid=42").name)

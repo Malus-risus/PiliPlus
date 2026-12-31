@@ -851,7 +851,7 @@ private fun AppDestination(
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
             )
         }
-        "favSearch", "laterSearch", "historySearch" -> {
+        "favSearch", "laterSearch", "historySearch" -> if (!route.expiredForMain(main?.roleKey)) {
             val historySearch = route.name == "historySearch"
             val owner = if (historySearch) historyAccount else main
             val sessionKey = if (historySearch) "$historyKey:$replyRoleKey" else replyRoleKey
@@ -860,7 +860,8 @@ private fun AppDestination(
                     graph.apiWhileMain(replyRoleKey, historyKey.takeIf { historySearch })
                 }
                 com.example.piliplus.feature.browse.LibrarySearchScreen(
-                    page, route.name, args, owner?.takeUnless { it.needsLogin }?.mid, onBack, navigate, feedback,
+                    page, route.name, args, owner?.takeUnless { it.needsLogin }?.mid, onBack,
+                    { target, values -> if (route.name != "laterSearch" || isCurrentMain()) navigate(target, values) }, feedback,
                     preferences.double("smallCardWidth", 240.0).toFloat(), preferences.bool("enablePlayAll", true),
                     sessionKey = sessionKey,
                 )
@@ -999,7 +1000,7 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper" -> replyRoleKey
+                    "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper", "later" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
                     "member", "following", "fans", "followGroups" -> replyRoleKey
                     else -> null
@@ -1007,13 +1008,14 @@ private fun AppDestination(
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
-                        "favoriteFolder", "dynamic", "message", "whisper" -> remember(graph, replyRoleKey) {
+                        "favoriteFolder", "dynamic", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }
                         else -> graph.api
                     }
                     BrowseScreen(
-                        route = name, args = args, navigate = navigate, api = pageApi,
+                        route = name, args = args, api = pageApi,
+                        navigate = { target, values -> if (name != "later" || isCurrentMain()) navigate(target, values) },
                         sessionKey = sessionKey,
                         dataSource = when (name) {
                             "reply", "replyDetail" -> rememberReplySource(graph, replyRoleKey)
@@ -1030,7 +1032,7 @@ private fun AppDestination(
                         },
                         currentMid = when (name) {
                             "history" -> historyAccount?.takeUnless { it.needsLogin }?.mid
-                            "reply", "replyDetail", "member", "following", "fans", "followGroups",
+                            "reply", "replyDetail", "member", "following", "fans", "followGroups", "later",
                             "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper" -> main?.mid
                             else -> account?.mid
                         },
