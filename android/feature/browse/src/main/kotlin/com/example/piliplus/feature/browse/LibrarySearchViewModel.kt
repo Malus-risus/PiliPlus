@@ -278,14 +278,14 @@ internal class LibrarySearchViewModel private constructor(
                 "favorite" -> BiliEndpoints.userFavFolder
                 else -> BiliEndpoints.favResourceList
             }
-            // Folder requests check MAIN at dispatch. Eagerly binding here would bypass later changes.
+            // Guarded pages verify the current roles at dispatch, including on delayed confirmation.
             val source = BiliRepository(if (checksMain) api else api.boundTo(path))
             val filters = when (route) {
                 "favoriteFolder" -> args
                 "favSearch" -> args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
                 else -> emptyMap()
             }
-            val main = if (scope == "history") {
+            val main = if (scope == "history" && !checksMain) {
                 BiliRepository(api.boundTo(BiliEndpoints.toViewLater))
             } else source
             val reader = if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(source) else dataSource

@@ -249,7 +249,8 @@ class BiliRepository(
         api.get(BiliEndpoints.historyList, mapOf("max" to max, "view_at" to viewAt, "type" to type, "ps" to pageSize))
     suspend fun historySearch(keyword: String, page: Int = 1): JsonObject = api.get(BiliEndpoints.searchHistory,
         mapOf("keyword" to keyword, "pn" to page, "ps" to 20))
-    suspend fun deleteHistory(keys: List<String>): JsonObject = api.post(BiliEndpoints.delHistory, mapOf("kid" to keys.joinToString(",")))
+    suspend fun deleteHistory(keys: List<String>): JsonObject = api.post(BiliEndpoints.delHistory,
+        mapOf("kid" to keys.joinToString(","), "jsonp" to "jsonp"))
     suspend fun clearHistory(): JsonObject = api.post(BiliEndpoints.clearHistory, mapOf("jsonp" to "jsonp"))
     suspend fun pauseHistory(paused: Boolean): JsonObject = api.post(BiliEndpoints.pauseHistory,
         mapOf("switch" to paused, "jsonp" to "jsonp"))

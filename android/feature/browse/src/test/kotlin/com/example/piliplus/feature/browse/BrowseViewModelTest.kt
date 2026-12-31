@@ -102,6 +102,164 @@ class BrowseViewModelTest {
             }
         }
 
+    @Test fun historyDeleteUsesBusinessAndKidAndKeepsTheCursorWithoutRefetching() = runTest(dispatcher) {
+        val rows = listOf("archive", "live", "article").map { business ->
+            BrowseItem("${business}_123", business, arguments = mapOf("business" to business, "kid" to "55"))
+        }
+        val cursor = mapOf("max" to "123", "view_at" to "77")
+        val requests = mutableListOf<BrowseRequest>()
+        var reject = true
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("removeHistory")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                if (requests.size > 1) error("网络错误")
+                return BrowsePage(rows, cursor = cursor, hasMore = true)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                if (reject) error("拒绝")
+                return BrowseActionResult("已删除", refresh = false)
+            }
+        }, route = "history")
+        advanceUntilIdle()
+        model.perform("removeHistory", rows[1])
+        advanceUntilIdle()
+        assertEquals("拒绝", model.state.value.notice)
+        assertEquals(rows, model.state.value.items)
+        assertEquals(cursor, model.state.value.cursor)
+        reject = false
+        model.perform("removeHistory", rows[1])
+        advanceUntilIdle()
+        assertEquals(1, requests.size)
+        assertEquals(listOf(rows.first(), rows.last()), model.state.value.items)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(cursor, requests.last().cursor)
+        assertEquals(2, requests.last().page)
+        assertEquals("网络错误", model.state.value.error)
+        model.retry()
+        advanceUntilIdle()
+        assertEquals(requests[1], requests[2])
+        assertEquals(listOf(rows.first(), rows.last()), model.state.value.items)
+    }
+
+    @Test fun historyRemovesOnlyTheTappedDuplicateWhileTheNextPageArrives() = runTest(dispatcher) {
+        val a = BrowseItem("archive_11", "A", arguments = mapOf("kid" to "1"))
+        val b = a.copy(title = "B", arguments = mapOf("kid" to "2"))
+        val calls = mutableListOf<Int>()
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("removeHistory")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                calls += request.page
+                if (request.page == 2) delay(100)
+                return BrowsePage(if (request.page == 1) listOf(a, b, a) else listOf(b),
+                    hasMore = request.page == 1, retainDuplicates = true)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                assertEquals("1", action.item?.arguments?.get("kid"))
+                return BrowseActionResult("已删除", refresh = false)
+            }
+        }, route = "history")
+        advanceUntilIdle()
+        val rows = model.state.value.items
+        assertNotEquals(rows.first(), rows.last())
+        model.loadMore()
+        model.perform("removeHistory", rows.last())
+        runCurrent()
+        assertEquals(rows.take(2), model.state.value.items)
+        assertTrue(model.state.value.loadingMore)
+        advanceUntilIdle()
+        assertEquals(listOf("A", "B", "B"), model.state.value.items.map { it.title })
+        assertEquals(listOf(1, 2), calls)
+    }
+
+    @Test fun historyReloadsAfterRemovingTheLastRowUnlessItsNextPageIsArriving() = runTest(dispatcher) {
+        for (paging in listOf(false, true)) {
+            val pages = mutableListOf<Int>()
+            val model = vm(object : BrowseDataSource {
+                override val capabilities = setOf("removeHistory")
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    pages += request.page
+                    if (pages.size == 1) return BrowsePage(listOf(BrowseItem("11", "甲")),
+                        cursor = mapOf("max" to "11"), hasMore = true, retainDuplicates = true)
+                    delay(100)
+                    return BrowsePage(listOf(BrowseItem("22", "乙")), retainDuplicates = true)
+                }
+                override suspend fun perform(action: BrowseAction) = BrowseActionResult("已删除", refresh = false)
+            }, route = "history")
+            advanceUntilIdle()
+            if (paging) model.loadMore()
+            model.perform("removeHistory", model.state.value.items.single())
+            runCurrent()
+            assertTrue(model.state.value.items.isEmpty())
+            assertEquals(paging, model.state.value.loadingMore)
+            assertEquals(!paging, model.state.value.loading)
+            advanceUntilIdle()
+            assertEquals(listOf(1, if (paging) 2 else 1), pages)
+            assertEquals("乙", model.state.value.items.single().title)
+            assertFalse(model.state.value.hasMore)
+        }
+    }
+
+    @Test fun lateHistoryDeleteCannotCancelARefreshOrAChangedCategory() = runTest(dispatcher) {
+        for (switch in listOf(false, true)) {
+            val row = BrowseItem("archive_11", "same")
+            var loads = 0
+            val model = vm(object : BrowseDataSource {
+                override val capabilities = setOf("removeHistory")
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    if (++loads > 1) delay(200)
+                    return BrowsePage(listOf(row), retainDuplicates = true)
+                }
+                override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                    delay(100)
+                    return BrowseActionResult("已删除", refresh = false)
+                }
+            }, route = "history")
+            advanceUntilIdle()
+            val old = model.state.value.items.single()
+            model.perform("removeHistory", old)
+            runCurrent()
+            if (switch) model.filters(mapOf("type" to "live")) else model.refresh()
+            advanceUntilIdle()
+            val current = model.state.value
+            assertEquals(2, loads)
+            assertEquals(row.title, current.items.single().title)
+            assertNotEquals(old, current.items.single())
+            assertFalse(current.busy || current.loading)
+            assertNull(current.notice)
+        }
+    }
+
+    @Test fun clearingHistoryRejectsAnOlderPageAndRetiresItsRetryCursor() = runTest(dispatcher) {
+        var calls = 0
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("clearHistory")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                calls++
+                if (calls == 2) error("加载失败")
+                if (calls == 3) withContext(NonCancellable) { delay(100) }
+                return BrowsePage(listOf(BrowseItem("old", "旧记录")), mapOf("max" to "1"), hasMore = true)
+            }
+            override suspend fun perform(action: BrowseAction) = BrowseActionResult("清空观看历史", refresh = false)
+        }, args = mapOf("type" to "live"), route = "history")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        model.retry()
+        runCurrent()
+        assertTrue(model.state.value.loadingMore)
+        model.perform("clearHistory")
+        advanceUntilIdle()
+        val cleared = model.state.value
+        assertEquals(3, calls)
+        assertEquals("live", cleared.filters["type"])
+        assertTrue(cleared.items.isEmpty() && cleared.cursor.isEmpty())
+        assertFalse(cleared.loadingMore || cleared.hasMore || cleared.busy)
+        assertNull(cleared.error)
+        assertEquals("清空观看历史", cleared.notice)
+    }
+
     @Test fun blacklistStopsAtTheCumulativeCountAcrossShortPages() = runTest(dispatcher) {
         val pages = mutableListOf<Int>()
         val model = vm(object : BrowseDataSource {

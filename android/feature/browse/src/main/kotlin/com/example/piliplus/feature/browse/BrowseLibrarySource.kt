@@ -132,8 +132,7 @@ internal class BrowseLibrarySource(
             }
             if (favorites) postFavorite(mid, endpoint, fields) else repository.api.post(endpoint, fields)
         } else when {
-            history -> repository.api.post(BiliEndpoints.delHistory,
-                mapOf("kid" to resources.joinToString(","), "jsonp" to "jsonp"))
+            history -> repository.deleteHistory(resources)
             favorites -> postFavorite(requireNotNull(mid) { "账号未登录" }, BiliEndpoints.favVideo,
                 mapOf("resources" to resources.joinToString(","), "add_media_ids" to "", "del_media_ids" to folder))
             else -> repository.deleteWatchLater(resources.map(String::toLong))
@@ -317,7 +316,7 @@ internal class BrowseLibrarySource(
             "view_at" to last.str("view_at"),
         )
         val hasMore = items.isNotEmpty() && cursor.isNotEmpty() && cursor != request.cursor
-        return BrowsePage(items, cursor = cursor, hasMore = hasMore, advancePage = items.isNotEmpty())
+        return BrowsePage(items, cursor = cursor, hasMore = hasMore, advancePage = items.isNotEmpty(), retainDuplicates = true)
     }
 
     private suspend fun createFolder(action: BrowseAction): BrowseActionResult {
@@ -399,12 +398,12 @@ internal class BrowseLibrarySource(
     private suspend fun removeHistory(action: BrowseAction): BrowseActionResult {
         val item = requireNotNull(action.item) { "观看历史标识缺失" }
         editSelection("history", listOf(item), null, null)
-        return BrowseActionResult("已删除")
+        return BrowseActionResult("已删除", refresh = false)
     }
 
     private suspend fun clearHistory(): BrowseActionResult {
         repository.clearHistory()
-        return BrowseActionResult("清空观看历史")
+        return BrowseActionResult("清空观看历史", refresh = false)
     }
 
     private fun folderHeader(info: JsonObject, subscription: Boolean = false): BrowseItem {

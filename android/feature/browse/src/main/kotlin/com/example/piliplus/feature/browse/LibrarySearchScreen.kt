@@ -28,9 +28,10 @@ fun LibrarySearchScreen(
     api: BiliApiClient, route: String, args: Map<String, String>, mid: Long?,
     onBack: () -> Unit, navigate: (String, Map<String, String>) -> Unit,
     feedback: RootFeedbackState, smallCardWidth: Float, enablePlayAll: Boolean,
+    sessionKey: String? = null,
 ) {
-    val vm: LibrarySearchViewModel = viewModel(key = "$route:$args:$mid") {
-        LibrarySearchViewModel.create(api, route, args, mid)
+    val vm: LibrarySearchViewModel = viewModel(key = "$route:$args:$mid:$sessionKey") {
+        LibrarySearchViewModel.create(api, route, args, mid, checksMain = sessionKey != null)
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
@@ -136,29 +137,8 @@ fun LibrarySearchScreen(
                             if (!vm.canEdit) cover = item else if (!selecting) toggle()
                         }
                         if (!selecting && route == "historySearch") key(item.rowId) {
-                            var expanded by remember { mutableStateOf(false) }
-                            Box(Modifier.align(Alignment.TopEnd)) {
-                                IconButton(onClick = { expanded = true }) {
-                                    Icon(Icons.Outlined.MoreVert, "功能菜单", Modifier.size(18.dp))
-                                }
-                                DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
-                                    val author = item.metadata.ownerMid
-                                    if (author != null && item.metadata.ownerName.isNotEmpty()) {
-                                        DropdownMenuItem(text = { Text("访问：${item.metadata.ownerName}") }, onClick = {
-                                            expanded = false
-                                            navigate("member", mapOf("mid" to author.toString()))
-                                        })
-                                    }
-                                    if (item.canQueueHistory()) DropdownMenuItem(text = { Text("稍后再看") }, onClick = {
-                                        expanded = false
-                                        vm.historyAction(item, delete = false)
-                                    })
-                                    DropdownMenuItem(text = { Text("删除记录") }, onClick = {
-                                        expanded = false
-                                        vm.historyAction(item, delete = true)
-                                    })
-                                }
-                            }
+                            HistoryItemMenu(item, navigate, onAddLater = { vm.historyAction(item, delete = false) },
+                                onDelete = { vm.historyAction(item, delete = true) }, modifier = Modifier.align(Alignment.TopEnd))
                         }
                         if (selecting) Checkbox(checked = item in checked, onCheckedChange = { toggle() },
                             modifier = Modifier.align(Alignment.TopEnd))
@@ -181,4 +161,37 @@ fun LibrarySearchScreen(
         BrowseCoverDialog(item, false, api, addLater = { vm.perform("addLater", item) }, onDismiss = { cover = null })
     }
     LibraryEditDialog(route, selection, onDismiss = vm::dismiss, onConfirm = vm::confirm)
+}
+
+@Composable
+internal fun HistoryItemMenu(
+    item: BrowseItem,
+    navigate: (String, Map<String, String>) -> Unit,
+    onAddLater: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        IconButton(onClick = { expanded = true }) {
+            Icon(Icons.Outlined.MoreVert, "功能菜单", Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            val author = item.metadata.ownerMid
+            if (author != null && item.metadata.ownerName.isNotEmpty()) {
+                DropdownMenuItem(text = { Text("访问：${item.metadata.ownerName}") }, onClick = {
+                    expanded = false
+                    navigate("member", mapOf("mid" to author.toString()))
+                })
+            }
+            if (item.canQueueHistory()) DropdownMenuItem(text = { Text("稍后再看") }, onClick = {
+                expanded = false
+                onAddLater()
+            })
+            DropdownMenuItem(text = { Text("删除记录") }, onClick = {
+                expanded = false
+                onDelete()
+            })
+        }
+    }
 }

@@ -853,22 +853,38 @@ class BrowseLibrarySourceTest {
     }
 
     @Test fun historyRemovalUsesBusinessAndKidInsteadOfCursorOid() = runBlocking {
-        val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
-        val item = BrowseItem("archive_123", "视频", raw = json("""{"kid":555,"history":{"oid":123,"business":"archive"}}"""),
-            arguments = mapOf("business" to "archive", "oid" to "123"))
-        val removed = fixture.source.perform(BrowseAction("removeHistory", "history", emptyMap(), item = item))
-        val delete = fixture.libraryRequests().first()
-        assertEquals("/x/v2/history/delete", delete.url.encodedPath)
-        val deleteBody = formBody(delete)
-        assertEquals("archive_555", deleteBody["kid"])
-        assertEquals("jsonp", deleteBody["jsonp"])
-        assertEquals("已删除", removed.message)
+        val success = """{"code":0,"data":{}}"""
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[
+                {"title":"视频","kid":555,"history":{"oid":123,"business":"archive"}},
+                {"title":"直播","kid":555,"live_status":1,"history":{"oid":456,"business":"live"}},
+                {"title":"专栏","kid":777,"history":{"oid":789,"business":"article"}}
+            ]}}""",
+            success, success, success, success,
+        )
+        val items = fixture.source.load("history", request("history")).items
+        val expected = listOf("archive_555", "live_555", "article_777")
+        assertEquals(expected.size, items.size)
+        for ((index, item) in items.withIndex()) {
+            val removed = fixture.source.perform(BrowseAction("removeHistory", "history", emptyMap(), item = item))
+            val delete = fixture.libraryRequests()[index + 1]
+            assertEquals("/x/v2/history/delete", delete.url.encodedPath)
+            val deleteBody = formBody(delete)
+            assertEquals(mapOf("kid" to expected[index], "jsonp" to "jsonp", "csrf" to "test-csrf"), deleteBody)
+            assertEquals("已删除", removed.message)
+            assertFalse(removed.refresh)
+        }
 
-        val cleared = fixture.source.perform(BrowseAction("clearHistory", "history", emptyMap()))
-        val clear = fixture.libraryRequests()[1]
+        val cleared = fixture.source.perform(BrowseAction("clearHistory", "history", mapOf("type" to "live")))
+        val requests = fixture.libraryRequests()
+        assertEquals(5, requests.size)
+        val clear = requests.last()
         assertEquals("/x/v2/history/clear", clear.url.encodedPath)
-        assertEquals("jsonp", formBody(clear)["jsonp"])
+        val clearBody = formBody(clear)
+        assertEquals(mapOf("jsonp" to "jsonp", "csrf" to "test-csrf"), clearBody)
+        assertFalse("type" in clear.url.queryParameterNames)
         assertEquals("清空观看历史", cleared.message)
+        assertFalse(cleared.refresh)
     }
 
     @Test fun unsupportedRoutesAndUnsupportedActionsFailBeforeNetwork() = runBlocking {

@@ -177,7 +177,8 @@ class HistorySearchPagingTest {
                 request.method == "POST" && path == BiliEndpoints.delHistory -> {
                     val form = request.body as? FormBody ?: reject(request, "Expected history form")
                     val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
-                    if (fields.size != form.size || fields["csrf"] != "csrf-$owner" || fields["jsonp"] != "jsonp")
+                    if (form.size != 3 || fields.keys != setOf("kid", "jsonp", "csrf") ||
+                        fields["csrf"] != "csrf-$owner" || fields["jsonp"] != "jsonp")
                         reject(request, "Invalid history form")
                     requests += "delete:${fields["kid"]}"
                     """{"code":0,"data":{}}"""

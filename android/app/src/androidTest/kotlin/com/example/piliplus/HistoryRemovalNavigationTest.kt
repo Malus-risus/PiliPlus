@@ -1,0 +1,265 @@
+package com.example.piliplus
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class HistoryRemovalNavigationTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val requests = CopyOnWriteArrayList<String>()
+    private val releaseDelete = CountDownLatch(1)
+    private val menu = hasContentDescription("功能菜单")
+    private val row = hasText("记录甲") or hasText("记录乙")
+    private val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+
+    @Test fun historyDeletionRejectsStaleMainAndWatchRolesBeforeDispatch() = runBlocking {
+        withIsolatedAppGraph(client) { graph ->
+            val sessions = graph.sessions
+            fun mainKey() = checkNotNull(sessions.accountFor(AccountRole.MAIN)).roleKey
+            fun page() = graph.apiWhileMain(mainKey(), sessions.accountFor(AccountRole.HEARTBEAT)?.roleKey ?: mainKey())
+            suspend fun rejectOld(api: BiliApiClient) {
+                val error = runCatching { BiliRepository(api).deleteHistory(listOf("archive_11")) }.exceptionOrNull()
+                assertEquals("账号已切换", error?.message)
+                assertEquals(emptyList<String>(), requests.toList())
+            }
+
+            sessions.importAccounts(account(100, AccountRole.MAIN))
+            val fallback = page()
+            val ordinary = graph.apiWhileMain(mainKey())
+            sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+            rejectOld(fallback)
+            val original = page()
+            sessions.importAccounts(account(200, AccountRole.HEARTBEAT).replace("key-200", "key-new"))
+            rejectOld(original)
+            assertEquals("key-100", ordinary.session.bind("https://api.bilibili.com/").accessKey)
+            val replaced = page()
+            sessions.selectTemporarily("200", AccountRole.MAIN)
+            rejectOld(replaced)
+            sessions.selectTemporarily("100", AccountRole.MAIN)
+            rejectOld(replaced)
+            val url = "https://api.bilibili.com" + BiliEndpoints.delHistory
+            assertEquals("key-new", page().session.bind(url).accessKey)
+        }
+    }
+
+    @Test fun failedLastDuplicateStaysUntilUserRetriesAndKeepsTheOriginalCursor() {
+        val firstAttempt = listOf("all:0:0", "delete:archive_11")
+        withHistory {
+            deleteFromMenu(2)
+            await(hasText("删除未成功"))
+            assertRows("记录甲", "记录乙", "记录甲")
+            assertEquals(firstAttempt, requests.toList())
+
+            deleteFromMenu(2)
+            await(hasText("已删除"))
+            assertRows("记录甲", "记录乙")
+            assertEquals(firstAttempt + "delete:archive_11", requests.toList())
+
+            // The cursor still belongs to the deleted A, even though B is now last.
+            compose.onNodeWithText("加载更多").performScrollTo().assertIsDisplayed().performClick()
+            await(hasText("已经到底了"))
+            assertRows("记录甲", "记录乙")
+            compose.onNodeWithText("加载更多").assertDoesNotExist()
+        }
+        assertEquals(firstAttempt + listOf("delete:archive_11", "all:101:700"), requests.toList())
+    }
+
+    @Test fun clearingHistoryRequiresConfirmationAndKeepsAllRowsOnFailure() {
+        withHistory {
+            fun choose(label: String) {
+                compose.onNodeWithText("清空观看记录").performClick()
+                await(hasText("啊叻？你要清空历史记录功能吗？"))
+                compose.onNodeWithText("提示").assertIsDisplayed()
+                compose.onNodeWithText(label).performClick()
+                await(hasText("确认清空"), 0)
+            }
+            choose("取消")
+            assertEquals(listOf("all:0:0"), requests.toList())
+            assertRows("记录甲", "记录乙", "记录甲")
+            choose("确认清空")
+            await(hasText("清空未成功"))
+            assertEquals(listOf("all:0:0", "clear"), requests.toList())
+            assertRows("记录甲", "记录乙", "记录甲")
+            choose("确认清空")
+            await(hasText("清空观看历史"))
+            assertRows()
+            compose.onNodeWithText("加载更多").assertDoesNotExist()
+        }
+        assertEquals(listOf("all:0:0", "clear", "clear"), requests.toList())
+    }
+
+    @Test fun lateDeleteFromAllLeavesTheSameRecordInTheVideoCategory() {
+        val expected = listOf("all:0:0", "delete:archive_22", "archive:0:0")
+        withHistory {
+            deleteFromMenu(1)
+            compose.waitUntil("history deletion sent", 10_000) { requests.size >= 2 }
+            assertEquals(expected.take(2), requests.toList())
+            compose.onNodeWithText("视频").assertIsDisplayed().performClick().assertIsSelected()
+            assertRows("记录乙", "记录甲")
+            assertEquals(expected, requests.toList())
+            // Once the new rows are visible only the old deletion keeps the progress bar active.
+            compose.onNode(progress).assertIsDisplayed()
+            releaseDelete.countDown()
+            await(progress, 0)
+            compose.onNodeWithText("视频").assertIsSelected()
+            assertRows("记录乙", "记录甲")
+            compose.onNodeWithText("已删除").assertDoesNotExist()
+        }
+        assertEquals(expected, requests.toList())
+    }
+
+    private fun withHistory(verify: () -> Unit) = runBlocking {
+        withIsolatedAppGraph(client) { graph ->
+            graph.settings.setAll(mapOf(
+                "navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
+                "mineTabs" to JsonArray(emptyList()),
+            ))
+            graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+            graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+            assertEquals(100L, graph.sessions.accountFor(AccountRole.MAIN)?.mid)
+            assertEquals(200L, graph.sessions.accountFor(AccountRole.HEARTBEAT)?.mid)
+            val incoming = mutableStateOf<AppRoute?>(AppRoute("history"))
+            try {
+                compose.setContent {
+                    val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
+                    PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
+                }
+                assertRows("记录甲", "记录乙", "记录甲")
+                compose.onNodeWithTag("page-frame-title").assertIsDisplayed().assertTextEquals("观看历史")
+                compose.onNodeWithText("全部").assertIsSelected()
+                assertEquals(listOf("all:0:0"), requests.toList())
+                verify()
+            } finally {
+                releaseDelete.countDown()
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
+
+    private fun await(matcher: SemanticsMatcher, count: Int = 1) {
+        compose.waitUntil("$count nodes matching $matcher", 10_000) {
+            compose.onAllNodes(matcher).fetchSemanticsNodes(atLeastOneRootRequired = false).size == count
+        }
+    }
+
+    private fun assertRows(vararg titles: String) {
+        await(row, titles.size)
+        compose.onAllNodes(menu).assertCountEquals(titles.size)
+        val rows = compose.onAllNodes(row)
+        titles.forEachIndexed { index, title -> rows[index].assertIsDisplayed().assertTextContains(title) }
+    }
+
+    private fun deleteFromMenu(index: Int) {
+        compose.onAllNodes(menu)[index].performScrollTo().assertIsDisplayed().performClick()
+        await(hasText("删除记录"))
+        compose.onNodeWithText("删除记录").assertIsDisplayed().performClick()
+        await(hasText("删除记录"), 0)
+    }
+
+    private val client = OkHttpClient.Builder().readTimeout(65, TimeUnit.SECONDS).addInterceptor { chain ->
+        val request = chain.request()
+        val url = request.url
+        val path = url.encodedPath
+        val get = request.method == "GET"
+        val body = when {
+            !url.isHttps || url.host != "api.bilibili.com" || url.port != 443 -> reject(request)
+            get && path == BiliEndpoints.userInfo ->
+                """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"主账号"}}"""
+            get && path == BiliEndpoints.userStatOwner -> """{"code":0,"data":{"dynamic_count":0}}"""
+            !request.usesHeartbeat() -> reject(request, "Wrong history account")
+            get && path == BiliEndpoints.historyList -> {
+                if (url.querySize != 4 || url.queryParameter("ps") != "20") reject(request, "Wrong history query")
+                val key = "${url.queryParameter("type")}:${url.queryParameter("max")}:${url.queryParameter("view_at")}"
+                requests += key
+                when (key) {
+                    "all:0:0" -> page(A, B, A)
+                    "all:101:700" -> page()
+                    "archive:0:0" -> page(B, A)
+                    else -> reject(request, "Wrong cursor $key")
+                }
+            }
+            request.method == "POST" && path == BiliEndpoints.clearHistory -> {
+                val form = request.body as? FormBody ?: reject(request, "Expected clear form")
+                val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+                if (url.querySize != 0 || form.size != 2 || fields != mapOf("jsonp" to "jsonp", "csrf" to "csrf-200"))
+                    reject(request, "Wrong clear form")
+                requests += "clear"
+                if (requests.count { it == "clear" } == 1) """{"code":-500,"message":"清空未成功"}""" else OK
+            }
+            request.method == "POST" && path == BiliEndpoints.delHistory -> {
+                val form = request.body as? FormBody ?: reject(request, "Expected history form")
+                val fields = (0 until form.size).associate { form.name(it) to form.value(it) }
+                val kid = fields["kid"] ?: reject(request, "Missing kid")
+                val expected = mapOf("kid" to kid, "jsonp" to "jsonp", "csrf" to "csrf-200")
+                if (url.querySize != 0 || fields.size != form.size || fields != expected) reject(request, "Wrong history form")
+                requests += "delete:$kid"
+                when (kid) {
+                    "archive_11" -> if (requests.count { it == "delete:$kid" } == 1)
+                        """{"code":-500,"message":"删除未成功"}""" else OK
+                    "archive_22" -> {
+                        if (!releaseDelete.await(60, TimeUnit.SECONDS)) reject(request, "Delete gate timed out")
+                        if (chain.call().isCanceled()) reject(request, "Delete cancelled")
+                        OK
+                    }
+                    else -> reject(request, "Wrong kid $kid")
+                }
+            }
+            else -> reject(request)
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body(body.toResponseBody()).build()
+    }.build()
+
+    private fun Request.usesHeartbeat(): Boolean {
+        val session = tag(NetworkSession::class.java) ?: return false
+        val cookies = session.cookieHeader(url.toString()).orEmpty().split("; ").sorted()
+        return session.accessKey == "key-200" && cookies == listOf("SESSDATA=cookie-200", "bili_jct=csrf-200")
+    }
+
+    private fun reject(request: Request, reason: String = "Unexpected request"): Nothing {
+        val message = "$reason: ${request.method} ${request.url.encodedPath}"
+        requests += message
+        throw IOException(message)
+    }
+
+    private companion object {
+        const val OK = """{"code":0,"data":{}}"""
+        const val A = """{"title":"记录甲","kid":11,"view_at":700,"history":{"oid":101,"business":"archive"}}"""
+        const val B = """{"title":"记录乙","kid":22,"view_at":800,"history":{"oid":101,"business":"archive"}}"""
+
+        fun page(vararg rows: String) = """{"code":0,"data":{"list":[${rows.joinToString(",")}]}}"""
+
+        fun account(mid: Int, role: AccountRole) = """{"$mid":{"name":"夹具$mid","type":[${role.ordinal}],
+            "accessKey":"key-$mid","cookies":{"SESSDATA":"cookie-$mid","bili_jct":"csrf-$mid"}}}"""
+    }
+}

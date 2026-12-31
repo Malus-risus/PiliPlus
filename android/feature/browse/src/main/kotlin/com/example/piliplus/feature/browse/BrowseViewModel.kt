@@ -617,7 +617,9 @@ open class BrowseViewModel(
         if (mutableState.value.busy) return
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         val unblock = route == "blacklist" && name == "unblock"
-        if (unblock && (state.value.loading || item == null || item !in state.value.items)) return
+        val removeRow = route == "history" && name == "removeHistory"
+        if ((unblock || removeRow) && (state.value.loading || item == null || item !in state.value.items)) return
+        val historyGeneration = if (removeRow) generation else null
         if (route == "favoriteFolder") {
             if (state.value.loading) return
             if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
@@ -641,12 +643,27 @@ open class BrowseViewModel(
         viewModelScope.launch {
             try {
                 val result = source.perform(action)
+                if (historyGeneration != null && historyGeneration != generation) {
+                    mutableState.update { it.copy(busy = false) }
+                    return@launch
+                }
                 if (draft != null) {
                     drafts.remove(item?.id)
                     setReplyDraft(null)
                 }
-                if ((name == "removeFavorite" || name == "deleteSystemNotice") && item != null) discardItems(setOf(item))
-                if (unblock && item != null) discardItems(setOf(item))
+                if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow)) {
+                    discardItems(setOf(item))
+                    // The next page still uses the same cursor. Reload an empty list only if no page is in flight.
+                    val current = state.value
+                    if (removeRow && current.items.isEmpty() && current.hasMore && !current.loadingMore) refresh()
+                }
+                if (route == "history" && name == "clearHistory") {
+                    generation++
+                    loadJob?.cancel()
+                    failedCursor = null
+                    nextPage = 1
+                    mutableState.update { BrowseState(filters = it.filters, hasMore = false, totalResults = 0) }
+                }
                 if (name == "cleanFolder" && result.refresh) {
                     mutableState.update { it.copy(notice = result.message) }
                     delay(200)
@@ -672,8 +689,10 @@ open class BrowseViewModel(
                 mutableState.update { it.copy(busy = false) }
                 throw cancelled
             } catch (failure: Exception) {
-                mutableState.update { it.copy(busy = false,
-                    notice = failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试") }
+                mutableState.update {
+                    if (historyGeneration != null && historyGeneration != generation) it.copy(busy = false)
+                    else it.copy(busy = false, notice = failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试")
+                }
             }
         }
     }

@@ -402,6 +402,7 @@ internal fun PiliPlusApp(
                                 onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
                                 account = account,
                                 main = main,
+                                historyAccount = roles[AccountRole.HEARTBEAT] ?: main,
                                 publications = publications,
                                 folderResult = folderResults[resultKey],
                                 onFolderResultConsumed = { folderResults = folderResults - resultKey },
@@ -587,12 +588,14 @@ private fun AppDestination(
     onHome: () -> Unit,
     account: Account?,
     main: Account?,
+    historyAccount: Account?,
     publications: DynamicPublications,
     folderResult: Map<String, String>?,
     onFolderResultConsumed: () -> Unit,
     onFolderSaved: (String?) -> Unit,
 ) {
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
+    val historyKey = historyAccount?.roleKey ?: replyRoleKey
     fun isCurrentMain(): Boolean {
         val current = graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }
         return (current?.roleKey ?: graph.sessions.guestMainKey) == replyRoleKey
@@ -848,11 +851,21 @@ private fun AppDestination(
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
             )
         }
-        "favSearch", "laterSearch", "historySearch" ->
-            com.example.piliplus.feature.browse.LibrarySearchScreen(
-                graph.api, route.name, args, account?.mid, onBack, navigate, feedback,
-                preferences.double("smallCardWidth", 240.0).toFloat(), preferences.bool("enablePlayAll", true),
-            )
+        "favSearch", "laterSearch", "historySearch" -> {
+            val historySearch = route.name == "historySearch"
+            val owner = if (historySearch) historyAccount else main
+            val sessionKey = if (historySearch) "$historyKey:$replyRoleKey" else replyRoleKey
+            key(sessionKey) {
+                val page = remember(graph, sessionKey) {
+                    graph.apiWhileMain(replyRoleKey, historyKey.takeIf { historySearch })
+                }
+                com.example.piliplus.feature.browse.LibrarySearchScreen(
+                    page, route.name, args, owner?.takeUnless { it.needsLogin }?.mid, onBack, navigate, feedback,
+                    preferences.double("smallCardWidth", 240.0).toFloat(), preferences.bool("enablePlayAll", true),
+                    sessionKey = sessionKey,
+                )
+            }
+        }
         "followSearch" -> if (main != null && !route.expiredForMain(main.roleKey)) {
             val view = LocalView.current
             val page = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
@@ -987,11 +1000,13 @@ private fun AppDestination(
                 }
                 val sessionKey = when (name) {
                     "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper" -> replyRoleKey
+                    "history" -> "$historyKey:$replyRoleKey"
                     "member", "following", "fans", "followGroups" -> replyRoleKey
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
+                        "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
                         "favoriteFolder", "dynamic", "message", "whisper" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }
@@ -1013,7 +1028,12 @@ private fun AppDestination(
                             }
                             else -> BrowseDataSource.Unavailable
                         },
-                        currentMid = if (name in setOf("reply", "replyDetail", "member", "following", "fans", "followGroups", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper")) main?.mid else account?.mid,
+                        currentMid = when (name) {
+                            "history" -> historyAccount?.takeUnless { it.needsLogin }?.mid
+                            "reply", "replyDetail", "member", "following", "fans", "followGroups",
+                            "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper" -> main?.mid
+                            else -> account?.mid
+                        },
                         showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),

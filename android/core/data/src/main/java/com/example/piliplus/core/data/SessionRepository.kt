@@ -278,10 +278,14 @@ class SessionRepository(
     }
 
     /** Check the page owner and bind the endpoint's credentials in the same role snapshot. */
-    fun requestsWhileMain(roleKey: String): NetworkSession = requestSession { url ->
+    fun requestsWhileMain(roleKey: String, historyRoleKey: String? = null): NetworkSession = requestSession { url ->
         synchronized(lock) {
-            val main = _roleAccounts.value[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+            val roles = _roleAccounts.value
+            val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
             if ((main?.roleKey ?: guestMainKey) != roleKey) throw IOException("账号已切换")
+            if (historyRoleKey != null && (roles[AccountRole.HEARTBEAT]?.roleKey ?: roleKey) != historyRoleKey) {
+                throw IOException("账号已切换")
+            }
             bind(url)
         }
     }

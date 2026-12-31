@@ -744,6 +744,8 @@ private data class ActionPrompt(
     val item: BrowseItem? = null,
     val fields: List<Pair<String, String>> = emptyList(),
     val values: Map<String, String> = emptyMap(),
+    val message: String = "确认后将更新此内容。",
+    val confirm: String = "确认",
 )
 
 @Composable
@@ -920,8 +922,8 @@ private fun BrowseControls(
                 prompt(ActionPrompt("createGroup", "新建关注分组", fields = listOf("name" to "分组名")))
             }, enabled = "createGroup" in vm.capabilities) { Text("新建") }
             "history" -> TextButton(onClick = {
-                prompt(ActionPrompt("clearHistory", "清空观看历史？"))
-            }, enabled = "clearHistory" in vm.capabilities) { Text("清空") }
+                prompt(ActionPrompt("clearHistory", "提示", message = "啊叻？你要清空历史记录功能吗？", confirm = "确认清空"))
+            }, enabled = "clearHistory" in vm.capabilities) { Text("清空观看记录") }
             "later" -> TextButton(onClick = {
                 prompt(ActionPrompt("clearLater", "移除已看内容？", values = mapOf("clean_type" to "2")))
             }, enabled = "clearLater" in vm.capabilities) { Text("清理已看") }
@@ -992,7 +994,10 @@ private fun BrowseCard(
                     }
                 }
             }
-            CardActions(item, route, currentMid, vm, navigate, prompt)
+            if (route == "history") {
+                HistoryItemMenu(item, navigate, onAddLater = { vm.perform("addLater", item) },
+                    onDelete = { vm.perform("removeHistory", item) }, modifier = Modifier.align(Alignment.End))
+            } else CardActions(item, route, currentMid, vm, navigate, prompt)
         }
     }
 }
@@ -1016,10 +1021,6 @@ private fun CardActions(
                     "later" -> item {
                         AssistChip(onClick = { prompt(ActionPrompt("removeLater", "从稍后再看移除？", entry)) },
                             enabled = "removeLater" in vm.capabilities, label = { Text("移除") })
-                    }
-                    "history" -> item {
-                        AssistChip(onClick = { prompt(ActionPrompt("removeHistory", "删除这条观看历史？", entry)) },
-                            enabled = "removeHistory" in vm.capabilities, label = { Text("删除记录") })
                     }
                 }
             }
@@ -1136,7 +1137,7 @@ private fun ActionDialog(
         title = { Text(prompt.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (prompt.fields.isEmpty()) Text("确认后将更新此内容。")
+                if (prompt.fields.isEmpty()) Text(prompt.message)
                 prompt.fields.forEach { (key, label) ->
                     OutlinedTextField(values[key].orEmpty(), { values = values + (key to it) },
                         label = { Text(label) }, modifier = Modifier.fillMaxWidth())
@@ -1148,7 +1149,7 @@ private fun ActionDialog(
                 onClick = { onSubmit(values) },
                 enabled = prompt.action in capabilities && !busy &&
                     prompt.fields.all { values[it.first]?.isNotBlank() == true || it.first == "intro" },
-            ) { Text("确认") }
+            ) { Text(prompt.confirm) }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
