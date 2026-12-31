@@ -203,13 +203,19 @@ class HistoryRemovalNavigationTest {
             assertRows("记录乙", "记录甲")
             choose("确认清空")
             await(hasText("清空观看历史"))
-            assertRows()
-            await(hasText("没有数据"))
+            fun assertEmptyTab(label: String) {
+                compose.onNodeWithText(label).assertIsSelected()
+                assertRows()
+                // The pager can retain a second, offscreen empty grid.
+                val messages = compose.onAllNodes(hasText("没有数据") and hasAnyAncestor(hasScrollToIndexAction()))
+                compose.waitUntil("one visible empty history message on $label", 10_000) {
+                    messages.fetchSemanticsNodes().indices.count { messages[it].isDisplayed() } == 1
+                }
+                compose.onNodeWithText("加载更多").assertDoesNotExist()
+            }
+            assertEmptyTab("视频")
             compose.onNodeWithText("全部").performClick()
-            compose.onNodeWithText("全部").assertIsSelected()
-            await(hasText("没有数据"))
-            assertRows()
-            compose.onNodeWithText("加载更多").assertDoesNotExist()
+            assertEmptyTab("全部")
         }
         assertEquals(firstPages + videoPages + listOf("clear", "clear"), requests.toList())
     }
