@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import android.app.Activity
+import android.content.ClipData
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.LinearEasing
@@ -36,13 +37,20 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.AndroidClipboard
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextGeometricTransform
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -61,6 +69,7 @@ import com.example.piliplus.core.designsystem.Dialog
 import com.example.piliplus.core.network.BiliApiClient
 import com.yalantis.ucrop.UCrop
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 private enum class ReplyPanel { Keyboard, Emote, More, Mention, Search }
@@ -98,6 +107,7 @@ internal fun ReplyEditor(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val keyboard = LocalSoftwareKeyboardController.current
         val focusManager = LocalFocusManager.current
+        val window = LocalWindowInfo.current
         val panelHeight = rememberPublishPanelHeight()
         var visible by remember { mutableStateOf(false) }
         var initialFocus by remember { mutableStateOf(true) }
@@ -107,7 +117,7 @@ internal fun ReplyEditor(
         LaunchedEffect(Unit) { visible = true }
         LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
             stopped = true
-            focusManager.clearFocus()
+            focusManager.clearFocus(force = true)
         }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
             if (stopped) {
@@ -115,16 +125,20 @@ internal fun ReplyEditor(
                 resumeCount++
             }
         }
-        LaunchedEffect(panel, resumeCount) {
+        LaunchedEffect(panel, stopped, resumeCount) {
+            if (stopped) return@LaunchedEffect
             if (panel == ReplyPanel.Keyboard) {
                 if (initialFocus) {
                     initialFocus = false
                     delay(300)
-                } else {
-                    withFrameNanos { }
                 }
+                // ON_RESUME can precede the dialog regaining its input window.
+                snapshotFlow { window.isWindowFocused }.first { it }
+                withFrameNanos { }
                 if (stopped) return@LaunchedEffect
                 focus.requestFocus()
+                withFrameNanos { }
+                if (stopped || !window.isWindowFocused) return@LaunchedEffect
                 keyboard?.show()
             } else {
                 focusManager.clearFocus(force = true)
@@ -288,7 +302,17 @@ internal fun ReplyInput(
     onFocused: () -> Unit = {}, edit: (ReplyDraft) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val emoteFontSize = with(LocalDensity.current) { (replyEmoteSize + replyEmotePadding * 2).toSp() }
+    val body = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    val imageStyle = remember(measurer, density, body) {
+        val width = with(density) { (replyEmoteSize + replyEmotePadding * 2).toPx() }
+        val style = SpanStyle(fontSize = with(density) { width.toSp() }, letterSpacing = 0.sp)
+        // An em space's advance depends on the resolved font. Measure it between ordinary runs.
+        val probe = buildAnnotatedString { append("x\u2003x"); addStyle(style, 1, 2) }
+        val advance = measurer.measure(probe, style = body).getBoundingBox(1).width
+        if (advance > 0f) style.copy(textGeometricTransform = TextGeometricTransform(scaleX = width / advance)) else style
+    }
     val onEdit by rememberUpdatedState(edit)
     val field = remember(draft.item?.id) { ReplyField(draft) { onEdit(it) } }
     SideEffect { field.bind(draft) }
@@ -296,15 +320,15 @@ internal fun ReplyInput(
     val scroll = rememberScrollState()
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     val displayed by rememberUpdatedState(draft)
-    val styles = remember(colors.primary, emoteFontSize) {
+    val styles = remember(colors.primary, imageStyle) {
         OutputTransformation {
             val model = displayed
             if (!asCharSequence().contentEquals(model.value.text)) return@OutputTransformation
-            // The raw U+FFFC remains in the draft. One em reserves the image and both insets.
+            // Keep the original placeholder and selection offsets in the draft.
             for (block in model.blocks) if (block.image != null) replace(block.start, block.end, "\u2003")
             for (block in model.blocks) {
                 val style = when {
-                    block.image != null -> SpanStyle(fontSize = emoteFontSize, letterSpacing = 0.sp)
+                    block.image != null -> imageStyle
                     block.emote -> continue
                     else -> SpanStyle(color = colors.primary)
                 }
@@ -312,31 +336,45 @@ internal fun ReplyInput(
             }
         }
     }
-    BasicTextField(
-        state = field.state, inputTransformation = field, outputTransformation = styles, scrollState = scroll,
-        modifier = modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onFocused() },
-        enabled = enabled,
-        onKeyboardAction = onKeyboardAction,
-        textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-        lineLimits = TextFieldLineLimits.MultiLine(4, maxLines),
-        cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it() },
-        decorator = { input ->
-            Box(Modifier.clipToBounds()) {
-                if (draft.value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant, fontSize = 14.sp)
-                input()
-                val measured = layout
-                if (measured != null && measured.layoutInput.text.length == draft.value.text.length) {
-                    for (block in draft.blocks) if (block.image != null) {
-                        val bounds = measured.getBoundingBox(block.start)
-                        AsyncImage(block.image, block.raw, Modifier.absoluteOffset {
-                            IntOffset((bounds.left + replyEmotePadding.toPx()).roundToInt(),
-                                (bounds.center.y - replyEmoteSize.toPx() / 2).roundToInt() - scroll.value)
-                        }.size(replyEmoteSize))
+    val clipboard = LocalClipboard.current
+    val editorClipboard = remember(clipboard) {
+        if (clipboard !is AndroidClipboard) return@remember clipboard
+        // Compose collapses or cuts the selection before writing its visual text in the same event.
+        object : AndroidClipboard by clipboard {
+            override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+                val clip = clipEntry?.clipData?.takeIf { it.itemCount == 1 }
+                val plain = clip?.getItemAt(0)?.text?.let { displayed.clipboardText(it.toString()) }
+                clipboard.setClipEntry(if (plain == null) clipEntry else ClipEntry(ClipData.newPlainText("plain text", plain)))
+            }
+        }
+    }
+    CompositionLocalProvider(LocalClipboard provides editorClipboard) {
+        BasicTextField(
+            state = field.state, inputTransformation = field, outputTransformation = styles, scrollState = scroll,
+            modifier = modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onFocused() },
+            enabled = enabled,
+            onKeyboardAction = onKeyboardAction,
+            textStyle = body,
+            lineLimits = TextFieldLineLimits.MultiLine(4, maxLines),
+            cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it() },
+            decorator = { input ->
+                Box(Modifier.clipToBounds()) {
+                    if (draft.value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant, fontSize = 14.sp)
+                    input()
+                    val measured = layout
+                    if (measured != null && measured.layoutInput.text.length == draft.value.text.length) {
+                        for (block in draft.blocks) if (block.image != null) {
+                            val bounds = measured.getBoundingBox(block.start)
+                            AsyncImage(block.image, block.raw, Modifier.absoluteOffset {
+                                IntOffset((bounds.left + replyEmotePadding.toPx()).roundToInt(),
+                                    (bounds.center.y - replyEmoteSize.toPx() / 2).roundToInt() - scroll.value)
+                            }.size(replyEmoteSize))
+                        }
                     }
                 }
-            }
-        },
-    )
+            },
+        )
+    }
 }
 
 @Composable

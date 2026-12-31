@@ -4,7 +4,6 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.platform.InterceptPlatformTextInput
-import androidx.compose.ui.platform.PlatformTextInputMethodRequest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
@@ -26,6 +25,7 @@ import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.feature.browse.BrowseScreen
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -69,11 +69,14 @@ class ReplyCompositionInputTest {
                 var connection: InputConnection? = null
                 compose.setContent {
                     PiliPlusTheme {
-                        InterceptPlatformTextInput(interceptor = { request, next ->
-                            next.startInputMethod(object : PlatformTextInputMethodRequest {
-                                override fun createInputConnection(outAttributes: EditorInfo): InputConnection =
-                                    request.createInputConnection(outAttributes).also { connection = it }
-                            })
+                        InterceptPlatformTextInput(interceptor = { request, _ ->
+                            // Drive the editor's real connection from one IME. A second writer can finish composition.
+                            val ime = request.createInputConnection(EditorInfo())
+                            connection = ime
+                            try { awaitCancellation() } finally {
+                                if (connection === ime) connection = null
+                                ime.closeConnection()
+                            }
                         }) {
                             BrowseScreen("reply", mapOf("oid" to "123", "type" to "1",
                                 "uploaderName" to "名字", "uploaderMid" to "42"), { _, _ -> }, graph.api,
@@ -121,6 +124,9 @@ class ReplyCompositionInputTest {
                 } else {
                     compose.runOnIdle { assertTrue(checkNotNull(connection).setComposingRegion(4, 5)) }
                     // Observe the composing span in a rendered frame before committing the deletion.
+                    compose.waitUntil("IME composing region on the trailing space", 5_000) {
+                        input.fetchSemanticsNode().config[SemanticsProperties.TextCompositionRange] == TextRange(4, 5)
+                    }
                     assertEditor(before, 7)
                     val layouts = mutableListOf<TextLayoutResult>()
                     input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }

@@ -33,6 +33,18 @@ internal data class ReplyDraft(
         for (block in blocks) if (block.mid != null) putIfAbsent(block.raw, block.mid)
     }
 
+    fun clipboardText(visual: String): String? {
+        val range = value.selection
+        if (range.collapsed || range.length != visual.length) return null
+        val images = blocks.filter { it.image != null && it.start >= range.min && it.end <= range.max }
+        if (images.isEmpty()) return null
+        val text = StringBuilder(value.text.substring(range.min, range.max))
+        for (block in images) text[block.start - range.min] = '\u2003'
+        if (!visual.contentEquals(text)) return null
+        for (block in images.asReversed()) text.replace(block.start - range.min, block.end - range.min, block.raw)
+        return text.toString()
+    }
+
     fun withCrop(index: Int, source: String, result: String): ReplyDraft? {
         if (pictures.getOrNull(index) != source) return null
         return copy(pictures = pictures.toMutableList().also { it[index] = result })

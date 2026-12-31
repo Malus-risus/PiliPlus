@@ -21,6 +21,18 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReplyDraftTest {
+    @Test fun clipboardExpandsOnlySelectedImagesAndPreservesLiteralSpacesAndDisplayedNames() {
+        val draft = ReplyDraft().insertEmote("[外]", "outside").insert("前\u2003").insertEmote("[甲]", "a")
+            .insert("标题 ", "https://example.com ").insert("@名字 ", "名字", mid = 42)
+            .insertEmote("[乙]", "b").insertEmote("[笑]", null).insert("后")
+        val selected = draft.copy(value = draft.value.copy(selection = TextRange(draft.value.text.length - 1, 1)))
+        val visual = "前\u2003\u2003标题 @名字 \u2003[笑]"
+        assertEquals("前\u2003[甲]标题 @名字 [乙][笑]", selected.clipboardText(visual))
+        assertNull(draft.clipboardText(visual))
+        assertNull(selected.clipboardText(visual.replace('前', '另')))
+        assertNull(selected.clipboardText("前\u2003"))
+    }
+
     @Test fun cropReplacesOnlyTheOriginalSelection() {
         val draft = ReplyDraft(pictures = listOf("a", "b", "b"))
         assertEquals(listOf("a", "cropped", "b"), draft.withCrop(1, "b", "cropped")?.pictures)
