@@ -33,6 +33,7 @@ import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -56,6 +57,61 @@ import org.junit.runner.RunWith
 class VideoHistoryReportingTest {
     @get:Rule val compose = createComposeRule()
     private val reports = CopyOnWriteArrayList<Request>()
+    private var expireFirstReport: CountDownLatch? = null
+
+    @Test fun delayedExpiryCannotMoveTheNextPartsReportsOrLocalSavesToTheOldWatchAccount() {
+        val release = CountDownLatch(1)
+        expireFirstReport = release
+        withVideo { player, graph ->
+            try {
+                seekPaused(player, 42, 1_500)
+                clickControl("下一集")
+                awaitPaused(player, 84, 0)
+                assertReports(42 to 1)
+                assertEquals(1_500L, graph.progress.read(BVID, 42))
+                graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+                assertNull(graph.progress.read(BVID, 42))
+                clickControl("播放")
+                val endPosition = awaitEnd(player, 84)
+                assertReports(42 to 1, 84 to 5, 84 to -1, owners = listOf("200", "100", "100"))
+                clickControl("返回")
+                graph.awaitSaved(84, endPosition, "100")
+            } finally {
+                release.countDown()
+            }
+            val accounts = withTimeout(10_000) {
+                graph.sessions.accounts.first { rows -> rows.any { it.mid == 200L && it.needsLogin } }
+            }
+            assertEquals(false, accounts.single { it.mid == 100L }.needsLogin)
+            assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            val dao = graph.database.historyDao()
+            assertEquals(1_500L, dao.progress("200", BVID, 42)?.positionMs)
+            assertNull(dao.progress("100", BVID, 42))
+            assertEquals(3, reports.size)
+        }
+    }
+
+    @Test fun pauseWhileTheVideoIsOpenSuppressesBothReportsButKeepsRoomUntilReplay() {
+        withVideo { player, graph ->
+            assertEquals(true, graph.history.syncHistoryPause(graph.api, true))
+            clickControl("播放")
+            awaitEnd(player)
+            withTimeout(10_000) {
+                graph.database.historyDao().history("200").first { rows ->
+                    rows.any { it.bvid == BVID && it.cid == 42L && it.positionMs > 0 }
+                }
+            }
+            assertReports()
+            assertEquals(false, graph.history.syncHistoryPause(graph.api, false))
+            clickControl("播放")
+            compose.waitUntil("replay after resuming history", 5_000) { compose.runOnUiThread { player.isPlaying } }
+            val endPosition = awaitEnd(player)
+            assertReports(42 to 5, 42 to -1)
+            clickControl("返回")
+            graph.awaitSaved(42, endPosition)
+        }
+        assertReports(42 to 5, 42 to -1)
+    }
 
     @Test fun pausedPartSwitchAndExitReportEachCidOnce() {
         withVideo { player, graph ->
@@ -165,9 +221,11 @@ class VideoHistoryReportingTest {
         reportRestartPhase("video_history", phase)
     }
 
-    private fun awaitEnd(player: MediaController): Long {
-        compose.waitUntil("natural end of CID 42", 10_000) {
-            compose.runOnUiThread { player.playbackState == Player.STATE_ENDED }
+    private fun awaitEnd(player: MediaController, cid: Long = 42): Long {
+        compose.waitUntil("natural end of CID $cid", 15_000) {
+            compose.runOnUiThread {
+                player.playbackState == Player.STATE_ENDED && player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid") == cid
+            }
         }
         val endPosition = compose.runOnUiThread { player.currentPosition }
         assertTrue("Ended at $endPosition ms", endPosition in (DURATION_MS - 1_000)..DURATION_MS)
@@ -208,32 +266,33 @@ class VideoHistoryReportingTest {
         compose.waitForIdle()
     }
 
-    private suspend fun AppGraph.awaitSaved(cid: Long, position: Long) {
+    private suspend fun AppGraph.awaitSaved(cid: Long, position: Long, owner: String = "200") {
         compose.onNodeWithTag("player-surface").assertDoesNotExist()
         withTimeout(10_000) {
-            database.historyDao().history("200").first { rows ->
+            database.historyDao().history(owner).first { rows ->
                 rows.any { it.bvid == BVID && it.cid == cid && it.positionMs == position && it.durationMs == DURATION_MS }
             }
         }
         assertEquals(position, progress.read(BVID, cid))
     }
 
-    private fun assertReports(vararg expected: Pair<Int, Int>) {
+    private fun assertReports(vararg expected: Pair<Int, Int>, owners: List<String> = List(expected.size) { "200" }) {
         compose.waitUntil("heartbeat sequence ${expected.toList()}", 10_000) { reports.size >= expected.size }
-        val actual = reports.map { request ->
+        assertEquals(expected.size, reports.size)
+        val actual = reports.mapIndexed { index, request ->
             assertEquals("POST", request.method)
             assertEquals("https://api.bilibili.com/x/click-interface/web/heartbeat", request.url.toString())
             val session = checkNotNull(request.tag(NetworkSession::class.java))
-            assertEquals("200", session.accessKey)
-            assertEquals("SESSDATA=cookie-200", session.cookieHeader(request.url.toString())
+            assertEquals(owners[index], session.accessKey)
+            assertEquals("SESSDATA=cookie-${owners[index]}", session.cookieHeader(request.url.toString())
                 ?.split("; ")?.single { it.startsWith("SESSDATA=") })
             val form = request.body as FormBody
             assertEquals(5, form.size)
             (0 until form.size).associate { form.name(it) to form.value(it) }
         }
-        assertEquals(expected.map { (cid, seconds) ->
+        assertEquals(expected.mapIndexed { index, (cid, seconds) ->
             mapOf("bvid" to BVID, "cid" to cid.toString(), "type" to "3",
-                "played_time" to seconds.toString(), "csrf" to "csrf-200")
+                "played_time" to seconds.toString(), "csrf" to "csrf-${owners[index]}")
         }, actual)
     }
 
@@ -303,9 +362,16 @@ class VideoHistoryReportingTest {
                 "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
             else -> "{}"
         }
-        val body = if (failSecondPart && request.url.encodedPath == BiliEndpoints.ugcUrl && request.url.queryParameter("cid") == "84") {
-            """{"code":-500,"message":"第二分P加载失败"}"""
-        } else """{"code":0,"data":$data}"""
+        val gate = expireFirstReport
+        val body = when {
+            gate != null && reports.firstOrNull() === request -> {
+                check(gate.await(45, TimeUnit.SECONDS))
+                """{"code":-101,"message":"登录已失效"}"""
+            }
+            failSecondPart && request.url.encodedPath == BiliEndpoints.ugcUrl && request.url.queryParameter("cid") == "84" ->
+                """{"code":-500,"message":"第二分P加载失败"}"""
+            else -> """{"code":0,"data":$data}"""
+        }
         Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
             .body(body.toResponseBody()).build()
     }.build()
