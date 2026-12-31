@@ -6,6 +6,7 @@ import com.example.piliplus.core.network.int
 import com.example.piliplus.core.network.long
 import com.example.piliplus.core.network.obj
 import com.example.piliplus.core.network.string
+import com.example.piliplus.feature.browse.watchLaterArguments
 import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
@@ -165,7 +166,7 @@ private fun JsonObject.mineCard(tab: MineTab): MineCard {
     }
     return MineCard(
         title, cover,
-        target = if (history) historyTarget(record, offline) else laterTarget(),
+        target = if (history) historyTarget(record, offline) else watchLaterArguments()?.let { MineTarget("video", it) },
         notice = if (offline) "直播未开播" else null,
         badge = badge,
         badgeStyle = when {
@@ -218,32 +219,6 @@ private fun JsonObject.historyTarget(record: JsonObject, offline: Boolean): Mine
                 if ("bvid" !in this && "aid" !in this) return null
                 if (record.long("cid") > 0) put("cid", record.string("cid"))
                 else if (record.int("page") > 0) put("p", record.string("page"))
-            }
-        }
-    }
-    return MineTarget("video", args)
-}
-
-private fun JsonObject.laterTarget(): MineTarget? {
-    val args = buildMap {
-        when {
-            boolean("is_pugv") -> {
-                if (long("aid") <= 0) return null
-                put("videoType", "pugv")
-                put("seasonId", string("aid"))
-            }
-            boolean("is_pgc") -> {
-                val episode = obj("bangumi").long("ep_id")
-                if (episode > 0) put("epId", episode.toString())
-                else putAll(episodeArgs(string("redirect_url")) ?: return null)
-                put("viewLater", "true")
-            }
-            else -> {
-                if (long("aid") > 0) put("aid", string("aid"))
-                if (string("bvid").isNotBlank()) put("bvid", string("bvid"))
-                if ("bvid" !in this && "aid" !in this) return null
-                if (long("cid") > 0) put("cid", string("cid"))
-                put("viewLater", "true")
             }
         }
     }

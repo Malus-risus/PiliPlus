@@ -496,37 +496,17 @@ internal class BrowseLibrarySource(
         val subtitle = if (bangumi.isNotEmpty() && seasonTitle.isNotBlank()) entry.str("title").replaceFirst("${seasonTitle} ", "")
             else ""
         val isPugv = entry.flag("is_pugv") == true
-        val isPgc = entry.flag("is_pgc") == true
-        val args = buildMap {
-            putAll(parsed.arguments)
-            put("viewLater", "true")
-            if (isPugv && aid.isNotBlank()) {
-                put("videoType", "pugv")
-                put("seasonId", aid)
-            }
-            if (isPgc) {
-                val epId = firstText(bangumi.str("ep_id"), bangumi.str("episode_id"), parsed.arguments["epid"].orEmpty())
-                if (epId.isNotBlank()) {
-                    put("epId", epId)
-                    put("epid", epId)
-                } else {
-                    browseUrlDestination(entry.str("redirect_url"))?.let { (route, redirectArgs) ->
-                        if (route == "video") putAll(redirectArgs)
-                    }
-                }
-            }
-        }
+        val args = entry.watchLaterArguments()
         val metadata = parsed.metadata.copy(
             badge = firstText(parsed.metadata.badge, if (isPugv) "课堂" else ""),
             progressSeconds = entry.str("progress").toDoubleOrNull() ?: parsed.metadata.progressSeconds,
             pubdate = entry.str("pubdate").toLongOrNull() ?: parsed.metadata.pubdate,
         )
-        val destination = if (isPugv || isPgc || bvid.isNotBlank() || aid.isNotBlank()) "video" else parsed.destination
         return parsed.copy(
             id = firstText(bvid, aid, parsed.id),
             subtitle = subtitle,
-            destination = destination,
-            arguments = args,
+            destination = if (args == null) null else "video",
+            arguments = args.orEmpty(),
             metadata = metadata,
         )
     }
@@ -625,6 +605,25 @@ internal class BrowseLibrarySource(
         const val PAGE_SIZE = 20
         val FAVORITE_ORDERS = setOf("mtime", "view", "pubtime")
         val LATER_VIEWED = setOf("0", "1", "2")
+    }
+}
+
+/** onPushLater handles courses and episodes before the optional UGC queue callback. */
+fun JsonObject.watchLaterArguments(): Map<String, String>? {
+    val aid = number("aid").takeIf { it > 0 }
+    if (flag("is_pugv") == true) return aid?.let { mapOf("videoType" to "pugv", "seasonId" to it.toString()) }
+    if (flag("is_pgc") == true) {
+        val ep = obj("bangumi").number("ep_id")
+        val target = if (ep > 0) mapOf("epId" to ep.toString()) else episodeArgs(str("redirect_url")) ?: return null
+        return target + ("viewLater" to "true")
+    }
+    val bvid = str("bvid")
+    if (aid == null && bvid.isBlank()) return null
+    return buildMap {
+        aid?.let { put("aid", it.toString()) }
+        if (bvid.isNotBlank()) put("bvid", bvid)
+        if (number("cid") > 0) put("cid", str("cid"))
+        put("viewLater", "true")
     }
 }
 

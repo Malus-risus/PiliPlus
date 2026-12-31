@@ -15,6 +15,7 @@ internal fun BrowseItem.withLibraryPlayback(
 ): BrowseItem {
     val favorite = route == "favSearch" || route == "favoriteFolder"
     if (!favorite && route != "laterSearch" && route != "later") return this
+    if (!favorite && ("seasonId" in arguments || "epid" in arguments || raw.flag("is_pgc") == true)) return this
     if (destination != "video" || (!enablePlayAll && route != "favSearch") ||
         arguments.containsKey("epId") || arguments["videoType"] == "pugv") return this
     val id = args[if (favorite) "mediaId" else "mid"]?.toLongOrNull()?.takeIf { it > 0 } ?: return this

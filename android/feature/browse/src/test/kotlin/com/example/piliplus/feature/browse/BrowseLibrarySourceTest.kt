@@ -798,6 +798,46 @@ class BrowseLibrarySourceTest {
         assertEquals("false", video.withLibraryPlayback("laterSearch", args, 0, true).arguments["isContinuePlaying"])
     }
 
+    @Test fun watchLaterEpisodeAndCourseRowsBypassTheUgcQueueInBothListAndSearch() = runBlocking {
+        val page = """{"code":0,"data":{"count":6,"list":[
+            {"aid":1,"cid":10,"is_pgc":true,"bangumi":{"ep_id":11},"redirect_url":"/play/ep99"},
+            {"aid":2,"cid":20,"is_pgc":true,"redirect_url":"https://www.bilibili.com/bangumi/play/ep12"},
+            {"aid":3,"cid":30,"is_pgc":true,"redirect_url":"https://www.bilibili.com/bangumi/play/ss42"},
+            {"aid":4,"bvid":"BV4","cid":40,"is_pgc":true,"redirect_url":"https://www.bilibili.com/video/av4"},
+            {"aid":5,"cid":50,"is_pugv":true},
+            {"aid":6,"bvid":"BV6","cid":60}
+        ]}}"""
+        val episodes = """{"code":0,"result":{"season_id":42,"user_status":{"progress":{"last_ep_id":12}},"episodes":[
+            {"ep_id":11,"cid":110,"bvid":"BV11"},{"ep_id":12,"cid":120,"bvid":"BV12"}]}}"""
+        val course = """{"code":0,"data":{"season_id":5,"user_status":{"progress":{"last_ep_id":52}},"episodes":[
+            {"id":51,"aid":5,"cid":510},{"id":52,"aid":170001,"cid":520}]}}"""
+        for (route in listOf("later", "laterSearch")) {
+            val fixture = Fixture(page, episodes, episodes, episodes, course)
+            val source = BiliBrowseDataSource(BiliRepository(BiliApiClient(session = fixture.session, client = fixture.client)))
+            val filters = if (route == "later") mapOf("viewed" to "2") else mapOf("keyword" to "视频")
+            val rows = source.load(request("later", filters = filters)).items
+            val targets = rows.mapIndexed { index, row ->
+                val item = row.withLibraryPlayback(route, mapOf("mid" to "42", "count" to "6"), index, true)
+                if (index < 5) assertEquals(row, item)
+                source.resolveDestination(item, 42)
+            }
+            assertEquals(listOf("video", "video", "video", null, "video", "video"), targets.map { it?.first })
+            listOf(11, 12, 12).forEachIndexed { index, id ->
+                assertEquals(mapOf("videoType" to "pgc", "viewLater" to "true", "seasonId" to "42",
+                    "epId" to "$id", "epid" to "$id", "cid" to "${id}0", "bvid" to "BV$id", "cover" to "", "title" to ""),
+                    targets[index]?.second)
+            }
+            assertEquals(mapOf("videoType" to "pugv", "seasonId" to "5", "epId" to "52", "epid" to "52",
+                "aid" to "170001", "cid" to "520", "bvid" to "BV17x411w7KC", "cover" to ""), targets[4]?.second)
+            assertEquals(mapOf("sourceType" to "watchLater", "mediaId" to "42", "oid" to "6", "count" to "6",
+                "desc" to "false", "isContinuePlaying" to "true", "favTitle" to "稍后再看", "aid" to "6",
+                "bvid" to "BV6", "cid" to "60", "cover" to "", "title" to "视频", "isVertical" to "false"), targets[5]?.second)
+            assertEquals(listOf("/pgc/view/web/season?ep_id=11", "/pgc/view/web/season?ep_id=12",
+                "/pgc/view/web/season?season_id=42", "/pugv/view/web/season?season_id=5"),
+                fixture.libraryRequests().drop(1).map { it.url.encodedPath + "?" + it.url.encodedQuery })
+        }
+    }
+
     @Test fun watchLaterRowsAndPlayAllUseTheOriginalDisplayRatioEvenBeforeVideoDetailsLoad() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"count":2,"list":[
             {"aid":1,"bvid":"BV1","cid":11,"dimension":{"width":1200,"height":900,"rotate":1}},

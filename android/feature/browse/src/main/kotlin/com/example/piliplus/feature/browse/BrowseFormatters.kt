@@ -32,6 +32,14 @@ internal fun browseIsVerticalFromUri(value: String): Boolean {
     return if (parameters["player_rotate"] == "1") width > height else height > width
 }
 
+private val episodeLink = Regex("(ep|ss)([0-9]+)")
+
+internal fun episodeArgs(uri: String): Map<String, String>? {
+    val (kind, id) = episodeLink.find(uri)?.destructured ?: return null
+    if ((id.toLongOrNull() ?: 0L) <= 0L) return null
+    return mapOf((if (kind == "ss") "seasonId" else "epId") to id)
+}
+
 /** Keep season/episode URLs and app schemes playable through the existing video contract. */
 internal fun browseUrlDestination(value: String): Pair<String, Map<String, String>>? {
     if (value.isBlank()) return null
