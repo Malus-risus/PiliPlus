@@ -309,7 +309,11 @@ internal class BrowseLibrarySource(
             "view_at" to last.str("view_at"),
         )
         val hasMore = items.isNotEmpty() && cursor.isNotEmpty() && cursor != request.cursor
-        return BrowsePage(items, cursor = cursor, hasMore = hasMore, advancePage = items.isNotEmpty(), retainDuplicates = true)
+        val tabs = if (type != "all" || request.page != 1) emptyList() else BrowseParsers.objects(data, "tab")
+            .map { it.str("type") to it.str("name") }
+            .filter { (id, label) -> id.isNotBlank() && id != "all" && label.isNotBlank() }.distinctBy { it.first }
+        return BrowsePage(items, cursor = cursor, hasMore = hasMore, advancePage = items.isNotEmpty(),
+            retainDuplicates = true, historyTabs = tabs)
     }
 
     private suspend fun createFolder(action: BrowseAction): BrowseActionResult {

@@ -49,7 +49,7 @@ internal fun LaterScreen(
     val owner = mid?.toString().orEmpty()
     fun playback(index: Int) = mapOf("mid" to owner, "count" to count, "asc" to states[index].filters["asc"].orEmpty())
     var clear by remember(vm) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(vm) { vm.visitLater() }
+    LaunchedEffect(vm) { vm.visitTab() }
     tabs.forEachIndexed { index, tab ->
         LibraryEffects("later", tab, states[index], selections[index], feedback, navigate)
         LaunchedEffect(tab, states[index].loading) {

@@ -69,6 +69,7 @@ data class BrowsePage(
     val replyTitle: String? = null,
     val removedReplies: List<BrowseItem> = emptyList(),
     val replyUpperMid: Long = 0,
+    val historyTabs: List<Pair<String, String>> = emptyList(),
 )
 
 data class BrowseState(
@@ -98,6 +99,9 @@ data class BrowseState(
     val removedReplies: List<BrowseItem> = emptyList(),
     val replyUpperMid: Long = 0,
     val feedUnread: Map<String, Long> = emptyMap(),
+    val historyPaused: Boolean = false,
+    val historyPauseTarget: Boolean? = null,
+    val historyTabs: List<Pair<String, String>> = emptyList(),
 ) {
     internal val featuredReplies: Boolean get() = replyTitle == "精选评论"
     internal val threadReady: Boolean get() = replyTree != null
@@ -170,7 +174,7 @@ object BrowseRoutes {
         "favorite" -> "我的收藏"
         "favoriteFolder" -> "收藏内容"
         "later" -> "稍后再看"
-        "history" -> "观看历史"
+        "history" -> "观看记录"
         "message" -> "消息"
         "whisper" -> "消息"
         "whisperDetail" -> "私信会话"

@@ -3,7 +3,9 @@ package com.example.piliplus.feature.browse
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.network.ApiException
+import com.example.piliplus.core.network.BiliApiClient
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -341,6 +343,7 @@ open class BrowseViewModel(
                         page = if (folded) old.page else result.nextPage?.minus(1) ?: page,
                         cursor = if (folded) old.cursor else result.cursor.toMap(),
                         totalResults = total,
+                        historyTabs = old.historyTabs.ifEmpty { result.historyTabs.toList() },
                         foldToken = if (folded) null else result.foldToken ?: old.foldToken,
                         foldText = if (folded) null else result.foldText ?: old.foldText,
                         notice = if (folded && !old.fetchingThread) result.foldTitle ?: old.notice else old.notice,
@@ -633,7 +636,65 @@ open class BrowseViewModel(
 
     internal fun replyNotice(text: String) = mutableState.update { it.copy(notice = text) }
 
+    internal fun promptHistoryPause(target: Boolean?) {
+        if (!state.value.busy) mutableState.update { it.copy(historyPauseTarget = target) }
+    }
+
+    internal fun syncHistoryPause(history: LocalHistoryRepository, api: BiliApiClient, owner: BrowseViewModel,
+        confirm: Boolean = false) {
+        if (route != "history") return
+        val target = if (confirm) owner.state.value.historyPauseTarget ?: return else null
+        if (confirm) {
+            if (state.value.busy) return
+            mutableState.update { it.copy(busy = true, notice = null) }
+        }
+        viewModelScope.launch {
+            try {
+                val paused = history.syncHistoryPause(api, target) ?: return@launch
+                owner.mutableState.update { it.copy(historyPaused = paused) }
+                if (confirm) mutableState.update { it.copy(notice = if (paused) "暂停观看历史" else "恢复观看历史") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(notice = failure.message ?: "操作失败，请重试") }
+            } finally {
+                if (confirm) {
+                    owner.mutableState.update { it.copy(historyPauseTarget = null) }
+                    mutableState.update { it.copy(busy = false) }
+                }
+            }
+        }
+    }
+
+    private fun clearHistoryRows() {
+        generation++
+        loadJob?.cancel()
+        failedCursor = null
+        nextPage = 1
+        mutableState.update { BrowseState(filters = it.filters, hasMore = false, totalResults = 0,
+            historyPaused = it.historyPaused, historyTabs = it.historyTabs) }
+    }
+
+    internal fun clearHistory(tabs: List<BrowseViewModel>) {
+        if (route != "history" || state.value.busy || this !in tabs || tabs.any { it.route != route }) return
+        mutableState.update { it.copy(busy = true, notice = null) }
+        viewModelScope.launch {
+            try {
+                val result = source.perform(BrowseAction("clearHistory", route, arguments, currentMid = currentMid))
+                tabs.forEach { it.clearHistoryRows() }
+                mutableState.update { it.copy(notice = result.message) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                mutableState.update { it.copy(notice = failure.message ?: "操作失败，请重试") }
+            } finally {
+                mutableState.update { it.copy(busy = false) }
+            }
+        }
+    }
+
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
+        if (name == "clearHistory") return clearHistory(listOf(this))
         if (mutableState.value.busy) return
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         val unblock = route == "blacklist" && name == "unblock"
@@ -686,13 +747,6 @@ open class BrowseViewModel(
                     // The next page still uses the same cursor. Reload an empty list only if no page is in flight.
                     val current = state.value
                     if (current.items.isEmpty() && current.hasMore && !current.loadingMore) refresh()
-                }
-                if (route == "history" && name == "clearHistory") {
-                    generation++
-                    loadJob?.cancel()
-                    failedCursor = null
-                    nextPage = 1
-                    mutableState.update { BrowseState(filters = it.filters, hasMore = false, totalResults = 0) }
                 }
                 if (name == "cleanFolder" && result.refresh) {
                     mutableState.update { it.copy(notice = result.message) }

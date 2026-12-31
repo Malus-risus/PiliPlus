@@ -1061,7 +1061,7 @@ private fun AppDestination(
                         onBack = onBack,
                     )
                 } }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "dynamicDetail", "popularWeekly")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "dynamicDetail", "popularWeekly")) browse()
                 else if (name == "following") key(replyRoleKey) {
                     val mid = route.followingMid(main?.mid)
                     val owner = mid != null && mid == main?.mid

@@ -646,7 +646,7 @@ class BrowseLibrarySourceTest {
             withTimeout(5000) {
                 val vm = LibrarySearchViewModel.create(BiliApiClient(session = fixture.session, client = fixture.client),
                     "later", mapOf("viewed" to "2"), 42L)
-                vm.visitLater()
+                vm.visitTab()
                 val rows = vm.state.first { !it.loading }.items
                 vm.removeLater(rows.last())
                 assertEquals("失败", vm.selection.first { !it.working }.notice)
@@ -940,6 +940,17 @@ class BrowseLibrarySourceTest {
         }
         assertFalse(item.copy(raw = json("""{"badge":"番剧"}""")).canQueueHistory())
         assertFalse(item.copy(raw = json("""{"tag_name":"原创动画"}""")).canQueueHistory())
+    }
+
+    @Test fun onlyTheUnfilteredFirstPageSuppliesOrderedHistoryTabs() = runBlocking {
+        val response = """{"code":0,"data":{"tab":[{"type":"custom","name":"分类"},
+            {"type":"all","name":"全量"},{"name":"无类型"},{"type":"custom","name":"重复"},
+            {"type":"archive","name":"视频"}],"list":[]}}"""
+        val source = Fixture(response, response, response).source
+        assertEquals(listOf("custom" to "分类", "archive" to "视频"),
+            source.load("history", request("history")).historyTabs)
+        assertTrue(source.load("history", request("history", filters = mapOf("type" to "archive"))).historyTabs.isEmpty())
+        assertTrue(source.load("history", request("history", page = 2)).historyTabs.isEmpty())
     }
 
     @Test fun historyUsesCursorFromLastItemAndSearchUsesBusinessAll() = runBlocking {

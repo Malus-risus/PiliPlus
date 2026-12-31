@@ -211,11 +211,11 @@ internal class LibrarySearchViewModel private constructor(
 
     private var visited = false
 
-    fun visitLater() {
-        if (!visited) {
-            visited = true
-            refresh()
-        }
+    fun visitTab(): Boolean {
+        if (visited) return false
+        visited = true
+        refresh()
+        return true
     }
 
     fun clearLater(type: Int?, tabs: List<LibrarySearchViewModel>) {
@@ -307,7 +307,7 @@ internal class LibrarySearchViewModel private constructor(
             val scope = when (route) {
                 "favorite" -> "favorite"
                 "favSearch", "favoriteFolder" -> "favoriteFolder"
-                "historySearch" -> "history"
+                "history", "historySearch" -> "history"
                 "later", "laterSearch" -> "later"
                 else -> error("未知搜索范围")
             }
@@ -321,7 +321,7 @@ internal class LibrarySearchViewModel private constructor(
             // Guarded pages verify the current roles at dispatch, including on delayed confirmation.
             val source = BiliRepository(if (checksMain) api else api.boundTo(path))
             val filters = when (route) {
-                "favoriteFolder", "later" -> args
+                "favoriteFolder", "later", "history" -> args
                 "favSearch" -> args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
                 else -> emptyMap()
             }

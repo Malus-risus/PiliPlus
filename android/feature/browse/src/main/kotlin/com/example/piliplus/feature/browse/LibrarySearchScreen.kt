@@ -119,7 +119,7 @@ internal fun LibrarySelectionBar(route: String, vm: LibrarySearchViewModel, coun
         actions = {
             TextButton(onClick = vm::selectAll) { Text("全选") }
             LibraryEdit.entries.forEach { edit ->
-                if (route != "historySearch" || edit == LibraryEdit.DELETE) {
+                if (route != "historySearch" && route != "history" || edit == LibraryEdit.DELETE) {
                     TextButton(onClick = { vm.prepare(edit) }) {
                         Text(edit.label, color = if (edit == LibraryEdit.DELETE) MaterialTheme.colorScheme.error
                             else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -143,17 +143,18 @@ internal fun LibraryGrid(
     val selecting = checked.isNotEmpty()
     val currentQuery by rememberUpdatedState(query)
     val later = route == "later" || route == "laterSearch"
+    val history = route == "history" || route == "historySearch"
     var removal by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var cover by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     BoxWithConstraints(modifier.fillMaxSize()) {
         val columns = kotlin.math.ceil(maxWidth.value / (2 * smallCardWidth.coerceAtLeast(1f))).toInt().coerceAtLeast(1)
         LazyVerticalGrid(GridCells.Fixed(columns), state = list, modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (route == "later" && state.items.isEmpty() && state.error == null &&
-                (state.loading || state.totalResults == null)) items(10) {
+            if ((route == "later" || route == "history") && state.items.isEmpty() && state.error == null &&
+                (state.loading || route == "later" && state.totalResults == null)) items(10) {
                 BrowseFeedSkeleton(horizontal = true, modifier = Modifier.fillMaxWidth().height(110.dp))
             } else if (state.items.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                if (route == "later") BrowseFeedError(state.error, onRetry = vm::retry)
+                if (route == "later" || route == "history") BrowseFeedError(state.error, onRetry = vm::retry)
                 else if (state.loading || state.loadingMore || state.filters["keyword"] == null) BrowseFeedError()
                 else if (route == "historySearch" && state.error != null) BrowseFeedError(state.error, onRetry = vm::retry)
                 else BrowseFeedError(state.error, onRetry = submit)
@@ -168,19 +169,21 @@ internal fun LibraryGrid(
                 fun toggle() = vm.toggleSelection(item)
                 Box {
                     HorizontalFeedCard(item, navigate,
-                        Modifier.fillMaxWidth().height(110.dp), libraryRoute = route, checked = later && item in checked,
+                        Modifier.fillMaxWidth().height(110.dp), libraryRoute = route, checked = item in checked,
                         onClick = {
                             if (selecting) toggle()
                             else vm.open(item.withLibraryPlayback(route, args, index, enablePlayAll))
                         }) {
                         if (!vm.canEdit) cover = item else if (!selecting) toggle()
                     }
-                    if (!selecting && route == "historySearch") key(item.rowId) {
+                    if (!selecting && history) key(item.rowId) {
                         HistoryItemMenu(item, navigate, onAddLater = { vm.historyAction(item, delete = false) },
-                            onDelete = { vm.historyAction(item, delete = true) }, modifier = Modifier.align(Alignment.TopEnd))
+                            onDelete = {
+                                if (route == "history") vm.perform("removeHistory", item)
+                                else vm.historyAction(item, delete = true)
+                            },
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp))
                     }
-                    if (selecting && !later) Checkbox(checked = item in checked, onCheckedChange = { toggle() },
-                        modifier = Modifier.align(Alignment.TopEnd))
                     if (later) TooltipBox(
                         modifier = Modifier.align(Alignment.BottomEnd).offset(x = (-12).dp, y = 3.dp),
                         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
@@ -192,14 +195,15 @@ internal fun LibraryGrid(
                     }
                 }
             }
-            if (state.items.isNotEmpty() && state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
+            if (route != "history" && state.items.isNotEmpty() && state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
                 BrowseFeedError(state.error, onRetry = vm::retry)
             }
         }
     }
-    LaunchedEffect(vm, state.items.size, state.items.lastOrNull()?.rowId, state.hasMore, state.error) {
+    val pageError = state.error.takeUnless { route == "history" }
+    LaunchedEffect(vm, state.items.size, state.items.lastOrNull()?.rowId, state.hasMore, pageError) {
         val count = state.items.size
-        if (count > 0 && state.hasMore && state.error == null) {
+        if (count > 0 && state.hasMore && pageError == null) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index == count - 1 }
                 .collect { visible ->
                     if (visible) {
@@ -233,7 +237,7 @@ internal fun HistoryItemMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier) {
-        IconButton(onClick = { expanded = true }) {
+        IconButton(onClick = { expanded = true }, modifier = Modifier.size(29.dp)) {
             Icon(Icons.Outlined.MoreVert, "功能菜单", Modifier.size(18.dp))
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {

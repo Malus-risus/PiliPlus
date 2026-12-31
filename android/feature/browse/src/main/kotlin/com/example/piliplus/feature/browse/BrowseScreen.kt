@@ -44,7 +44,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -181,6 +180,13 @@ fun BrowseScreen(
         key(currentMid, args) {
             FavoriteScreen(args, navigate, api, currentMid, dataSource, modifier, searchFeedback, smallCardWidth,
                 refreshDisplacement, folderImage, folderResult, onFolderResultConsumed)
+        }
+        return
+    }
+    if (normalized == "history") {
+        key(currentMid, sessionKey) {
+            HistoryScreen(api, currentMid, dataSource, sessionKey, searchHistory, searchFeedback,
+                smallCardWidth, modifier, navigate, onBack)
         }
         return
     }
@@ -851,7 +857,7 @@ private fun BrowseControls(
         "home", "hot", "rank", "zone", "pgc", "bangumi", "cinema", "liveHome" ->
             BrowseHomeTab.entries.map { it.route to it.label }
         "popularWeekly", "popularPrecious" -> emptyList()
-        "history", "subscription" -> listOf(
+        "subscription" -> listOf(
             "favorite" to "收藏", "later" to "稍后看", "history" to "历史", "subscription" to "订阅",
         )
         "member", "memberVideos", "memberDynamics", "following", "fans", "followGroups", "blacklist" -> listOf(
@@ -885,29 +891,18 @@ private fun BrowseControls(
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
         )) { if (it == "sys") navigate("/sysMsg", emptyMap()) else vm.filters(mapOf("type" to it)) }
-        "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
-            "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",
-        )) { vm.filters(mapOf("type" to it)) }
         "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
-    if (showTopBar || showRefreshControl || route in setOf("followGroups", "history")) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    if (showTopBar || showRefreshControl || route == "followGroups") Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showTopBar) {
             Text(firstText(args["name"].orEmpty(), BrowseRoutes.title(route)), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         } else {
             Spacer(Modifier.weight(1f))
         }
-        if (route == "history") {
-            IconButton(onClick = { navigate("historySearch", emptyMap()) }) {
-                Icon(Icons.Outlined.Search, "搜索", Modifier.size(22.dp))
-            }
-        }
         when (route) {
             "followGroups" -> TextButton(onClick = {
                 prompt(ActionPrompt("createGroup", "新建关注分组", fields = listOf("name" to "分组名")))
             }, enabled = "createGroup" in vm.capabilities) { Text("新建") }
-            "history" -> TextButton(onClick = {
-                prompt(ActionPrompt("clearHistory", "提示", message = "啊叻？你要清空历史记录功能吗？", confirm = "确认清空"))
-            }, enabled = "clearHistory" in vm.capabilities) { Text("清空观看记录") }
         }
         if (showRefreshControl) TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
     }
@@ -933,9 +928,9 @@ private fun BrowseCard(
     onDynamicMore: (() -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
-    val clickable = if ((item.destination != null || (route == "history" && item.raw.offlineHistoryRoom())) &&
+    val clickable = if (item.destination != null &&
         !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
-        if (route == "history") vm.open(item) else item.destination?.let { navigate(it, item.arguments) }
+        navigate(item.destination, item.arguments)
     } else Modifier
     OutlinedCard(
         Modifier.fillMaxWidth().then(clickable),
@@ -975,10 +970,7 @@ private fun BrowseCard(
                     }
                 }
             }
-            if (route == "history") {
-                HistoryItemMenu(item, navigate, onAddLater = { vm.perform("addLater", item) },
-                    onDelete = { vm.perform("removeHistory", item) }, modifier = Modifier.align(Alignment.End))
-            } else CardActions(item, route, currentMid, vm, navigate, prompt)
+            CardActions(item, route, currentMid, vm, navigate, prompt)
         }
     }
 }
