@@ -48,6 +48,9 @@ class LivePlaybackViewModelTest {
     private val requests = CopyOnWriteArrayList<String>()
     private val actions = Channel<RecordedRequest>(Channel.UNLIMITED)
     private val historyRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
+    private val tokenRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
+    private val cancelledTokens = Channel<Unit>(Channel.UNLIMITED)
+    @Volatile private var holdTokens: CountDownLatch? = null
     private val medalRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
     private val cancelledSends = Channel<String>(Channel.UNLIMITED)
     private val releaseOldSend = CountDownLatch(1)
@@ -84,7 +87,11 @@ class LivePlaybackViewModelTest {
                         """{"room_info":{"room_id":99,"title":"Live","uid":71}}"""
                     }
                     "/xlive/web-room/v2/index/getRoomPlayInfo" -> """{"room_id":99,"live_status":${if (stopped) 0 else 1},"playurl_info":{"playurl":{"g_qn_desc":[{"qn":400,"desc":"服务器蓝光"}],"stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"codec_name":"avc","current_qn":400,"accept_qn":[10000,400],"base_url":"/live.m3u8","url_info":[{"host":"https://media.invalid","extra":""}]}]}]}]}}}"""
-                    "/xlive/web-room/v1/index/getDanmuInfo" -> """{"token":"","host_list":[]}"""
+                    TOKEN_PATH -> {
+                        tokenRequests.trySend(request)
+                        holdTokens?.let { check(it.await(20, TimeUnit.SECONDS)) }
+                        """{"token":"","host_list":[]}"""
+                    }
                     "/xlive/web-room/v1/index/getInfoByUser" -> viewerInfo
                     "/xlive/app-ucenter/v1/fansMedal/user_medal_info" -> {
                         medalRequests.trySend(request)
@@ -103,6 +110,7 @@ class LivePlaybackViewModelTest {
         server.start()
         transport = OkHttpClient.Builder().eventListener(object : EventListener() {
             override fun callFailed(call: Call, ioe: IOException) {
+                if (call.isCanceled() && call.request().url.encodedPath == TOKEN_PATH) cancelledTokens.trySend(Unit)
                 if (call.isCanceled() && call.request().url.encodedPath == SEND_PATH) {
                     cancelledSends.trySend(SEND_PATH)
                 }
@@ -322,11 +330,49 @@ class LivePlaybackViewModelTest {
         assertEquals("1", form(action(LIKE_PATH, "new"))["click_time"])
     }
 
+    @Test fun pausedOrCoveredRoomCancelsPendingChatAndResumesOnlyWithTheCurrentWatchAccount() = runBlocking(main) {
+        val release = CountDownLatch(1)
+        holdTokens = release
+        suspend fun expectToken(account: String) {
+            val token = withTimeout(5_000) { tokenRequests.receive() }
+            assertEquals("99", requireNotNull(token.url).queryParameter("id"))
+            assertEquals("SESSDATA=fixture-$account", token.headers["Cookie"])
+        }
+        try {
+            model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "watch")
+            model.load(1, 10000)
+            assertNull(loaded().error)
+            assertTrue(tokenRequests.tryReceive().isFailure)
+            model.onStreamPlaybackChanged(true)
+            model.onStreamPlaybackChanged(true)
+            expectToken("watch")
+            val row = withTimeout(5_000) { model.state.first { it.chats.isNotEmpty() } }.chats.single()
+            model.onStreamPlaybackChanged(false)
+            withTimeout(5_000) { cancelledTokens.receive() }
+            assertEquals(listOf(row), model.state.value.chats)
+            model.onStreamPlaybackChanged(true)
+            expectToken("watch")
+            model.onRoomCovered()
+            withTimeout(5_000) { cancelledTokens.receive() }
+            assertEquals(listOf(row), model.state.value.chats)
+            model.bindMain("a", ::mainApi, mid = 42, heartbeatId = "new")
+            assertTrue(model.state.value.chats.isEmpty())
+            assertTrue(tokenRequests.tryReceive().isFailure)
+            model.onStreamPlaybackChanged(true)
+            expectToken("new")
+            assertEquals(3, requests.count { it.startsWith(TOKEN_PATH) })
+            model.onRoomCovered()
+            withTimeout(5_000) { cancelledTokens.receive() }
+        } finally { release.countDown() }
+    }
+
     @Test fun historyOnlyPopulatesSuperChatButRealtimeAlsoReachesChatAndReportsAsMain() = runBlocking(main) {
         scHistory = """{"list":[$SC_ITEM]}"""
         viewerInfo = """{"medal":{"up_medal":{}},"shield_info":{"keyword_list":["SC"],"shield_user_list":[{"uid":42}]}}"""
         model.bindMain("a", ::mainApi, mid = 66, heartbeatId = "watch")
         model.load(1, 10000)
+        assertNull(loaded().error)
+        model.onStreamPlaybackChanged(true)
         val request = withTimeout(5_000) { historyRequests.receive() }
         assertEquals("room_id=99", requireNotNull(request.url).query)
         assertEquals("SESSDATA=fixture-watch", request.headers["Cookie"])
@@ -447,6 +493,7 @@ class LivePlaybackViewModelTest {
         model.bindMain("a", ::mainApi)
         model.load(1, 10000)
         assertNull(loaded().error)
+        model.onStreamPlaybackChanged(true)
         return withTimeout(5_000) { model.state.first { it.chats.isNotEmpty() } }.chats.single() as LiveChat
     }
 
@@ -515,6 +562,7 @@ class LivePlaybackViewModelTest {
 
     private companion object {
         const val ENTRY_PATH = "/xlive/web-room/v1/index/roomEntryAction"
+        const val TOKEN_PATH = "/xlive/web-room/v1/index/getDanmuInfo"
         const val SEND_PATH = "/msg/send"
         const val SHIELD_PATH = "/liveact/shield_user"
         const val REPORT_PATH = "/xlive/web-ucenter/v1/dMReport/Report"
