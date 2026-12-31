@@ -722,6 +722,9 @@ private fun AppDestination(
                 videoDanmaku = graph.videoDanmaku,
                 onManageDanmaku = { navigate("danmakuBlock", emptyMap()) },
                 mediaArguments = args,
+                watchLaterApi = remember(graph, route.mainOwnerKey, replyRoleKey) {
+                    route.mainOwnerKey?.takeIf { it == replyRoleKey }?.let { graph.apiWhileMain(it) }
+                },
                 mediaCover = { raw, addLater, dismiss ->
                     com.example.piliplus.feature.browse.MediaListCoverDialog(raw, graph.api, addLater, dismiss)
                 },

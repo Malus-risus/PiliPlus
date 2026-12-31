@@ -66,6 +66,36 @@ class LaterSearchNavigationTest {
 
     @Test fun sameMidNewCredentialsDropBatchConfirmation() = changeOwner(reimport = true, batch = true)
 
+    @Test fun videoKeepsItsPlaceButDropsTheOldQueueWhenMainChanges() = checkQueues(reimport = false)
+
+    @Test fun renewedCredentialsCannotInheritTheOldVideoQueue() = checkQueues(reimport = true)
+
+    private fun checkQueues(reimport: Boolean) = withLaterSearch { graph ->
+        fun open(credential: Int, aid: Int) {
+            compose.onNodeWithText("命中$credential-$aid").performClick()
+            await(hasText("BV$aid"))
+            await(hasText("稍后再看"))
+            compose.waitUntil("media list for $credential", 10_000) {
+                assertEquals(emptyList<String>(), unexpected.toList())
+                "$credential:queue:$aid" in requests
+            }
+        }
+        open(100, 11)
+        val first = reads(100) + "100:queue:11"
+        assertEquals(first, requests.toList())
+        if (reimport) graph.sessions.importAccounts(account(100, AccountRole.MAIN, credential = 300))
+        else graph.sessions.selectTemporarily("200", AccountRole.MAIN)
+        await(hasText("稍后再看"), 0)
+        compose.onNodeWithText("BV11").assertIsDisplayed()
+        assertEquals(first, requests.toList())
+        compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        val next = if (reimport) 300 else 200
+        awaitLater(next)
+        submitSearch(next)
+        open(next, 33)
+        first + reads(next) + "$next:queue:33"
+    }
+
     private fun changeOwner(reimport: Boolean, batch: Boolean) = withLaterSearch { graph ->
         if (batch) openBatch() else openSingle(1)
         val sessions = graph.sessions
@@ -198,6 +228,11 @@ class LaterSearchNavigationTest {
             throw IOException(message)
         }
         if (!url.isHttps || url.host != "api.bilibili.com" || url.port != 443) reject("Unexpected host")
+        // Exercise the player queue without fetching any media or starting playback.
+        if (request.method == "GET" && url.encodedPath == BiliEndpoints.videoIntro) {
+            return@addInterceptor Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body("""{"code":-400,"message":"测试视频"}""".toResponseBody()).build()
+        }
         val session = request.tag(NetworkSession::class.java) ?: reject("Missing session")
         val credential = when (session.accessKey) {
             "key-100" -> 100
@@ -214,6 +249,16 @@ class LaterSearchNavigationTest {
                 """{"isLogin":true,"mid":$mid,"uname":"我的$credential","wbi_img":{
                     "img_url":"https://i.invalid/$IMG.png","sub_url":"https://i.invalid/$SUB.png"}}"""
             get && url.encodedPath == BiliEndpoints.userStatOwner -> """{"dynamic_count":0}"""
+            get && url.encodedPath == BiliEndpoints.mediaList -> {
+                val aid = if (credential == 100) 11 else 33
+                val expected = mapOf("mobi_app" to "web", "type" to "2", "biz_id" to mid.toString(),
+                    "oid" to aid.toString(), "ps" to "20", "direction" to "false", "desc" to "false",
+                    "sort_field" to "1", "tid" to "0", "with_current" to "true")
+                if (url.querySize != expected.size || expected.any { (k, v) -> url.queryParameterValues(k) != listOf(v) })
+                    reject("Wrong queue parameters")
+                requests += "$credential:queue:$aid"
+                """{"media_list":[{"type":2,"id":$aid,"bv_id":"BV$aid","pages":[{"id":${aid + 100}}]}]}"""
+            }
             get && url.encodedPath == BiliEndpoints.seeYouLater -> {
                 val key = url.queryParameter("key") ?: reject("Missing key")
                 val pn = url.queryParameter("pn") ?: reject("Missing page")

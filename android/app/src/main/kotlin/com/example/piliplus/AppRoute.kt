@@ -21,6 +21,8 @@ data class AppRoute(
     private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch"
 
     internal fun forEntry(mainKey: String?, mainMid: Long? = null): AppRoute? = when {
+        name == "video" && arguments["sourceType"] == "watchLater" && mainOwnerKey == null &&
+            mainMid != null && arguments["mediaId"]?.toLongOrNull() == mainMid -> copy(mainOwnerKey = mainKey)
         !requiresMain -> this
         mainKey == null -> null
         name == "followSearch" && (mainMid == null || followingMid(mainMid) != mainMid) -> null

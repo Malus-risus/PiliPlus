@@ -109,6 +109,7 @@ fun VideoScreen(
     pugv: Boolean? = null,
     mediaCover: @Composable (JsonObject, () -> Unit, () -> Unit) -> Unit,
     mediaArguments: Map<String, String> = emptyMap(),
+    watchLaterApi: BiliApiClient? = null,
     onNotice: (String) -> Unit = {},
     accountId: String? = null,
     onCreateFavoriteFolder: (() -> Unit)? = null,
@@ -327,10 +328,10 @@ fun VideoScreen(
         initialPage = if (showCommentInitially) replyTab else 0,
     ) { tabLabels.size.coerceAtLeast(1) } else null
     val selectedPage = pager?.currentPage?.coerceIn(0, tabLabels.lastIndex.coerceAtLeast(0)) ?: 0
-    val queueModel: MediaQueueViewModel = viewModel(key = "media-$bvid-$aid-$episodeId-$mediaArguments") {
-        MediaQueueViewModel(repository, MediaQueue.from(mediaArguments))
+    val queueModel: MediaQueueViewModel = viewModel(key = "media-$bvid-$aid-$episodeId-$mediaArguments-${watchLaterApi != null}") {
+        MediaQueueViewModel(repository, MediaQueue.from(mediaArguments), watchLaterApi)
     }
-    val queue by queueModel.state.collectAsStateWithLifecycle()
+    val queue by key(queueModel) { queueModel.state.collectAsStateWithLifecycle() }
     var showQueue by rememberSaveable { mutableStateOf(false) }
     val playback = remember(queue, actionBvid, playlist, detail) {
         val parts = if (detail?.objects("pages").orEmpty().size > 1) playlist else emptyList()

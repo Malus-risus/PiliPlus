@@ -2,6 +2,7 @@ package com.example.piliplus.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
@@ -73,10 +74,16 @@ internal data class MediaQueue(
     }
 }
 
-internal class MediaQueueViewModel(repository: BiliRepository, initial: MediaQueue?) : ViewModel() {
-    private val mutable = MutableStateFlow(initial)
+internal class MediaQueueViewModel(
+    repository: BiliRepository, initial: MediaQueue?, watchLaterApi: BiliApiClient? = null,
+) : ViewModel() {
+    // A watch-later entry can outlive MAIN. Keep the video but retire its queue on a role change.
+    private val mutable = MutableStateFlow(initial?.takeUnless { it.type == 2 && watchLaterApi == null })
     val state = mutable.asStateFlow()
-    private val bound = initial?.let { BiliRepository(repository.api.boundTo(BiliEndpoints.mediaList)) }
+    private val bound = mutable.value?.let {
+        // The guarded client rechecks MAIN for each dispatch, including delayed removals.
+        BiliRepository(if (it.type == 2) checkNotNull(watchLaterApi) else repository.api.boundTo(BiliEndpoints.mediaList))
+    }
 
     init { load() }
 

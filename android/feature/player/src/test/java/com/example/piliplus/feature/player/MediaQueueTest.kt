@@ -1,9 +1,12 @@
 package com.example.piliplus.feature.player
 
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.NetworkSession
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -99,6 +102,45 @@ class MediaQueueTest {
                 assertEquals(queue.entries, failed.entries)
                 assertEquals(3, server.requestCount)
             }
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            server.close()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun retiredWatchLaterCannotDispatchRemovalFromThePreviousQueue() = runBlocking {
+        val server = MockWebServer()
+        server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{"media_list":[
+            {"id":2,"type":2},{"id":3,"type":2}]}}""").build())
+        server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{}}""").build())
+        server.start()
+        var active = true
+        val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession {
+                if (!active) throw IOException("账号已切换")
+                return AnonymousSession
+            }
+        }
+        val api = BiliApiClient(session, baseUrl = server.url("/").toString())
+        val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
+        val later = requireNotNull(MediaQueue.from(args + ("sourceType" to "watchLater")))
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val model = MediaQueueViewModel(repository, later, api)
+        try {
+            withTimeout(5000) {
+                val current = requireNotNull(model.state.first { it?.loading == false })
+                assertEquals(listOf(2L, 3L), current.entries.map { it.id })
+                active = false
+                model.remove(current.entries.last())
+                val refused = requireNotNull(model.state.first { it?.notice != null })
+                assertEquals("账号已切换", refused.notice)
+                assertEquals(current.entries, refused.entries)
+                assertNull(MediaQueueViewModel(repository, later).state.value)
+                assertEquals(1, server.requestCount)
+            }
+            Unit
         } finally {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()

@@ -70,6 +70,16 @@ class RouteIntentTest {
         }
     }
 
+    @Test fun retiringWatchLaterLeavesTheVideoAndCannotReassignItsQueue() {
+        val video = routeFromTarget("/video?sourceType=watchLater&mediaId=42&oid=11&bvid=BV11")
+        val entry = checkNotNull(video.forEntry("first", 42))
+        assertEquals("first", entry.mainOwnerKey)
+        assertEquals(entry, entry.forEntry("renewed", 42))
+        assertEquals(video, video.forEntry("other", 84))
+        assertEquals(video, video.forEntry(null))
+        assertEquals(listOf(entry), listOf(entry).filterNot { it.expiredForMain("other") })
+    }
+
     @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {
         assertEquals("myReply", routeFromTarget("/myReply").name)
         assertEquals("reply", routeFromTarget("/mainReply?oid=42").name)
