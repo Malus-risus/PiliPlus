@@ -209,6 +209,8 @@ class SessionRepository(
     val currentAccount: StateFlow<Account?> = _currentAccount.asStateFlow()
     private val _roleAccounts = MutableStateFlow<Map<AccountRole, Account?>>(AccountRole.entries.associateWith { null })
     val roleAccounts: StateFlow<Map<AccountRole, Account?>> = _roleAccounts.asStateFlow()
+    private val _mainLoginRevision = MutableStateFlow(0L)
+    val mainLoginRevision = _mainLoginRevision.asStateFlow()
     @Volatile
     var guestMainKey: String = java.util.UUID.randomUUID().toString()
         private set
@@ -691,6 +693,7 @@ class SessionRepository(
             recoverUnreadStorage = imported.isNotEmpty(),
             renewedAccountIds = imported.mapTo(mutableSetOf()) { it.first.id },
             publishMainSelection = imported.any { AccountRole.MAIN in it.second },
+            refreshMainLogin = expectedResetGeneration == null,
             expectedResetGeneration = expectedResetGeneration,
         ) { current -> current.mergeImportedAccounts(imported) }
     }
@@ -816,7 +819,7 @@ class SessionRepository(
         }
     }
 
-    private fun publish() {
+    private fun publish(refreshMainLogin: Boolean = false) {
         val publicAccounts = state.accounts.map { account ->
             Account(
                 account.id, account.mid, account.name, account.avatarUrl,
@@ -826,7 +829,7 @@ class SessionRepository(
             )
         }
         _accounts.value = publicAccounts
-        publishRoles()
+        publishRoles(refreshMainLogin)
         val visibleId = visibleMainId
         val retained = _currentAccount.value
         _currentAccount.value = if (visibleId != null &&
@@ -838,7 +841,7 @@ class SessionRepository(
         }
     }
 
-    private fun publishRoles() {
+    private fun publishRoles(refreshMainLogin: Boolean = false) {
         val previous = _roleAccounts.value
         val next = AccountRole.entries.associateWith { role ->
             val id = effectiveRoleIdLocked(role)
@@ -854,12 +857,18 @@ class SessionRepository(
             guestMainKey = java.util.UUID.randomUUID().toString()
         }
         _roleAccounts.value = next
+        // Flutter reruns main login after explicit JSON import, but not a manual watch-only switch.
+        if (previous[AccountRole.MAIN]?.roleKey != next[AccountRole.MAIN]?.roleKey ||
+            (refreshMainLogin && next[AccountRole.MAIN]?.needsLogin == false)) {
+            _mainLoginRevision.value++
+        }
     }
 
     private suspend fun update(
         recoverUnreadStorage: Boolean = false,
         renewedAccountIds: Set<String> = emptySet(),
         publishMainSelection: Boolean = false,
+        refreshMainLogin: Boolean = false,
         clearTemporaryRoles: Set<AccountRole> = emptySet(),
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
@@ -898,14 +907,14 @@ class SessionRepository(
         }
         val hasFreshToken = proposedTokens.any { (id, token) -> snapshot.tokens[id]?.token !== token }
         if (snapshot.loaded && next == snapshot.state && !hasFreshToken) {
-            if (publishMainSelection || clearTemporaryRoles.isNotEmpty()) {
+            if (publishMainSelection || refreshMainLogin || clearTemporaryRoles.isNotEmpty()) {
                 if (hasPendingProfileDeletes()) finishProfileDeletes()
                 synchronized(lock) {
                     clearTemporaryRoles.forEach(temporaryRoles::remove)
                     if (publishMainSelection && !mainProposalWasInvalidatedLocked(next, snapshot.tokens)) {
                         visibleMainId = state.roles[AccountRole.MAIN]
                     }
-                    publish()
+                    publish(refreshMainLogin)
                 }
             }
             return@withLock _accounts.value
@@ -930,7 +939,7 @@ class SessionRepository(
                 if (publishMainSelection && !mainInvalidated) {
                     visibleMainId = state.roles[AccountRole.MAIN]
                 }
-                publish()
+                publish(refreshMainLogin)
                 _accounts.value
             }
             _storageError.value = null

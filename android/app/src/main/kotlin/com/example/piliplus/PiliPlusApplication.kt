@@ -25,8 +25,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 
 class PiliPlusApplication : Application() {
@@ -96,27 +94,24 @@ class AppGraph(
     internal fun replyRepository(roleKey: String) = BiliRepository(apiWhileMain(roleKey), bindReplyHistory = history::bindReplyHistory)
 
     internal fun observeHistoryPause() {
-        val initial = sessions.roleAccounts.value
-        val guest = sessions.guestMainKey
+        val startup = sessions.mainLoginRevision.value
         operationScope.launch {
-            var startup = true
-            sessions.roleAccounts.onStart { emit(initial) }
-                .distinctUntilChangedBy { it[AccountRole.MAIN]?.roleKey }.collectLatest { roles ->
-                    val login = !startup
-                    startup = false
-                    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.roleKey
-                    if (login && main == null) return@collectLatest
-                    try {
-                        val watch = roles[AccountRole.HEARTBEAT]?.roleKey ?: main ?: return@collectLatest
-                        val client = apiWhileMain(main ?: guest, watch.takeUnless { login })
-                        if (login) BiliRepository(client).nav()
-                        history.syncHistoryPause(client)
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // A failed background lookup leaves the last successful cache value intact.
-                    }
+            sessions.mainLoginRevision.collectLatest { revision ->
+                val login = revision != startup
+                val roles = sessions.roleAccounts.value
+                val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.roleKey
+                if (login && main == null) return@collectLatest
+                try {
+                    val watch = roles[AccountRole.HEARTBEAT]?.roleKey ?: main ?: return@collectLatest
+                    val client = apiWhileMain(main ?: sessions.guestMainKey, watch.takeUnless { login })
+                    if (login) BiliRepository(client).nav()
+                    history.syncHistoryPause(client)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A failed background lookup leaves the last successful cache value intact.
                 }
+            }
         }
     }
 
