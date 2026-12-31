@@ -62,18 +62,30 @@ class HistoryRemovalNavigationTest {
             }
 
             sessions.importAccounts(account(100, AccountRole.MAIN))
+            val originalMain = mainKey()
             val fallback = page()
             val ordinary = graph.apiWhileMain(mainKey())
+            assertEquals(true, sessions.ownsPage(originalMain, originalMain))
             sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+            assertEquals(false, sessions.ownsPage(originalMain, originalMain))
+            assertEquals(true, sessions.ownsPage(originalMain))
             rejectOld(fallback)
             val original = page()
+            val watch = checkNotNull(sessions.accountFor(AccountRole.HEARTBEAT)).roleKey
+            assertEquals(true, sessions.ownsPage(originalMain, watch))
             sessions.importAccounts(account(200, AccountRole.HEARTBEAT).replace("key-200", "key-new"))
+            assertEquals(false, sessions.ownsPage(originalMain, watch))
             rejectOld(original)
             assertEquals("key-100", ordinary.session.bind("https://api.bilibili.com/").accessKey)
             val replaced = page()
+            val renewed = checkNotNull(sessions.accountFor(AccountRole.HEARTBEAT)).roleKey
+            assertEquals(true, sessions.ownsPage(originalMain, renewed))
             sessions.selectTemporarily("200", AccountRole.MAIN)
+            assertEquals(false, sessions.ownsPage(originalMain, renewed))
             rejectOld(replaced)
             sessions.selectTemporarily("100", AccountRole.MAIN)
+            assertEquals(false, sessions.ownsPage(originalMain, renewed))
+            assertEquals(true, sessions.ownsPage(mainKey(), renewed))
             rejectOld(replaced)
             val url = "https://api.bilibili.com" + BiliEndpoints.delHistory
             assertEquals("key-new", page().session.bind(url).accessKey)

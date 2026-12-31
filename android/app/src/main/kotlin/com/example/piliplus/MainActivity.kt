@@ -596,9 +596,11 @@ private fun AppDestination(
 ) {
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
     val historyKey = historyAccount?.roleKey ?: replyRoleKey
-    fun isCurrentMain(): Boolean {
-        val current = graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }
-        return (current?.roleKey ?: graph.sessions.guestMainKey) == replyRoleKey
+    fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
+    fun canNavigateFrom(page: String) = when (page) {
+        "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
+        "later", "laterSearch" -> isCurrentMain()
+        else -> true
     }
     val playerPreferences = remember(preferences) {
         PlayerPreferences(
@@ -864,7 +866,7 @@ private fun AppDestination(
                 }
                 com.example.piliplus.feature.browse.LibrarySearchScreen(
                     page, route.name, args, owner?.takeUnless { it.needsLogin }?.mid, onBack,
-                    { target, values -> if (route.name != "laterSearch" || isCurrentMain()) navigate(target, values) }, feedback,
+                    { target, values -> if (canNavigateFrom(route.name)) navigate(target, values) }, feedback,
                     preferences.double("smallCardWidth", 240.0).toFloat(), preferences.bool("enablePlayAll", true),
                     sessionKey = sessionKey,
                 )
@@ -1018,7 +1020,7 @@ private fun AppDestination(
                     }
                     BrowseScreen(
                         route = name, args = args, api = pageApi,
-                        navigate = { target, values -> if (name != "later" || isCurrentMain()) navigate(target, values) },
+                        navigate = { target, values -> if (canNavigateFrom(name)) navigate(target, values) },
                         sessionKey = sessionKey,
                         dataSource = when (name) {
                             "reply", "replyDetail" -> rememberReplySource(graph, replyRoleKey)
