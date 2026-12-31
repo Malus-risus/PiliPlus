@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
@@ -475,6 +476,99 @@ class SettingsRepositoryTest {
             assertEquals(listOf(6_000_000_000L, 99L, 73L), after.preferences.value.blackMids.toList())
             assertEquals(listOf(99L, 73L), filtered(after))
             assertTrue(after.preferences.value.bool("historyPause"))
+        }
+    }
+
+    private suspend fun SettingsRepository.deliverHistoryStatusAfter(value: Boolean, action: suspend () -> Unit) = coroutineScope {
+        val started = CompletableDeferred<Unit>()
+        val response = CompletableDeferred<Boolean>()
+        val pending = async {
+            updateHistoryPause({ true }) {
+                started.complete(Unit)
+                response.await()
+            }
+        }
+        started.await()
+        action()
+        response.complete(value)
+        pending.await()
+    }
+
+    @Test fun lateHistoryStatusCannotUndoToggleAndSettingsResetKeepsTheCache() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val old = settings.deliverHistoryStatusAfter(true) {
+                assertEquals(false, settings.updateHistoryPause({ true }) { false })
+            }
+            assertNull(old)
+            assertEquals(JsonPrimitive(false), settings.preferences.value.value("historyPause"))
+            settings.resetSettings()
+            settings.assertHistoryCache(false)
+        }
+    }
+
+    @Test fun lateHistoryStatusCannotRestoreTheCacheAfterFullReset() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            assertNull(settings.deliverHistoryStatusAfter(true) { settings.resetAll() })
+            settings.assertHistoryCache(null)
+        }
+    }
+
+    @Test fun failedFullResetKeepsPendingHistoryStatusValid() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            var failReset = true
+            val repository = SettingsRepository(object : DataStore<Preferences> by store {
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = store.updateData {
+                    val next = transform(it)
+                    if (failReset) throw IOException("Reset failed before commit")
+                    next
+                }
+            }, scope)
+            repository.ready.first { it }
+            val result = repository.deliverHistoryStatusAfter(false) {
+                assertTrue(runCatching { repository.resetAll() }.exceptionOrNull() is IOException)
+                failReset = false
+            }
+            assertEquals(false, result)
+            repository.assertHistoryCache(false)
+        }
+    }
+
+    @Test fun historyPauseRejectsOwnerChangeBeforeTheDataStoreTransform() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            var current = true
+            val repository = SettingsRepository(object : DataStore<Preferences> by store {
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = store.updateData {
+                    current = false
+                    transform(it)
+                }
+            }, scope)
+            repository.ready.first { it }
+            assertNull(repository.updateHistoryPause({ current }) { false })
+            assertEquals(false, current)
+            repository.assertHistoryCache(true)
+        }
+    }
+
+    private suspend fun SettingsRepository.assertHistoryCache(paused: Boolean?) {
+        fun checkCache(prefs: AppPreferences) {
+            assertEquals(paused?.let { JsonPrimitive(it) }, prefs.value("historyPause"))
+            if (paused == null) assertNull(prefs.value("blackMids"))
+            else assertEquals(setOf(6_000_000_000L), prefs.blackMids)
+        }
+        checkCache(preferences.value)
+        scope.coroutineContext.job.cancelAndJoin()
+        val reopened = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val fresh = SettingsRepository(openStore(reopened), reopened)
+            fresh.ready.first { it }
+            assertNull(fresh.storageError.value)
+            checkCache(fresh.preferences.value)
+        } finally {
+            reopened.coroutineContext.job.cancelAndJoin()
         }
     }
 

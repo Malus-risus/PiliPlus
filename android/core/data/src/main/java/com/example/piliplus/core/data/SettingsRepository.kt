@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -171,6 +172,8 @@ class SettingsRepository(
     private val unreadableSettings = "读取设置失败，请导入有效的设置备份恢复"
     private val webDavEncryption = WebDavCredentialEncryption()
     private val publicationMutex = Mutex()
+    private val pauseRequests = AtomicLong()
+    private var pauseCommittedThrough = 0L
     private var pendingPublication: Preferences? = null
     private var pendingBlocked: Set<Long>? = null
     private val _preferences = MutableStateFlow(AppPreferences())
@@ -424,6 +427,28 @@ class SettingsRepository(
         }
     }
 
+    // A slow status read must not undo a newer successful toggle or a full reset.
+    internal suspend fun updateHistoryPause(isCurrent: () -> Boolean, request: suspend () -> Boolean): Boolean? {
+        val ticket = pauseRequests.incrementAndGet()
+        if (!isCurrent()) return null
+        val paused = request()
+        return publicationMutex.withLock {
+            if (ticket <= pauseCommittedThrough) return@withLock null
+            var applied = false
+            val saved = store.edit { prefs ->
+                if (!isCurrent()) return@edit
+                migrateLocalCache(prefs)
+                val cache = parse(prefs[localCacheKey], PreferenceBox.VIDEO)
+                prefs[localCacheKey] = JsonObject(cache + ("historyPause" to JsonPrimitive(paused))).toString()
+                applied = true
+            }
+            if (!applied) return@withLock null
+            pauseCommittedThrough = ticket
+            publishEdited(saved)
+            paused
+        }
+    }
+
     private suspend fun writeBlockedUsers(
         generation: Long? = null, restore: Boolean = false, isCurrent: () -> Boolean = { true },
         transform: (Set<Long>) -> Set<Long>,
@@ -549,6 +574,7 @@ class SettingsRepository(
 
     /** Full reset also clears the independent local cache. */
     suspend fun resetAll() {
+        val pauseCutoff = pauseRequests.get()
         publicationMutex.withLock {
             val saved = store.edit {
                 it.remove(settingKey)
@@ -560,6 +586,7 @@ class SettingsRepository(
                 it[legacyImportsKey] = legacySettingsSources + setOf("localcache", danmakuRulesSource)
             }
             pendingBlocked = null
+            pauseCommittedThrough = maxOf(pauseCommittedThrough, pauseCutoff)
             _blacklistGeneration.value++
             videoDanmakuRulesGeneration++
             _settingsGeneration.value++
