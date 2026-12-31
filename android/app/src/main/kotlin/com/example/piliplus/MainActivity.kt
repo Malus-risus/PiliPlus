@@ -1010,7 +1010,7 @@ private fun AppDestination(
                         onBack = onBack,
                     )
                 } }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "dynamicDetail")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "dynamicDetail", "popularWeekly")) browse()
                 else PageFrame(BrowseRoutes.title(name), onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)

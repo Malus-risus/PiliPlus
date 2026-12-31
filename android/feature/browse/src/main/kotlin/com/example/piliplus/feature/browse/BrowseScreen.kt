@@ -231,6 +231,7 @@ fun BrowseScreen(
     var dynamicMenu by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var messageContent by remember(vm) { mutableStateOf<JsonObject?>(null) }
     val dynamicDetail = normalized == "dynamicDetail"
+    val weekly = normalized == "popularWeekly"
     val detailAuthor = if (dynamicDetail) state.items.firstOrNull { it.kind == BrowseKind.Dynamic } else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
     fun openThread(item: BrowseItem, child: String?) {
@@ -341,7 +342,13 @@ fun BrowseScreen(
         Scaffold(
             modifier = bodyModifier,
             topBar = {
-                if (dynamicDetail && onBack != null) TopAppBar(
+                if (weekly && onBack != null) TopAppBar(
+                    expandedHeight = 56.dp,
+                    title = { Text(state.header?.title ?: BrowseRoutes.title(normalized)) },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
+                    },
+                ) else if (dynamicDetail && onBack != null) TopAppBar(
                     expandedHeight = 56.dp,
                     title = {
                         val threshold = with(LocalDensity.current) { 55.dp.toPx() }
@@ -376,7 +383,7 @@ fun BrowseScreen(
                     }
                 }
             },
-            contentWindowInsets = if (showTopBar) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
+            contentWindowInsets = if (showTopBar || weekly) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         ) { padding ->
             if (normalized == "dynamicEditor") {
                 DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
@@ -384,7 +391,7 @@ fun BrowseScreen(
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
                     BrowseControls(normalized, args, state, vm, currentMid, navigate, showTopBar, showRouteLinks,
-                        showRefreshControl && !homeFeed && !replies) { prompt = it }
+                        showRefreshControl && !homeFeed && !replies && !weekly) { prompt = it }
                     if (!homeFeed && !replies && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
                         BrowseFeedList(normalized, state, vm, navigate, listState,
@@ -401,8 +408,16 @@ fun BrowseScreen(
                             verticalArrangement = Arrangement.spacedBy(if (replies) 0.dp else 10.dp),
                         ) {
                             state.header?.let { header ->
-                                item(key = "header") {
-                                    BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                                if (weekly) {
+                                    if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
+                                        stickyHeader(key = "header") {
+                                            WeeklyEditionHeader(header, vm::selectWeeklyEdition)
+                                        }
+                                    }
+                                } else {
+                                    item(key = "header") {
+                                        BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                                    }
                                 }
                             }
                             if (threadRoot != null) {
@@ -541,14 +556,14 @@ fun BrowseScreen(
                                 item(key = "more") {
                                     OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
                                 }
-                            } else if (state.items.isNotEmpty() && state.error == null) {
+                            } else if (!weekly && state.items.isNotEmpty() && state.error == null) {
                                 item(key = "end") {
                                     Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         } }
-                        if (replies && !state.showThread) {
+                        if (weekly || replies && !state.showThread) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -870,10 +885,6 @@ private fun BrowseControls(
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
         )) { vm.filters(mapOf("type" to it)) }
-        "popularWeekly" -> state.header?.raw?.list("series_list")?.let { editions ->
-            FilterRow(state.header?.arguments?.get("number").orEmpty(),
-                editions.map { it.str("number") to it.str("name") }) { vm.filters(mapOf("number" to it)) }
-        }
         "later" -> FilterRow(state.filters["viewed"] ?: "0", listOf("0" to "全部", "1" to "未看", "2" to "已看")) { vm.filters(mapOf("viewed" to it)) }
         "history" -> FilterRow(state.filters["type"] ?: "all", listOf(
             "all" to "全部", "archive" to "视频", "live" to "直播", "article" to "专栏",

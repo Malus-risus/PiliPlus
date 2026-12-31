@@ -106,6 +106,16 @@ open class BrowseViewModel(
         else refresh(clear = true)
     }
 
+    internal fun selectWeeklyEdition(number: Long) {
+        val current = state.value
+        val header = current.header ?: return
+        if (route != "popularWeekly" || current.loading || current.error != null ||
+            header.arguments["number"]?.toLongOrNull() == number ||
+            header.raw.list("series_list").none { it.weeklyEditionNumber() == number }
+        ) return
+        filters(mapOf("number" to number.toString()))
+    }
+
     fun refresh(clear: Boolean = false) = beginRefresh(clear, liveSelection = false)
 
     internal fun applyFavoriteFolderResult(result: Map<String, String>): Boolean {
