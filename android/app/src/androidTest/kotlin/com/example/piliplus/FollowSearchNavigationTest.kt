@@ -1,5 +1,7 @@
 package com.example.piliplus
 
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +13,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
@@ -97,14 +100,25 @@ class FollowSearchNavigationTest {
 
     @Test fun deletingAllTextByKeyboardStillPagesThroughFollowSearch() = checkEditedSearch("")
 
+    @Test fun systemDeleteOnSelectedQueryRequestsTheEmptyNameOnlyAtTheLastRow() =
+        checkEditedSearch("", systemDelete = true)
+
     @OptIn(ExperimentalTestApi::class)
-    private fun checkEditedSearch(name: String) = withFullFirstPage(name) { input ->
+    private fun checkEditedSearch(name: String, systemDelete: Boolean = false) = withFullFirstPage(name) { input ->
         if (name.isEmpty()) {
             input.performClick().assertIsFocused()
+            if (systemDelete) withInteractiveWindows { automation ->
+                await("focused follow-search window and IME before selecting the query") {
+                    val windows = automation.windows
+                    windows.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused } &&
+                        windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+                }
+            }
             input.performSemanticsAction(SemanticsActions.SetSelection) { assertTrue(it(0, QUERY.length, true)) }
             // Verify the selection has reached the field before dispatching one hardware backspace.
             assertEquals(TextRange(0, QUERY.length), input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
-            input.performKeyInput { pressKey(Key.Backspace) }
+            if (systemDelete) InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_DEL)
+            else input.performKeyInput { pressKey(Key.Backspace) }
             assertEquals(TextRange(0), input.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
         } else {
             input.performTextReplacement(name)
