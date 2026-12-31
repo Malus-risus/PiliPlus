@@ -72,7 +72,27 @@ class HistoryStatusTest {
         }
     }
 
+    @Test fun anonymousPlaybackDoesNotPostEvenOnCompletion() = runBlocking {
+        enqueue("""{"code":0}""")
+        val guest = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
+        assertEquals(false, guest.canReportPlayback())
+        assertEquals(null, guest.heartbeat("BV17x411w7KC", 42, -1))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun episodesKeepTheirIdentifiersAndOmitAnAbsentSubtype() = runBlocking {
+        enqueue("""{"code":0}""")
+        repository.heartbeat("BV17x411w7KC", 42, -1, epId = 77, seasonId = 99)
+        assertRequest("POST", "/x/click-interface/web/heartbeat",
+            "bvid=BV17x411w7KC", "cid=42", "epid=77", "sid=99", "type=4", "played_time=-1", "csrf=test-csrf")
+        enqueue("""{"code":0}""")
+        repository.heartbeat("BV17x411w7KC", 84, 2, epId = 78, seasonId = 100, pugvAid = 170001)
+        assertRequest("POST", "/x/click-interface/web/heartbeat",
+            "aid=170001", "cid=84", "epid=78", "sid=100", "type=10", "played_time=2", "csrf=test-csrf")
+    }
+
     @Test fun ugcHeartbeatPostsOnlyPlaybackFieldsAndOneCsrf() = runBlocking {
+        assertEquals(true, repository.canReportPlayback())
         enqueue("""{"code":0}""")
         repository.heartbeat("BV17x411w7KC", 42, 15)
         assertRequest("POST", "/x/click-interface/web/heartbeat",

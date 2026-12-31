@@ -27,7 +27,7 @@ class BiliRepository(
     val api: BiliApiClient,
     private val bindReplyHistory: () -> ReplyHistoryWrite? = { null },
     private val operationScope: CoroutineScope? = null,
-    private val heartbeatApi: () -> BiliApiClient? = { api },
+    private val heartbeatApi: () -> BiliApiClient? = { api.takeUnless { it.session === AnonymousSession } },
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -126,6 +126,8 @@ class BiliRepository(
         val reason = business.obj("not_playable_reason")
         throw ApiException(reason.int("code", -1), reason.string("message", "该剧集当前无法播放"), business)
     }
+
+    fun canReportPlayback(): Boolean = heartbeatApi() != null
 
     suspend fun heartbeat(
         bvid: String, cid: Long, playedSeconds: Long,
