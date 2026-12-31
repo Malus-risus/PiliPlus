@@ -40,9 +40,10 @@ internal fun FavoriteFolderScreen(
     api: BiliApiClient, mid: Long?, source: BrowseDataSource, modifier: Modifier,
     settings: SettingsRepository?, feedback: RootFeedbackState?, enablePlayAll: Boolean, smallCardWidth: Float,
     folderResult: Map<String, String>?, onResultConsumed: () -> Unit, publications: DynamicPublications?,
+    sessionKey: String?,
 ) {
-    val vm: LibrarySearchViewModel = viewModel(key = "favoriteFolder:$args:$mid") {
-        LibrarySearchViewModel.create(api, "favoriteFolder", args, mid, source)
+    val vm: LibrarySearchViewModel = viewModel(key = "favoriteFolder:$args:$mid:$sessionKey") {
+        LibrarySearchViewModel.create(api, "favoriteFolder", args, mid, source, checksMain = sessionKey != null)
     }
     val state = vm.state.collectAsStateWithLifecycle().value
     val selection = vm.selection.collectAsStateWithLifecycle().value

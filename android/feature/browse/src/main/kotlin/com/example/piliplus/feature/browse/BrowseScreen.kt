@@ -186,7 +186,7 @@ fun BrowseScreen(
     }
     if (normalized == "favoriteFolder") {
         FavoriteFolderScreen(args, navigate, api, currentMid, dataSource, modifier, searchSettings, searchFeedback,
-            enablePlayAll, smallCardWidth, folderResult, onFolderResultConsumed, publications)
+            enablePlayAll, smallCardWidth, folderResult, onFolderResultConsumed, publications, sessionKey)
         return
     }
     val source = remember(api, dataSource) {

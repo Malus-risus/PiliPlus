@@ -959,13 +959,16 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail" -> replyRoleKey
+                    "reply", "replyDetail", "favoriteFolder" -> replyRoleKey
                     "member" -> main?.roleKey ?: "guest"
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
+                    val pageApi = if (name == "favoriteFolder") remember(graph, replyRoleKey) {
+                        graph.apiWhileMain(replyRoleKey)
+                    } else graph.api
                     BrowseScreen(
-                        route = name, args = args, navigate = navigate, api = graph.api,
+                        route = name, args = args, navigate = navigate, api = pageApi,
                         sessionKey = sessionKey,
                         dataSource = when (name) {
                             "reply", "replyDetail" -> rememberReplySource(graph, replyRoleKey)

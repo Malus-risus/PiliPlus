@@ -263,6 +263,7 @@ internal class LibrarySearchViewModel private constructor(
         fun create(
             api: BiliApiClient, route: String, args: Map<String, String>, mid: Long?,
             dataSource: BrowseDataSource = BrowseDataSource.Unavailable,
+            checksMain: Boolean = false,
         ): LibrarySearchViewModel {
             val scope = when (route) {
                 "favorite" -> "favorite"
@@ -277,7 +278,8 @@ internal class LibrarySearchViewModel private constructor(
                 "favorite" -> BiliEndpoints.userFavFolder
                 else -> BiliEndpoints.favResourceList
             }
-            val source = BiliRepository(api.boundTo(path))
+            // Folder requests check MAIN at dispatch. Eagerly binding here would bypass later changes.
+            val source = BiliRepository(if (checksMain) api else api.boundTo(path))
             val filters = when (route) {
                 "favoriteFolder" -> args
                 "favSearch" -> args.filterKeys { it == "mediaId" || it == "isOwner" } + ("searchType" to (args["type"] ?: "0"))
