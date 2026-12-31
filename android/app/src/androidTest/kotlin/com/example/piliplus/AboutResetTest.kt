@@ -148,7 +148,7 @@ class AboutResetTest {
                 assertEquals("cached media", download.readText())
             }
             suspend fun restoreProfileOwner(): LocalHistoryRepository.BoundProfile {
-                sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"restored"},"type":[0]}}""")
+                sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"restored"},"type":[0,${AccountRole.HEARTBEAT.ordinal}]}}""")
                 val newBuvid = checkNotNull(settings.preferences.value.buvid)
                 assertTrue(newBuvid.startsWith("XY"))
                 assertEquals(newBuvid, sessions.buvidFor("https://api.bilibili.com/"))
@@ -249,7 +249,7 @@ class AboutResetTest {
                 withTimeout(10_000) {
                     settings.ready.first { it }
                     settings.set("buvid", JsonPrimitive("fixture-device"))
-                    sessions.importAccounts("""{"100":{"cookies":{"DedeUserID":"100","SESSDATA":"fixture"},"type":[0]}}""")
+                    sessions.importAccounts("""{"100":{"cookies":{"DedeUserID":"100","SESSDATA":"fixture"},"type":[0,${AccountRole.HEARTBEAT.ordinal}]}}""")
                     assertTrue(accountsStore.data.first().contains(accountsKey))
                     assertTrue(settingsStore.data.first().contains(settingsKey))
                     assertTrue(history.replaceSearches(listOf("old")))

@@ -157,6 +157,35 @@ class HistoryPauseTest {
             "102:/x/v2/history/shadow:"), calls.toList())
     }
 
+    @Test fun localSamplesKeepTheirGuestOrPrivateBindingAcrossRoleChangesAndReopen() = runBlocking {
+        val sample = PlaybackPosition(BVID, 42, 1_000, 60_000, "游客", "")
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph { graph ->
+                val guest = graph.progress.bind()
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                assertTrue(graph.mine.current().anonymous)
+                val privateSample = graph.progress.bind()
+                guest.write(sample)
+                graph.sessions.select("100", AccountRole.HEARTBEAT)
+                graph.progress.write(sample.copy(positionMs = 2_000, title = "已登录"))
+                privateSample.write(sample.copy(positionMs = 3_000, title = "无痕"))
+                graph.sessions.select(null, AccountRole.HEARTBEAT)
+                graph.progress.write(sample.copy(positionMs = 4_000, title = "永久无痕"))
+            }
+            storage.withGraph { graph ->
+                assertTrue(graph.mine.current().anonymous)
+                graph.progress.write(sample.copy(positionMs = 5_000, title = "重开无痕"))
+                val dao = graph.database.historyDao()
+                val guest = dao.history("guest").first().single()
+                val main = dao.history("100").first().single()
+                assertEquals("游客", guest.title)
+                assertEquals(1_000L, guest.positionMs)
+                assertEquals("已登录", main.title)
+                assertEquals(2_000L, main.positionMs)
+            }
+        }
+    }
+
     @Test fun historyFallsBackToMainButPlaybackRequiresAnActiveUnpausedWatchAccount() = runBlocking {
         withIsolatedAppGraphStorage(client()) { storage ->
             storage.withGraph { graph ->

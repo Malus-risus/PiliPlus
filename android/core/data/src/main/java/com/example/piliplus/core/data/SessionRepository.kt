@@ -255,6 +255,12 @@ class SessionRepository(
 
     suspend fun awaitReady() = initialized.await()
     fun accountFor(role: AccountRole): Account? = roleAccounts.value[role]
+    internal fun playbackWriteAccountId(): String? = synchronized(lock) {
+        // A missing watch role with stored accounts is incognito, even if MAIN is signed in.
+        if (storageLoaded && state.accounts.isEmpty()) "guest"
+        else accountFor(AccountRole.HEARTBEAT)?.takeUnless { it.needsLogin }?.id
+    }
+
     fun newLoginSession(): LoginSession = synchronized(lock) { LoginSession(resetGeneration) }
 
     override val csrf: String? get() = csrfFor("https://api.bilibili.com/")

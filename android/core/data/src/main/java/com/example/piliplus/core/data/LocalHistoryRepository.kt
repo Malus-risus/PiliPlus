@@ -106,14 +106,17 @@ class LocalHistoryRepository(
 
     fun bindPlaybackProgress(): BoundPlaybackProgress {
         val sequence = searchGate.accept().sequence
-        return BoundPlaybackProgress(playbackAccountId(), sequence)
+        val writer = sessions.playbackWriteAccountId()
+        return BoundPlaybackProgress(writer ?: playbackAccountId(), sequence, canSave = writer != null)
     }
 
-    inner class BoundPlaybackProgress internal constructor(private val accountId: String, private val sequence: Long) {
+    inner class BoundPlaybackProgress internal constructor(
+        private val accountId: String, private val sequence: Long, private val canSave: Boolean,
+    ) {
         suspend fun read(bvid: String, cid: Long): PlaybackProgress? = dao.progress(accountId, bvid, cid)
 
         suspend fun save(bvid: String, cid: Long, positionMs: Long, durationMs: Long, title: String, cover: String) {
-            if (bvid.isBlank() || cid <= 0 || positionMs < 0 || durationMs < 0) return
+            if (!canSave || bvid.isBlank() || cid <= 0 || positionMs < 0 || durationMs < 0) return
             snapshotWrites.withLock {
                 if (sequence <= progressClearedThrough) return
                 dao.save(WatchHistory(accountId, bvid, cid, title, cover, positionMs, durationMs, System.currentTimeMillis()))
