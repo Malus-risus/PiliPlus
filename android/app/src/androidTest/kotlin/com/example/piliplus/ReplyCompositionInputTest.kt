@@ -1,0 +1,128 @@
+package com.example.piliplus
+
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputMethodRequest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextDecoration
+import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.feature.browse.BrowseScreen
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.runBlocking
+import okhttp3.FormBody
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ReplyCompositionInputTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun deletingComposingSpaceBeforeCaretRemovesEntireMentionFromReply() = runBlocking {
+        val submissions = CopyOnWriteArrayList<FormBody>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = when (request.url.encodedPath) {
+                BiliEndpoints.replyList -> """{"code":0,"data":{"page":{"count":0},"replies":[]}}"""
+                BiliEndpoints.dynMention -> """{"code":0,"data":{"groups":[{"group_name":"关注","items":[]}]}}"""
+                BiliEndpoints.replyAdd -> {
+                    check(request.method == "POST")
+                    submissions.add(request.body as FormBody)
+                    """{"code":0,"data":{}}"""
+                }
+                else -> error("Unexpected endpoint " + request.url.encodedPath)
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            graph.sessions.importAccounts("""{"100":{"name":"测试账号","accessKey":"fixture-composition-account",
+                "type":[0],"cookies":{"SESSDATA":"fixture-composition-cookie","bili_jct":"fixture-composition-csrf"}}}""")
+            try {
+                var connection: InputConnection? = null
+                compose.setContent {
+                    PiliPlusTheme {
+                        InterceptPlatformTextInput(interceptor = { request, next ->
+                            next.startInputMethod(object : PlatformTextInputMethodRequest {
+                                override fun createInputConnection(outAttributes: EditorInfo): InputConnection =
+                                    request.createInputConnection(outAttributes).also { connection = it }
+                            })
+                        }) {
+                            BrowseScreen("reply", mapOf("oid" to "123", "type" to "1",
+                                "uploaderName" to "名字", "uploaderMid" to "42"), { _, _ -> }, graph.api,
+                                currentMid = 100L, showTopBar = false, showRouteLinks = false, videoReplies = true)
+                        }
+                    }
+                }
+                val input = compose.onNode(hasSetTextAction())
+                fun assertEditor(text: String, caret: Int) {
+                    val config = input.assertIsFocused().fetchSemanticsNode().config
+                    assertEquals(text, config[SemanticsProperties.EditableText].text)
+                    assertEquals(TextRange(caret), config[SemanticsProperties.TextSelectionRange])
+                }
+                fun awaitConnection(prefix: String) = compose.waitUntil(5_000) {
+                    compose.runOnUiThread {
+                        connection?.getTextBeforeCursor(prefix.length + 1, 0)?.toString() == prefix
+                    }
+                }
+
+                compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
+                awaitConnection("")
+                input.performTextInput("前")
+                compose.onNodeWithContentDescription("@").performClick()
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("名字").fetchSemanticsNodes().size == 1 }
+                compose.onNodeWithText("名字").performClick()
+                awaitConnection("前@名字 ")
+                assertEditor("前@名字 ", 5)
+                input.performTextInput("后文")
+                val before = "前@名字 后文"
+                awaitConnection(before)
+                assertEditor(before, 7)
+
+                compose.runOnIdle { assertTrue(checkNotNull(connection).setComposingRegion(4, 5)) }
+                // Observe the composing span in a rendered frame before committing the deletion.
+                assertEditor(before, 7)
+                val layouts = mutableListOf<TextLayoutResult>()
+                input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                assertTrue("Expected composition on the mention's trailing space", layouts.single().layoutInput.text.spanStyles.any {
+                    it.start == 4 && it.end == 5 && it.item.textDecoration == TextDecoration.Underline
+                })
+                compose.runOnIdle { assertTrue(checkNotNull(connection).commitText("", 1)) }
+                assertEditor("前后文", 1)
+                assertTrue(submissions.isEmpty())
+                compose.onNodeWithText("发送").assertIsEnabled().performClick()
+                compose.waitUntil(5_000) { submissions.isNotEmpty() }
+                compose.waitUntil(5_000) { compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isEmpty() }
+                val form = submissions.single()
+                assertEquals(listOf("前后文"), (0 until form.size)
+                    .filter { form.name(it) == "message" }.map { form.value(it) })
+                assertFalse((0 until form.size).any { form.name(it) == "at_name_to_mid" })
+            } finally {
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
+}

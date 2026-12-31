@@ -15,7 +15,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.OutputTransformation
+import androidx.compose.foundation.text.input.TextFieldBuffer
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -38,7 +43,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.contentDescription
@@ -241,45 +246,91 @@ internal fun rememberPublishPanelHeight(): Dp {
     return maxOf(minimum, lastHeight)
 }
 
+// Keep the IME connection across external edits such as toolbar insertions.
+private class ReplyField(initial: ReplyDraft, private val onEdit: (ReplyDraft) -> Unit) : InputTransformation {
+    val state = TextFieldState(initial.value.text, initial.value.selection)
+    private var current = initial
+
+    fun bind(draft: ReplyDraft) {
+        if (current == draft) return
+        current = draft
+        if (!state.text.contentEquals(draft.value.text) || state.selection != draft.value.selection) {
+            state.edit {
+                if (!asCharSequence().contentEquals(draft.value.text)) replace(0, length, draft.value.text)
+                selection = draft.value.selection
+            }
+        }
+    }
+
+    override fun TextFieldBuffer.transformInput() {
+        val updated = current.edit(this)
+        if (!asCharSequence().contentEquals(updated.value.text)) replace(0, length, updated.value.text)
+        if (selection != updated.value.selection) selection = updated.value.selection
+        current = updated
+        onEdit(updated)
+    }
+
+    suspend fun observeUndo() {
+        snapshotFlow { TextFieldValue(state.text.toString(), state.selection) }.collect { value ->
+            if (current.value != value) {
+                current = current.edit(value)
+                onEdit(current)
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ReplyInput(
     draft: ReplyDraft, hint: String, focus: FocusRequester, enabled: Boolean,
     modifier: Modifier = Modifier.padding(start = 15.dp, end = 15.dp, top = 12.dp, bottom = 10.dp),
-    maxLines: Int = 8, keyboardActions: KeyboardActions = KeyboardActions.Default,
+    maxLines: Int = 8, onKeyboardAction: KeyboardActionHandler? = null,
     onFocused: () -> Unit = {}, edit: (ReplyDraft) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val emoteFontSize = with(LocalDensity.current) { (replyEmoteSize + replyEmotePadding * 2).toSp() }
+    val onEdit by rememberUpdatedState(edit)
+    val field = remember(draft.item?.id) { ReplyField(draft) { onEdit(it) } }
+    SideEffect { field.bind(draft) }
+    LaunchedEffect(field) { field.observeUndo() }
+    val scroll = rememberScrollState()
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    val text = buildAnnotatedString {
-        append(draft.value.text)
-        for (block in draft.blocks) {
-            val style = when {
-                block.image != null -> SpanStyle(fontSize = emoteFontSize)
-                block.emote -> continue
-                else -> SpanStyle(color = colors.primary)
+    val displayed by rememberUpdatedState(draft)
+    val styles = remember(colors.primary, emoteFontSize) {
+        OutputTransformation {
+            val model = displayed
+            if (!asCharSequence().contentEquals(model.value.text)) return@OutputTransformation
+            // The raw U+FFFC remains in the draft. One em reserves the image and both insets.
+            for (block in model.blocks) if (block.image != null) replace(block.start, block.end, "\u2003")
+            for (block in model.blocks) {
+                val style = when {
+                    block.image != null -> SpanStyle(fontSize = emoteFontSize, letterSpacing = 0.sp)
+                    block.emote -> continue
+                    else -> SpanStyle(color = colors.primary)
+                }
+                addStyle(style, block.start, block.end)
             }
-            addStyle(style, block.start, block.end)
         }
     }
     BasicTextField(
-        value = draft.value.copy(annotatedString = text), onValueChange = { edit(draft.edit(it)) },
+        state = field.state, inputTransformation = field, outputTransformation = styles, scrollState = scroll,
         modifier = modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onFocused() },
         enabled = enabled,
-        keyboardActions = keyboardActions,
+        onKeyboardAction = onKeyboardAction,
         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-        minLines = 4, maxLines = maxLines, cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it },
-        decorationBox = { field ->
+        lineLimits = TextFieldLineLimits.MultiLine(4, maxLines),
+        cursorBrush = SolidColor(colors.primary), onTextLayout = { layout = it() },
+        decorator = { input ->
             Box(Modifier.clipToBounds()) {
-                if (text.isEmpty()) Text(hint, color = colors.onSurfaceVariant, fontSize = 14.sp)
-                field()
+                if (draft.value.text.isEmpty()) Text(hint, color = colors.onSurfaceVariant, fontSize = 14.sp)
+                input()
                 val measured = layout
-                if (measured != null && measured.layoutInput.text.text == text.text) {
+                if (measured != null && measured.layoutInput.text.length == draft.value.text.length) {
                     for (block in draft.blocks) if (block.image != null) {
                         val bounds = measured.getBoundingBox(block.start)
-                        AsyncImage(block.image, block.raw, Modifier.offset {
+                        AsyncImage(block.image, block.raw, Modifier.absoluteOffset {
                             IntOffset((bounds.left + replyEmotePadding.toPx()).roundToInt(),
-                                (bounds.center.y - replyEmoteSize.toPx() / 2).roundToInt())
+                                (bounds.center.y - replyEmoteSize.toPx() / 2).roundToInt() - scroll.value)
                         }.size(replyEmoteSize))
                     }
                 }

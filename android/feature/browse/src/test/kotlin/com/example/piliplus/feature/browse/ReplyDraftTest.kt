@@ -1,5 +1,7 @@
 package com.example.piliplus.feature.browse
 
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.toTextFieldBuffer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.Dispatchers
@@ -67,10 +69,10 @@ class ReplyDraftTest {
         assertEquals(TextRange(3), draft.edit(draft.value.copy(selection = TextRange(4))).value.selection)
         assertEquals(TextRange(6), draft.edit(draft.value.copy(selection = TextRange(5))).value.selection)
 
-        val removed = draft.edit(TextFieldValue("[笑][笑", TextRange(5)))
+        val removed = draft.edit(TextFieldValue("[笑][笑", TextRange(5)), TextRange(5, 6))
         assertEquals(TextFieldValue("[笑]", TextRange(3)), removed.value)
         assertTrue(removed.blocks.isEmpty())
-        assertEquals("[笑", removed.edit(TextFieldValue("[笑", TextRange(2))).message)
+        assertEquals("[笑", removed.edit(TextFieldValue("[笑", TextRange(2)), TextRange(2, 3)).message)
     }
 
     @Test fun insertionWithInvalidSelectionAppendsAtEnd() {
@@ -86,12 +88,12 @@ class ReplyDraftTest {
         val original = ReplyDraft(value = TextFieldValue("🙂 ", TextRange(3)))
             .insert("@$mention ", mention, mid = mid)
         val edited = original.edit(original.value.copy(selection = TextRange.Zero))
-            .edit(TextFieldValue("中文🙂 @$mention ", TextRange(2)))
+            .edit(TextFieldValue("中文🙂 @$mention ", TextRange(2)), TextRange.Zero)
         assertEquals("中文🙂 @名字 ", edited.message)
         assertEquals(mapOf(mention to mid), edited.mentions)
 
-        val deleted = edited.edit(edited.value.copy(selection = TextRange(5, 9)))
-            .edit(TextFieldValue("中文🙂 ", TextRange(5)))
+        val selected = edited.edit(edited.value.copy(selection = TextRange(5, 9)))
+        val deleted = selected.edit(TextFieldValue("中文🙂 ", TextRange(5)), selected.value.selection)
         assertEquals("中文🙂 ", deleted.message)
         assertTrue(deleted.mentions.isEmpty())
     }
@@ -100,7 +102,7 @@ class ReplyDraftTest {
         val mention = "@名字 "
         val original = ReplyDraft().insert(mention, "名字", mid = 42).insert(mention)
         val selected = original.edit(original.value.copy(selection = TextRange(0, mention.length)))
-        val edited = selected.edit(TextFieldValue(mention, TextRange.Zero))
+        val edited = selected.edit(TextFieldValue(mention, TextRange.Zero), selected.value.selection)
 
         assertEquals(mention, edited.message)
         assertTrue(edited.blocks.isEmpty())
@@ -111,7 +113,7 @@ class ReplyDraftTest {
         val mention = "@名字 "
         val original = ReplyDraft().insert(mention, "名字", mid = 42)
         val atStart = original.edit(original.value.copy(selection = TextRange.Zero))
-        val edited = atStart.edit(TextFieldValue(mention + mention, TextRange(mention.length)))
+        val edited = atStart.edit(TextFieldValue(mention + mention, TextRange(mention.length)), TextRange.Zero)
 
         assertEquals(mention + mention, edited.message)
         assertEquals(original.blocks.single().copy(start = mention.length, end = mention.length * 2),
@@ -123,10 +125,63 @@ class ReplyDraftTest {
         val mention = ReplyDraft(value = TextFieldValue("前后", TextRange(1)))
             .insert("@名字 ", "名字", mid = 42)
 
-        val deleted = mention.edit(TextFieldValue("前@名字后", TextRange(4)))
+        val deleted = mention.edit(TextFieldValue("前@名字后", TextRange(4)), TextRange(4, 5))
         assertEquals(TextFieldValue("前后", TextRange(1)), deleted.value)
         assertEquals("前后", deleted.message)
         assertTrue(deleted.mentions.isEmpty())
+    }
+
+    @Test fun imeCommitFromAComposingRegionAwayFromTheCaretEditsTheWholeMention() {
+        val draft = ReplyDraft(value = TextFieldValue("前后文", TextRange(1)))
+            .insert("@名字 ", "名字", mid = 42)
+        val composing = draft.edit(draft.value.copy(selection = TextRange(7), composition = TextRange(4, 5)))
+        assertEquals(TextRange(7), composing.value.selection)
+        assertEquals(TextRange(4, 5), composing.value.composition)
+
+        val removed = composing.edit(TextFieldValue("前@名字后文", TextRange(4)), checkNotNull(composing.value.composition))
+        assertEquals(TextFieldValue("前后文", TextRange(1)), removed.value)
+        assertEquals("前后文", removed.message)
+        assertTrue(removed.mentions.isEmpty())
+
+        val replaced = composing.edit(TextFieldValue("前@名字新后文", TextRange(5), TextRange(4, 5)), checkNotNull(composing.value.composition))
+        assertEquals(TextFieldValue("前新后文", TextRange(2), TextRange(1, 2)), replaced.value)
+        assertEquals("前新后文", replaced.message)
+        assertTrue(replaced.mentions.isEmpty())
+    }
+
+    @Test fun pastingTheSameTextRemovesOnlyTheReplacedMetadataWhileCollapsingKeepsIt() {
+        val draft = ReplyDraft().insert("标题 ", "https://example.com/42 ").insert("@名字 ", "名字", mid = 42)
+        val field = TextFieldState(draft.value.text, TextRange(0, 3))
+        val move = field.toTextFieldBuffer().apply { selection = TextRange(3) }
+        assertEquals(draft.blocks, draft.edit(move).blocks)
+
+        val paste = field.toTextFieldBuffer().apply {
+            replace(0, 3, "标题 ")
+            selection = TextRange(3)
+        }
+        val plainTitle = draft.edit(paste)
+        assertEquals("标题 @名字 ", plainTitle.message)
+        assertEquals(mapOf("名字" to 42L), plainTitle.mentions)
+        val pasteMention = TextFieldState(plainTitle.value.text, TextRange(7, 3)).toTextFieldBuffer().apply {
+            replace(3, 7, "@名字 ")
+            selection = TextRange(7)
+        }
+        val plain = plainTitle.edit(pasteMention)
+        assertTrue(plain.blocks.isEmpty())
+        assertTrue(plain.mentions.isEmpty())
+        assertEquals(draft.value.text, plain.message)
+    }
+
+    @Test fun independentEditsOnBothSidesKeepTheUnchangedMention() {
+        val draft = ReplyDraft().insert("前").insert("@名字 ", "名字", mid = 42).insert("后")
+        val input = TextFieldState(draft.value.text).toTextFieldBuffer().apply {
+            replace(5, 6, "之后")
+            replace(0, 1, "之前")
+        }
+        val edited = draft.edit(input)
+        assertEquals("之前@名字 之后", edited.message)
+        assertEquals(mapOf("名字" to 42L), edited.mentions)
+        assertEquals(draft.blocks.single().copy(start = 2, end = 6), edited.blocks.single())
     }
 
     @Test fun forwardDeleteFromMentionStartKeepsIdenticalPlainTextAndShiftsTheNextBlock() {
@@ -135,7 +190,7 @@ class ReplyDraftTest {
             .insert("标题 ", "https://example.com/video ")
         val atStart = original.edit(original.value.copy(selection = TextRange(text.length)))
 
-        val deleted = atStart.edit(TextFieldValue(text + "名字 标题 ", TextRange(text.length)))
+        val deleted = atStart.edit(TextFieldValue(text + "名字 标题 ", TextRange(text.length)), TextRange(text.length, text.length + 1))
         assertEquals(TextFieldValue(text + "标题 ", TextRange(text.length)), deleted.value)
         assertEquals(text + "https://example.com/video ", deleted.message)
         assertTrue(deleted.mentions.isEmpty())
@@ -148,7 +203,7 @@ class ReplyDraftTest {
         val selected = original.edit(original.value.copy(selection = TextRange(3, 2)))
         assertEquals(TextRange(4, 1), selected.value.selection)
 
-        val replaced = selected.edit(TextFieldValue("前新@名字 后", TextRange(2), TextRange(1, 2)))
+        val replaced = selected.edit(TextFieldValue("前新@名字 后", TextRange(2), TextRange(1, 2)), selected.value.selection)
         assertEquals(TextFieldValue("前新@名字 后", TextRange(2), TextRange(1, 2)), replaced.value)
         assertEquals("前新@名字 后", replaced.message)
         assertEquals(mapOf("名字" to 42L), replaced.mentions)
@@ -157,7 +212,7 @@ class ReplyDraftTest {
 
     @Test fun deletingTheOnlyMentionLeavesNoSendableMessage() {
         val original = ReplyDraft().insert("@名字 ", "名字", mid = 42)
-        val deleted = original.edit(TextFieldValue("@名字", TextRange(3)))
+        val deleted = original.edit(TextFieldValue("@名字", TextRange(3)), TextRange(3, 4))
 
         assertEquals(TextFieldValue(), deleted.value)
         assertTrue(deleted.message.isBlank())

@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 
@@ -36,29 +37,45 @@ internal data class ReplyDraft(
         return copy(pictures = pictures.toMutableList().also { it[index] = result })
     }
 
-    fun edit(next: TextFieldValue): ReplyDraft {
+    fun edit(input: TextFieldBuffer): ReplyDraft {
+        // Undo may have landed immediately before the next input event.
+        if (!input.originalText.contentEquals(value.text)) {
+            return edit(TextFieldValue(input.originalText.toString(), input.originalSelection)).edit(input)
+        }
+        val next = TextFieldValue(input.toString(), input.selection)
+        val changes = input.changes
+        if (changes.changeCount == 0) return edit(next)
+        if (changes.changeCount == 1) return edit(next, changes.getOriginalRange(0))
+
+        // A batch can edit both sides of a token without touching the token itself.
+        return copy(value = next, blocks = blocks.mapNotNull { block ->
+            var shift = 0
+            for (i in 0 until changes.changeCount) {
+                val old = changes.getOriginalRange(i)
+                if (old.min >= block.end) break
+                if (old.max > block.start) return@mapNotNull null
+                shift += changes.getRange(i).length - old.length
+            }
+            block.copy(start = block.start + shift, end = block.end + shift)
+        })
+    }
+
+    fun edit(next: TextFieldValue, replaced: TextRange? = null): ReplyDraft {
+        if (blocks.isEmpty()) return copy(value = next)
         val before = value.text
         val after = next.text
-        if (blocks.isEmpty()) return copy(value = next)
+        // A paste can replace an entire mention with identical plain text.
+        if (replaced != null) {
+            val end = replaced.max + after.length - before.length
+            return replaceRange(replaced.min, replaced.max, after.substring(replaced.min, end), next)
+        }
         if (before == after) return copy(value = next.copy(selection = TextRange(
             snapOffset(next.selection.start), snapOffset(next.selection.end),
         )))
+
+        // Undo and redo bypass InputTransformation. Keep only unambiguous edges.
         val prefix = before.commonPrefixWith(after).length
         val suffix = before.commonSuffixWith(after).length
-        val shift = after.length - before.length
-        val selection = value.selection
-        val caret = next.selection.min
-        val start = if (selection.collapsed) minOf(selection.min, caret) else selection.min
-        val end = caret - shift
-        val forwardDelete = selection.collapsed && caret == selection.min && shift < 0
-        if (next.selection.collapsed && (end == selection.max || forwardDelete) &&
-            start <= minOf(prefix, caret, end) && end >= before.length - suffix
-        ) {
-            val inserted = after.substring(start, caret)
-            return replaceRange(start, end, inserted, next)
-        }
-
-        // shortcut: keep only unambiguous edges until the editor supplies actual edit ranges.
         val sharedLength = minOf(before.length, after.length)
         return replace(next, minOf(prefix, sharedLength - suffix),
             before.length - minOf(suffix, sharedLength - prefix))

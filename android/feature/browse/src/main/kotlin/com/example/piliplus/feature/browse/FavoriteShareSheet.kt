@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -133,7 +132,7 @@ internal fun DynamicShareEditor(
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     val submit = { if (!busy && draft.value.text.isNotBlank()) publish() }
                     ReplyInput(draft, "说点什么吧", focus, !busy, Modifier.padding(horizontal = 16.dp), Int.MAX_VALUE,
-                        keyboardActions = KeyboardActions(onDone = { submit() }, onSend = { submit() }),
+                        onKeyboardAction = { submit() },
                         onFocused = { if (!mention) emoji = false }) { next ->
                         update(next)
                         if (next.value.text.length == draft.value.text.length + 1 &&
