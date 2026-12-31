@@ -30,11 +30,13 @@ class BiliBrowseDataSource(
     replyContext: android.content.Context? = null,
     private val replyPreferences: () -> AppPreferences = { AppPreferences() },
     private val inbox: com.example.piliplus.core.data.ShareGrpc? = null,
+    blacklistSettings: com.example.piliplus.core.data.SettingsRepository? = null,
+    isCurrentMain: () -> Boolean = { true },
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
     private val dynamicSource = BrowseDynamicSource(repository)
-    private val memberSource = BrowseMemberSource(repository)
+    private val memberSource = BrowseMemberSource(repository, blacklistSettings, isCurrentMain)
     private val librarySource = BrowseLibrarySource(repository, clockSeconds)
     private val messageSource = BrowseMessageSource(repository, replyPreferences, replyGrpc, replyContext?.applicationContext)
     private var seriesList: List<JsonObject>? = null

@@ -11,12 +11,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -32,14 +30,7 @@ internal fun SystemNoticeList(
     modifier: Modifier,
 ) {
     var selected by remember(vm) { mutableStateOf<BrowseItem?>(null) }
-    val lastId = state.items.lastOrNull()?.rowId
-    if (lastId != null && state.hasMore && !state.loading) {
-        // A cached row can leave and re-enter the viewport without leaving composition.
-        LaunchedEffect(vm, listState, lastId) {
-            snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == lastId }
-                .collect { visible -> if (visible) vm.loadMore() }
-        }
-    }
+    LoadMoreAtLastRow(state, vm, listState)
     PullToRefreshBox(
         isRefreshing = state.loading && state.items.isNotEmpty(),
         onRefresh = { vm.refresh() },

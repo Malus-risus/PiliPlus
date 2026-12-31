@@ -90,7 +90,6 @@ import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliRepository
-import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.feature.account.AccountScreen
 import com.example.piliplus.feature.account.LoginScreen
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
@@ -594,6 +593,10 @@ private fun AppDestination(
     onFolderSaved: (String?) -> Unit,
 ) {
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
+    fun isCurrentMain(): Boolean {
+        val current = graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }
+        return (current?.roleKey ?: graph.sessions.guestMainKey) == replyRoleKey
+    }
     val playerPreferences = remember(preferences) {
         PlayerPreferences(
             videoQuality = preferences.defaultVideoQuality,
@@ -613,6 +616,15 @@ private fun AppDestination(
             graph, preferences, navigate, bars, header, bottomNavigation, scrollActions,
             onMine, onMessage, onTabFeedback,
         )
+        "blacklist" -> key(replyRoleKey) {
+            val page = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
+            PageFrame("黑名单管理", onBack) {
+                com.example.piliplus.feature.browse.BlacklistScreen(
+                    page, main?.mid, replyRoleKey, ::isCurrentMain,
+                    graph.settings, graph.history, graph.operationScope, feedback, navigate,
+                )
+            }
+        }
         "myReply" -> key(replyRoleKey) {
             val page = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
             com.example.piliplus.feature.browse.MyReplyScreen(
@@ -972,7 +984,7 @@ private fun AppDestination(
                 }
                 val sessionKey = when (name) {
                     "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper" -> replyRoleKey
-                    "member" -> main?.roleKey ?: "guest"
+                    "member", "following", "fans", "followGroups" -> replyRoleKey
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
@@ -987,8 +999,9 @@ private fun AppDestination(
                         sessionKey = sessionKey,
                         dataSource = when (name) {
                             "reply", "replyDetail" -> rememberReplySource(graph, replyRoleKey)
-                            "member" -> remember(graph) {
-                                BiliBrowseDataSource(BiliRepository(graph.api.boundTo(BiliEndpoints.memberInfo)))
+                            "member", "following", "fans", "followGroups" -> remember(graph, replyRoleKey) {
+                                BiliBrowseDataSource(graph.replyRepository(replyRoleKey),
+                                    blacklistSettings = graph.settings, isCurrentMain = ::isCurrentMain)
                             }
                             "message", "whisper" -> remember(graph, pageApi) {
                                 BiliBrowseDataSource(BiliRepository(pageApi, operationScope = graph.operationScope),
@@ -997,7 +1010,7 @@ private fun AppDestination(
                             }
                             else -> BrowseDataSource.Unavailable
                         },
-                        currentMid = if (name in setOf("reply", "replyDetail", "member", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper")) main?.mid else account?.mid,
+                        currentMid = if (name in setOf("reply", "replyDetail", "member", "following", "fans", "followGroups", "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper")) main?.mid else account?.mid,
                         showTopBar = false,
                         modifier = if (root) Modifier.nestedScroll(connection) else Modifier,
                         scrollActions = if (root) scrollActions else emptyFlow(),

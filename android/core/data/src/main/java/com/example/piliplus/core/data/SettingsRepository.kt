@@ -172,6 +172,7 @@ class SettingsRepository(
     private val webDavEncryption = WebDavCredentialEncryption()
     private val publicationMutex = Mutex()
     private var pendingPublication: Preferences? = null
+    private var pendingBlocked: Set<Long>? = null
     private val _preferences = MutableStateFlow(AppPreferences())
     val preferences: StateFlow<AppPreferences> = _preferences.asStateFlow()
     // A successful restore or reset retires drafts, even when the new values equal the old ones.
@@ -316,19 +317,43 @@ class SettingsRepository(
         }
     }
 
+    // Flutter filters against the live set, then saves it with the loaded online rows on page close.
+    private val _blacklistGeneration = MutableStateFlow(0L)
+    val blacklistGeneration = _blacklistGeneration.asStateFlow()
+
+    private fun JsonObject.withBlocked(mids: Set<Long>) =
+        JsonObject(this + ("blackMids" to JsonArray(mids.map(::JsonPrimitive))))
+
+    suspend fun editBlockedUsers(generation: Long, add: Set<Long> = emptySet(), remove: Long? = null) {
+        ready.first { it }
+        publicationMutex.withLock {
+            if (generation != blacklistGeneration.value) return
+            val prefs = preferences.value
+            val mids = if (remove == null) prefs.blackMids + add else prefs.blackMids - remove
+            pendingBlocked = mids
+            _preferences.value = prefs.copy(setting = prefs.setting.withBlocked(mids))
+        }
+    }
+
+    suspend fun finishBlacklist(generation: Long, online: Set<Long>, isCurrent: () -> Boolean) {
+        writeBlockedUsers(generation) { local -> if (isCurrent()) local + online else local }
+    }
+
     suspend fun blockUser(mid: Long) {
         require(mid > 0) { "用户标识缺失" }
-        editLocalCache { cache ->
-            val mids = AppPreferences(setting = cache).blackMids + mid
-            JsonObject(cache + ("blackMids" to JsonArray(mids.map(::JsonPrimitive))))
-        }
+        writeBlockedUsers { it + mid }
+    }
+
+    suspend fun setUserBlocked(mid: Long, blocked: Boolean, generation: Long, isCurrent: () -> Boolean) {
+        require(mid > 0) { "用户标识缺失" }
+        writeBlockedUsers(generation, isCurrent = isCurrent) { if (blocked) it + mid else it - mid }
     }
 
     suspend fun restoreBlockedUsers(mids: JsonArray) {
         val ids = mids.map {
             requireNotNull((it as? JsonPrimitive)?.takeUnless { id -> id.isString }?.longOrNull) { "黑名单数据格式不正确" }
-        }.distinct()
-        editLocalCache { JsonObject(it + ("blackMids" to JsonArray(ids.map(::JsonPrimitive)))) }
+        }.toSet()
+        writeBlockedUsers(restore = true) { ids }
     }
 
     // One historical localcache marker covers both the cache and the older device ID fallback.
@@ -399,12 +424,24 @@ class SettingsRepository(
         }
     }
 
-    private suspend fun editLocalCache(transform: (JsonObject) -> JsonObject) = withContext(Dispatchers.IO) {
+    private suspend fun writeBlockedUsers(
+        generation: Long? = null, restore: Boolean = false, isCurrent: () -> Boolean = { true },
+        transform: (Set<Long>) -> Set<Long>,
+    ) = withContext(Dispatchers.IO) {
         publicationMutex.withLock {
+            if (generation != null && generation != blacklistGeneration.value) return@withLock
+            var applied = false
             val saved = store.edit { prefs ->
+                if (!isCurrent()) return@edit
+                applied = true
                 migrateLocalCache(prefs)
-                prefs[localCacheKey] = transform(parse(prefs[localCacheKey], PreferenceBox.VIDEO)).toString()
+                val cache = parse(prefs[localCacheKey], PreferenceBox.VIDEO)
+                val mids = pendingBlocked ?: AppPreferences(setting = cache).blackMids
+                prefs[localCacheKey] = cache.withBlocked(transform(mids)).toString()
             }
+            if (!applied) return@withLock
+            pendingBlocked = null
+            if (restore) _blacklistGeneration.value++
             publishEdited(saved)
         }
     }
@@ -522,6 +559,8 @@ class SettingsRepository(
                 // A reset supersedes even legacy imports that never reached their first commit.
                 it[legacyImportsKey] = legacySettingsSources + setOf("localcache", danmakuRulesSource)
             }
+            pendingBlocked = null
+            _blacklistGeneration.value++
             videoDanmakuRulesGeneration++
             _settingsGeneration.value++
             publishEdited(saved)
@@ -543,7 +582,8 @@ class SettingsRepository(
         catch (_: IllegalArgumentException) { null }
         val readable = setting != null && video != null && cache != null
         if (!readable) _storageError.value = unreadableSettings
-        _preferences.value = AppPreferences(combined, video ?: previous.video, fromSelection || keepCase)
+        val active = pendingBlocked?.let { combined.withBlocked(it) } ?: combined
+        _preferences.value = AppPreferences(active, video ?: previous.video, fromSelection || keepCase)
         if (readable) _storageError.value = null
     }
 

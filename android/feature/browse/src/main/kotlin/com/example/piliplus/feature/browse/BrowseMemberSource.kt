@@ -1,11 +1,16 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.serialization.json.JsonObject
 
-/** Member-space and relation routes backed by the same Bilibili endpoints as Flutter 72422c23. */
-internal class BrowseMemberSource(private val repository: BiliRepository) {
+/** Member-space and relation routes backed by the same Bilibili endpoints as Flutter. */
+internal class BrowseMemberSource(
+    private val repository: BiliRepository,
+    private val settings: SettingsRepository? = null,
+    private val isCurrent: () -> Boolean = { true },
+) {
     val routes: Set<String> = setOf("member", "memberVideos", "memberDynamics", "following", "fans", "blacklist", "followGroups")
     val capabilities: Set<String> = setOf("follow", "unfollow", "block", "unblock", "createGroup")
 
@@ -96,7 +101,16 @@ internal class BrowseMemberSource(private val repository: BiliRepository) {
     private suspend fun loadBlacklist(request: BrowseRequest): BrowsePage {
         require(request.currentMid?.let { it > 0 } == true) { "账号未登录" }
         val data = repository.blacklist(request.page)
-        return listPage(data, memberObjects(data).map(::memberItem), request)
+        val items = memberObjects(data).map(::memberItem)
+        val total = data.str("total").toIntOrNull()?.takeIf { it >= 0 }
+        // Only the ViewModel knows how many rows earlier short pages supplied.
+        return BrowsePage(
+            items = items,
+            hasMore = items.isNotEmpty() && (request.page > 1 || total == null || items.size < total),
+            retainDuplicates = true,
+            advancePage = items.isNotEmpty(),
+            totalResults = total,
+        )
     }
 
     private suspend fun loadFollowGroups(request: BrowseRequest): BrowsePage {
@@ -110,8 +124,16 @@ internal class BrowseMemberSource(private val repository: BiliRepository) {
     }
 
     private suspend fun relationAction(action: BrowseAction, code: Int, message: String): BrowseActionResult {
-        repository.modifyRelation(actionMid(action), code)
-        return BrowseActionResult(message)
+        val mid = actionMid(action)
+        val generation = settings?.blacklistGeneration?.value
+        if (code == 5 || code == 6) check(isCurrent()) { "账号已切换" }
+        val localOnly = code == 5 && action.currentMid == null
+        if (localOnly) checkNotNull(settings) { "无法保存黑名单" }
+        else repository.modifyRelation(mid, code)
+        if (settings != null && generation != null && (code == 5 || code == 6)) {
+            settings.setUserBlocked(mid, code == 5, generation, isCurrent)
+        }
+        return BrowseActionResult(message, refresh = !localOnly && (action.route != "blacklist" || code != 6))
     }
 
     private suspend fun createGroup(action: BrowseAction): BrowseActionResult {

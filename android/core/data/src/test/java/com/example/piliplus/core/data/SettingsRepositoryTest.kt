@@ -1,6 +1,8 @@
 package com.example.piliplus.core.data
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -446,6 +448,91 @@ class SettingsRepositoryTest {
             fresh.importJson("""{"setting":{"themeMode":1},"video":{}}""")
             assertNull(fresh.storageError.value)
             assertTrue(fresh.preferences.value.bool("historyPause"))
+        }
+    }
+
+    @Test fun blacklistChangesFilterImmediatelyAndOnlyMergeOnlineRowsOnClose() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            settings.blockUser(42)
+            val owner = settings.blacklistGeneration.value
+            settings.editBlockedUsers(owner, add = linkedSetOf(99L, 42L))
+            settings.editBlockedUsers(owner, remove = 42)
+            settings.setBoolean("recordSearchHistory", false)
+            assertEquals(listOf(6_000_000_000L, 99L), settings.preferences.value.blackMids.toList())
+            val before = SettingsRepository(store, scope)
+            before.ready.first { it }
+            assertEquals(setOf(6_000_000_000L, 42L), before.preferences.value.blackMids)
+            fun filtered(repository: SettingsRepository): List<Long> {
+                val filter = ReplyFilter(repository.preferences.value)
+                return listOf(42L, 99L, 73L).filter { filter.blocked(JsonObject(mapOf("mid" to JsonPrimitive(it)))) }
+            }
+            assertEquals(listOf(42L), filtered(before))
+            assertEquals(listOf(99L), filtered(settings))
+            settings.finishBlacklist(owner, linkedSetOf(73L, 99L)) { true }
+            val after = SettingsRepository(store, scope)
+            after.ready.first { it }
+            assertEquals(listOf(6_000_000_000L, 99L, 73L), after.preferences.value.blackMids.toList())
+            assertEquals(listOf(99L, 73L), filtered(after))
+            assertTrue(after.preferences.value.bool("historyPause"))
+        }
+    }
+
+    @Test fun mainChangeWhileWaitingForStorageDropsOnlyTheOnlineChange() = runBlocking {
+        withTimeout(10_000) {
+            settings.blockUser(42)
+            for (exit in listOf(false, true)) {
+                val entered = CompletableDeferred<Unit>()
+                val resume = CompletableDeferred<Unit>()
+                val delayed = object : DataStore<Preferences> by store {
+                    override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                        entered.complete(Unit)
+                        resume.await()
+                        return store.updateData(transform)
+                    }
+                }
+                val page = SettingsRepository(delayed, scope)
+                page.ready.first { it }
+                val owner = page.blacklistGeneration.value
+                page.editBlockedUsers(owner, add = setOf(99L))
+                val write = async {
+                    if (exit) page.finishBlacklist(owner, setOf(73L)) { !resume.isCompleted }
+                    else page.setUserBlocked(42, false, owner) { !resume.isCompleted }
+                }
+                entered.await()
+                resume.complete(Unit)
+                write.await()
+                assertEquals(setOf(42L, 99L), page.preferences.value.blackMids)
+                val reopened = SettingsRepository(store, scope)
+                reopened.ready.first { it }
+                assertEquals(if (exit) setOf(42L, 99L) else setOf(42L), reopened.preferences.value.blackMids)
+            }
+        }
+    }
+
+    @Test fun lateBlacklistExitCannotUndoArchiveReplacementOrFullReset() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val first = settings.blacklistGeneration.value
+            settings.editBlockedUsers(first, add = setOf(42L))
+            settings.restoreBlockedUsers(JsonArray(listOf(JsonPrimitive(99))))
+            settings.setUserBlocked(99L, false, first) { true }
+            settings.finishBlacklist(first, setOf(73L)) { true }
+            assertEquals(setOf(99L), settings.preferences.value.blackMids)
+            val previous = settings.blacklistGeneration.value
+            settings.restoreBlockedUsers(JsonArray(listOf(JsonPrimitive(99))))
+            val second = settings.blacklistGeneration.value
+            assertTrue(second > previous)
+            settings.finishBlacklist(previous, setOf(42L)) { true }
+            assertEquals(setOf(99L), settings.preferences.value.blackMids)
+            settings.editBlockedUsers(second, remove = 99)
+            settings.resetAll()
+            settings.editBlockedUsers(second, add = setOf(88L))
+            settings.setUserBlocked(42L, true, second) { true }
+            settings.finishBlacklist(second, setOf(73L)) { true }
+            val fresh = SettingsRepository(store, scope)
+            fresh.ready.first { it }
+            assertNull(fresh.preferences.value.value("blackMids"))
         }
     }
 

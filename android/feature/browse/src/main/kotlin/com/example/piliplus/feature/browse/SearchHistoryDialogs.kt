@@ -50,34 +50,21 @@ internal fun SearchHistoryDialogs(vm: SearchViewModel, state: SearchState, actio
         dismissButton = { TextButton(dismiss) { Text("取消", color = colors.outline) } },
         confirmButton = { TextButton({ dismiss(); vm.clearHistory() }) { Text("确认") } },
     )
-    if (action == "transfer") Dialog(onDismissRequest = dismiss) {
-        Surface(shape = RoundedCornerShape(28.dp), color = colors.surfaceContainerHigh) {
-            Column(Modifier.widthIn(min = 280.dp).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
-                Text("导入/导出历史记录", Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.headlineSmall)
-                Spacer(Modifier.height(12.dp))
-                listOf("导出至剪贴板", "导出文件至本地", "输入", "从剪贴板导入", "从本地文件导入").forEachIndexed { index, label ->
-                    if (index == 2) HorizontalDivider(color = colors.outline.copy(alpha = .1f))
-                    Text(label, Modifier.fillMaxWidth().clickable {
-                        dismiss()
-                        when (index) {
-                            0 -> clipboard?.copyBrowseText(encodeSearchHistory(state.history), vm::notice)
-                            1 -> {
-                                val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
-                                export.launch("piliplus_search_$stamp.json")
-                            }
-                            2 -> vm.showInput(true)
-                            3 -> {
-                                val clip = clipboard?.primaryClip
-                                val data = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
-                                if (data.isNullOrEmpty()) vm.notice("剪贴板无数据") else vm.importText(data, preview = true)
-                            }
-                            4 -> openDocument.launch(arrayOf("application/json", "text/plain"))
-                        }
-                    }.padding(horizontal = 24.dp, vertical = 13.dp), fontSize = 15.sp)
-                }
-            }
-        }
-    }
+    if (action == "transfer") ImportExportOptions(
+        title = "导入/导出历史记录", dismiss = dismiss,
+        exportClipboard = { clipboard?.copyBrowseText(encodeSearchHistory(state.history), vm::notice) },
+        exportFile = {
+            val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+            export.launch("piliplus_search_$stamp.json")
+        },
+        input = { vm.showInput(true) },
+        importClipboard = {
+            val clip = clipboard?.primaryClip
+            val data = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text?.toString() else null
+            if (data.isNullOrEmpty()) vm.notice("剪贴板无数据") else vm.importText(data, preview = true)
+        },
+        importFile = { openDocument.launch(arrayOf("application/json", "text/plain")) },
+    )
     if (state.entering || state.preview != null) {
         val cancel = { vm.showInput(false) }
         var input by rememberSaveable { mutableStateOf("") }
@@ -104,5 +91,40 @@ internal fun SearchHistoryDialogs(vm: SearchViewModel, state: SearchState, actio
                 TextButton({ if (state.entering) vm.importText(input) else vm.confirmPreview() }) { Text("确定") }
             },
         )
+    }
+}
+
+@Composable
+internal fun ImportExportOptions(
+    title: String,
+    dismiss: () -> Unit,
+    exportClipboard: () -> Unit,
+    exportFile: () -> Unit,
+    input: () -> Unit,
+    importClipboard: () -> Unit,
+    importFile: () -> Unit,
+    optionPadding: PaddingValues = PaddingValues(horizontal = 24.dp, vertical = 13.dp),
+) {
+    val colors = MaterialTheme.colorScheme
+    Dialog(onDismissRequest = dismiss) {
+        Surface(shape = RoundedCornerShape(28.dp), color = colors.surfaceContainerHigh) {
+            Column(Modifier.widthIn(min = 280.dp).verticalScroll(rememberScrollState()).padding(vertical = 24.dp)) {
+                Text(title, Modifier.padding(horizontal = 24.dp), style = MaterialTheme.typography.headlineSmall)
+                Spacer(Modifier.height(12.dp))
+                listOf(
+                    "导出至剪贴板" to exportClipboard,
+                    "导出文件至本地" to exportFile,
+                    "输入" to input,
+                    "从剪贴板导入" to importClipboard,
+                    "从本地文件导入" to importFile,
+                ).forEachIndexed { index, (label, select) ->
+                    if (index == 2) HorizontalDivider(color = colors.outline.copy(alpha = .1f))
+                    Text(label, Modifier.fillMaxWidth().clickable {
+                        dismiss()
+                        select()
+                    }.padding(optionPadding), fontSize = 15.sp)
+                }
+            }
+        }
     }
 }

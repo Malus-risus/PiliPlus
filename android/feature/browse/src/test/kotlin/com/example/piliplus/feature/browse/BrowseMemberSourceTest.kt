@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
@@ -153,10 +154,62 @@ class BrowseMemberSourceTest {
         assertEquals("/x/relation/tags", sent[2].url.encodedPath)
         assertEquals("8", fans.items.single().id)
         assertEquals("9", blacklist.items.single().id)
+        assertFalse(blacklist.hasMore)
         assertEquals(listOf("0", "12"), groups.items.map { it.id })
         assertEquals("followGroups", groups.items[1].destination)
         assertEquals("12", groups.items[1].arguments["tagid"])
         assertFalse(groups.hasMore)
+    }
+
+    @Test fun blacklistLeavesShortPageAccumulationToViewModelAndUsesBaselineQuery() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"total":3,"list":[{"mid":8},{"mid":9}]}}""",
+            """{"code":0,"data":{"total":3,"list":[{"mid":10}]}}""",
+        )
+        val first = fixture.source.load("blacklist", request("blacklist", args = emptyMap()))
+        val second = fixture.source.load("blacklist", request("blacklist", args = emptyMap(), page = 2))
+        assertEquals(listOf("8", "9"), first.items.map { it.id })
+        assertEquals("10", second.items.single().id)
+        for (page in listOf(first, second)) {
+            assertEquals(3, page.totalResults)
+            assertTrue(page.hasMore)
+            assertTrue(page.advancePage)
+        }
+        val sent = fixture.apiRequests()
+        assertEquals(listOf("1", "2"), sent.map { it.url.queryParameter("pn") })
+        for (request in sent) {
+            assertEquals("GET", request.method)
+            assertEquals("/x/relation/blacks", request.url.encodedPath)
+            assertEquals("50", request.url.queryParameter("ps"))
+            assertEquals("0", request.url.queryParameter("re_version"))
+            assertEquals("jsonp", request.url.queryParameter("jsonp"))
+            assertEquals("test-csrf", request.url.queryParameter("csrf"))
+        }
+    }
+
+    @Test fun blacklistWithoutTotalContinuesUntilEmptyPage() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"count":1,"list":[{"mid":8}]}}""",
+            """{"code":0,"data":{"list":[]}}""",
+        )
+        val first = fixture.source.load("blacklist", request("blacklist", args = emptyMap()))
+        assertEquals(null, first.totalResults)
+        assertTrue(first.hasMore)
+        assertTrue(first.advancePage)
+        val empty = fixture.source.load("blacklist", request("blacklist", args = emptyMap(), page = 2))
+        assertTrue(empty.items.isEmpty())
+        assertFalse(empty.hasMore)
+        assertFalse(empty.advancePage)
+    }
+
+    @Test fun blacklistRequiresLoginBeforeAnyRequest() = runBlocking {
+        val fixture = Fixture()
+        val failure = runCatching {
+            fixture.source.load("blacklist", request("blacklist", args = emptyMap(), mid = null))
+        }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        assertEquals("账号未登录", failure?.message)
+        assertTrue(fixture.requests.isEmpty())
     }
 
     @Test fun taggedFollowGroupLoadsGroupMembers() = runBlocking {
@@ -177,7 +230,7 @@ class BrowseMemberSourceTest {
         val member = BrowseItem("42", "UP", arguments = mapOf("mid" to "42"))
         val actions = listOf("follow" to 1, "unfollow" to 2, "block" to 5, "unblock" to 6)
         for ((name, code) in actions) {
-            val result = fixture.source.perform(BrowseAction(name, "member", emptyMap(), item = member))
+            val result = fixture.source.perform(BrowseAction(name, "member", emptyMap(), item = member, currentMid = 100L))
             assertTrue(result.refresh)
             val sent = fixture.apiRequests().last()
             assertEquals("/x/relation/modify", sent.url.encodedPath)
@@ -192,6 +245,40 @@ class BrowseMemberSourceTest {
         assertEquals("/x/relation/tag/create", create.url.encodedPath)
         assertEquals("新分组", form(create)["tag"])
         assertEquals("创建成功", created.message)
+    }
+
+    @Test fun blacklistUnblocksTheSelectedRowWithoutRefreshing() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"total":2,"list":[{"mid":8,"uname":"第一行"},{"mid":9,"uname":"第二行"}]}}""",
+            """{"code":0,"data":{}}""",
+        )
+        val page = fixture.source.load("blacklist", request("blacklist", args = emptyMap()))
+        assertEquals(listOf("8", "9"), page.items.map { it.id })
+        val result = fixture.source.perform(BrowseAction("unblock", "blacklist", emptyMap(), item = page.items[1]))
+
+        val sent = fixture.apiRequests()
+        assertEquals(listOf("GET" to "/x/relation/blacks", "POST" to "/x/relation/modify"),
+            sent.map { it.method to it.url.encodedPath })
+        val body = form(sent[1])
+        assertEquals("9", body["fid"])
+        assertEquals("6", body["act"])
+        assertEquals("11", body["re_src"])
+        assertEquals("test-csrf", body["csrf"])
+        assertFalse(result.refresh)
+        assertEquals("移除成功", result.message)
+    }
+
+    @Test fun blacklistUnblockPropagatesBusinessRejection() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"total":1,"list":[{"mid":9,"uname":"黑名单用户"}]}}""",
+            """{"code":-403,"message":"操作被拒绝","data":null}""",
+        )
+        val page = fixture.source.load("blacklist", request("blacklist", args = emptyMap()))
+        val failure = runCatching {
+            fixture.source.perform(BrowseAction("unblock", "blacklist", emptyMap(), item = page.items.single()))
+        }.exceptionOrNull() as ApiException
+        assertEquals(-403, failure.code)
+        assertEquals("操作被拒绝", failure.message)
     }
 
     @Test fun invalidAndUnsupportedCallsFailBeforeNetwork() = runBlocking {

@@ -62,8 +62,17 @@ open class BrowseViewModel(
     }
 
     protected open fun discardItems(items: Set<BrowseItem>) {
+        if (route == "blacklist") {
+            generation++
+            loadJob?.cancel()
+        }
         mutableState.update { old ->
             val remaining = old.items.filterNot { it in items }
+            if (route == "blacklist") {
+                val total = old.totalResults?.minus(old.items.size - remaining.size)?.coerceAtLeast(0)
+                return@update old.copy(items = remaining, loadingMore = false, totalResults = total,
+                    hasMore = old.hasMore && (total == null || remaining.size < total))
+            }
             val header = old.header
             if (route != "favoriteFolder" || header == null) return@update old.copy(items = remaining)
             val removed = old.items.size - remaining.size
@@ -155,7 +164,7 @@ open class BrowseViewModel(
 
     private fun beginRefresh(clear: Boolean, liveSelection: Boolean) {
         if (state.value.showThread) return
-        if (route == "favoriteFolder" && state.value.busy) return
+        if ((route == "favoriteFolder" || route == "blacklist") && state.value.busy) return
         threadDelay?.cancel()
         resumeThreadOnRetry = false
         failedCursor = null
@@ -279,7 +288,7 @@ open class BrowseViewModel(
                 val incoming = result.items.map { item ->
                     val row = snapshotBrowseItem(item)
                     // Byte-identical rows still have distinct actions. Keep identity out of navigation arguments.
-                    if (result.retainDuplicates && (route == "history" || route == "message")) row.copy(rowId = ++nextRowId) else row
+                    if (result.retainDuplicates && (route == "history" || route == "message" || route == "blacklist")) row.copy(rowId = ++nextRowId) else row
                 }
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
@@ -295,14 +304,14 @@ open class BrowseViewModel(
                     val noProgress = append && items.size == old.items.size && result.cursor == cursor
                     val total = when {
                         folded -> old.totalResults?.plus(result.items.size)
-                        !append -> result.totalResults
+                        !append || route == "blacklist" -> result.totalResults
                         replies -> result.totalResults ?: old.totalResults
                         else -> old.totalResults
                     }
                     val shown = items.size - if (route == "replyDetail" && items.firstOrNull()?.let {
                         it.id == it.arguments["root"]
                     } == true) 1 else 0
-                    val reachedCount = replies && total != null && total >= 0 && shown > 0 && shown >= total
+                    val reachedCount = (replies || route == "blacklist") && total != null && total >= 0 && shown > 0 && shown >= total
                     old.copy(
                         items = items, header = if (append && route == "favoriteFolder" && old.header != null) old.header
                             else result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
@@ -349,7 +358,7 @@ open class BrowseViewModel(
                 if (generation != requestGeneration) return@launch
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
-                if (append && (route == "favorite" || systemNotices)) {
+                if (append && (route == "favorite" || route == "blacklist" || systemNotices)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
                 } else if (folded) {
@@ -596,6 +605,8 @@ open class BrowseViewModel(
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
         if (mutableState.value.busy) return
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
+        val unblock = route == "blacklist" && name == "unblock"
+        if (unblock && (state.value.loading || item == null || item !in state.value.items)) return
         if (route == "favoriteFolder") {
             if (state.value.loading) return
             if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
@@ -624,6 +635,7 @@ open class BrowseViewModel(
                     setReplyDraft(null)
                 }
                 if ((name == "removeFavorite" || name == "deleteSystemNotice") && item != null) discardItems(setOf(item))
+                if (unblock && item != null) discardItems(setOf(item))
                 if (name == "cleanFolder" && result.refresh) {
                     mutableState.update { it.copy(notice = result.message) }
                     delay(200)

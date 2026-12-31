@@ -13,6 +13,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+private const val PC_USER_AGENT = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " +
+    "(KHTML, like Gecko) Version/15.2 Safari/605.1.15"
+
 class ReplyHistoryWrite(
     val added: suspend (JsonObject) -> Unit = {},
     val deleted: suspend (Long) -> Unit = {},
@@ -197,11 +200,30 @@ class BiliRepository(
         mapOf("vmid" to mid, "pn" to page, "ps" to 20, "order" to "desc"))
     suspend fun relation(mid: Long): JsonObject = api.get(BiliEndpoints.relation, mapOf("fid" to mid))
     suspend fun modifyRelation(mid: Long, action: Int): JsonObject = api.post(BiliEndpoints.relationMod,
-        mapOf("fid" to mid, "act" to action, "re_src" to 11))
+        mapOf(
+            "fid" to mid, "act" to action, "re_src" to 11, "gaia_source" to "web_main", "spmid" to "333.1387",
+            "extend_content" to buildJsonObject {
+                put("entity", "user")
+                put("entity_id", mid)
+                put("fp", PC_USER_AGENT)
+            }.toString(),
+        ),
+        query = mapOf(
+            "statistics" to """{"appId":100,"platform":5}""",
+            "x-bili-device-req-json" to """{"platform":"web","device":"pc","spmid":"333.1387"}""",
+        ),
+        headers = mapOf("Origin" to "https://space.bilibili.com", "User-Agent" to PC_USER_AGENT,
+            "Referer" to "https://space.bilibili.com/$mid/dynamic"),
+    )
     suspend fun followTags(): JsonObject = api.get(BiliEndpoints.followUpTag)
     suspend fun followTag(tagId: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.followUpGroup,
         mapOf("tagid" to tagId, "pn" to page, "ps" to 20))
-    suspend fun blacklist(page: Int = 1): JsonObject = api.get(BiliEndpoints.blackList, mapOf("pn" to page, "ps" to 20))
+    suspend fun blacklist(page: Int = 1): JsonObject {
+        val client = api.boundTo(BiliEndpoints.blackList)
+        return client.get(BiliEndpoints.blackList, mapOf(
+            "pn" to page, "ps" to 50, "re_version" to 0, "jsonp" to "jsonp", "csrf" to client.session.csrf,
+        ))
+    }
 
     suspend fun favoriteFolders(mid: Long, page: Int = 1): JsonObject = api.get(BiliEndpoints.userFavFolder,
         mapOf("up_mid" to mid, "pn" to page, "ps" to 20))
@@ -400,7 +422,7 @@ class BiliRepository(
     suspend fun liveDanmakuHistory(roomId: Long): JsonObject = api.get(BiliEndpoints.liveRoomDmPrefetch,
         mapOf("roomid" to roomId), headers = mapOf(
             "Referer" to "https://live.bilibili.com/$roomId",
-            "User-Agent" to "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.2 Safari/605.1.15",
+            "User-Agent" to PC_USER_AGENT,
         ))
     suspend fun liveViewerInfo(roomId: Long): JsonObject = api.get(BiliEndpoints.getLiveInfoByUser,
         mapOf("room_id" to roomId, "from" to 0, "not_mock_enter_effect" to 1, "web_location" to 444.8), wbi = true)

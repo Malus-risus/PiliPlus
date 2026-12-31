@@ -102,6 +102,229 @@ class BrowseViewModelTest {
             }
         }
 
+    @Test fun blacklistStopsAtTheCumulativeCountAcrossShortPages() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                val ids = if (request.page == 1) listOf("1", "2") else listOf("3")
+                return BrowsePage(ids.map { BrowseItem(it, it) }, totalResults = 3, hasMore = true)
+            }
+        }, route = "blacklist")
+        advanceUntilIdle()
+        assertTrue(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("1", "2", "3"), model.state.value.items.map { it.id })
+        assertFalse(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2), pages)
+    }
+
+    @Test fun blacklistDecrementsTotalOnlyAfterSuccessfulRemovalAndIgnoresAnOldPage() = runTest(dispatcher) {
+        val rows = listOf(BrowseItem("42", "甲"), BrowseItem("43", "乙"))
+        var calls = 0
+        var reject = true
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("unblock")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                calls++
+                if (calls == 2) withContext(NonCancellable) { delay(100) }
+                return BrowsePage(rows, totalResults = 30, hasMore = true)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                if (reject) error("拒绝")
+                return BrowseActionResult("移除成功", refresh = false)
+            }
+        }, route = "blacklist")
+        advanceUntilIdle()
+        model.perform("unblock", rows.first())
+        advanceUntilIdle()
+        assertEquals(rows, model.state.value.items)
+        assertEquals(30, model.state.value.totalResults)
+        reject = false
+        model.loadMore()
+        runCurrent()
+        model.perform("unblock", rows.first())
+        advanceUntilIdle()
+        assertEquals(2, calls)
+        assertEquals(listOf(rows.last()), model.state.value.items)
+        assertEquals(29, model.state.value.totalResults)
+        assertFalse(model.state.value.loadingMore)
+    }
+
+    private fun blacklistPage(total: Int?, vararg mids: String) = BrowsePage(
+        items = mids.map { BrowseItem(it, it, kind = BrowseKind.Member, arguments = mapOf("mid" to it)) },
+        hasMore = mids.isNotEmpty(), retainDuplicates = true, advancePage = mids.isNotEmpty(), totalResults = total,
+    )
+
+    @Test fun blacklistLastRowRetriesTheFailedPageWithoutReplacingRows() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                if (pages.size == 2) error("网络错误")
+                return if (request.page == 1) blacklistPage(3, "11", "22") else blacklistPage(3, "33")
+            }
+        }, route = "blacklist")
+        advanceUntilIdle()
+        val first = model.state.value
+        assertEquals(listOf("11", "22"), first.items.map { it.id })
+        assertEquals(3, first.totalResults)
+        model.loadMore()
+        assertTrue(model.state.value.loadingMore)
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2), pages)
+        assertEquals(first, model.state.value)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), pages)
+        val loaded = model.state.value
+        assertEquals(first.items, loaded.items.take(2))
+        assertEquals(listOf("11", "22", "33"), loaded.items.map { it.id })
+        assertEquals(3, loaded.totalResults)
+        assertFalse(loaded.loadingMore || loaded.hasMore)
+        assertNull(loaded.error)
+    }
+
+    @Test fun blacklistResumesTheInterruptedPageAfterUnblocking() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("unblock")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                if (request.page == 1) return blacklistPage(4, "11", "22")
+                if (pages.size == 2) {
+                    withContext(NonCancellable) { delay(100) }
+                    return blacklistPage(4, "99")
+                }
+                return blacklistPage(3, "33", "44")
+            }
+            override suspend fun perform(action: BrowseAction) = BrowseActionResult("移除成功", refresh = false)
+        }, route = "blacklist")
+        advanceUntilIdle()
+        val rows = model.state.value.items
+        model.loadMore()
+        runCurrent()
+        assertTrue(model.state.value.loadingMore)
+        model.perform("unblock", rows.first())
+        advanceUntilIdle()
+        val remaining = model.state.value
+        assertEquals(listOf(1, 2), pages)
+        assertEquals(listOf(rows.last()), remaining.items)
+        assertEquals(3, remaining.totalResults)
+        assertTrue(remaining.hasMore)
+        assertFalse(remaining.busy || remaining.loadingMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 2), pages)
+        assertEquals(listOf("22", "33", "44"), model.state.value.items.map { it.id })
+        assertEquals(3, model.state.value.totalResults)
+        assertFalse(model.state.value.hasMore)
+    }
+
+    @Test fun blacklistUnblocksOnlyTheSelectedOccurrenceAcrossPages() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val removed = mutableListOf<BrowseItem>()
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("unblock")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                return when (request.page) {
+                    1 -> blacklistPage(4, "11", "22")
+                    2 -> blacklistPage(4, "11")
+                    else -> blacklistPage(3, "33")
+                }
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                removed += requireNotNull(action.item)
+                return BrowseActionResult("移除成功", refresh = false)
+            }
+        }, route = "blacklist")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        val rows = model.state.value.items
+        assertEquals(listOf("11", "22", "11"), rows.map { it.id })
+        assertEquals(rows.first().copy(rowId = null), rows.last().copy(rowId = null))
+        assertEquals(3, rows.map { requireNotNull(it.rowId) }.distinct().size)
+        model.perform("unblock", rows.last())
+        assertTrue(model.state.value.busy)
+        assertEquals(rows, model.state.value.items)
+        advanceUntilIdle()
+        val remaining = model.state.value
+        assertEquals(listOf(rows.last()), removed)
+        assertEquals(rows.take(2), remaining.items)
+        assertEquals(3, remaining.totalResults)
+        assertFalse(remaining.busy)
+        assertTrue(remaining.hasMore)
+        assertEquals("移除成功", remaining.notice)
+        assertEquals(listOf(1, 2), pages)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 3), pages)
+        assertEquals(listOf("11", "22", "33"), model.state.value.items.map { it.id })
+        assertEquals(3, model.state.value.totalResults)
+        assertFalse(model.state.value.hasMore)
+    }
+
+    @Test fun blacklistMissingSecondPageTotalClearsTheFirstPageLimit() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                return when (request.page) {
+                    1 -> blacklistPage(2, "11")
+                    2 -> blacklistPage(null, "22")
+                    else -> blacklistPage(3, "33")
+                }
+            }
+        }, route = "blacklist")
+        advanceUntilIdle()
+        assertEquals(2, model.state.value.totalResults)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("11", "22"), model.state.value.items.map { it.id })
+        assertNull(model.state.value.totalResults)
+        assertTrue(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 3), pages)
+        assertEquals(listOf("11", "22", "33"), model.state.value.items.map { it.id })
+        assertEquals(3, model.state.value.totalResults)
+        assertFalse(model.state.value.hasMore)
+    }
+
+    @Test fun blacklistAppendsRepeatedNonemptyPagesUntilAnEmptyPage() = runTest(dispatcher) {
+        val pages = mutableListOf<Int>()
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                pages += request.page
+                return if (request.page < 4) blacklistPage(null, "11", "22") else blacklistPage(null)
+            }
+        }, route = "blacklist")
+        advanceUntilIdle()
+        repeat(2) {
+            model.loadMore()
+            advanceUntilIdle()
+        }
+        val rows = model.state.value.items
+        assertEquals(listOf("11", "22", "11", "22", "11", "22"), rows.map { it.id })
+        assertEquals(6, rows.map { requireNotNull(it.rowId) }.distinct().size)
+        assertTrue(model.state.value.hasMore)
+        model.loadMore()
+        advanceUntilIdle()
+        val end = model.state.value
+        assertEquals(rows, end.items)
+        assertNull(end.totalResults)
+        assertNull(end.error)
+        assertFalse(end.hasMore || end.loadingMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf(1, 2, 3, 4), pages)
+    }
+
     @Test fun trendingRanksStayWithTheVisibleWordsUntilRefreshReplacesThem() = runTest(dispatcher) {
         fun word(value: String) = JsonObject(mapOf("keyword" to JsonPrimitive(value)))
         val data = JsonObject(mapOf(
