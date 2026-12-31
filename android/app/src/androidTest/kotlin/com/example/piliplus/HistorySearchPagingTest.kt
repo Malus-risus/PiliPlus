@@ -77,14 +77,14 @@ class HistorySearchPagingTest {
             assertRows("记录甲", "记录乙", "记录甲")
             compose.onAllNodes(row)[2].performTouchInput { longClick() }
             await(hasText("已选: 1"))
-            val checks = compose.onAllNodes(isToggleable())
+            val checks = compose.onAllNodes(row)
             checks.assertCountEquals(3)
-            checks[0].assertIsOff()
-            checks[1].assertIsOff()
-            checks[2].assertIsOn()
+            checks[0].assert(!isSelected())
+            checks[1].assert(!isSelected())
+            checks[2].assertIsSelected()
             compose.onNode(hasContentDescription("取消")).performClick()
             assertRows("记录甲", "记录乙", "记录甲")
-            compose.onAllNodes(isToggleable()).assertCountEquals(0)
+            compose.onAllNodes(row and isSelected()).assertCountEquals(0)
             assertEquals(listOf("history", "pn1", "pn2", "pn3"), fixture.requests.toList())
 
             deleteFromMenu(2)
@@ -109,8 +109,19 @@ class HistorySearchPagingTest {
                     val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
                     PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
                 }
-                await(hasText("暂无内容"))
-                compose.onNodeWithTag("page-frame-title").assertIsDisplayed().assertTextEquals("观看历史")
+                await(hasText("没有数据"))
+                compose.onNodeWithText("全部").assertDoesNotExist()
+                compose.onNodeWithText("点击重试").assertIsDisplayed()
+                compose.onNodeWithTag("page-frame-title").assertIsDisplayed().assertTextEquals("观看记录")
+                compose.waitUntil("history status saved", 10_000) { graph.settings.preferences.value.value("historyPause") == JsonPrimitive(true) }
+                compose.onNodeWithText("历史记录功能已关闭").assertDoesNotExist()
+                compose.onNodeWithContentDescription("更多").performClick()
+                await(hasText("恢复观看记录"))
+                compose.onNodeWithText("恢复观看记录").performClick()
+                await(hasText("确认恢复"))
+                compose.onNodeWithText("取消").performClick()
+                await(hasText("确认恢复"), 0)
+                assertEquals(listOf("jsonp=jsonp"), fixture.status.toList())
                 compose.onNode(search).assertIsDisplayed().performClick()
                 await(hasSetTextAction() and isFocused())
                 compose.onNode(hasSetTextAction()).performTextReplacement(KEYWORD)
@@ -154,6 +165,7 @@ class HistorySearchPagingTest {
 
     private class Fixture(first: String, second: String, val heartbeat: Boolean) {
         val releaseSecond = CountDownLatch(1)
+        val status = CopyOnWriteArrayList<String>()
         val requests = CopyOnWriteArrayList<String>()
         private val owner = if (heartbeat) 200 else 100
 
@@ -168,6 +180,10 @@ class HistorySearchPagingTest {
                     """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"主账号"}}"""
                 get && path == BiliEndpoints.userStatOwner -> """{"code":0,"data":{"dynamic_count":0}}"""
                 !request.belongsToOwner() -> reject(request, "Wrong history account")
+                get && path == "/x/v2/history/shadow" -> {
+                    status += url.encodedQuery.orEmpty()
+                    """{"code":0,"data":true}"""
+                }
                 get && path == BiliEndpoints.pgcInfo -> {
                     val query = url.encodedQuery ?: reject(request)
                     requests += query
