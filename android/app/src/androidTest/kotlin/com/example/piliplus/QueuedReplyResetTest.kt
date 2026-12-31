@@ -36,6 +36,7 @@ import com.example.piliplus.core.data.LegacyHiveMigrationCoordinator
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.feature.browse.MyReplyScreen
+import com.example.piliplus.feature.player.PlaybackPosition
 import com.example.piliplus.feature.settings.AboutScreen
 import java.io.File
 import java.io.IOException
@@ -107,6 +108,10 @@ class QueuedReplyResetTest {
         assertTrue(history.addSearch("重置前的搜索"))
         assertEquals(listOf("重置前的搜索"), history.searches.first().map { it.term })
         val oldSearch = history.acceptOperation()
+        val oldProgress = graph.progress.bind()
+        val sample = PlaybackPosition("BV17x411w7KC", 42, 3_000, 20_000, "重置前", "")
+        oldProgress.write(sample)
+        assertEquals(3_000L, graph.progress.read(sample.bvid, sample.cid))
         val page = mutableStateOf<Page?>(Page.Mine)
         val about = screenOwner()
         val replies = screenOwner()
@@ -180,6 +185,11 @@ class QueuedReplyResetTest {
                         history.addSearch("确认后排队的搜索")
                     }
                     assertFalse(queued.isCompleted)
+                    val newProgress = graph.progress.bind()
+                    val queuedSave = async(start = CoroutineStart.UNDISPATCHED) {
+                        newProgress.write(sample.copy(positionMs = 7_000, title = "确认后"))
+                    }
+                    assertFalse(queuedSave.isCompleted)
                     queued to history.acceptOperation()
                 } finally {
                     release.complete(Unit)
@@ -198,6 +208,7 @@ class QueuedReplyResetTest {
             // About delivers the result from a Compose LaunchedEffect after it comes back on screen.
             compose.waitUntil(10_000) { resetNotice.isCompleted }
             assertEquals("重置成功", resetNotice.await())
+            oldProgress.write(sample.copy(positionMs = 9_000, title = "迟到的旧进度"))
             assertFalse(history.addSearch("重置前受理的迟到搜索", oldSearch))
             assertTrue(history.addSearch("确认后受理的迟到搜索", delayedSearch))
         } catch (error: Throwable) {
@@ -252,6 +263,7 @@ class QueuedReplyResetTest {
     }
 
     private suspend fun AppGraph.assertPostResetHistory() {
+        assertEquals(7_000L, progress.read("BV17x411w7KC", 42))
         assertEquals(listOf("52" to "重置后导入的评论"), history.savedReplies().map {
             it.getValue("id").jsonPrimitive.content to
                 it.getValue("content").jsonObject.getValue("message").jsonPrimitive.content

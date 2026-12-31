@@ -31,7 +31,7 @@ class LocalHistoryRepository(
     private val legacy = database.legacyImportDao()
     private val snapshotWrites = Mutex()
     private val searchGate = SearchHistoryOperationGate()
-    @Volatile private var progressGeneration = 0L
+    private var progressClearedThrough = 0L
     @Volatile private var profileGeneration = 0L
     @Volatile private var snapshotClearedThrough = 0L
     private var repliesClearedThrough = 0L
@@ -64,7 +64,7 @@ class LocalHistoryRepository(
                 withContext(NonCancellable) {
                     val result = database.withTransaction { write(database) }
                     // A committed archive supersedes playback samples bound before this replacement.
-                    progressGeneration++
+                    progressClearedThrough = searchGate.accept().sequence
                     profileGeneration++
                     result
                 }
@@ -83,17 +83,17 @@ class LocalHistoryRepository(
     val searches: Flow<List<SearchHistory>> = dao.searchHistory()
 
     fun bindPlaybackProgress(): BoundPlaybackProgress {
-        val generation = progressGeneration
-        return BoundPlaybackProgress(playbackAccountId(), generation)
+        val sequence = searchGate.accept().sequence
+        return BoundPlaybackProgress(playbackAccountId(), sequence)
     }
 
-    inner class BoundPlaybackProgress internal constructor(private val accountId: String, private val generation: Long) {
+    inner class BoundPlaybackProgress internal constructor(private val accountId: String, private val sequence: Long) {
         suspend fun read(bvid: String, cid: Long): PlaybackProgress? = dao.progress(accountId, bvid, cid)
 
         suspend fun save(bvid: String, cid: Long, positionMs: Long, durationMs: Long, title: String, cover: String) {
             if (bvid.isBlank() || cid <= 0 || positionMs < 0 || durationMs < 0) return
             snapshotWrites.withLock {
-                if (generation != progressGeneration) return
+                if (sequence <= progressClearedThrough) return
                 dao.save(WatchHistory(accountId, bvid, cid, title, cover, positionMs, durationMs, System.currentTimeMillis()))
             }
         }
@@ -124,7 +124,8 @@ class LocalHistoryRepository(
                 clearIndependentStores(
                     {
                         dao.clearAll()
-                        progressGeneration++
+                        // Samples bound after confirmation may already be waiting behind this clear.
+                        progressClearedThrough = maxOf(progressClearedThrough, cutoff)
                         snapshotClearedThrough = cutoff
                     },
                     {
