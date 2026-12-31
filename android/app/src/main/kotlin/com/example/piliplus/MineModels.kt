@@ -65,7 +65,8 @@ private fun JsonObject.numberOrNull(key: String) = (this[key] as? JsonPrimitive)
 internal data class MineTarget(val route: String, val args: Map<String, String> = emptyMap())
 internal enum class MineBadge { PRIMARY, GRAY, ERROR }
 
-internal data class MineCard(
+// An identical row loaded for another session must replace the old click callback.
+internal class MineCard(
     val title: String,
     val cover: String,
     val target: MineTarget? = null,

@@ -171,7 +171,8 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
 
     fun open(tab: MineTab, card: MineCard) {
         val owner = accounts ?: return
-        if (!owner.owns(tab, repository.current())) return
+        val section = mutable.value.sections[tab] ?: return
+        if (section.cards.none { it === card } || !owner.owns(tab, repository.current())) return
         val visit = Visit(tab, owner)
         card.notice?.let {
             messages.trySend(it)
