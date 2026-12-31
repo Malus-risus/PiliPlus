@@ -51,11 +51,11 @@ import kotlinx.serialization.json.JsonObject
 fun MyReplyScreen(
     history: LocalHistoryRepository, repository: BiliRepository, settings: SettingsRepository,
     mid: Long?, feedback: RootFeedbackState, preferences: AppPreferences, debug: Boolean,
-    onBack: () -> Unit, navigate: (String, Map<String, String>) -> Unit,
+    onBack: () -> Unit, sessionKey: String? = null, navigate: (String, Map<String, String>) -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.applicationContext
-    val vm: MyReplyViewModel = viewModel {
+    val vm: MyReplyViewModel = viewModel(key = "myReply:$sessionKey") {
         // Imported picture URLs must never inherit the signed-in API session.
         MyReplyViewModel(history, repository, settings, app.contentResolver, BrowseCoverRepository(app, BiliApiClient()))
     }
@@ -102,8 +102,8 @@ fun MyReplyScreen(
     LaunchedEffect(state.clipboard) { state.clipboard?.let { copy(it); vm.copied() } }
     val loading = state.loading
     if (loading != null) DisposableEffect(feedback, loading) {
-        feedback.showLoading(loading)
-        onDispose { feedback.setRemoteLoading(false) }
+        val finish = feedback.beginRemoteLoading(loading)
+        onDispose { finish() }
     }
     Scaffold(topBar = {
         TopAppBar(title = { Text("我的评论") }, navigationIcon = {
