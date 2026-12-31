@@ -110,10 +110,12 @@ internal fun replyPosterUri(rows: List<BrowseItem>, origin: Map<String, String> 
             (if (root > 0) "&comment_secondary_id=$id" else "") + (if (part > 1) "&p=$part" else "")
     }
     val source = origin["enterUri"]?.takeIf { DeepLinkParser.commentSource(it) != null }
+    val article = origin["articleRouteId"]?.toLongOrNull()?.takeIf { it > 0 }
     val query = buildList {
         if (root > 0) add("anchor=$id")
         when {
             episode != null -> add("enterUri=bilibili://pgc/season/ep/$episode")
+            article != null -> add("enterUri=bilibili://following/detail/$article")
             source != null -> add("enterUri=" + java.net.URLEncoder.encode(source, "UTF-8"))
             type in setOf(11, 12, 17) -> add("enterUri=bilibili://following/detail/$oid")
         }

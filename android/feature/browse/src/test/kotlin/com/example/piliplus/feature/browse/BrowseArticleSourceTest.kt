@@ -90,7 +90,7 @@ class BrowseArticleSourceTest {
         assertEquals(JsonPrimitive("内嵌段落"), page.read?.paragraphs?.single()?.jsonObject?.get("marker"))
         assertEquals("旧作者", page.author?.name)
         assertEquals("//example.invalid/view.jpg", page.cover)
-        assertEquals("统计标题", page.title)
+        assertEquals("正文标题", page.title)
         assertNotNull(page.stats)
         assertEquals(OpusArticleStat(ArticleStatCount(0L, null), ArticleStatCount(4L, null),
             ArticleStatCount(1L, true), ArticleStatCount(7L, true)), page.stats)

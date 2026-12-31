@@ -54,26 +54,78 @@ fun VideoDynamicShareSheet(
     feedback: RootFeedbackState,
     onDismiss: () -> Unit,
 ) {
-    val owner = remember(repository, mid, rid, dynType, commentAid, publications) {
-        object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
-    }
-    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
-    val model: VideoDynamicShareViewModel = viewModel(viewModelStoreOwner = owner) {
-        VideoDynamicShareViewModel(BrowseDynamicSource(repository), publications, mid, rid, dynType, commentAid)
-    }
-    val state by key(model) { model.state.collectAsStateWithLifecycle() }
-    val busy = state.publishing || state.published
-    LaunchedEffect(state.published) { if (state.published) onDismiss() }
     val topMention = if (dynType == 8 && authorMid != null && authorMid > 0 && !author.isNullOrEmpty()) {
         ReplyMention(author, authorMid)
     } else null
+    key(rid, dynType, commentAid) {
+        DynamicRepostSheet(repository, mid, picture, title, author, topMention, navigate, publications, feedback,
+            isRepost = false, onDismiss = onDismiss, onSuccess = onDismiss,
+        ) { draft, comment, published, commentFailed ->
+            shareVideo(mid, rid, dynType, draft, commentAid.takeIf { comment }, published, commentFailed)
+        }
+    }
+}
+
+@Composable
+internal fun ArticleRepostSheet(
+    repository: BiliRepository,
+    mid: Long,
+    page: BrowseArticlePage,
+    navigate: (String, Map<String, String>) -> Unit,
+    publications: DynamicPublications,
+    feedback: RootFeedbackState,
+    onPublished: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val name = page.author?.name
+    val topMention = articleRepostMention(page)
+    key(page.resolvedId, page.resolvedType, articleDynamicId(page), page.commentId, page.commentType) {
+        DynamicRepostSheet(repository, mid, page.cover, page.title.orEmpty(), name, topMention, navigate, publications,
+            feedback, isRepost = true, onDismiss = onDismiss, onSuccess = { onDismiss(); onPublished() },
+        ) { draft, comment, published, commentFailed ->
+            repostArticle(mid, page, draft, comment, published, commentFailed)
+        }
+    }
+}
+
+private typealias SubmitDynamicShare = suspend BrowseDynamicSource.(
+    ReplyDraft, Boolean, (Result<String?>) -> Unit, suspend (Throwable) -> Unit,
+) -> Unit
+
+@Composable
+private fun DynamicRepostSheet(
+    repository: BiliRepository,
+    mid: Long,
+    picture: String?,
+    title: String,
+    author: String?,
+    topMention: ReplyMention?,
+    navigate: (String, Map<String, String>) -> Unit,
+    publications: DynamicPublications,
+    feedback: RootFeedbackState,
+    isRepost: Boolean,
+    onDismiss: () -> Unit,
+    onSuccess: () -> Unit,
+    submit: SubmitDynamicShare,
+) {
+    val owner = remember(repository, mid, publications) {
+        object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+    }
+    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    val model: DynamicRepostViewModel = viewModel(viewModelStoreOwner = owner) {
+        DynamicRepostViewModel(BrowseDynamicSource(repository), publications, mid)
+    }
+    val state by key(model) { model.state.collectAsStateWithLifecycle() }
+    val busy = state.publishing || state.published
+    LaunchedEffect(state.published) { if (state.published) onSuccess() }
 
     key(owner) {
         CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
             DynamicShareEditor(
                 picture = picture?.let(::secureImage), title = title, author = author, draft = state.draft,
                 api = repository.api, navigate = navigate, busy = busy,
-                update = model::edit, publish = { model.publish(feedback) }, onDismiss = onDismiss, topMention = topMention,
+                update = model::edit, publish = { model.publish(feedback, submit) }, onDismiss = onDismiss, topMention = topMention,
+                isRepost = isRepost,
                 toolbarEnd = {
                     val color = if (state.comment) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                     Row(
@@ -91,22 +143,19 @@ fun VideoDynamicShareSheet(
     }
 }
 
-private data class VideoDynamicShareState(
+private data class DynamicRepostState(
     val draft: ReplyDraft = ReplyDraft(),
     val comment: Boolean = false,
     val publishing: Boolean = false,
     val published: Boolean = false,
 )
 
-private class VideoDynamicShareViewModel(
+private class DynamicRepostViewModel(
     private val source: BrowseDynamicSource,
     private val publications: DynamicPublications,
     private val mid: Long,
-    private val rid: Long,
-    private val dynType: Int,
-    private val commentAid: Long,
 ) : ViewModel() {
-    private val mutable = MutableStateFlow(VideoDynamicShareState())
+    private val mutable = MutableStateFlow(DynamicRepostState())
     val state = mutable.asStateFlow()
 
     fun edit(draft: ReplyDraft) {
@@ -119,7 +168,7 @@ private class VideoDynamicShareViewModel(
         if (!current.publishing && !current.published) mutable.value = current.copy(comment = checked)
     }
 
-    fun publish(feedback: RootFeedbackState) {
+    fun publish(feedback: RootFeedbackState, submit: SubmitDynamicShare) {
         val current = mutable.value
         if (current.publishing || current.published || !publications.isCurrent()) return
         mutable.value = current.copy(publishing = true)
@@ -128,8 +177,8 @@ private class VideoDynamicShareViewModel(
             val finishLoading = feedback.beginRemoteLoading()
             var noticeTime: TimeSource.Monotonic.ValueTimeMark? = null
             try {
-                source.shareVideo(mid, rid, dynType, current.draft, commentAid.takeIf { current.comment },
-                    onPublished = published@{ result ->
+                submit(source, current.draft, current.comment,
+                    published@{ result ->
                         if (!publications.isCurrent()) return@published
                         finishLoading()
                         if (result.isSuccess) {
@@ -142,7 +191,7 @@ private class VideoDynamicShareViewModel(
                         }
                         noticeTime = TimeSource.Monotonic.markNow()
                     },
-                    onCommentFailure = { error ->
+                    { error ->
                         // Root feedback replaces the active toast. Let the publish result finish first.
                         noticeTime?.let { delay((2_300.milliseconds - it.elapsedNow()).coerceAtLeast(0.milliseconds)) }
                         if (publications.isCurrent()) feedback.showNotice("评论失败: ${error.message ?: "请求失败"}")

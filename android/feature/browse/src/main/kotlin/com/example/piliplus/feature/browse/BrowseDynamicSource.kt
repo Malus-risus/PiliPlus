@@ -338,33 +338,53 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     suspend fun shareVideo(
         mid: Long, rid: Long, dynType: Int, draft: ReplyDraft, commentAid: Long?,
         onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
+    ) = share(mid, draft, commentAid?.let { ShareComment(it, 1, "视频标识缺失") }, onPublished, onCommentFailure) {
+        require(rid > 0) { "视频标识缺失" }
+        mapOf("rid" to rid.toString(), "dynType" to dynType.toString())
+    }
+
+    suspend fun repostArticle(
+        mid: Long, page: BrowseArticlePage, draft: ReplyDraft, comment: Boolean,
+        onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
+    ) = share(mid, draft, if (comment) ShareComment(page.commentId, page.commentType, "专栏评论标识无效") else null,
+        onPublished, onCommentFailure) {
+        val id = requireNotNull(articleDynamicId(page)?.takeIf(String::isNotBlank)) { "err: ${page.resolvedId}" }
+        mapOf("repostId" to id)
+    }
+
+    private data class ShareComment(val oid: Long, val type: Int, val missingIdMessage: String)
+
+    private suspend fun share(
+        mid: Long, draft: ReplyDraft, commentTarget: ShareComment?,
+        onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
+        sourceValues: () -> Map<String, String>,
     ): Unit = coroutineScope {
         var comment: Deferred<Result<JsonObject>>? = null
         val publication = shareResult {
-            require(rid > 0) { "视频标识缺失" }
+            val values = sourceValues()
             val api = repository.api.boundTo(BiliEndpoints.createDynamic)
             shareCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic, mid)
             val bound = BrowseDynamicSource(BiliRepository(api))
-            if (commentAid != null && draft.value.text.isNotEmpty()) {
+            if (commentTarget != null && draft.value.text.isNotEmpty()) {
                 comment = async(start = CoroutineStart.UNDISPATCHED) {
-                    shareResult { repository.submitReply { bound.commentOnVideo(mid, commentAid, draft) } }
+                    shareResult { repository.submitReply { bound.commentOnShare(mid, commentTarget, draft) } }
                 }
             }
-            bound.shareByRid(mid, rid, dynType, draft)
+            bound.publishShare(mid, draft, values)
         }
         onPublished(publication)
         // Report the publication before waiting for the optional comment.
         comment?.await()?.exceptionOrNull()?.let { onCommentFailure(it) }
     }
 
-    private suspend fun commentOnVideo(mid: Long, aid: Long, draft: ReplyDraft): JsonObject {
-        require(aid > 0) { "视频标识缺失" }
+    private suspend fun commentOnShare(mid: Long, target: ShareComment, draft: ReplyDraft): JsonObject {
+        require(target.oid > 0) { target.missingIdMessage }
         val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
         val response = reader.post(BiliEndpoints.replyAdd, parameters = { bound, url ->
             val csrf = shareCsrf(bound, url, mid)
             buildMap {
-                put("type", 1)
-                put("oid", aid)
+                put("type", target.type)
+                put("oid", target.oid)
                 put("message", draft.message)
                 val mentions = draft.mentions
                 if (mentions.isNotEmpty()) {
@@ -377,9 +397,11 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         return response.obj("data")
     }
 
-    private suspend fun shareByRid(mid: Long, rid: Long, dynType: Int, draft: ReplyDraft): String? {
-        val action = BrowseAction("publishDynamic", "", emptyMap(),
-            values = mapOf("rid" to rid.toString(), "dynType" to dynType.toString()), currentMid = mid)
+    private suspend fun shareByRid(mid: Long, rid: Long, dynType: Int, draft: ReplyDraft): String? =
+        publishShare(mid, draft, mapOf("rid" to rid.toString(), "dynType" to dynType.toString()))
+
+    private suspend fun publishShare(mid: Long, draft: ReplyDraft, values: Map<String, String>): String? {
+        val action = BrowseAction("publishDynamic", "", emptyMap(), values = values, currentMid = mid)
         return publishDynamic(action, draft).str("dyn_id").takeIf { it.isNotBlank() }
     }
 

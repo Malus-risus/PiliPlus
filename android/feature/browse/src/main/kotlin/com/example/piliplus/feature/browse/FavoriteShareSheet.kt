@@ -47,10 +47,11 @@ internal fun DynamicShareEditor(
     picture: String?, title: String, author: String?, draft: ReplyDraft, api: BiliApiClient,
     navigate: (String, Map<String, String>) -> Unit, busy: Boolean,
     update: (ReplyDraft) -> Unit, publish: () -> Unit, onDismiss: () -> Unit,
-    topMention: ReplyMention? = null, toolbarEnd: (@Composable () -> Unit)? = null,
+    topMention: ReplyMention? = null, isRepost: Boolean = false, toolbarEnd: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     val editorOwner = rememberReplyEditorOwner(api)
+    val sheetTitle = if (isRepost) "转发动态" else "分享至动态"
     var expanded by rememberSaveable { mutableStateOf(false) }
     var emoji by rememberSaveable { mutableStateOf(false) }
     var mention by rememberSaveable { mutableStateOf(false) }
@@ -69,10 +70,10 @@ internal fun DynamicShareEditor(
             if (!expanded) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("分享至动态", fontWeight = FontWeight.Bold)
+                    Text(sheetTitle, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = publish, enabled = !busy, contentPadding = PaddingValues(20.dp, 10.dp)) {
-                        Text("立即发布")
+                        Text(if (isRepost) "立即转发" else "立即发布")
                     }
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clickable(enabled = !busy) { expanded = true }) {
@@ -90,9 +91,9 @@ internal fun DynamicShareEditor(
                     FilledTonalIconButton(onClick = dismiss, enabled = !busy, modifier = Modifier.align(Alignment.CenterStart).size(34.dp)) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", Modifier.size(18.dp))
                     }
-                    Text("分享至动态", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(sheetTitle, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     FilledTonalButton(onClick = publish, enabled = !busy, modifier = Modifier.align(Alignment.CenterEnd),
-                        contentPadding = PaddingValues(horizontal = 20.dp)) { Text("发布") }
+                        contentPadding = PaddingValues(horizontal = 20.dp)) { Text(if (isRepost) "转发" else "发布") }
                 }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
                     val submit = { if (!busy && draft.value.text.isNotBlank()) publish() }
