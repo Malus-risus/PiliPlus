@@ -101,7 +101,7 @@ jobs:
               # Account currently has instrumentation tests only.
               if not reports and module != 'feature/account':
                   raise SystemExit(f'{module}: missing JVM test XML')
-              executed = 0
+              seen = set()
               for report in reports:
                   suite = ET.parse(report).getroot()
                   cases = suite.findall('testcase')
@@ -110,9 +110,13 @@ jobs:
                   for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
                       if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
                           raise SystemExit(f'{report}: expected zero {field} in declaration and cases')
-                  executed += len(cases)
+                  for case in cases:
+                      key = (case.get('classname'), case.get('name'))
+                      if not all(key) or key in seen:
+                          raise SystemExit(f'{report}: missing or duplicate JVM test identity {key}')
+                      seen.add(key)
               if reports:
-                  print(f'{module}: {executed} JVM tests passed')
+                  print(f'{module}: {len(seen)} JVM tests passed')
       # Separate invocations release the test or lint heap before APK packaging.
       - name: Assemble debug APK
         timeout-minutes: 25
@@ -218,12 +222,15 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
+          import os
           import xml.etree.ElementTree as ET
 
           problems = []
+          summary = []
           for module in ('app', 'feature/account'):
               results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
-              executed = 0
+              seen = set()
+              passed = 0
               for report in sorted(results.glob('TEST-*.xml')):
                   try:
                       root = ET.parse(report).getroot()
@@ -241,9 +248,19 @@ jobs:
                       for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
                           if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
                               problems.append(f'{report}: {name} must have zero {field} in declaration and cases')
-                  executed += len(root.findall('testsuite/testcase'))
-              print(f'{module}: {executed} cases reported')
-              if not executed:
+                  for case in root.findall('testsuite/testcase'):
+                      key = (case.get('classname'), case.get('name'))
+                      if not all(key) or key in seen:
+                          problems.append(f'{report}: missing or duplicate device test identity {key}')
+                          continue
+                      seen.add(key)
+                      if all(case.find(tag) is None for tag in ('failure', 'error', 'skipped')):
+                          passed += 1
+                      else:
+                          problems.append(f'{report}: {key} did not pass')
+              print(f'{module}: {len(seen)} cases reported')
+              summary.append(f'- {module} passed {passed} of {len(seen)} reported tests' if seen else f'- {module} has no results')
+              if not seen:
                   problems.append(f'{module}: missing or empty device test results')
 
           status = Path('android/app/build/outputs/offline-restart/status.txt')
@@ -254,7 +271,19 @@ jobs:
           reported = {line.partition(' ')[0] for line in pairs}
           if len(pairs) != len(expected) or reported != expected:
               problems.append(f'Restart pairs missing {expected - reported}, unexpected {reported - expected} or duplicated')
-          problems.extend(line for line in pairs if not line.endswith(' write=passed read=passed'))
+          passed_pairs = set()
+          for line in pairs:
+              if line.endswith(' write=passed read=passed'):
+                  passed_pairs.add(line.partition(' ')[0])
+              else:
+                  problems.append(line)
+          summary.append(f'- Restart pairs passed {len(expected & passed_pairs)} of {len(expected)}')
+          if expected - passed_pairs:
+              summary.append('- Failed or missing pairs include ' + ', '.join(sorted(expected - passed_pairs)))
+          if problems:
+              summary.append('- Report validation failed. See the instrumentation report check for details.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              print(*summary, sep='\n', file=output)
           if problems:
               raise SystemExit('\n'.join(problems))
       - name: Upload emulator reports
