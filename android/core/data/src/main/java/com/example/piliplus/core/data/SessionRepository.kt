@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.NetworkSession
+import java.io.IOException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -208,6 +209,9 @@ class SessionRepository(
     val currentAccount: StateFlow<Account?> = _currentAccount.asStateFlow()
     private val _roleAccounts = MutableStateFlow<Map<AccountRole, Account?>>(AccountRole.entries.associateWith { null })
     val roleAccounts: StateFlow<Map<AccountRole, Account?>> = _roleAccounts.asStateFlow()
+    @Volatile
+    var guestMainKey: String = java.util.UUID.randomUUID().toString()
+        private set
     private val _storageError = MutableStateFlow<String?>(null)
     val storageError: StateFlow<String?> = _storageError.asStateFlow()
     private val _profileCleanupError = MutableStateFlow<String?>(null)
@@ -273,6 +277,15 @@ class SessionRepository(
         bindAccount(state.accounts.firstOrNull { it.id == effectiveRoleIdLocked(role) })
     }
 
+    /** Check the page owner and bind the endpoint's credentials in the same role snapshot. */
+    fun requestsWhileMain(roleKey: String): NetworkSession = requestSession { url ->
+        synchronized(lock) {
+            val main = _roleAccounts.value[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+            if ((main?.roleKey ?: guestMainKey) != roleKey) throw IOException("账号已切换")
+            bind(url)
+        }
+    }
+
     /** Account mutations remain bound to the requested account's lifetime. */
     fun sessionForAccount(accountId: String): NetworkSession = synchronized(lock) {
         bindAccount(state.accounts.firstOrNull { it.id == accountId })
@@ -285,10 +298,12 @@ class SessionRepository(
     }
 
     /** A cached client may reuse this account ID, but each request pins its own credentials. */
-    fun requestsForAccount(accountId: String): NetworkSession = object : NetworkSession by AnonymousSession {
-        override fun bind(url: String): NetworkSession = sessionForAccount(accountId)
-        override val csrf: String? get() = sessionForAccount(accountId).csrf
-        override val accessKey: String? get() = sessionForAccount(accountId).accessKey
+    fun requestsForAccount(accountId: String): NetworkSession = requestSession { sessionForAccount(accountId) }
+
+    private fun requestSession(resolve: (String) -> NetworkSession) = object : NetworkSession by AnonymousSession {
+        override fun bind(url: String): NetworkSession = resolve(url)
+        override val csrf: String? get() = bind("https://api.bilibili.com/").csrf
+        override val accessKey: String? get() = bind("https://api.bilibili.com/").accessKey
         override fun csrfFor(url: String): String? = bind(url).csrfFor(url)
         override fun accessKeyFor(url: String): String? = bind(url).accessKeyFor(url)
         override suspend fun buvidFor(url: String): String? = bind(url).buvidFor(url)
@@ -807,7 +822,7 @@ class SessionRepository(
 
     private fun publishRoles() {
         val previous = _roleAccounts.value
-        _roleAccounts.value = AccountRole.entries.associateWith { role ->
+        val next = AccountRole.entries.associateWith { role ->
             val id = effectiveRoleIdLocked(role)
             if (id == null || accountTokens[id]?.deleted != false) null
             else _accounts.value.firstOrNull { it.id == id }?.let { account ->
@@ -817,6 +832,10 @@ class SessionRepository(
                 account.copy(roleKey = same?.roleKey ?: java.util.UUID.randomUUID().toString())
             }
         }
+        if (previous[AccountRole.MAIN]?.needsLogin == false && next[AccountRole.MAIN]?.needsLogin != false) {
+            guestMainKey = java.util.UUID.randomUUID().toString()
+        }
+        _roleAccounts.value = next
     }
 
     private suspend fun update(
