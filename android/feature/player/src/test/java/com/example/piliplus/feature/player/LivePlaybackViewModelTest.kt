@@ -70,6 +70,8 @@ class LivePlaybackViewModelTest {
     @Volatile private var sendResponse: () -> String = { """{"code":0}""" }
     @Volatile private var likesResponse: () -> String = { """{"code":0}""" }
     @Volatile private var scHistory = """{"list":[]}"""
+    private val viewerRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
+    @Volatile private var holdViewer: CountDownLatch? = null
     @Volatile private var viewerInfo = """{"shield_info":{"keyword_list":[],"shield_user_list":[]}}"""
     @Volatile private var userMedal = "{}"
     @Volatile private var metadataFailure = false
@@ -113,7 +115,13 @@ class LivePlaybackViewModelTest {
                             """{"token":"token-$key","host_list":[{"host":"first.invalid"},{"host":"chat.invalid","wss_port":443}]}"""
                         }
                     }
-                    "/xlive/web-room/v1/index/getInfoByUser" -> viewerInfo
+                    "/xlive/web-room/v1/index/getInfoByUser" -> {
+                        val response = viewerInfo
+                        val hold = holdViewer
+                        viewerRequests.trySend(request)
+                        hold?.let { check(it.await(20, TimeUnit.SECONDS)) }
+                        response
+                    }
                     "/xlive/app-ucenter/v1/fansMedal/user_medal_info" -> {
                         medalRequests.trySend(request)
                         userMedal
@@ -550,6 +558,47 @@ class LivePlaybackViewModelTest {
         model.configure(settings(2), fullPlayer = false, foreground = true)
         assertTrue(model.state.value.superChats.isEmpty())
         assertEquals(listOf(chat), model.state.value.chats)
+    }
+
+    @Test fun directMedalIdIsWornByMainOnlyOnRoomEntryDespiteWatchRenewalAndReselection() = runBlocking(main) {
+        model.configure(AppPreferences(buildJsonObject { put("autoWearMedal", true) }), fullPlayer = false, foreground = true)
+        suspend fun watch(mid: Long, key: String, current: Int) {
+            viewerInfo = """{"medal":{"curr_show":{"id":$current,"ruid":8},"up_medal":{},"lookup_v2":{"id":89,"ruid":71}}}"""
+            roles.value = mapOf(AccountRole.MAIN to Account("a", 66, "main"),
+                AccountRole.HEARTBEAT to Account(mid.toString(), mid, "watch", roleKey = key))
+            withTimeout(5_000) { model.state.first { it.watchRoleKey == key && it.mainRoleKey == "a" } }
+            if (current == 1) model.load(1, 10000)
+            val request = withTimeout(5_000) { viewerRequests.receive() }
+            assertEquals("SESSDATA=fixture-$key", request.headers["Cookie"])
+            val expected = if (current == 1) 89L else current.toLong()
+            withTimeout(5_000) { model.state.first { it.medal?.number("id") == expected } }
+        }
+        watch(200, "original", 1)
+        assertEquals("89", form(action(WEAR_PATH, "a"))["medal_id"])
+        watch(200, "renewed", 2)
+        watch(300, "other", 3)
+        watch(200, "returned", 4)
+        assertTrue(medalRequests.tryReceive().isFailure)
+        assertEquals(1, requests.count { it.startsWith(WEAR_PATH) })
+    }
+
+    @Test fun delayedInitialViewerInfoCannotWearAfterWatchReplacement() = runBlocking(main) {
+        model.configure(AppPreferences(buildJsonObject { put("autoWearMedal", true) }), fullPlayer = false, foreground = true)
+        val release = CountDownLatch(1)
+        holdViewer = release
+        try {
+            viewerInfo = """{"medal":{"lookup_v2":{"id":89,"ruid":71}}}"""
+            select("a", 66, "old")
+            model.load(1, 10000)
+            assertEquals("SESSDATA=fixture-old", withTimeout(5_000) { viewerRequests.receive() }.headers["Cookie"])
+            holdViewer = null
+            viewerInfo = """{"medal":{"curr_show":{"id":2},"lookup_v2":{"id":90,"ruid":71}}}"""
+            select("a", 66, "renewed")
+            withTimeout(5_000) { model.state.first { it.medal?.number("id") == 2L } }
+        } finally { release.countDown() }
+        withTimeout(5_000) { while (transport.dispatcher.runningCallsCount() != 0) delay(10) }
+        assertEquals(2L, model.state.value.medal?.number("id"))
+        assertEquals(0, requests.count { it.startsWith(WEAR_PATH) })
     }
 
     @Test fun roomMedalUsesMainForMissingIdLookupAndWearThenRefreshesAfterSelection() = runBlocking(main) {

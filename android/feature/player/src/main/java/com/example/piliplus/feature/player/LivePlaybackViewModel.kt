@@ -220,7 +220,7 @@ internal class LivePlaybackViewModel(
                     vertical = (response["is_portrait"] as? JsonPrimitive)?.booleanOrNull == true,
                     liveTime = (response["live_time"] as? JsonPrimitive)?.longOrNull,
                     title = info?.obj("room_info")?.text("title").orEmpty(), watched = info?.obj("watched_show")?.text("text_large").orEmpty(), loading = false, error = null) }
-                if (changedRoom) loadViewer(actualRoom)
+                if (changedRoom) loadViewer(actualRoom, initial = true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { mutableState.update { it.copy(loading = false, error = failure.message ?: "直播地址加载失败") } }
         }
@@ -239,6 +239,7 @@ internal class LivePlaybackViewModel(
     private fun clearChat() {
         stopChat()
         chatToken = null
+        medalJob?.cancel()
         historyJob?.cancel()
         expiryJob?.cancel()
         expired.clear()
@@ -335,7 +336,13 @@ internal class LivePlaybackViewModel(
         mutableState.update { if (it.fullscreenChat === item) it.copy(fullscreenChat = null) else it }
     }
 
-    private fun loadViewer(roomId: Long) {
+    private fun viewerRolesCurrent(): Boolean {
+        val accounts = roles.value
+        return accounts[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.roleKey == state.value.mainRoleKey &&
+            accounts[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.roleKey == state.value.watchRoleKey
+    }
+
+    private fun loadViewer(roomId: Long, initial: Boolean = false) {
         viewerJob?.cancel()
         if (mainRepository == null) return
         val bound = heartbeatRepository ?: return
@@ -343,7 +350,8 @@ internal class LivePlaybackViewModel(
             try {
                 val info = bound.liveViewerInfo(roomId)
                 ensureActive()
-                (info["medal"] as? JsonObject)?.let(::initialMedal)
+                if (!viewerRolesCurrent()) return@launch
+                (info["medal"] as? JsonObject)?.let { applyViewerMedal(it, initial) }
                 val shield = info.obj("shield_info")
                 blockedWords = (shield["keyword_list"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
                 blockedUids = shield.objects("shield_user_list").map { it.number("uid") }.toSet()
@@ -357,13 +365,13 @@ internal class LivePlaybackViewModel(
         }
     }
 
-    private fun initialMedal(data: JsonObject) {
+    private fun applyViewerMedal(data: JsonObject, initial: Boolean) {
         val bound = mainRepository ?: return
         val current = data["curr_show"] as? JsonObject
         val lookup = data["lookup_v2"] as? JsonObject
         val worn = data["curr_weared_v2"] as? JsonObject
         val available = data["up_medal"]?.let { it != JsonNull } == true
-        val autoWear = options.bool("autoWearMedal") && lookup != null && lookup["ruid"] != worn?.get("ruid")
+        val autoWear = initial && options.bool("autoWearMedal") && lookup != null && lookup["ruid"] != worn?.get("ruid")
         mutableState.update { it.copy(hasMedal = available, medal = if (autoWear) it.medal else current) }
         if (!autoWear || lookup == null) return
         medalJob?.cancel()
@@ -373,6 +381,7 @@ internal class LivePlaybackViewModel(
                     bound.liveUserMedal(mainMid, state.value.anchorId).obj("lookup_v2")
                 }
                 ensureActive()
+                if (!viewerRolesCurrent()) return@launch
                 val id = candidate.number("id")
                 if (id > 0) {
                     bound.wearFansMedal(id)
@@ -381,7 +390,7 @@ internal class LivePlaybackViewModel(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { current }
             ensureActive()
-            mutableState.update { it.copy(medal = selected) }
+            if (viewerRolesCurrent()) mutableState.update { it.copy(medal = selected) }
         }
     }
 
