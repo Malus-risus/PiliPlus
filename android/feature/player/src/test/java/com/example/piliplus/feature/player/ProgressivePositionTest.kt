@@ -41,6 +41,19 @@ class ProgressivePositionTest {
         assertEquals(12L, progress.positionMs / 1000)
     }
 
+    @Test fun onlyNaturalEndOfTheLastKnownWindowStoresTheExactDuration() {
+        val single = PlaybackTimeline(declaredDurationMs = 8000)
+        for (position in listOf(7999L, 8000L, 8003L, 8009L)) {
+            assertEquals(PlaybackProgressSnapshot(8000, 8000), single.progressForPersistence(0, position, ended = true))
+        }
+        assertEquals(PlaybackProgressSnapshot(7999, 8000), single.progressForPersistence(0, 7999))
+        assertEquals(PlaybackProgressSnapshot(8003, 0), PlaybackTimeline().progressForPersistence(0, 8003, ended = true))
+        val parts = source().playbackTimeline()
+        assertEquals(PlaybackProgressSnapshot(10000, 20000), parts.progressForPersistence(0, 10000, ended = true))
+        assertEquals(PlaybackProgressSnapshot(20000, 20000), parts.progressForPersistence(2, 4009, ended = true))
+        assertNull(PlaybackTimeline(2).progressForPersistence(1, 4009, ended = true))
+    }
+
     @Test fun unknownEarlierLengthDoesNotProduceAmbiguousPersistedProgress() {
         val timeline = source(listOf(0, 6000, 4000)).playbackTimeline()
         assertNull(timeline.globalPositionMs(1, 2000))

@@ -72,10 +72,10 @@ class VideoHistoryReportingTest {
                 graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
                 assertNull(graph.progress.read(BVID, 42))
                 clickControl("播放")
-                val endPosition = awaitEnd(player, 84)
+                awaitEnd(player, 84)
                 assertReports(42 to 1, 84 to 5, 84 to -1, owners = listOf("200", "100", "100"))
                 clickControl("返回")
-                graph.awaitSaved(84, endPosition, "100")
+                graph.awaitSaved(84, DURATION_MS, "100")
             } finally {
                 release.countDown()
             }
@@ -105,10 +105,10 @@ class VideoHistoryReportingTest {
             assertEquals(false, graph.history.syncHistoryPause(graph.api, false))
             clickControl("播放")
             compose.waitUntil("replay after resuming history", 5_000) { compose.runOnUiThread { player.isPlaying } }
-            val endPosition = awaitEnd(player)
+            awaitEnd(player)
             assertReports(42 to 5, 42 to -1)
             clickControl("返回")
-            graph.awaitSaved(42, endPosition)
+            graph.awaitSaved(42, DURATION_MS)
         }
         assertReports(42 to 5, 42 to -1)
     }
@@ -163,10 +163,10 @@ class VideoHistoryReportingTest {
                 compose.runOnUiThread { player.isPlaying && player.currentPosition >= 2_000 }
             }
             assertReports(42 to 1, 42 to 5)
-            val endPosition = awaitEnd(player)
+            awaitEnd(player)
             assertReports(42 to 1, 42 to 5, 42 to -1)
             clickControl("返回")
-            graph.awaitSaved(42, endPosition)
+            graph.awaitSaved(42, DURATION_MS)
             assertNull(graph.progress.read(BVID, 84))
         }
         assertReports(42 to 1, 42 to 5, 42 to -1)
@@ -179,10 +179,10 @@ class VideoHistoryReportingTest {
             compose.waitUntil("playing CID 42", 10_000) { compose.runOnUiThread { player.isPlaying } }
             assertReports(42 to 5)
             assertTrue("Five-second report arrived after playback stopped", compose.runOnUiThread { player.isPlaying })
-            val endPosition = awaitEnd(player)
+            awaitEnd(player)
             assertReports(42 to 5, 42 to -1)
             clickControl("返回")
-            graph.awaitSaved(42, endPosition)
+            graph.awaitSaved(42, DURATION_MS)
         }
         assertReports(42 to 5, 42 to -1)
     }
@@ -221,15 +221,18 @@ class VideoHistoryReportingTest {
         reportRestartPhase("video_history", phase)
     }
 
-    private fun awaitEnd(player: MediaController, cid: Long = 42): Long {
+    private fun awaitEnd(player: MediaController, cid: Long = 42) {
         compose.waitUntil("natural end of CID $cid", 15_000) {
             compose.runOnUiThread {
                 player.playbackState == Player.STATE_ENDED && player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid") == cid
             }
         }
-        val endPosition = compose.runOnUiThread { player.currentPosition }
-        assertTrue("Ended at $endPosition ms", endPosition in (DURATION_MS - 1_000)..DURATION_MS)
-        return endPosition
+        val endPosition = compose.runOnUiThread {
+            assertEquals(DURATION_MS, player.duration)
+            player.currentPosition
+        }
+        // Check the controller's last second separately from the exact Room position on exit.
+        assertTrue("Ended at $endPosition ms", endPosition / 1_000 in (DURATION_MS / 1_000 - 1)..(DURATION_MS / 1_000))
     }
 
     private fun awaitPaused(player: MediaController, cid: Long, position: Long) {
