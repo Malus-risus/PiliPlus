@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -429,7 +430,7 @@ class SettingsRepository(
     }
 
     internal suspend fun updateHistoryPause(
-        toggle: Boolean, isCurrent: () -> Boolean, request: suspend () -> Boolean,
+        toggle: Boolean, isCurrent: () -> Boolean, roleChanges: Mutex, request: suspend () -> Boolean,
     ): Boolean? {
         val ticket = pauseRequests.incrementAndGet()
         if (!isCurrent()) return null
@@ -439,19 +440,24 @@ class SettingsRepository(
         return publicationMutex.withLock {
             val cutoff = if (toggle) pauseTogglesThrough else pauseReadsThrough
             if (ticket <= cutoff) return@withLock null
-            var applied = false
-            val saved = store.edit { prefs ->
-                if (!isCurrent()) return@edit
-                migrateLocalCache(prefs)
-                val cache = parse(prefs[localCacheKey], PreferenceBox.VIDEO)
-                prefs[localCacheKey] = JsonObject(cache + ("historyPause" to JsonPrimitive(paused))).toString()
-                applied = true
+            // A switch that wins the lock retires the response. Otherwise publish before switching.
+            roleChanges.withLock {
+                withContext(NonCancellable) {
+                    var applied = false
+                    val saved = store.edit { prefs ->
+                        if (!isCurrent()) return@edit
+                        migrateLocalCache(prefs)
+                        val cache = parse(prefs[localCacheKey], PreferenceBox.VIDEO)
+                        prefs[localCacheKey] = JsonObject(cache + ("historyPause" to JsonPrimitive(paused))).toString()
+                        applied = true
+                    }
+                    if (!applied) return@withContext null
+                    if (toggle) pauseTogglesThrough = ticket
+                    pauseReadsThrough = maxOf(pauseReadsThrough, readCutoff)
+                    publishEdited(saved)
+                    paused
+                }
             }
-            if (!applied) return@withLock null
-            if (toggle) pauseTogglesThrough = ticket
-            pauseReadsThrough = maxOf(pauseReadsThrough, readCutoff)
-            publishEdited(saved)
-            paused
         }
     }
 

@@ -174,9 +174,11 @@ class MyReplyOwnerTest {
             invalidateForm(100L) {
                 // Both switches precede the next frame, so the displayed MID never changes.
                 compose.runOnIdle {
-                    sessions.selectTemporarily("200", role)
-                    assertEquals(200L, sessions.accountFor(role)?.mid)
-                    sessions.selectTemporarily("100", role)
+                    runBlocking {
+                        sessions.selectTemporarily("200", role)
+                        assertEquals(200L, sessions.accountFor(role)?.mid)
+                        sessions.selectTemporarily("100", role)
+                    }
                 }
             }
             invalidateForm(100L) { login(graph, 100, "renewed") }
@@ -187,9 +189,11 @@ class MyReplyOwnerTest {
                     val confirm = checkNotNull(compose.onNodeWithText("确定").fetchSemanticsNode()
                         .config[SemanticsActions.OnClick].action)
                     compose.runOnIdle {
-                        sessions.selectTemporarily("200", role)
-                        assertEquals(200L, sessions.accountFor(role)?.mid)
-                        if (target == 100L) sessions.selectTemporarily("100", role)
+                        runBlocking {
+                            sessions.selectTemporarily("200", role)
+                            assertEquals(200L, sessions.accountFor(role)?.mid)
+                            if (target == 100L) sessions.selectTemporarily("100", role)
+                        }
                         assertTrue(confirm())
                     }
                 }

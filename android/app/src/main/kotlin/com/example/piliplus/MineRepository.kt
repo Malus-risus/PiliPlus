@@ -57,7 +57,7 @@ internal class MineRepository(private val graph: AppGraph) {
         sessions.select(if (anonymous) null else current().main?.id, AccountRole.HEARTBEAT)
     }
 
-    fun temporaryHeartbeat() {
+    suspend fun temporaryHeartbeat() {
         sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
     }
 

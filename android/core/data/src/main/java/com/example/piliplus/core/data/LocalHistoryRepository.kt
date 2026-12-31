@@ -87,7 +87,7 @@ class LocalHistoryRepository(
         val owner = roles[role]?.takeUnless { it.needsLogin } ?: return null
         val mainKey = main?.roleKey ?: sessions.guestMainKey
         val bound = api.boundTo(if (paused == null) BiliEndpoints.historyStatus else BiliEndpoints.pauseHistory)
-        return settings.updateHistoryPause(toggle = paused != null, isCurrent = {
+        return settings.updateHistoryPause(toggle = paused != null, roleChanges = sessions.roleChanges, isCurrent = {
             sessions.ownsPage(mainKey, owner.roleKey) && sessions.isCurrent(bound.session, role)
         }) {
             val repository = BiliRepository(bound)

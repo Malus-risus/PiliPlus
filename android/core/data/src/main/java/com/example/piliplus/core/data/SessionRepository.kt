@@ -173,6 +173,8 @@ class SessionRepository(
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val encryption = AccountEncryption()
     private val mutex = Mutex()
+    // Serialize role publication with the final history cache commit, never with its network call.
+    internal val roleChanges = Mutex()
     private val lock = Any()
     internal class AccountToken {
         val sessionKey = java.util.UUID.randomUUID().toString()
@@ -227,7 +229,7 @@ class SessionRepository(
                 val encrypted = persisted[encryptedKey]
                 val loaded = encrypted?.let { json.decodeFromString<StoredSessions>(encryption.decrypt(it)) } ?: StoredSessions()
                 finishProfileDeletes()
-                synchronized(lock) {
+                changeRoles {
                     state = loaded
                     accountTokens.clear()
                     loaded.accounts.forEach { accountTokens[it.id] = AccountToken() }
@@ -431,9 +433,13 @@ class SessionRepository(
         }
     }
 
+    private suspend fun <T> changeRoles(change: () -> T): T = roleChanges.withLock {
+        synchronized(lock, change)
+    }
+
     /** Override a role in memory for the current process without persisting to disk. */
-    fun selectTemporarily(accountId: String?, role: AccountRole) {
-        synchronized(lock) {
+    suspend fun selectTemporarily(accountId: String?, role: AccountRole) {
+        changeRoles {
             val updated = temporaryRoleSelection(temporaryRoles, state.accounts, accountId, role)
             temporaryRoles.clear()
             temporaryRoles.putAll(updated)
@@ -475,7 +481,7 @@ class SessionRepository(
         val targets = accountIds.toSet()
         initialized.await()
         if (targets.isEmpty()) return
-        val generation = synchronized(lock) {
+        val generation = changeRoles {
             if (beginRemovalLocked(targets)) resetGeneration else null
         } ?: return retryProfileDeletes()
         // Flutter's started deletion Future survives the settings page being popped.
@@ -498,7 +504,7 @@ class SessionRepository(
             withContext(ioDispatcher + NonCancellable) {
                 // About clears Room independently. Its cache transaction may still roll back.
                 persistSessions(null, retired)
-                synchronized(lock) {
+                changeRoles {
                     resetGeneration = Any()
                     state = StoredSessions()
                     accountTokens.clear()
@@ -522,7 +528,7 @@ class SessionRepository(
         // Let an in-progress credential replacement commit before checking its old response.
         mutex.withLock {
             currentCoroutineContext().ensureActive()
-            val targets = synchronized(lock) {
+            val targets = changeRoles {
                 bindings.filterIsInstance<AccountBinding>()
                     .filter { bindingMatchesLocked(it, role) }
                     .mapTo(mutableSetOf()) { it.accountId }
@@ -559,7 +565,7 @@ class SessionRepository(
             )
         }
         persistSessions(next, targets)
-        synchronized(lock) {
+        changeRoles {
             state = withoutDeletedRoles(next, accountTokens)
             accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
             if (visibleMainId in targets) visibleMainId = null
@@ -730,7 +736,7 @@ class SessionRepository(
                     committed = merged
                 }
                 committed?.let { next ->
-                    synchronized(lock) {
+                    changeRoles {
                         // An ordinary deletion can invalidate existing roles while the commit runs.
                         val firstImport = state.accounts.isEmpty()
                         next.accounts.forEach { accountTokens.getOrPut(it.id) { AccountToken() } }
@@ -909,7 +915,7 @@ class SessionRepository(
         if (snapshot.loaded && next == snapshot.state && !hasFreshToken) {
             if (publishMainSelection || refreshMainLogin || clearTemporaryRoles.isNotEmpty()) {
                 if (hasPendingProfileDeletes()) finishProfileDeletes()
-                synchronized(lock) {
+                changeRoles {
                     clearTemporaryRoles.forEach(temporaryRoles::remove)
                     if (publishMainSelection && !mainProposalWasInvalidatedLocked(next, snapshot.tokens)) {
                         visibleMainId = state.roles[AccountRole.MAIN]
@@ -928,7 +934,7 @@ class SessionRepository(
             val previousMain = snapshot.state.roles[AccountRole.MAIN]
             val logout = publishMainSelection && next.roles[AccountRole.MAIN] == null
             persistSessions(persisted, if (logout) setOfNotNull(previousMain) else emptySet())
-            val committed = synchronized(lock) {
+            val committed = changeRoles {
                 val mainInvalidated = mainProposalWasInvalidatedLocked(next, snapshot.tokens)
                 val committedTokens = resolveTokensLocked(next, snapshot.tokens, proposedTokens)
                 state = withoutDeletedRoles(next, committedTokens)

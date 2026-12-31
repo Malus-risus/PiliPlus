@@ -20,6 +20,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -42,6 +44,7 @@ class SettingsRepositoryTest {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val store = openStore(scope)
+    private val roleChanges = Mutex()
     private fun openStore(scope: CoroutineScope) = PreferenceDataStoreFactory.create(scope = scope) {
         temporary.root.resolve("settings.preferences_pb")
     }
@@ -485,7 +488,7 @@ class SettingsRepositoryTest {
         val started = CompletableDeferred<Unit>()
         val response = CompletableDeferred<Boolean>()
         val pending = async {
-            updateHistoryPause(toggle, { true }) {
+            updateHistoryPause(toggle, { true }, roleChanges) {
                 started.complete(Unit)
                 response.await()
             }
@@ -500,7 +503,7 @@ class SettingsRepositoryTest {
         withTimeout(10_000) {
             seedSettings()
             val old = settings.deliverHistoryStatusAfter(true) {
-                assertEquals(false, settings.updateHistoryPause(toggle = true, isCurrent = { true }) { false })
+                assertEquals(false, settings.updateHistoryPause(toggle = true, isCurrent = { true }, roleChanges = roleChanges) { false })
             }
             assertNull(old)
             assertEquals(JsonPrimitive(false), settings.preferences.value.value("historyPause"))
@@ -514,14 +517,14 @@ class SettingsRepositoryTest {
             seedSettings()
             for (target in listOf(false, true)) {
                 val applied = settings.deliverHistoryStatusAfter(target, toggle = true) {
-                    assertEquals(!target, settings.updateHistoryPause(false, { true }) { !target })
+                    assertEquals(!target, settings.updateHistoryPause(false, { true }, roleChanges) { !target })
                 }
                 assertEquals(target, applied)
                 assertEquals(JsonPrimitive(target), settings.preferences.value.value("historyPause"))
 
                 val release = CompletableDeferred<Boolean>()
                 val toggle = async(start = CoroutineStart.UNDISPATCHED) {
-                    settings.updateHistoryPause(true, { true }) { release.await() }
+                    settings.updateHistoryPause(true, { true }, roleChanges) { release.await() }
                 }
                 val stale = settings.deliverHistoryStatusAfter(!target) {
                     release.complete(target)
@@ -538,11 +541,11 @@ class SettingsRepositoryTest {
         withTimeout(10_000) {
             seedSettings()
             val status = settings.deliverHistoryStatusAfter(false) {
-                val failure = runCatching { settings.updateHistoryPause(true, { true }) { throw IOException() } }
+                val failure = runCatching { settings.updateHistoryPause(true, { true }, roleChanges) { throw IOException() } }
                 assertTrue(failure.exceptionOrNull() is IOException)
             }
             assertEquals(false, status)
-            assertEquals(true, settings.updateHistoryPause(true, { true }) { true })
+            assertEquals(true, settings.updateHistoryPause(true, { true }, roleChanges) { true })
             settings.assertHistoryCache(true)
         }
     }
@@ -589,9 +592,83 @@ class SettingsRepositoryTest {
                 }
             }, scope)
             repository.ready.first { it }
-            assertNull(repository.updateHistoryPause(false, { current }) { false })
+            assertNull(repository.updateHistoryPause(false, { current }, roleChanges) { false })
             assertEquals(false, current)
             repository.assertHistoryCache(true)
+        }
+    }
+
+    @Test fun retirementBeforeCommitKeepsMissingPauseAndExplicitlyEmptyBlacklist() = runBlocking {
+        withTimeout(10_000) {
+            settings.restoreBlockedUsers(JsonArray(emptyList()))
+            val roles = Mutex()
+            var current = true
+            val pending = roles.withLock {
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    settings.updateHistoryPause(true, { current }, roles) { true }
+                }.also {
+                    assertTrue(it.isActive)
+                    current = false
+                }
+            }
+            assertNull(pending.await())
+            val reader = SettingsRepository(store, scope)
+            reader.ready.first { it }
+            assertNull(reader.preferences.value.value("historyPause"))
+            assertEquals(JsonArray(emptyList()), reader.preferences.value.value("blackMids"))
+        }
+    }
+
+    @Test fun acceptedResumeFinishesBeforeRoleRetirementEvenIfTheCallerLeaves() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val transformed = CompletableDeferred<Unit>()
+            val finish = CompletableDeferred<Unit>()
+            val repository = SettingsRepository(object : DataStore<Preferences> by store {
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences) = store.updateData {
+                    val next = transform(it)
+                    transformed.complete(Unit)
+                    finish.await()
+                    next
+                }
+            }, scope)
+            repository.ready.first { it }
+            val roles = Mutex()
+            var current = true
+            val pending = async { repository.updateHistoryPause(true, { current }, roles) { false } }
+            transformed.await()
+            val retire = async(start = CoroutineStart.UNDISPATCHED) {
+                roles.withLock {
+                    current = false
+                    assertEquals(JsonPrimitive(false), repository.preferences.value.value("historyPause"))
+                }
+            }
+            try {
+                assertTrue(retire.isActive)
+                assertTrue(current)
+                assertTrue(repository.preferences.value.bool("historyPause"))
+                pending.cancel()
+            } finally { finish.complete(Unit) }
+            pending.join()
+            retire.await()
+            repository.assertHistoryCache(false)
+        }
+    }
+
+    @Test fun failedResumeWriteReleasesRoleChangesAndKeepsThePreviousSnapshot() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val roles = Mutex()
+            val repository = SettingsRepository(object : DataStore<Preferences> by store {
+                override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = store.updateData {
+                    transform(it)
+                    throw IOException("commit failed")
+                }
+            }, scope)
+            repository.ready.first { it }
+            val result = runCatching { repository.updateHistoryPause(false, { true }, roles) { false } }
+            assertTrue(result.exceptionOrNull() is IOException)
+            roles.withLock { repository.assertHistoryCache(true) }
         }
     }
 

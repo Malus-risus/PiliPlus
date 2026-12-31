@@ -68,7 +68,7 @@ class ReplyPinOwnerTest {
             val oldRows = oldPage.state.value.items
             assertEquals(listOf("41", TARGET_ID.toString()), oldRows.map { it.id })
             assertNull(oldPage.state.value.notice)
-            sessions.selectTemporarily("200", role)
+            runBlocking { sessions.selectTemporarily("200", role) }
             assertEquals(200L, sessions.accountFor(role)?.mid)
             assertTrue(staleClick())
             assertEquals("操作失败：账号已切换", oldPage.state.value.notice)
@@ -78,7 +78,7 @@ class ReplyPinOwnerTest {
         pinAction("置顶").assertDoesNotExist()
         assertEquals(listOf(MAIN_LIST, MAIN_LIST), requests.map { it.url.toString() })
 
-        compose.runOnIdle { sessions.selectTemporarily("100", role) }
+        compose.runOnIdle { runBlocking { sessions.selectTemporarily("100", role) } }
         val returned = checkNotNull(sessions.accountFor(role))
         assertEquals(original.mid, returned.mid)
         assertNotEquals(original.roleKey, returned.roleKey)

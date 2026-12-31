@@ -174,7 +174,7 @@ class VideoMessageShareTest {
                         assertEquals(Json.parseToJsonElement(
                             """{"id":"20","title":"第二集分享标题","url":"https://b23.tv/episode20","headline":"第二集分享标题","source":16,"thumb":"https://example.invalid/episode20.jpg","source_desc":"番剧"}""",
                         ), message)
-                        sessions.selectTemporarily(null, AccountRole.MAIN)
+                        runBlocking { sessions.selectTemporarily(null, AccountRole.MAIN) }
                         assertNull(sessions.accountFor(AccountRole.MAIN))
                         assertEquals("66", sessions.currentAccount.value?.id)
                         assertEquals("66", sessions.accountFor(AccountRole.HEARTBEAT)?.id)
