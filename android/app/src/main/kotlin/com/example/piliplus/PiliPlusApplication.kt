@@ -121,6 +121,8 @@ class AppGraph(
         return bound.takeIf { sessions.isCurrent(it.session, AccountRole.HEARTBEAT) }
     }
 
+    internal fun articleHistoryApi(page: BiliRepository) = historyReportApi(page.api, BiliEndpoints.historyReport)
+
     internal val mine = MineRepository(this)
     val progress = object : PlaybackProgressStore {
         override fun bind(): PlaybackProgressStore {

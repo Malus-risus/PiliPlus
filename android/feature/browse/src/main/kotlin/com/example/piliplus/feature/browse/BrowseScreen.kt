@@ -169,6 +169,8 @@ fun BrowseScreen(
     },
     shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
+    replyPreamble: (@Composable () -> Unit)? = null,
+    locateMainReply: Boolean = videoReplies,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -250,12 +252,15 @@ fun BrowseScreen(
     fun openThread(item: BrowseItem, child: String?) {
         val target = buildMap {
             putAll(item.arguments)
+            replyOrigin["enterUri"]?.let { put("enterUri", it) }
             if (child != null) put("secondRpId", child)
             if (state.replyUpperMid > 0) put("upMid", state.replyUpperMid.toString())
         }
         onOpenVideoThread?.invoke(target) ?: navigate("replyDetail", target)
     }
-    val rootTarget = if (videoReplies) args["rootRpId"] ?: args["comment_root_id"] else null
+    val articleReplies = mainReplies && locateMainReply && !videoReplies
+    val hasReplyPreamble = mainReplies && replyPreamble != null
+    val rootTarget = if (mainReplies && locateMainReply) args["rootRpId"] ?: args["comment_root_id"] else null
     val childTarget = args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"]
     if (rootTarget != null && childTarget != null) {
         LaunchedEffect(vm, state.loading, state.items) {
@@ -271,8 +276,9 @@ fun BrowseScreen(
     val tree = state.replyTree?.takeIf { state.showThread }
     var parentTarget by remember(vm, state.showThread) { mutableStateOf<String?>(null) }
     val replyHighlight = if (detail || rootTarget != null && childTarget == null) {
-        replyHighlight(if (videoReplies) rootTarget else childTarget.takeIf { thread }, vm, state, listState,
-            hasSortHeader = thread || videoReplies, main = videoReplies, parentTarget = parentTarget) { parentTarget = null }
+        replyHighlight(if (mainReplies) rootTarget else childTarget.takeIf { thread }, vm, state, listState,
+            hasSortHeader = thread || mainReplies, main = mainReplies, parentTarget = parentTarget,
+            preambleItems = if (hasReplyPreamble) 1 else 0) { parentTarget = null }
     } else null
     val navigation by vm.navigation.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
@@ -412,6 +418,7 @@ fun BrowseScreen(
                             if (normalized == "whisper") item(key = "inbox-feeds") {
                                 InboxFeeds(state.feedUnread, vm, navigate)
                             }
+                            if (hasReplyPreamble) item(key = "reply-preamble") { replyPreamble?.invoke() }
                             state.header?.let { header ->
                                 if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
@@ -440,11 +447,13 @@ fun BrowseScreen(
                             if (thread) stickyHeader(key = "thread-sort") {
                                 ReplySortHeader(state, vm, detail = true)
                             }
-                            if (mainReplies) item(key = "reply-sort") {
+                            if (articleReplies) stickyHeader(key = "reply-sort") {
+                                ReplySortHeader(state, vm, detail = false)
+                            } else if (mainReplies) item(key = "reply-sort") {
                                 ReplySortHeader(state, vm, detail = false, videoReplies = videoReplies)
                             }
                             if (replies && state.loading && state.items.isEmpty()) {
-                                items(if (detail) 8 else if (videoReplies) 5 else 10) { VideoReplySkeleton() }
+                                items(if (detail) 8 else if (videoReplies) 5 else if (articleReplies) 12 else 10) { VideoReplySkeleton() }
                             }
                             state.error?.let { error ->
                                 item(key = "error") {
@@ -568,7 +577,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || replies && !state.showThread) {
+                        if (weekly || normalized == "whisper" || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -691,7 +700,7 @@ private fun ReplySheetHeader(title: String, modifier: Modifier = Modifier, dismi
 @Composable
 private fun replyHighlight(
     initial: String?, vm: BrowseViewModel, state: BrowseState, list: LazyListState, hasSortHeader: Boolean, main: Boolean,
-    parentTarget: String?, onParentShown: () -> Unit,
+    parentTarget: String?, preambleItems: Int, onParentShown: () -> Unit,
 ): Pair<Long, Color>? {
     val target = (parentTarget ?: initial)
         ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
@@ -705,7 +714,7 @@ private fun replyHighlight(
             it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target && (main || it.arguments["root"]?.toLongOrNull() != target)
         }
     }
-    val position = index + (if (state.header != null) 1 else 0) + (if (hasSortHeader) 1 else 0)
+    val position = preambleItems + index + (if (state.header != null) 1 else 0) + (if (hasSortHeader) 1 else 0)
     LaunchedEffect(list, vm, parentTarget, position, state.loading, state.error) {
         if (index < 0) {
             if (parentTarget != null) onParentShown()
@@ -719,7 +728,7 @@ private fun replyHighlight(
         val layout = list.layoutInfo
         val row = layout.visibleItemsInfo.firstOrNull { it.index == position } ?: return@LaunchedEffect
         val space = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding - row.size
-        val pinned = layout.visibleItemsInfo.firstOrNull { it.key == "thread-sort" }
+        val pinned = layout.visibleItemsInfo.firstOrNull { it.key == "thread-sort" || (main && it.key == "reply-sort" && it.offset <= 0) }
         val visibleTop = pinned?.let { it.offset + it.size } ?: 0
         list.scrollToItem(position, -maxOf(visibleTop, (space * 0.25f).roundToInt()))
         if (parentTarget == null) vm.replyTargetShown = true
@@ -958,7 +967,7 @@ private fun BrowseCard(
             }
             if (item.content.isNotBlank()) {
                 SelectionContainer {
-                    Text(item.content, maxLines = if (route in setOf("article", "dynamicDetail", "replyDetail")) Int.MAX_VALUE else 8,
+                    Text(item.content, maxLines = if (route in setOf("dynamicDetail", "replyDetail")) Int.MAX_VALUE else 8,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 }
             }

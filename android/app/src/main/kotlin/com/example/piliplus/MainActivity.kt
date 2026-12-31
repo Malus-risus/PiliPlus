@@ -637,6 +637,24 @@ private fun AppDestination(
                 preferences, BuildConfig.DEBUG, onBack, replyRoleKey, navigate,
             )
         }
+        "article" -> key(replyRoleKey) {
+            val page = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
+            com.example.piliplus.feature.browse.ArticleScreen(
+                repository = page,
+                replyApi = graph.api,
+                args = args,
+                replySource = rememberReplySource(graph, replyRoleKey),
+                sessionKey = replyRoleKey,
+                settings = graph.settings,
+                feedback = feedback,
+                currentMid = main?.mid,
+                historyApi = { graph.articleHistoryApi(page) },
+                navigate = navigate,
+                onBack = onBack,
+                shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
+                publications = publications,
+            )
+        }
         "profile" -> MineScreen(
             graph = graph,
             navigate = navigate,
