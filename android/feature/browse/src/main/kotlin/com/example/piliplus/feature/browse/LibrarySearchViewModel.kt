@@ -78,7 +78,7 @@ internal class LibrarySearchViewModel private constructor(
         val page = state.value
         if (mutable.value.working || mutable.value.sorting) return
         if (items.isNotEmpty() && (!canEdit || page.busy)) return
-        if (scope == "favoriteFolder" && items.isNotEmpty() &&
+        if ((scope == "favoriteFolder" || scope == "later") && items.isNotEmpty() &&
             (page.loading || page.items.count { it in items } != items.size)) return
         mutable.value = LibrarySelection(checked = items.toSet())
     }
@@ -86,7 +86,7 @@ internal class LibrarySearchViewModel private constructor(
     fun selectAll() = select(state.value.items.toSet())
 
     fun toggleSelection(item: BrowseItem) {
-        if (scope == "history" && (state.value.loading || item !in state.value.items)) return
+        if ((scope == "history" || scope == "later") && (state.value.loading || item !in state.value.items)) return
         val checked = mutable.value.checked
         select(if (item in checked) checked - item else checked + item)
     }
@@ -102,7 +102,7 @@ internal class LibrarySearchViewModel private constructor(
     }
 
     private fun resetSearchSelection() {
-        if (scope == "history" || scope == "favoriteFolder") mutable.update { LibrarySelection(working = it.working) }
+        if (scope != "favorite") mutable.update { LibrarySelection(working = it.working) }
     }
 
     fun startSort() {
@@ -182,7 +182,7 @@ internal class LibrarySearchViewModel private constructor(
         if (scope != "history" || mutable.value.working || mutable.value.checked.isNotEmpty() ||
             item !in state.value.items) return
         if (delete) {
-            deleteHistory(listOf(item), reloadWhenEmpty = false)
+            deleteRows(listOf(item), reloadWhenEmpty = false)
             return
         }
         execute {
@@ -193,7 +193,12 @@ internal class LibrarySearchViewModel private constructor(
         }
     }
 
-    private fun deleteHistory(items: List<BrowseItem>, reloadWhenEmpty: Boolean) {
+    fun removeLater(item: BrowseItem) {
+        if (scope != "later" || mutable.value.working || state.value.busy) return
+        deleteRows(listOf(item), reloadWhenEmpty = false)
+    }
+
+    private fun deleteRows(items: List<BrowseItem>, reloadWhenEmpty: Boolean) {
         val rows = items.toSet()
         fun rowsAreCurrent(): Boolean {
             val page = state.value
@@ -205,7 +210,8 @@ internal class LibrarySearchViewModel private constructor(
             if (!rowsAreCurrent()) return@execute
             discardItems(rows)
             if (reloadWhenEmpty && state.value.items.isEmpty() && state.value.hasMore) refresh(clear = true)
-            mutable.value = LibrarySelection(notice = "已删除")
+            val notice = if (scope == "later") "yeah！成功移除" else "已删除"
+            mutable.update { it.copy(edit = null, notice = notice) }
         }
     }
 
@@ -229,8 +235,8 @@ internal class LibrarySearchViewModel private constructor(
         if (edit != LibraryEdit.DELETE && (target == null || current.folders.none { it.id.toLongOrNull() == target })) return
         val items = state.value.items.filter { it in current.checked }
         if (items.size != current.checked.size) return
-        if (scope == "history") {
-            deleteHistory(items, reloadWhenEmpty = true)
+        if (scope == "history" || scope == "later" && edit == LibraryEdit.DELETE) {
+            deleteRows(items, reloadWhenEmpty = true)
             return
         }
         execute {
@@ -239,11 +245,7 @@ internal class LibrarySearchViewModel private constructor(
                 discardItems(current.checked)
                 if (state.value.items.isEmpty() && state.value.hasMore) refresh(clear = true)
             }
-            val message = when {
-                edit != LibraryEdit.DELETE -> edit.label + "成功"
-                scope == "later" -> "yeah！成功移除"
-                else -> "取消收藏"
-            }
+            val message = if (edit != LibraryEdit.DELETE) edit.label + "成功" else "取消收藏"
             mutable.value = LibrarySelection(notice = message)
         }
     }
@@ -279,6 +281,7 @@ internal class LibrarySearchViewModel private constructor(
             // Keep the results and any subsequent deletion bound to the same account.
             val path = when (scope) {
                 "history" -> BiliEndpoints.searchHistory
+                "later" -> BiliEndpoints.seeYouLater
                 "favorite" -> BiliEndpoints.userFavFolder
                 else -> BiliEndpoints.favResourceList
             }

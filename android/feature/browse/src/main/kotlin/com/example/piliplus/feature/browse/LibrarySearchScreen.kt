@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
 
@@ -42,6 +43,8 @@ fun LibrarySearchScreen(
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     var query by rememberSaveable { mutableStateOf("") }
+    val currentQuery by rememberUpdatedState(query)
+    var removal by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var order by rememberSaveable { mutableStateOf("mtime") }
     var sorting by remember { mutableStateOf(false) }
     var cover by remember { mutableStateOf<BrowseItem?>(null) }
@@ -60,7 +63,7 @@ fun LibrarySearchScreen(
     LaunchedEffect(selection.notice) {
         selection.notice?.let { feedback.showNotice(it); vm.clearEditNotice() }
     }
-    if (selection.working) DisposableEffect(feedback) {
+    if (selection.working && (route != "laterSearch" || selection.edit != null)) DisposableEffect(feedback) {
         feedback.showLoading(if (selection.edit == LibraryEdit.DELETE) "请求中" else "loading...")
         onDispose { feedback.setRemoteLoading(false) }
     }
@@ -142,6 +145,10 @@ fun LibrarySearchScreen(
                         }
                         if (selecting) Checkbox(checked = item in checked, onCheckedChange = { toggle() },
                             modifier = Modifier.align(Alignment.TopEnd))
+                        if (route == "laterSearch") IconButton(onClick = { removal = item },
+                            enabled = !selection.working, modifier = Modifier.align(Alignment.BottomEnd)) {
+                            Icon(Icons.Outlined.Close, "移除", tint = MaterialTheme.colorScheme.outline)
+                        }
                     }
                 }
                 if (state.items.isNotEmpty() && state.error != null) item(span = { GridItemSpan(maxLineSpan) }) {
@@ -154,11 +161,25 @@ fun LibrarySearchScreen(
         val count = state.items.size
         if (count > 0 && state.hasMore && state.error == null) {
             snapshotFlow { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index == count - 1 }
-                .collect { if (it) vm.loadMore() }
+                .collect { visible ->
+                    if (visible) {
+                        if (route == "laterSearch") vm.loadMoreSearch(currentQuery) else vm.loadMore()
+                    }
+                }
         }
     }
     cover?.let { item ->
         BrowseCoverDialog(item, false, api, addLater = { vm.perform("addLater", item) }, onDismiss = { cover = null })
+    }
+    removal?.let { item ->
+        AlertDialog(
+            onDismissRequest = { removal = null },
+            title = { Text("提示") }, text = { Text("即将移除该视频，确定是否移除") },
+            dismissButton = { TextButton(onClick = { removal = null }) {
+                Text("取消", color = MaterialTheme.colorScheme.outline)
+            } },
+            confirmButton = { TextButton(onClick = { removal = null; vm.removeLater(item) }) { Text("确认移除") } },
+        )
     }
     LibraryEditDialog(route, selection, onDismiss = vm::dismiss, onConfirm = vm::confirm)
 }

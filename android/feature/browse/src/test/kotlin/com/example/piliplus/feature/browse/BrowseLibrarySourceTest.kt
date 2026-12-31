@@ -565,6 +565,70 @@ class BrowseLibrarySourceTest {
         assertFalse(last.hasMore)
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun laterSearchRetriesTheEditedKeywordAndKeepsIdenticalRowsUntilAnEmptyPage() = runBlocking {
+        val page = """{"code":0,"data":{"count":1,"list":[{"aid":11,"bvid":"BV11","title":"重复"}]}}"""
+        val fixture = Fixture(page, """{"code":-400,"message":"重试"}""", page,
+            """{"code":0,"data":{"list":[]}}""", """{"code":0,"data":{}}""")
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val vm = LibrarySearchViewModel.create(BiliApiClient(session = fixture.session, client = fixture.client),
+                    "laterSearch", emptyMap(), 42L)
+                vm.submitSearch(mapOf("keyword" to "甲"))
+                val first = vm.state.first { !it.loading }.items.single()
+                vm.loadMoreSearch("乙")
+                val failed = vm.state.first { !it.loadingMore }
+                assertEquals(listOf(first), failed.items)
+                assertTrue(failed.hasMore)
+                assertNull(failed.error)
+                vm.loadMoreSearch("乙")
+                val both = vm.state.first { !it.loadingMore }.items
+                assertEquals(listOf(1L, 2L), both.map { it.rowId })
+                vm.loadMoreSearch("")
+                val end = vm.state.first { !it.loadingMore }
+                assertEquals(both, end.items)
+                assertFalse(end.hasMore)
+                vm.loadMoreSearch("丙")
+                assertEquals(listOf("1:甲", "2:乙", "2:乙", "3:"), fixture.libraryRequests().map {
+                    it.url.queryParameter("pn") + ":" + it.url.queryParameter("key")
+                })
+                vm.removeLater(both.last())
+                vm.selection.first { !it.working }
+                assertEquals(listOf(first), vm.state.value.items)
+                assertEquals(mapOf("resources" to "11", "csrf" to "test-csrf"), formBody(fixture.libraryRequests().last()))
+            }
+            Unit
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun laterCountsActualRowsAgainstTheLatestTotalAcrossShortPages() = runBlocking {
+        fun page(total: Int) = """{"code":0,"data":{"count":$total,"list":[{"aid":11,"bvid":"BV11"}]}}"""
+        val fixture = Fixture(page(2), page(4), page(3))
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val api = BiliApiClient(session = fixture.session, client = fixture.client)
+                val vm = BrowseViewModel(BiliBrowseDataSource(BiliRepository(api)), "later", emptyMap(), 42L)
+                assertTrue(vm.state.first { !it.loading }.hasMore)
+                vm.loadMore()
+                assertTrue(vm.state.first { !it.loadingMore }.hasMore)
+                vm.loadMore()
+                val end = vm.state.first { !it.loadingMore }
+                assertEquals(listOf(1L, 2L, 3L), end.items.map { it.rowId })
+                assertEquals(3, end.totalResults)
+                assertFalse(end.hasMore)
+                assertEquals(listOf("1", "2", "3"), fixture.libraryRequests().map { it.url.queryParameter("pn") })
+            }
+            Unit
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun laterSendsViewedKeywordAscAndWbiPagination() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"count":2,"list":[{"aid":1,"bvid":"BV1","cid":2,"title":"稍后","pic":"//i0.hdslb.com/later.jpg","duration":30,"progress":5,"owner":{"name":"UP"},"stat":{"view":10},"pubdate":170,"is_pgc":false}]}}""",

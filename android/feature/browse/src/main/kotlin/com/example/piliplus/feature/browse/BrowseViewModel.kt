@@ -256,9 +256,9 @@ open class BrowseViewModel(
         mutableState.update { if (it.showThread) it.copy(replyTree = it.replyTree?.toggle(id)) else it }
     }
 
-    internal fun loadMoreFollowing(query: String) {
+    internal fun loadMoreSearch(query: String) {
         val current = state.value
-        if (route != "following" || "keyword" !in current.filters || !current.hasMore ||
+        if ((route != "following" && route != "later") || "keyword" !in current.filters || !current.hasMore ||
             current.loading || current.loadingMore) return
         // Flutter samples the editor on last-row entry, even after the user backspaces to empty.
         mutableState.value = current.copy(filters = current.filters + ("keyword" to query))
@@ -299,7 +299,8 @@ open class BrowseViewModel(
                 val incoming = result.items.map { item ->
                     val row = snapshotBrowseItem(item)
                     // Byte-identical rows still have distinct actions. Keep identity out of navigation arguments.
-                    if (result.retainDuplicates && (folder || route == "history" || route == "message" || route == "blacklist" || route == "following"))
+                    if (result.retainDuplicates && (folder || route == "history" || route == "later" ||
+                            route == "message" || route == "blacklist" || route == "following"))
                         row.copy(rowId = ++nextRowId) else row
                 }
                 mutableState.update { old ->
@@ -315,15 +316,16 @@ open class BrowseViewModel(
                     val noProgress = append && items.size == old.items.size && result.cursor == cursor
                     val total = when {
                         folded -> old.totalResults?.plus(result.items.size)
-                        !append || route == "blacklist" -> result.totalResults
+                        !append || route == "blacklist" || route == "later" -> result.totalResults
                         replies -> result.totalResults ?: old.totalResults
                         else -> old.totalResults
                     }
                     val shown = items.size - if (route == "replyDetail" && items.firstOrNull()?.let {
                         it.id == it.arguments["root"]
                     } == true) 1 else 0
-                    // Folder search returns the whole folder's count, not the number of matches.
-                    val countApplies = replies || route == "blacklist" || (folder && "keyword" !in request.filters)
+                    // Library searches page until empty. Only the unfiltered lists use the server count.
+                    val countApplies = replies || route == "blacklist" ||
+                        ((folder || route == "later") && "keyword" !in request.filters)
                     val reachedCount = countApplies && total != null && total >= 0 && shown > 0 && shown >= total
                     old.copy(
                         items = items, header = if (append && folder && old.header != null) old.header
@@ -372,7 +374,8 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (folder || route == "favorite" || route == "blacklist" || route == "liveHome" || systemNotices || followSearch)) {
+                if (append && (folder || route == "favorite" || route == "blacklist" || route == "later" ||
+                        route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
                 } else if (folded) {

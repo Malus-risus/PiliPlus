@@ -281,10 +281,9 @@ internal class BrowseLibrarySource(
             wbi = true,
         )
         val items = BrowseParsers.objects(data, "list").map { laterItem(it) }
-        val count = data.textAt("count").toLongOrNull()
-        val loaded = (request.page - 1).toLong() * PAGE_SIZE + items.size
-        val hasMore = items.isNotEmpty() && count != null && loaded < count
-        return BrowsePage(items, hasMore = hasMore, advancePage = items.isNotEmpty(), totalResults = count?.toInt())
+        val count = data.textAt("count").toIntOrNull() ?: 0
+        return BrowsePage(items, hasMore = items.isNotEmpty() && ("keyword" in request.filters || count > items.size),
+            advancePage = items.isNotEmpty(), totalResults = count, retainDuplicates = true)
     }
 
     private suspend fun loadHistory(request: BrowseRequest): BrowsePage {

@@ -46,7 +46,7 @@ fun FollowSearchScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val list = rememberLazyListState()
     LaunchedEffect(Unit) { focus.requestFocus() }
-    LoadMoreAtLastRow(state, vm, list) { vm.loadMoreFollowing(query) }
+    LoadMoreAtLastRow(state, vm, list) { vm.loadMoreSearch(query) }
     val submit = {
         if (query.isNotEmpty()) vm.filters(mapOf("keyword" to query))
     }
