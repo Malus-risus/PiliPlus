@@ -479,11 +479,13 @@ class SettingsRepositoryTest {
         }
     }
 
-    private suspend fun SettingsRepository.deliverHistoryStatusAfter(value: Boolean, action: suspend () -> Unit) = coroutineScope {
+    private suspend fun SettingsRepository.deliverHistoryStatusAfter(
+        value: Boolean, toggle: Boolean = false, action: suspend () -> Unit,
+    ) = coroutineScope {
         val started = CompletableDeferred<Unit>()
         val response = CompletableDeferred<Boolean>()
         val pending = async {
-            updateHistoryPause({ true }) {
+            updateHistoryPause(toggle, { true }) {
                 started.complete(Unit)
                 response.await()
             }
@@ -498,7 +500,7 @@ class SettingsRepositoryTest {
         withTimeout(10_000) {
             seedSettings()
             val old = settings.deliverHistoryStatusAfter(true) {
-                assertEquals(false, settings.updateHistoryPause({ true }) { false })
+                assertEquals(false, settings.updateHistoryPause(toggle = true, isCurrent = { true }) { false })
             }
             assertNull(old)
             assertEquals(JsonPrimitive(false), settings.preferences.value.value("historyPause"))
@@ -507,10 +509,50 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test fun overlappingStatusCannotSupersedePauseOrResumeInEitherResponseOrder() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            for (target in listOf(false, true)) {
+                val applied = settings.deliverHistoryStatusAfter(target, toggle = true) {
+                    assertEquals(!target, settings.updateHistoryPause(false, { true }) { !target })
+                }
+                assertEquals(target, applied)
+                assertEquals(JsonPrimitive(target), settings.preferences.value.value("historyPause"))
+
+                val release = CompletableDeferred<Boolean>()
+                val toggle = async(start = CoroutineStart.UNDISPATCHED) {
+                    settings.updateHistoryPause(true, { true }) { release.await() }
+                }
+                val stale = settings.deliverHistoryStatusAfter(!target) {
+                    release.complete(target)
+                    assertEquals(target, toggle.await())
+                }
+                assertNull(stale)
+                assertEquals(JsonPrimitive(target), settings.preferences.value.value("historyPause"))
+            }
+            settings.assertHistoryCache(true)
+        }
+    }
+
+    @Test fun failedToggleDoesNotRetireAnOverlappingStatusOrBlockTheNextToggle() = runBlocking {
+        withTimeout(10_000) {
+            seedSettings()
+            val status = settings.deliverHistoryStatusAfter(false) {
+                val failure = runCatching { settings.updateHistoryPause(true, { true }) { throw IOException() } }
+                assertTrue(failure.exceptionOrNull() is IOException)
+            }
+            assertEquals(false, status)
+            assertEquals(true, settings.updateHistoryPause(true, { true }) { true })
+            settings.assertHistoryCache(true)
+        }
+    }
+
     @Test fun lateHistoryStatusCannotRestoreTheCacheAfterFullReset() = runBlocking {
         withTimeout(10_000) {
             seedSettings()
-            assertNull(settings.deliverHistoryStatusAfter(true) { settings.resetAll() })
+            assertNull(settings.deliverHistoryStatusAfter(true, toggle = true) {
+                assertNull(settings.deliverHistoryStatusAfter(true) { settings.resetAll() })
+            })
             settings.assertHistoryCache(null)
         }
     }
@@ -547,7 +589,7 @@ class SettingsRepositoryTest {
                 }
             }, scope)
             repository.ready.first { it }
-            assertNull(repository.updateHistoryPause({ current }) { false })
+            assertNull(repository.updateHistoryPause(false, { current }) { false })
             assertEquals(false, current)
             repository.assertHistoryCache(true)
         }

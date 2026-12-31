@@ -173,7 +173,8 @@ class SettingsRepository(
     private val webDavEncryption = WebDavCredentialEncryption()
     private val publicationMutex = Mutex()
     private val pauseRequests = AtomicLong()
-    private var pauseCommittedThrough = 0L
+    private var pauseReadsThrough = 0L
+    private var pauseTogglesThrough = 0L
     private var pendingPublication: Preferences? = null
     private var pendingBlocked: Set<Long>? = null
     private val _preferences = MutableStateFlow(AppPreferences())
@@ -427,13 +428,17 @@ class SettingsRepository(
         }
     }
 
-    // A slow status read must not undo a newer successful toggle or a full reset.
-    internal suspend fun updateHistoryPause(isCurrent: () -> Boolean, request: suspend () -> Boolean): Boolean? {
+    internal suspend fun updateHistoryPause(
+        toggle: Boolean, isCurrent: () -> Boolean, request: suspend () -> Boolean,
+    ): Boolean? {
         val ticket = pauseRequests.incrementAndGet()
         if (!isCurrent()) return null
         val paused = request()
+        // Even a GET started during the POST can still reflect the previous server value.
+        val readCutoff = if (toggle) pauseRequests.get() else ticket
         return publicationMutex.withLock {
-            if (ticket <= pauseCommittedThrough) return@withLock null
+            val cutoff = if (toggle) pauseTogglesThrough else pauseReadsThrough
+            if (ticket <= cutoff) return@withLock null
             var applied = false
             val saved = store.edit { prefs ->
                 if (!isCurrent()) return@edit
@@ -443,7 +448,8 @@ class SettingsRepository(
                 applied = true
             }
             if (!applied) return@withLock null
-            pauseCommittedThrough = ticket
+            if (toggle) pauseTogglesThrough = ticket
+            pauseReadsThrough = maxOf(pauseReadsThrough, readCutoff)
             publishEdited(saved)
             paused
         }
@@ -586,7 +592,8 @@ class SettingsRepository(
                 it[legacyImportsKey] = legacySettingsSources + setOf("localcache", danmakuRulesSource)
             }
             pendingBlocked = null
-            pauseCommittedThrough = maxOf(pauseCommittedThrough, pauseCutoff)
+            pauseReadsThrough = maxOf(pauseReadsThrough, pauseCutoff)
+            pauseTogglesThrough = maxOf(pauseTogglesThrough, pauseCutoff)
             _blacklistGeneration.value++
             videoDanmakuRulesGeneration++
             _settingsGeneration.value++
