@@ -2,9 +2,13 @@ package com.example.piliplus
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.piliplus.core.data.AccountRole
@@ -12,8 +16,14 @@ import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.data.grpcPayload
 import com.example.piliplus.core.data.grpcProto
 import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.RootFeedbackHost
+import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.feature.browse.BiliBrowseDataSource
+import com.example.piliplus.feature.browse.BrowseScreen
+import com.example.piliplus.feature.browse.BrowseViewModel
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -29,6 +39,9 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -184,7 +197,122 @@ class SystemNoticeNavigationTest {
             assertEquals(0, fixture.deletes.size)
         }
 
-    private fun withNotices(holdFirst: Boolean = false, inbox: Boolean = false, verify: (AppGraph) -> Unit) = runBlocking {
+    @Test fun aStaleConfirmationCannotDeleteAsTheNextMain() = staleConfirmation(false)
+    @Test fun aStaleConfirmationCannotDeleteAfterSameUidReimport() = staleConfirmation(true)
+
+    private fun staleConfirmation(reimport: Boolean) = withNotices { graph ->
+        await("first account page complete") { fixture.pages.size == 3 && fixture.reads.size == 1 && fixture.idle() }
+        assertRows("甲", "乙", "丙")
+        compose.onNodeWithText("通知丙", useUnmergedTree = true).performTouchInput { longClick() }
+        awaitText("确定删除该通知?")
+        val confirm = compose.onNode(hasAnyAncestor(isDialog()) and hasText("确认"))
+        val staleClick = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val next = switchMain(graph, reimport)
+        assertRows("丁")
+        confirm.assertDoesNotExist()
+        compose.runOnIdle { assertTrue(staleClick()) }
+        compose.waitForIdle()
+        assertRows("丁")
+        assertEquals(emptyList<Int>(), fixture.deletes.toList())
+        deleteThird("确认", "丁")
+        awaitText("删除成功")
+        assertRows()
+        assertEquals(listOf(next), fixture.deletes.toList())
+    }
+
+    @Test fun lateSuccessCannotRemoveTheNewMainsPendingNotice() = lateDelete(false, true)
+    @Test fun lateFailureCannotFinishTheNewMainsPendingDelete() = lateDelete(false, false)
+    @Test fun lateSuccessCannotRemoveTheReimportedOwnersPendingNotice() = lateDelete(true, true)
+    @Test fun lateFailureCannotFinishTheReimportedOwnersPendingDelete() = lateDelete(true, false)
+
+    private fun lateDelete(reimport: Boolean, success: Boolean) = runBlocking {
+        fixture.releaseFirst.countDown()
+        fixture.lateDeleteSuccess = success
+        withIsolatedAppGraph(fixture.client) { graph ->
+            val sessions = graph.sessions
+            val role = AccountRole.MAIN
+            sessions.importAccounts(account(100, role))
+            sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+            val route = routeFromTarget("/sysMsg")
+            val activity = compose.activity
+            // Use the activity store so we can observe both page VMs after the old page detaches.
+            fun page(): BrowseViewModel = compose.runOnIdle {
+                val main = checkNotNull(sessions.accountFor(role))
+                val key = "${route.name}:${route.arguments.toSortedMap()}:${main.mid}:${main.roleKey}"
+                ViewModelProvider(activity).get(key, BrowseViewModel::class.java)
+            }
+            try {
+                compose.setContent {
+                    val roles by sessions.roleAccounts.collectAsStateWithLifecycle()
+                    val main = checkNotNull(roles[role])
+                    val feedback = rememberRootFeedbackState()
+                    PiliPlusTheme {
+                        RootFeedbackHost(feedback) {
+                            key(main.roleKey) {
+                                val api = remember { graph.apiWhileMain(main.roleKey) }
+                                val source = remember { BiliBrowseDataSource(BiliRepository(api, operationScope = graph.operationScope)) }
+                                BrowseScreen(route.name, route.arguments, { _, _ -> error("Unexpected navigation") }, api,
+                                    currentMid = main.mid, dataSource = source, showTopBar = false,
+                                    searchFeedback = feedback, sessionKey = main.roleKey)
+                            }
+                        }
+                    }
+                }
+                awaitText("通知丙")
+                val old = page()
+                await("old page loaded") { !old.state.value.hasMore && fixture.reads.size == 1 }
+                deleteThird("确认")
+                await("old deletion in flight") { fixture.deletes.isNotEmpty() }
+                assertEquals(listOf(100), fixture.deletes.toList())
+                assertTrue(old.state.value.busy)
+                val next = switchMain(graph, reimport)
+                awaitText("通知丁")
+                val current = page()
+                await("new page loaded") { !current.state.value.hasMore && fixture.reads.size == 2 }
+                assertEquals("11", current.state.value.items.single().id)
+                deleteThird("确认", "丁")
+                await("new deletion in flight") { fixture.deletes.size >= 2 }
+                val pending = current.state.value
+                assertTrue(pending.busy)
+                assertNull(pending.notice)
+                fixture.releaseOld.countDown()
+                await("old deletion result applied to detached page") { !old.state.value.busy }
+                assertEquals(if (success) "删除成功" else DELETE_ERROR, old.state.value.notice)
+                assertEquals(if (success) 2 else 3, old.state.value.items.size)
+                compose.waitForIdle()
+                assertEquals(pending, current.state.value)
+                compose.onNodeWithText("通知丁", useUnmergedTree = true).assertIsDisplayed()
+                compose.onNodeWithText("删除成功", useUnmergedTree = true).assertDoesNotExist()
+                compose.onNodeWithText(DELETE_ERROR, useUnmergedTree = true).assertDoesNotExist()
+                fixture.releaseNew.countDown()
+                awaitText("删除成功")
+                assertTrue(current.state.value.items.isEmpty())
+                assertTrue(!current.state.value.busy)
+                compose.onNodeWithText("通知丁", useUnmergedTree = true).assertDoesNotExist()
+                assertEquals(listOf(100, next), fixture.deletes.toList())
+                assertEquals(listOf("100:500", "$next:800"), fixture.reads.toList())
+                assertEquals(emptyList<String>(), fixture.unexpected.toList())
+            } finally {
+                fixture.releaseOld.countDown()
+                fixture.releaseNew.countDown()
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
+
+    private suspend fun switchMain(graph: AppGraph, reimport: Boolean): Int {
+        val sessions = graph.sessions
+        val role = AccountRole.MAIN
+        val previous = checkNotNull(sessions.accountFor(role))
+        if (reimport) sessions.importAccounts(account(100, role, credential = 300))
+        else sessions.selectTemporarily("200", role)
+        val next = checkNotNull(sessions.accountFor(role))
+        assertNotEquals(previous.roleKey, next.roleKey)
+        assertEquals(if (reimport) 100L else 200L, next.mid)
+        return if (reimport) 300 else 200
+    }
+
+    private fun withNotices(holdFirst: Boolean = false, inbox: Boolean = false, verify: suspend (AppGraph) -> Unit) = runBlocking {
         if (!holdFirst) fixture.releaseFirst.countDown()
         withIsolatedAppGraph(fixture.client) { graph ->
             graph.settings.setAll(mapOf(
@@ -269,6 +397,9 @@ class SystemNoticeNavigationTest {
         val deletes = CopyOnWriteArrayList<Int>()
         val unexpected = CopyOnWriteArrayList<String>()
         val releaseFirst = CountDownLatch(1)
+        var lateDeleteSuccess: Boolean? = null
+        val releaseOld = CountDownLatch(1)
+        val releaseNew = CountDownLatch(1)
         var failAppend = false
         var link = false
 
@@ -276,13 +407,15 @@ class SystemNoticeNavigationTest {
             val request = chain.request()
             val url = request.url
             val session = request.tag(NetworkSession::class.java) ?: reject(request, "Missing session")
-            val mid = when (session.accessKey) {
+            val credential = when (session.accessKey) {
                 "key-100" -> 100
                 "key-200" -> 200
+                "key-300" -> 300 // New credentials for UID 100.
                 else -> reject(request, "Unexpected account")
             }
+            val mid = if (credential == 300) 100 else credential
             val cookies = session.cookieHeader(url.toString()).orEmpty().split("; ").sorted()
-            if (cookies != listOf("SESSDATA=cookie-$mid", "bili_jct=csrf-$mid")) reject(request, "Wrong cookies")
+            if (cookies != listOf("SESSDATA=cookie-$credential", "bili_jct=csrf-$credential")) reject(request, "Wrong cookies")
             val endpoint = url.toString().substringBefore('?')
             val body = when (request.method + " " + endpoint) {
                 "GET https://api.bilibili.com" + BiliEndpoints.userInfo ->
@@ -291,7 +424,7 @@ class SystemNoticeNavigationTest {
                 "GET " + BiliEndpoints.sessionList -> """{"code":0,"data":{"session_list":[],"has_more":0}}"""
                 "POST https://app.bilibili.com/bilibili.im.interface.v1.ImInterface/GetTotalUnread" -> {
                     val bytes = Buffer().also { request.body!!.writeTo(it) }.readByteArray()
-                    if (request.header("authorization") != "identify_v1 key-$mid" ||
+                    if (request.header("authorization") != "identify_v1 key-$credential" ||
                         !grpcPayload(bytes).contentEquals(byteArrayOf(8, 2, 16, 1))) reject(request, "Wrong unread request")
                     badges += mid
                     val feed = grpcProto(1 to grpcProto(1 to "reply", 2 to 17),
@@ -309,9 +442,9 @@ class SystemNoticeNavigationTest {
                         put("web_location", "333.40164")
                         if (cursor != null) put("cursor", cursor)
                     })
-                    val key = "$mid:${cursor ?: "first"}"
+                    val key = "$credential:${cursor ?: "first"}"
                     pages += key
-                    when (mid to cursor) {
+                    when (credential to cursor) {
                         100 to null -> {
                             if (!releaseFirst.await(60, TimeUnit.SECONDS)) reject(request, "First page timed out")
                             when (pages.count { it == key }) {
@@ -332,29 +465,35 @@ class SystemNoticeNavigationTest {
                             else -> page(row(11, 300, "丙"))
                         }
                         100 to "500" -> if (repeatFirst) page() else reject(request, "Unexpected page $key")
-                        200 to null -> page(row(11, 800, "丁"))
-                        100 to "300", 100 to "600", 200 to "800" -> page()
+                        200 to null, 300 to null -> page(row(11, 800, "丁"))
+                        100 to "300", 100 to "600", 200 to "800", 300 to "800" -> page()
                         else -> reject(request, "Unexpected page $key")
                     }
                 }
                 "GET ${SYS}update_cursor" -> {
-                    val cursor = if (mid == 200) "800" else if (pages.count { it == "100:first" } > 1) "600" else "500"
-                    request.checkQuery(mapOf("csrf" to "csrf-$mid", "cursor" to cursor))
-                    reads += "$mid:$cursor"
+                    val cursor = if (credential != 100) "800" else if (pages.count { it == "100:first" } > 1) "600" else "500"
+                    request.checkQuery(mapOf("csrf" to "csrf-$credential", "cursor" to cursor))
+                    reads += "$credential:$cursor"
                     OK
                 }
                 "POST ${SYS}del_notify_list" -> {
-                    request.checkQuery(mapOf("csrf" to "csrf-$mid", "mobi_app" to "android"))
+                    request.checkQuery(mapOf("csrf" to "csrf-$credential", "mobi_app" to "android"))
                     val payload = request.body ?: reject(request, "Missing JSON")
                     if (payload.contentType()?.toString()?.substringBefore(';') != "application/json")
                         reject(request, "Expected JSON")
                     val raw = Buffer().also { payload.writeTo(it) }.readUtf8()
                     val expected = Json.parseToJsonElement(
-                        """{"csrf":"csrf-$mid","ids":[11],"station_ids":[],"type":4,"mobi_app":"android"}""")
+                        """{"csrf":"csrf-$credential","ids":[11],"station_ids":[],"type":4,"mobi_app":"android"}""")
                     if (runCatching { Json.parseToJsonElement(raw) }.getOrNull() != expected)
                         reject(request, "Wrong deletion JSON")
-                    deletes += mid
-                    if (!repeatFirst && deletes.size == 1) """{"code":-500,"message":"$DELETE_ERROR"}""" else OK
+                    deletes += credential
+                    val delayed = lateDeleteSuccess
+                    val fail = if (delayed != null) {
+                        val release = if (credential == 100) releaseOld else releaseNew
+                        if (!release.await(60, TimeUnit.SECONDS)) reject(request, "Deletion timed out")
+                        credential == 100 && !delayed
+                    } else credential == 100 && !repeatFirst && deletes.size == 1
+                    if (fail) """{"code":-500,"message":"$DELETE_ERROR"}""" else OK
                 }
                 else -> reject(request, "Unexpected endpoint")
             }
@@ -381,8 +520,8 @@ class SystemNoticeNavigationTest {
         const val OK = """{"code":0,"data":{}}"""
         const val DELETE_ERROR = "通知删除失败"
 
-        fun account(mid: Int, role: AccountRole) = """{"$mid":{"name":"夹具$mid","type":[${role.ordinal}],
-            "accessKey":"key-$mid","cookies":{"SESSDATA":"cookie-$mid","bili_jct":"csrf-$mid"}}}"""
+        fun account(mid: Int, role: AccountRole, credential: Int = mid) = """{"$mid":{"name":"夹具$mid","type":[${role.ordinal}],
+            "accessKey":"key-$credential","cookies":{"SESSDATA":"cookie-$credential","bili_jct":"csrf-$credential"}}}"""
 
         fun row(id: Int, cursor: Int, text: String) =
             """{"id":$id,"cursor":$cursor,"title":"通知$text","content":"$text","time_at":"12:00"}"""
