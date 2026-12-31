@@ -36,7 +36,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class BlacklistNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
-    private val requests = CopyOnWriteArrayList<Request>()
+    private data class Sent(val request: Request, val key: String?, val cookies: List<String>)
+    private val requests = CopyOnWriteArrayList<Sent>()
     private val unexpected = CopyOnWriteArrayList<String>()
     private var retrySecondPage = false
     private var replaceCredentials = false
@@ -92,7 +93,7 @@ class BlacklistNavigationTest {
         awaitText("42")
         awaitText("99")
         await("first page while still on local tab") { requests.isNotEmpty() }
-        assertEquals("1", requests.first().url.queryParameter("pn"))
+        assertEquals("1", requests.first().request.url.queryParameter("pn"))
         compose.onNodeWithText("本地").assertIsSelected()
         selectTab("在线")
         awaitText("用户甲")
@@ -135,6 +136,7 @@ class BlacklistNavigationTest {
             awaitText("确定将 用户甲 移出黑名单？")
             val confirm = compose.onNode(hasAnyAncestor(isDialog()) and hasText("确认"))
             val oldClick = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+            assertEquals(2, requests.size)
             val owner = checkNotNull(graph.sessions.accountFor(AccountRole.MAIN)).roleKey
             // The old button must still be attached when the new credentials become active.
             compose.mainClock.autoAdvance = false
@@ -144,6 +146,11 @@ class BlacklistNavigationTest {
                 val next = checkNotNull(graph.sessions.accountFor(AccountRole.MAIN))
                 assertEquals(100L, next.mid)
                 assertTrue(owner != next.roleKey)
+                requests.take(2).forEach { (request) ->
+                    val old = checkNotNull(request.tag(NetworkSession::class.java))
+                    assertNull(old.accessKey)
+                    assertNull(old.cookieHeader(request.url.toString()))
+                }
                 compose.runOnUiThread { assertTrue(oldClick()) }
             } finally {
                 compose.mainClock.autoAdvance = true
@@ -173,7 +180,7 @@ class BlacklistNavigationTest {
             compose.onNodeWithText("点击重试").assertDoesNotExist()
             list.performScrollToIndex(0)
             awaitText("用户1")
-            assertEquals(listOf("1", "2"), requests.map { it.url.queryParameter("pn") })
+            assertEquals(listOf("1", "2"), requests.map { it.request.url.queryParameter("pn") })
             list.performScrollToIndex(19)
             await("page two retried") { requests.size >= 3 }
             await("appended rows") {
@@ -292,7 +299,12 @@ class BlacklistNavigationTest {
     private val client = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val endpoint = request.method + " " + request.url.toString().substringBefore('?')
-        val credential = request.tag(NetworkSession::class.java)?.accessKey
+        // Reimport invalidates the live session tag. Capture what was sent before delivering the response.
+        val session = request.tag(NetworkSession::class.java)
+        val credential = session?.accessKey
+        fun record() {
+            requests += Sent(request, credential, session?.cookieHeader(request.url.toString()).orEmpty().split("; ").sorted())
+        }
         if (credential != "key-100" && !(replaceCredentials && credential == "key-300")) {
             unexpected += "Unexpected account: $endpoint"
             throw IOException(endpoint)
@@ -302,7 +314,7 @@ class BlacklistNavigationTest {
                 """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"夹具"}}"""
             "GET https://api.bilibili.com/x/web-interface/nav/stat" -> """{"code":0,"data":{"dynamic_count":0}}"""
             "GET https://api.bilibili.com/x/relation/blacks" -> {
-                requests += request
+                record()
                 val pn = request.url.queryParameter("pn")
                 fun row(mid: Int, name: String = "用户$mid") =
                     """{"mid":$mid,"uname":"$name","mtime":1700000000,"face":""}"""
@@ -319,8 +331,8 @@ class BlacklistNavigationTest {
                 }
             }
             "POST https://api.bilibili.com/x/relation/modify" -> {
-                requests += request
-                if (requests.count { it.method == "POST" } == 1) """{"code":-500,"message":"移除失败"}"""
+                record()
+                if (requests.count { it.request.method == "POST" } == 1) """{"code":-500,"message":"移除失败"}"""
                 else """{"code":0,"data":{}}"""
             }
             else -> {
@@ -339,13 +351,11 @@ class BlacklistNavigationTest {
             else -> listOf("1", "2")
         }
         val methods = List(pages.size) { "GET" } + if (retrySecondPage || replaceCredentials) emptyList() else listOf("POST", "POST")
-        assertEquals(methods, requests.map { it.method })
-        requests.forEachIndexed { index, request ->
-            val session = checkNotNull(request.tag(NetworkSession::class.java))
+        assertEquals(methods, requests.map { it.request.method })
+        requests.forEachIndexed { index, (request, key, cookies) ->
             val credential = if (replaceCredentials && index == 2) 300 else 100
-            assertEquals("key-$credential", session.accessKey)
-            assertEquals(listOf("SESSDATA=cookie-$credential", "bili_jct=csrf-$credential"),
-                session.cookieHeader(request.url.toString()).orEmpty().split("; ").sorted())
+            assertEquals("key-$credential", key)
+            assertEquals(listOf("SESSDATA=cookie-$credential", "bili_jct=csrf-$credential"), cookies)
             val query = if (index < pages.size) {
                 assertNull(request.body)
                 mapOf("pn" to pages[index], "ps" to "50", "re_version" to "0", "jsonp" to "jsonp", "csrf" to "csrf-$credential")
