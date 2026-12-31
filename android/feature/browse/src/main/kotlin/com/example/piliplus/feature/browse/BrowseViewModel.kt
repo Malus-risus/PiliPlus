@@ -304,6 +304,7 @@ open class BrowseViewModel(
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
                         preferences.saveLastRecommend && old.items.isNotEmpty()
                     val items = when {
+                        append && incoming.isEmpty() -> old.items
                         append && (result.endless || result.retainDuplicates) -> old.items + incoming
                         append && route == "favoriteFolder" -> (old.items + incoming)
                             .distinctBy { it.raw.str("type") to it.raw.str("id", it.id) }

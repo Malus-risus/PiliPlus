@@ -984,6 +984,7 @@ class BrowseViewModelTest {
         model.loadMore()
         advanceUntilIdle()
         assertFalse(model.state.value.hasMore)
+        assertEquals(items, model.state.value.items)
         model.loadMore()
         advanceUntilIdle()
         assertEquals(listOf(1, 2, 2, 3), pages)
