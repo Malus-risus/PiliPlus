@@ -406,6 +406,7 @@ class LegacyHistoryResetTest {
                 files.deleteRecursively()
             }
         }
+        reportRestartPhase("restore", phase)
     }
 
     @Test fun videoRulesRetryAfterCacheMigrationAndKeepTheStoredRegexPattern() = runBlocking {

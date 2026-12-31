@@ -1,7 +1,6 @@
 package com.example.piliplus
 
 import android.net.Uri
-import android.os.Bundle
 import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
@@ -250,10 +249,7 @@ class OfflineQueueRestartTest {
                 }
             }
         }
-        if (phase != null) instrumentation.sendStatus(0, Bundle().apply {
-            putString("queue_${branch}_phase", phase)
-            putString("queue_${branch}_pid", pid.toString())
-        })
+        reportRestartPhase("queue_$branch", phase)
     }
 
     private fun openQueue(graph: AppGraph, restored: Boolean) {

@@ -1680,7 +1680,7 @@ class OfflineRemovalTest {
                     assertEquals(listOf(first.toList(), second.toList()), requests.map(ByteArray::toList))
                     if (phase == "write") {
                         process.writeText(android.os.Process.myPid().toString())
-                        return
+                        return@with
                     }
                     pressBack()
                     awaitText("离线缓存")
@@ -1705,6 +1705,7 @@ class OfflineRemovalTest {
                 }
             }
         }
+        reportRestartPhase("cache", phase)
     }
 
     @Test fun failedPartCannotBeRetriedUntilThePreparationAddReplacesIt() = partialFailureHandoff(delete = false)
@@ -1922,7 +1923,7 @@ class OfflineRemovalTest {
                 if (phase == "write") {
                     process.writeText(android.os.Process.myPid().toString())
                     leaveOnDisk = true
-                    return
+                    return@with
                 }
 
                 val previousUrls = urls.size
@@ -1955,6 +1956,7 @@ class OfflineRemovalTest {
                 }
             }
         }
+        reportRestartPhase("multipart", phase)
     }
 
     @Test fun cancellingPartialMediaCleansCacheAndKeepsWatchProgress() {
@@ -2014,7 +2016,7 @@ class OfflineRemovalTest {
                         spanPath.writeText(blocked.absolutePath)
                         process.writeText(android.os.Process.myPid().toString())
                         leaveOnDisk = true
-                        return
+                        return@with
                     }
                     Os.chmod(checkNotNull(blocked.parent), 448) // 0700
                 }
@@ -2043,6 +2045,7 @@ class OfflineRemovalTest {
                 }
             }
         }
+        reportRestartPhase("multipart_cancel", phase)
     }
 
     @Test fun deletingWhileFirstSegmentIsBlockedKeepsProgressAndDoesNotRecreateTheRow() {

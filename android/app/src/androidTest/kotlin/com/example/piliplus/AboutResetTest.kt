@@ -6,7 +6,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
@@ -242,8 +241,8 @@ class AboutResetTest {
                     OfflinePlaybackProgress.save(context, 42, 4_000, OfflinePlaybackProgress.generation)
                     assertEquals(4_000L, OfflinePlaybackProgress.read(context, 42))
                     assertEquals("cached media", download.readText())
-                    reportProfileResetPhase("read")
                 } else verifyReopened(database, history)
+                reportRestartPhase(if (failProfile) "profile_reset" else "reset", phase)
                 return
             }
             runBlocking {
@@ -388,7 +387,7 @@ class AboutResetTest {
             }
             if (phase == "write") {
                 process.writeText(Process.myPid().toString())
-                if (failProfile) reportProfileResetPhase("write")
+                reportRestartPhase(if (failProfile) "profile_reset" else "reset", phase)
                 return
             }
             if (failSearch) {
@@ -408,12 +407,6 @@ class AboutResetTest {
                 files.deleteRecursively()
             }
         }
-    }
-
-    private fun reportProfileResetPhase(phase: String) {
-        InstrumentationRegistry.getInstrumentation().sendStatus(0, Bundle().apply {
-            putString("profile_reset_phase", phase)
-        })
     }
 
     private fun archivePicker(file: File) = object : ActivityResultRegistryOwner {

@@ -249,8 +249,11 @@ jobs:
           status = Path('android/app/build/outputs/offline-restart/status.txt')
           pairs = status.read_text().splitlines() if status.is_file() else []
           print(f'Restarts: {len(pairs)} pairs reported')
-          if len(pairs) != 8 or len(set(pairs)) != 8:
-              problems.append('Expected eight distinct restart pairs')
+          expected = {'cache', 'multipart', 'multipart_cancel', 'reset', 'restore',
+                      'profile_reset', 'queue_complete', 'queue_remove'}
+          reported = {line.partition(' ')[0] for line in pairs}
+          if len(pairs) != len(expected) or reported != expected:
+              problems.append(f'Restart pairs missing {expected - reported}, unexpected {reported - expected} or duplicated')
           problems.extend(line for line in pairs if not line.endswith(' write=passed read=passed'))
           if problems:
               raise SystemExit('\n'.join(problems))
