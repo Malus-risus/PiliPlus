@@ -216,11 +216,17 @@ class SystemNoticeNavigationTest {
         awaitText("确定删除该通知?")
         val confirm = compose.onNode(hasAnyAncestor(isDialog()) and hasText("确认"))
         val staleClick = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-        val next = switchMain(graph, reimport)
-        assertRows("丁")
-        confirm.assertDoesNotExist()
-        compose.runOnIdle { assertTrue(staleClick()) }
+        // Dispatch after the role changes but before Compose detaches the old button.
+        compose.mainClock.autoAdvance = false
+        val next = try {
+            val credential = switchMain(graph, reimport)
+            compose.runOnUiThread { assertTrue(staleClick()) }
+            credential
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
         compose.waitForIdle()
+        confirm.assertDoesNotExist()
         assertRows("丁")
         assertEquals(emptyList<Int>(), fixture.deletes.toList())
         deleteThird("确认", "丁")
