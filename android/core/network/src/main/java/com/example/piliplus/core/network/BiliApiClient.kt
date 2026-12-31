@@ -296,6 +296,8 @@ private class SessionBindingInterceptor(private val session: NetworkSession) : I
 }
 
 private object SessionCookieInterceptor : Interceptor {
+    private val appHost = BiliHttp.appBaseUrl.toHttpUrl().host
+
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val bound = checkNotNull(request.tag(NetworkSession::class.java))
@@ -305,6 +307,10 @@ private object SessionCookieInterceptor : Interceptor {
         }
         if (origin == null) {
             builder.removeHeader("buvid").removeHeader("x-bili-mid").removeHeader("x-bili-aurora-eid")
+        }
+        // Flutter's App transport uses signed parameters or gRPC headers, without the account cookie jar.
+        if (request.url.host == appHost || chain.call().request().url.host == appHost) {
+            return chain.proceed(builder.build())
         }
         val explicitCookie = origin?.explicitCookie
         if (explicitCookie != null) builder.header("Cookie", explicitCookie)

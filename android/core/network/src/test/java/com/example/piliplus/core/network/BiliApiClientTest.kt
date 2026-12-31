@@ -293,6 +293,33 @@ class BiliApiClientTest {
         assertTrue(body.contains("message="))
     }
 
+    @Test fun appCallsSkipAccountCookiesInBothDirectionsWithoutChangingWebCalls() {
+        val session = SnapshotSession("cookie-only")
+        val transport = OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request().newBuilder().url(server.url("/")).build())
+        }.build()
+        val client = BiliApiClient(session, transport).httpClient
+        fun send(url: String, authorization: String?) {
+            server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "test=fresh; Path=/").build())
+            val request = Request.Builder().url(url).apply {
+                if (authorization != null) header("authorization", authorization)
+            }.build()
+            client.newCall(request).execute().use { assertTrue(it.isSuccessful) }
+            val headers = server.takeRequest(5, TimeUnit.SECONDS)!!.headers
+            assertEquals(authorization, headers["authorization"])
+            if (url.startsWith(BiliHttp.appBaseUrl)) {
+                assertNull(headers["Cookie"])
+                assertTrue(session.received.isEmpty())
+            } else {
+                assertEquals("SESSDATA=cookie-only", headers["Cookie"])
+                assertEquals("fresh", session.received.single().value)
+            }
+        }
+        send(BiliEndpoints.recommendListApp, null)
+        send("${BiliHttp.appBaseUrl}/bilibili.im.interface.v1.ImInterface/GetTotalUnread", "identify_v1 fixture")
+        send("${BiliHttp.apiBaseUrl}/x/web-interface/nav", null)
+    }
+
     @Test fun appSignedGetTransmitsRepeatedValuesAndTheIndependentGoldenSignature() = runBlocking {
         server.enqueue(response("""{"code":0,"data":{}}"""))
         api().get("/signed", repeatedAppParameters(), appSigned = true)
