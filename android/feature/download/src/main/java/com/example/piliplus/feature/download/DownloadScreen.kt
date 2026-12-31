@@ -64,7 +64,6 @@ import com.example.piliplus.core.network.long
 import com.example.piliplus.feature.player.OfflineDownload
 import com.example.piliplus.feature.player.OfflinePlayerScreen
 import com.example.piliplus.feature.player.VideoDanmakuRepository
-import com.example.piliplus.feature.player.PlaybackProgressStore
 
 @OptIn(ExperimentalMaterial3Api::class)
 @UnstableApi
@@ -75,7 +74,6 @@ fun DownloadScreen(
     onBack: () -> Unit = {},
     onPlay: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
-    progressStore: PlaybackProgressStore? = null,
     feedback: RootFeedbackState? = null,
     onOpenVideo: ((OfflineDownload) -> Unit)? = null,
     onOpenAudio: ((OfflineDownload) -> Unit)? = null,
@@ -108,7 +106,7 @@ fun DownloadScreen(
 
     BackHandler(play != null) { play = null }
     play?.let {
-        OfflinePlayerScreen(it, videoDanmaku, onBack = { play = null }, modifier = modifier, progressStore = progressStore)
+        OfflinePlayerScreen(it, videoDanmaku, onBack = { play = null }, modifier = modifier)
         return
     }
     BackHandler(state.selectionMode) { model.back() }

@@ -255,7 +255,7 @@ fun LiveRoomScreen(
             error = null
             try {
                 PlaybackTransport.headers = repository.api.mediaHeaders(selected.uri, "https://live.bilibili.com/$realRoomId")
-                PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = null; PlaybackTransport.progressStore = null; PlaybackTransport.stopAtMs = 0
+                PlaybackTransport.offlineOnly = false; PlaybackTransport.history = null; PlaybackTransport.stopAtMs = 0
                 val item = MediaItem.Builder().setMediaId("live-$realRoomId").setUri(selected.uri)
                     .setMimeType(if (selected.format == "flv") "video/x-flv" else MimeTypes.APPLICATION_M3U8)
                     .setMediaMetadata(MediaMetadata.Builder().setTitle(ui.title.ifBlank { "直播间 $realRoomId" }).build()).build()

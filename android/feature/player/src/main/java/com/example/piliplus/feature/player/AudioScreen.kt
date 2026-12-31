@@ -166,7 +166,11 @@ fun AudioScreen(
                         progressStore?.let { PlaybackProgressSaves.save(it, value) }
                     }
                     model.playbackIntent.onDetached(player.playWhenReady)
-                    if (context.activity()?.isChangingConfigurations != true) { player.pause(); PlaybackTransport.stopAtMs = 0 }
+                    if (context.activity()?.isChangingConfigurations != true) {
+                        player.pause()
+                        PlaybackTransport.history = null
+                        PlaybackTransport.stopAtMs = 0
+                    }
                 }
                 player.release()
             }
@@ -219,8 +223,8 @@ fun AudioScreen(
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             PlaybackTransport.headers = model.audioHeaders(media, track.url)
             PlaybackTransport.offlineOnly = false
-            PlaybackTransport.repository = repository.takeIf { oid == null }
-            PlaybackTransport.progressStore = progressStore.takeIf { oid == null }
+            val history = if (oid == null) PlaybackHistory(progressStore, null) else null
+            PlaybackTransport.history = history
             val item = MediaItem.Builder().setMediaId(mediaId(media)).setUri(track.url)
                 .setMimeType(track.mime.takeIf { it.startsWith("audio/") })
                 .setMediaMetadata(MediaMetadata.Builder().setTitle(media.title).setArtist(media.ownerName)
@@ -234,7 +238,7 @@ fun AudioScreen(
             val shouldPlay = model.playbackIntent.shouldPlay(configuration, player.currentMediaItem?.mediaId.takeIf { ownsCurrentMedia }, player.playWhenReady)
             check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置播放流" }
             player.setPlaybackSpeed(speed); player.repeatMode = Player.REPEAT_MODE_OFF
-            player.setMediaItem(item, model.resolveStartPosition(previousPosition, media))
+            player.setMediaItem(history?.tag(item) ?: item, model.resolveStartPosition(previousPosition, media))
             player.playWhenReady = shouldPlay; player.prepare()
             source = media; ownsCurrentMedia = true
             model.onMediaConfigured(media, configuration, shouldPlay)

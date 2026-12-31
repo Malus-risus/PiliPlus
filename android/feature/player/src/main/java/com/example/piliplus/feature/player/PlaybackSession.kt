@@ -10,6 +10,8 @@ import android.util.Rational
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
@@ -47,8 +49,7 @@ internal object PlaybackTransport {
     @Volatile var headers: Map<String, String> = mapOf("Referer" to "https://www.bilibili.com/", "User-Agent" to "Mozilla/5.0")
     @Volatile var offlineOnly: Boolean = false
     @Volatile var stopAtMs: Long = 0
-    @Volatile var repository: BiliRepository? = null
-    @Volatile var progressStore: PlaybackProgressStore? = null
+    var history: PlaybackHistory? = null
     fun factory(context: Context): DefaultMediaSourceFactory {
         val upstream = DataSource.Factory {
             DefaultDataSource(context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)
@@ -59,6 +60,49 @@ internal object PlaybackTransport {
         val offline = CacheDataSource.Factory().setCache(OfflineDownloads.cache(context))
             .setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null)
         return DefaultMediaSourceFactory(DataSource.Factory { if (offlineOnly) offline.createDataSource() else online.createDataSource() })
+    }
+}
+
+@UnstableApi
+internal class PlaybackHistory(val store: PlaybackProgressStore?, val repository: BiliRepository?) {
+    private val id = java.util.UUID.randomUUID().toString()
+    val clock = PlaybackHeartbeat()
+
+    fun tag(item: MediaItem): MediaItem {
+        val extras = android.os.Bundle(item.mediaMetadata.extras ?: android.os.Bundle())
+        extras.putString("historySession", id)
+        return item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
+    }
+
+    fun owns(item: MediaItem): Boolean = item.mediaMetadata.extras?.getString("historySession") == id
+}
+
+@UnstableApi
+internal fun Player.recordProgress(
+    saveLocal: Boolean = false,
+    report: (PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long?,
+) {
+    if (PlaybackTransport.offlineOnly) return
+    val item = currentMediaItem ?: return
+    val history = PlaybackTransport.history?.takeIf { it.owns(item) } ?: return
+    val store = history.store.takeIf { saveLocal }
+    if (history.repository == null && store == null) return
+    val extras = item.mediaMetadata.extras ?: return
+    val bvid = extras.getString("bvid").orEmpty()
+    val cid = extras.getLong("cid")
+    if (bvid.isBlank() || cid <= 0) return
+    val progress = item.progressForPersistence(currentPosition, duration) ?: return
+    val seconds = if (history.repository != null) report(history.clock, progress) else null
+    if (seconds == null && store == null) return
+    val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs,
+        item.mediaMetadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
+    PlaybackProgressSaves.sample(store, position) {
+        if (seconds != null) history.repository?.heartbeat(
+            bvid, cid, seconds,
+            epId = extras.getLong("episodeId").takeIf { it > 0 },
+            seasonId = extras.getLong("seasonId").takeIf { it > 0 },
+            pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },
+        )
     }
 }
 
@@ -79,37 +123,40 @@ class PiliPlaybackService : MediaSessionService() {
                 if (controller.packageName == packageName || controller.isTrusted) super.onConnect(session, controller)
                 else MediaSession.ConnectionResult.reject()
         }).build()
-        serviceScope.launch {
-            var ticks = 0
-            var startedMediaId: String? = null
-            while (isActive) {
-                delay(5000)
-                val current = session?.player ?: continue
-                if (PlaybackTransport.stopAtMs > 0 && System.currentTimeMillis() >= PlaybackTransport.stopAtMs) { current.pause(); PlaybackTransport.stopAtMs = 0 }
-                if (PlaybackTransport.offlineOnly) continue
-                val item = current.currentMediaItem ?: continue
-                val metadata = item.mediaMetadata
-                val extras = metadata.extras ?: continue
-                val bvid = extras.getString("bvid").orEmpty()
-                val cid = extras.getLong("cid")
-                if (bvid.isBlank() || cid <= 0) continue
-                val playbackId = "$bvid-$cid"
-                if (playbackId != startedMediaId) {
-                    startedMediaId = playbackId; ticks = 0
+        player.addListener(object : Player.Listener {
+            override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+                if (reason != Player.DISCONTINUITY_REASON_SEEK) return
+                val item = newPosition.mediaItem ?: return
+                val history = PlaybackTransport.history?.takeIf { it.owns(item) } ?: return
+                item.globalPlaybackPositionMs(newPosition.positionMs)?.let(history.clock::seek)
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) player.recordProgress { clock, progress -> clock.playing(progress.positionMs, resumed = true) }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && player.currentMediaItemIndex == player.mediaItemCount - 1) {
+                    player.recordProgress { clock, _ -> clock.complete() }
                 }
-                val progress = item.progressForPersistence(current.currentPosition, current.duration) ?: continue
-                val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
-                val heartbeat = if (++ticks % 6 == 0 && current.isPlaying) PlaybackTransport.repository else null
-                try {
-                    persistPlaybackSample(PlaybackTransport.progressStore, position) {
-                        heartbeat?.heartbeat(
-                            bvid, cid, position.positionMs / 1000,
-                            epId = extras.getLong("episodeId").takeIf { it > 0 },
-                            seasonId = extras.getLong("seasonId").takeIf { it > 0 },
-                            pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },
-                        )
+            }
+        })
+        serviceScope.launch {
+            var nextSave = android.os.SystemClock.elapsedRealtime() + 5_000
+            while (isActive) {
+                delay(if (player.isPlaying) (500 / player.playbackParameters.speed).toLong().coerceIn(100, 500) else 1_000)
+                val now = android.os.SystemClock.elapsedRealtime()
+                val saveLocal = now >= nextSave
+                if (saveLocal) {
+                    nextSave = now + 5_000
+                    if (PlaybackTransport.stopAtMs > 0 && System.currentTimeMillis() >= PlaybackTransport.stopAtMs) {
+                        player.pause()
+                        PlaybackTransport.stopAtMs = 0
                     }
-                } catch (error: Exception) { if (error is kotlinx.coroutines.CancellationException) throw error }
+                }
+                if (saveLocal || player.isPlaying) player.recordProgress(saveLocal) { clock, progress ->
+                    if (player.isPlaying) clock.playing(progress.positionMs) else null
+                }
             }
         }
     }

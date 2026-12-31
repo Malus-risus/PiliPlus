@@ -346,6 +346,16 @@ fun VideoScreen(
     }
 
     fun selectPlayback(item: VideoPlaylistItem) {
+        val current = source
+        val player = controller
+        if (current != null && player != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken &&
+            isPlaybackMedia(player.currentMediaItem?.mediaId, current.downloadId) &&
+            (current.cid != item.cid || current.bvid != item.bvid || current.episodeId != item.episodeId)) {
+            player.pause()
+            if (player.playbackState != Player.STATE_ENDED) player.recordProgress { clock, progress ->
+                clock.leave(progress.positionMs, progress.durationMs)
+            }
+        }
         val changesWork = item.bvid != replyBvid || item.episodeId != activeEpisodeId
         if (changesWork || (!ugc && item.cid != selectedCid)) {
             dismissThread()
@@ -401,11 +411,19 @@ fun VideoScreen(
                 val current = source ?: model.configuredSource
                 if (player != null && current != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, current.downloadId)) {
                     val wasPlaying = player.playWhenReady
+                    val keepPlaying = background || context.activity()?.isInPictureInPictureMode == true
+                    if (player.playbackState != Player.STATE_ENDED) player.recordProgress { clock, progress ->
+                        clock.leave(progress.positionMs, progress.durationMs, continuePlaying = keepPlaying)
+                    }
                     current.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
                         val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
                         progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
                     }
-                    if (!background && context.activity()?.isInPictureInPictureMode != true) player.pause()
+                    if (!keepPlaying) {
+                        player.pause()
+                        // A still-connected service must not resave the closed video's position after deletion.
+                        PlaybackTransport.history = null
+                    }
                     model.playbackIntent.onDetached(wasPlaying)
                 }
                 player?.release()
@@ -493,9 +511,11 @@ fun VideoScreen(
                 }
             }
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
-            val (item, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
+            val (baseItem, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
-            PlaybackTransport.headers = headers; PlaybackTransport.offlineOnly = false; PlaybackTransport.repository = repository; PlaybackTransport.progressStore = progressStore
+            val history = PlaybackHistory(progressStore, repository.takeIf { model.reportPlayback })
+            val item = history.tag(baseItem)
+            PlaybackTransport.headers = headers; PlaybackTransport.offlineOnly = false; PlaybackTransport.history = history
             PlaybackTransport.stopAtMs = 0
             val resume = model.resolveStartPosition(previousPosition, media)
             val multipleParts = media.video.isEmpty() && media.progressive.size > 1

@@ -691,7 +691,6 @@ private fun AppDestination(
             repository = graph.repository,
             videoDanmaku = graph.videoDanmaku,
             onBack = onBack,
-            progressStore = graph.progress,
             feedback = feedback,
             onOpenVideo = { dl ->
                 navigate("video", buildMap {

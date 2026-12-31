@@ -164,6 +164,8 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
     var lastOwnershipToken: String? = null
         private set
     val playbackIntent = VideoPlaybackIntent(initialAutoPlay)
+    // Flutter disables reporting for the controller lifetime if it starts paused or signed out.
+    val reportPlayback = repository.canReportPlayback()
     var configuredSource: PlaybackSource? = null
         private set
 

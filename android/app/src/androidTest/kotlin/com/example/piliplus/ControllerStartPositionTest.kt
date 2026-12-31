@@ -175,7 +175,7 @@ class ControllerStartPositionTest {
             instrumentation.runOnMainSync {
                 activity.setContent {
                     MaterialTheme {
-                        if (showPlayer.value) OfflinePlayerScreen(downloadId, currentGraph.videoDanmaku, progressStore = currentGraph.progress)
+                        if (showPlayer.value) OfflinePlayerScreen(downloadId, currentGraph.videoDanmaku)
                     }
                 }
                 controllerFuture = MediaController.Builder(context,

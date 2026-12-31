@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 
 internal suspend fun persistPlaybackSample(
     store: PlaybackProgressStore?, position: PlaybackPosition, sendHeartbeat: suspend () -> Unit,
@@ -31,6 +32,19 @@ internal suspend fun persistPlaybackSample(
 internal object PlaybackProgressSaves {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tails = IdentityHashMap<PlaybackProgressStore, Job>()
+
+    fun sample(store: PlaybackProgressStore?, value: PlaybackPosition, heartbeat: suspend () -> Unit) {
+        // Capture both owners on the player thread. A slow request must not delay the next sample.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                persistPlaybackSample(store, value, heartbeat)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Progress is best effort. The next sample uses its own accounts.
+            }
+        }
+    }
 
     fun save(store: PlaybackProgressStore, value: PlaybackPosition): Deferred<Unit> {
         val bound = store.bind()

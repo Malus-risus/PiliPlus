@@ -44,7 +44,6 @@ fun OfflinePlayerScreen(
     videoDanmaku: VideoDanmakuRepository,
     onBack: () -> Unit = {},
     modifier: Modifier = Modifier,
-    progressStore: PlaybackProgressStore? = null,
 ) {
     val context = LocalContext.current
     val ownershipToken = remember { java.util.UUID.randomUUID().toString() }
@@ -64,7 +63,7 @@ fun OfflinePlayerScreen(
             danmaku = videoDanmaku.offline(context.applicationContext, download)
         }
     }
-    LaunchedEffect(downloadId, reload, progressStore) {
+    LaunchedEffect(downloadId, reload) {
         withContext(Dispatchers.Main.immediate) {
             error = null
             val previousProgress = controller?.let { saveOfflineProgress(context, it, ownershipToken) }
@@ -85,7 +84,7 @@ fun OfflinePlayerScreen(
                 pendingController = player
                 PlaybackTransport.ownerToken = ownershipToken
                 PlaybackTransport.offlineOnly = true
-                PlaybackTransport.repository = null; PlaybackTransport.progressStore = progressStore; PlaybackTransport.stopAtMs = 0
+                PlaybackTransport.history = null; PlaybackTransport.stopAtMs = 0
                 player.setMediaItems(items, initial.mediaItemIndex, initial.positionMs)
                 player.prepare(); player.play()
                 controller = player
