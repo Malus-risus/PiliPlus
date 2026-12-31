@@ -32,12 +32,14 @@ class BiliBrowseDataSource(
     private val inbox: com.example.piliplus.core.data.ShareGrpc? = null,
     blacklistSettings: com.example.piliplus.core.data.SettingsRepository? = null,
     isCurrentMain: () -> Boolean = { true },
+    historyRepository: BiliRepository = repository,
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
     private val dynamicSource = BrowseDynamicSource(repository)
     private val memberSource = BrowseMemberSource(repository, blacklistSettings, isCurrentMain)
     private val librarySource = BrowseLibrarySource(repository, clockSeconds)
+    private val historySource = if (historyRepository === repository) librarySource else BrowseLibrarySource(historyRepository, clockSeconds)
     private val messageSource = BrowseMessageSource(repository, replyPreferences, replyGrpc, replyContext?.applicationContext)
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
@@ -109,29 +111,31 @@ class BiliBrowseDataSource(
         val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
         val bvid = args["bvid"]?.takeIf(String::isNotEmpty) ?: aid?.let(::browseAvToBv)
         if (aid == null && bvid == null) return null
+        val watchLater = args["viewLater"] == "true" || args["sourceType"] == "watchLater"
         val resolved = args.toMutableMap().apply {
             bvid?.let { put("bvid", it) }
             put("cover", item.cover)
             if (!chatVideo) put("title", item.title)
             put("isVertical", item.metadata.isVertical.toString())
-            if (args["viewLater"] == "true" || args["sourceType"] == "watchLater") {
-                putVideoDimension(item.raw.obj("dimension"))
-            }
+            if (watchLater) putVideoDimension(item.raw.obj("dimension"))
         }
         if (args["cid"]?.toLongOrNull()?.takeIf { it > 0 } == null) {
             val envelope = reader.get(BiliEndpoints.ab2c,
                 parameters = { _, _ -> mapOf("aid" to aid.takeUnless { chatVideo }, "bvid" to bvid) },
                 headers = { bound, url -> headers(browseAccountMetadata(bound, url)) })
-            if (chatVideo && envelope.int("code") != 0) {
+            val history = item.raw["history"] is JsonObject && !watchLater && !chatVideo
+            if ((chatVideo || history || watchLater) && envelope.int("code") != 0) {
                 throw ApiException(envelope.int("code"), "ab2c error: ${envelope.str("message")}", envelope)
             }
             checkCode(envelope)
             val list = envelope["data"]
             if (list == null || list == JsonNull) return null
-            val page = (list as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
-            val cid = optionalNumber(page, "cid") ?: return null
+            val pages = list as? JsonArray ?: return null
+            val index = if (history) (resolved.remove("p")?.toIntOrNull() ?: 1) - 1 else 0
+            val page = (pages.getOrNull(index) ?: pages.firstOrNull()) as? JsonObject ?: return null
+            val cid = optionalNumber(page, "cid")?.takeIf { it > 0 } ?: return null
             resolved["cid"] = cid.toString()
-            if (chatVideo) resolved.putVideoDimension(page.obj("dimension"))
+            if (chatVideo || history) resolved.putVideoDimension(page.obj("dimension"))
         }
         return "video" to resolved.toMap()
     }
@@ -152,7 +156,7 @@ class BiliBrowseDataSource(
         when (action.name) {
             in dynamicSource.capabilities -> return dynamicSource.perform(action)
             in memberSource.capabilities -> return memberSource.perform(action)
-            in librarySource.capabilities -> return librarySource.perform(action)
+            in librarySource.capabilities -> return (if (action.route == "history") historySource else librarySource).perform(action)
             in messageSource.capabilities -> return messageSource.perform(action)
         }
         if (action.name != "addLater") return super.perform(action)
@@ -217,6 +221,7 @@ class BiliBrowseDataSource(
             }
             in dynamicSource.routes -> dynamicSource.load(route, request)
             in memberSource.routes -> memberSource.load(route, request)
+            "history" -> historySource.load(route, request)
             in librarySource.routes -> librarySource.load(route, request)
             in messageSource.routes -> messageSource.load(route, request)
             else -> BrowseDataSource.Unavailable.load(request)

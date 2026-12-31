@@ -516,46 +516,11 @@ internal class BrowseLibrarySource(
         val business = firstText(history.str("business"), entry.str("business"))
         val oid = firstText(history.str("oid"), entry.str("kid"), entry.str("oid"))
         val kid = entry.str("kid")
-        val bvid = firstText(history.str("bvid"), entry.str("bvid"))
-        val cid = history.str("cid").takeIf { it != "0" }.orEmpty()
-        val page = history.str("page")
-        val epid = firstText(history.str("epid"), entry.str("epid"))
         val uri = entry.str("uri")
         val covers = (entry["covers"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
         val cover = secureImage(firstText(entry.str("cover"), covers.firstOrNull().orEmpty()))
         val progress = entry.str("progress").toLongOrNull()
-        val target: Pair<String, Map<String, String>>? = when {
-            business.contains("article") -> {
-                val id = firstText(if (business == "article-list") history.str("cid") else oid, oid)
-                if (id.isNotBlank()) "article" to mapOf("id" to id) else null
-            }
-            business == "live" -> if (entry.number("live_status") == 1L && oid.isNotBlank()) {
-                "live" to mapOf("roomId" to oid)
-            } else null
-            business == "pgc" -> if (epid.isNotBlank()) "video" to mapOf("epid" to epid, "epId" to epid) else null
-            business == "cheese" -> {
-                val args = buildMap {
-                    put("videoType", "pugv")
-                    if (oid.isNotBlank()) put("aid", oid)
-                    browseUrlDestination(uri)?.let { (route, redirectArgs) ->
-                        if (route == "video") putAll(redirectArgs)
-                    }
-                }
-                "video" to args
-            }
-            else -> {
-                val args = buildMap {
-                    if (bvid.isNotBlank()) put("bvid", bvid)
-                    if (oid.isNotBlank()) put("aid", oid)
-                    if (cid.isNotBlank()) put("cid", cid)
-                    if (page.isNotBlank() && page != "0") put("p", page)
-                    if (progress != null) {
-                        put("startMs", (if (progress == -1L) 0L else progress.coerceAtLeast(0) * 1000).toString())
-                    }
-                }
-                if (bvid.isNotBlank() || oid.isNotBlank()) "video" to args else null
-            }
-        }
+        val target = entry.historyDestination()
         val args = buildMap {
             target?.second?.let { putAll(it) }
             if (business.isNotBlank()) put("business", business)

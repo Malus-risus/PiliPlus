@@ -933,8 +933,9 @@ private fun BrowseCard(
     onDynamicMore: (() -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
-    val clickable = if (item.destination != null && !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
-        navigate(item.destination, item.arguments)
+    val clickable = if ((item.destination != null || (route == "history" && item.raw.offlineHistoryRoom())) &&
+        !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
+        if (route == "history") vm.open(item) else item.destination?.let { navigate(it, item.arguments) }
     } else Modifier
     OutlinedCard(
         Modifier.fillMaxWidth().then(clickable),

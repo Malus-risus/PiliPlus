@@ -707,6 +707,49 @@ class BrowseLibrarySourceTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun historySearchResolvesTheSavedPartWithTheOriginalPlaybackAccount() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"list":[{"title":"记录","history":{"oid":170001,"business":"archive","page":2}}]}}""",
+            """{"code":0,"data":[{"cid":111},{"cid":222}]}""",
+        )
+        var switched = false
+        val accounts = object : NetworkSession by fixture.session {
+            override fun bind(url: String): NetworkSession {
+                val role = when {
+                    switched -> "replacement"
+                    url.endsWith("/history/search") -> "history"
+                    url.endsWith("/player/pagelist") -> "playback"
+                    else -> "main"
+                }
+                return object : NetworkSession by fixture.session {
+                    override fun bind(url: String) = this
+                    override val accessKey = role
+                }
+            }
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            withTimeout(5000) {
+                val vm = LibrarySearchViewModel.create(BiliApiClient(session = accounts, client = fixture.client),
+                    "historySearch", emptyMap(), 42L)
+                vm.filters(mapOf("keyword" to "记录"))
+                val row = vm.state.first { it.items.isNotEmpty() }.items.single()
+                switched = true
+                vm.open(row)
+                val target = checkNotNull(vm.navigation.first { it != null })
+                assertEquals("video", target.first)
+                assertEquals("222", target.second["cid"])
+                assertFalse("p" in target.second)
+                assertEquals(listOf("history", "playback"), fixture.libraryRequests().map {
+                    it.tag(NetworkSession::class.java)?.accessKey
+                })
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test fun historySearchPinsWatchAndMainAccountsAndDeletesByKid() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"list":[{"title":"视频","kid":777,"history":{"oid":888,"business":"archive","bvid":"BV2"}}]}}""",

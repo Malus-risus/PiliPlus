@@ -494,6 +494,10 @@ open class BrowseViewModel(
         }
 
     fun open(item: BrowseItem) {
+        if (route == "history" && item.raw.offlineHistoryRoom()) {
+            mutableState.update { it.copy(notice = "直播未开播") }
+            return
+        }
         if (mutableState.value.busy || (item.destination == null && item.chatShare == null)) return
         val selected = snapshotBrowseItem(item)
         mutableState.update { it.copy(busy = true) }

@@ -328,7 +328,12 @@ internal class LibrarySearchViewModel private constructor(
             val main = if (scope == "history" && !checksMain) {
                 BiliRepository(api.boundTo(BiliEndpoints.toViewLater))
             } else source
-            val reader = if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(source) else dataSource
+            val reader = when {
+                dataSource !== BrowseDataSource.Unavailable -> dataSource
+                scope == "history" && !checksMain -> BiliBrowseDataSource(
+                    BiliRepository(api.boundTo(BiliEndpoints.ab2c)), historyRepository = source)
+                else -> BiliBrowseDataSource(source)
+            }
             return LibrarySearchViewModel(source, main, BrowseDynamicSource(BiliRepository(api)), scope, filters, mid,
                 route == "favoriteFolder", reader)
         }
