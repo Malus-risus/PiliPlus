@@ -34,8 +34,11 @@ internal fun MediaItem.globalPlaybackPositionMs(windowPositionMs: Long): Long? =
     playbackTimeline().globalPositionMs(mediaMetadata.extras?.getInt(PART_INDEX, 0) ?: 0, windowPositionMs)
 
 @UnstableApi
-internal fun MediaItem.progressForPersistence(windowPositionMs: Long, fallbackDurationMs: Long): PlaybackProgressSnapshot? =
-    playbackTimeline(fallbackDurationMs).progressForPersistence(mediaMetadata.extras?.getInt(PART_INDEX, 0) ?: 0, windowPositionMs)
+internal fun Player.progressForPersistence(): PlaybackProgressSnapshot? {
+    val item = currentMediaItem ?: return null
+    val index = item.mediaMetadata.extras?.getInt(PART_INDEX, 0) ?: 0
+    return item.playbackTimeline(duration).progressForPersistence(index, currentPosition, playbackState == Player.STATE_ENDED)
+}
 
 @UnstableApi
 internal fun Player.currentPlaybackPositionMs(): Long? = currentMediaItem?.globalPlaybackPositionMs(currentPosition)

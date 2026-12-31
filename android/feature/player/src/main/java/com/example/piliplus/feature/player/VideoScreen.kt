@@ -415,7 +415,7 @@ fun VideoScreen(
                     if (player.playbackState != Player.STATE_ENDED) player.recordProgress { clock, progress ->
                         clock.leave(progress.positionMs, progress.durationMs, continuePlaying = keepPlaying)
                     }
-                    current.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
+                    player.progressForPersistence()?.let { progress ->
                         val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
                         progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
                     }
@@ -505,7 +505,7 @@ fun VideoScreen(
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, previous.downloadId)
             val previousPosition = previous?.takeIf { previousMatches && it.downloadId == media.downloadId }?.globalPositionMs(player.currentMediaItemIndex, player.currentPosition)
             if (previous != null && previousMatches) {
-                previous.playbackTimeline().progressForPersistence(player.currentMediaItemIndex, player.currentPosition)?.let { progress ->
+                player.progressForPersistence()?.let { progress ->
                     val old = PlaybackPosition(previous.bvid, previous.cid, progress.positionMs, progress.durationMs, previous.title, previous.cover)
                     progressStore?.let { PlaybackProgressSaves.write(it, old) }
                 }

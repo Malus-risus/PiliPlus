@@ -130,7 +130,7 @@ fun AudioScreen(
     fun ownsPlayer(): Boolean = ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken &&
         isPlaybackMedia(controller?.currentMediaItem?.mediaId, source?.let(::mediaId).orEmpty())
     fun progress(player: MediaController, media: PlaybackSource): PlaybackPosition? =
-        if (oid != null) null else media.playbackTimeline().progressForPersistence(0, player.currentPosition)?.let {
+        if (oid != null) null else player.progressForPersistence()?.let {
             PlaybackPosition(media.bvid, media.cid, it.positionMs, it.durationMs, media.title, media.cover)
         }
     fun selectPlayback(item: VideoPlaylistItem) { activeBvid = item.bvid; selectedCid = item.cid; selectedSubId = 0 }

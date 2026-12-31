@@ -91,7 +91,7 @@ internal fun Player.recordProgress(
     val bvid = extras.getString("bvid").orEmpty()
     val cid = extras.getLong("cid")
     if (bvid.isBlank() || cid <= 0) return
-    val progress = item.progressForPersistence(currentPosition, duration) ?: return
+    val progress = progressForPersistence() ?: return
     val seconds = if (history.repository != null) report(history.clock, progress) else null
     if (seconds == null && store == null) return
     val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs,

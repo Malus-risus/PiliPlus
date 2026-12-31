@@ -96,11 +96,13 @@ internal data class PlaybackTimeline(
         return addPositions(offset, position)
     }
 
-    fun progressForPersistence(mediaItemIndex: Int, windowPositionMs: Long): PlaybackProgressSnapshot? {
+    fun progressForPersistence(mediaItemIndex: Int, windowPositionMs: Long, ended: Boolean = false): PlaybackProgressSnapshot? {
         val position = globalPositionMs(mediaItemIndex, windowPositionMs) ?: return null
         val duration = durationMs
         if (partCount > 1 && duration <= 0) return null
-        return PlaybackProgressSnapshot(position, duration)
+        // Media3 controllers can sample slightly different positions past the end of the last window.
+        val complete = ended && mediaItemIndex == partCount - 1 && duration > 0
+        return PlaybackProgressSnapshot(if (complete) duration else position, duration)
     }
 }
 

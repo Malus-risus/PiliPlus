@@ -29,9 +29,8 @@ private fun saveOfflineProgress(context: Context, player: MediaController, owner
     val bvid = extras.getString("bvid").orEmpty()
     val cid = extras.getLong("cid")
     if (cid <= 0) return null
-    val progress = item.progressForPersistence(player.currentPosition, player.duration) ?: return null
-    val positionMs = if (player.playbackState == Player.STATE_ENDED && progress.durationMs > 0) progress.durationMs else progress.positionMs
-    val value = PlaybackPosition(bvid, cid, positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
+    val progress = player.progressForPersistence() ?: return null
+    val value = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs, metadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
     OfflinePlaybackProgress.save(context, cid, value.positionMs, generation)
     return value
 }
