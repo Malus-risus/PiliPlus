@@ -5,7 +5,6 @@ import androidx.room.withTransaction
 import com.example.piliplus.core.network.ReplyHistoryWrite
 import java.io.File
 import java.nio.file.Files
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -102,23 +101,27 @@ class LocalHistoryRepository(
 
     suspend fun clearLocalData(
         context: Context,
-        replyCutoff: HistoryOperation = acceptOperation(),
+        operation: HistoryOperation = acceptOperation(),
     ) {
-        require(searchGate.owns(replyCutoff.ticket))
-        // Queue the reset before dispatching to IO so later reply imports cannot commit ahead of it.
+        require(searchGate.owns(operation.ticket))
+        // Queue both clears at confirmation. Search edits do not take the snapshot lock.
+        clearIndependentStores(
+            {
+                searchGate.reset(operation.ticket) {
+                    database.withTransaction {
+                        dao.clearSearch()
+                        legacy.complete(LegacyImport("historyword"))
+                    }
+                }
+            },
+            { clearSnapshot(context, operation.ticket.sequence) },
+        )
+    }
+
+    private suspend fun clearSnapshot(context: Context, cutoff: Long) {
         snapshotWrites.withLock {
             withContext(Dispatchers.IO) {
-                // A pending native snapshot spans history, drafts and cache, even if search deletion fails.
-                val cutoff = searchGate.accept().sequence
                 clearIndependentStores(
-                    {
-                        searchGate.reset {
-                            database.withTransaction {
-                                dao.clearSearch()
-                                legacy.complete(LegacyImport("historyword"))
-                            }
-                        }
-                    },
                     {
                         dao.clearAll()
                         progressGeneration++
@@ -136,7 +139,7 @@ class LocalHistoryRepository(
                     {
                         // Flutter only clears the reply box if it opened at startup.
                         if (replyHistoryEnabled) {
-                            clearSavedRepliesLocked(replyCutoff.ticket.sequence)
+                            clearSavedRepliesLocked(cutoff)
                             deletePreservedReplies(context.filesDir)
                         }
                     },
@@ -349,27 +352,18 @@ internal class SearchHistoryOperationGate {
     class Ticket internal constructor(internal val owner: Any, internal val sequence: Long)
 
     private val mutex = Mutex()
-    private val resets = Mutex()
-    private val acceptance = Any()
     private val owner = Any()
     private var next = 0L
-    private var pendingReset: CompletableDeferred<Unit>? = null
     private var clearedThrough = 0L
     private var latestEdit = 0L
     private var latestReplacement = 0L
 
-    fun accept(): Ticket = synchronized(acceptance) { Ticket(owner, ++next) }
+    fun accept(): Ticket = synchronized(owner) { Ticket(owner, ++next) }
     fun owns(ticket: Ticket) = ticket.owner === owner
 
     suspend fun <T> run(ticket: Ticket, action: suspend () -> T): T? {
         if (!owns(ticket)) return null
-        while (true) {
-            val barrier = mutex.withLock {
-                synchronized(acceptance) { pendingReset }
-                    ?: return if (ticket.sequence <= clearedThrough) null else action()
-            }
-            barrier.await()
-        }
+        return mutex.withLock { if (ticket.sequence <= clearedThrough) null else action() }
     }
 
     suspend fun write(ticket: Ticket, replaces: Boolean = false, action: suspend () -> Boolean): Boolean = run(ticket) {
@@ -382,15 +376,10 @@ internal class SearchHistoryOperationGate {
         true
     } ?: false
 
-    suspend fun <T> reset(action: suspend () -> T): T = resets.withLock {
-        val barrier = CompletableDeferred<Unit>()
-        val cutoff = synchronized(acceptance) { pendingReset = barrier; next }
-        try {
-            mutex.withLock { action().also { clearedThrough = cutoff } }
-        } finally {
-            synchronized(acceptance) { pendingReset = null }
-            barrier.complete(Unit)
-        }
+    suspend fun <T> reset(cutoff: Ticket = accept(), action: suspend () -> T): T {
+        require(owns(cutoff))
+        // Mutex resumes suspended callers in FIFO order, including consecutive resets.
+        return mutex.withLock { action().also { clearedThrough = maxOf(clearedThrough, cutoff.sequence) } }
     }
 }
 

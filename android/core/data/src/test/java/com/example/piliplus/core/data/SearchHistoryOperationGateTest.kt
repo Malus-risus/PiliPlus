@@ -1,6 +1,7 @@
 package com.example.piliplus.core.data
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
@@ -49,6 +50,26 @@ class SearchHistoryOperationGateTest {
         assertTrue(gate.write(beforeReset, replaces = true) { true })
     }
 
+    @Test fun secondResetQueuedBehindFirstUsesItsOwnConfirmationBoundary() = runBlocking {
+        val gate = SearchHistoryOperationGate()
+        val release = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) { gate.reset { release.await() } }
+        val between = gate.accept()
+        val second = async(start = CoroutineStart.UNDISPATCHED) { gate.reset { order += "reset" } }
+        val after = gate.accept()
+        val write = async(start = CoroutineStart.UNDISPATCHED) {
+            gate.write(after) { order += "write"; true }
+        }
+        release.complete(Unit)
+        first.await()
+        second.await()
+        assertTrue(write.await())
+        assertEquals(listOf("reset", "write"), order)
+        assertEquals(null, gate.run(between) { "stale" })
+        assertEquals("fresh", gate.run(after) { "fresh" })
+    }
+
     @Test fun postResetOperationWaitsUntilResetMutationIsFinished() = runBlocking {
         val gate = SearchHistoryOperationGate()
         val beforeReset = gate.accept()
@@ -60,7 +81,7 @@ class SearchHistoryOperationGateTest {
         val resetEntered = CompletableDeferred<Unit>()
         val releaseReset = CompletableDeferred<Unit>()
         val reset = async { gate.reset { resetEntered.complete(Unit); releaseReset.await() } }
-        yield() // Let reset publish its barrier while it waits for the in-flight operation.
+        yield() // Queue the reset behind the in-flight operation.
         val afterReset = gate.accept()
         var newWriteRan = false
         val newWrite = async { gate.run(afterReset) { newWriteRan = true } }

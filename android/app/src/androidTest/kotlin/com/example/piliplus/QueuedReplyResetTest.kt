@@ -41,8 +41,10 @@ import java.io.File
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
@@ -51,6 +53,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -83,11 +86,11 @@ class QueuedReplyResetTest {
                     graph.openReplyHistory(isolated)
                     graph.history.importSavedReplies(Json.parseToJsonElement(replyJson(41, "重置前的评论")).jsonArray)
                     exerciseScreens(graph, isolated, uri)
-                    graph.assertNewReplyOnly()
+                    graph.assertPostResetHistory()
                 }
                 storage.withGraph { reopened ->
                     reopened.openReplyHistory(isolated)
-                    reopened.assertNewReplyOnly()
+                    reopened.assertPostResetHistory()
                 }
             }
         } finally {
@@ -100,6 +103,10 @@ class QueuedReplyResetTest {
     }
 
     private suspend fun exerciseScreens(graph: AppGraph, context: Context, uri: Uri) {
+        val history = graph.history
+        assertTrue(history.addSearch("重置前的搜索"))
+        assertEquals(listOf("重置前的搜索"), history.searches.first().map { it.term })
+        val oldSearch = history.acceptOperation()
         val page = mutableStateOf<Page?>(Page.Mine)
         val about = screenOwner()
         val replies = screenOwner()
@@ -143,16 +150,16 @@ class QueuedReplyResetTest {
             old.assertIsDisplayed()
             compose.onNodeWithContentDescription("返回").performClick()
 
-            coroutineScope {
+            val delayedSearch = coroutineScope {
                 val locked = CompletableDeferred<Unit>()
                 val release = CompletableDeferred<Unit>()
                 val archive = async {
-                    graph.history.withArchiveTransaction(graph.history.acceptOperation()) {
+                    history.withArchiveTransaction(history.acceptOperation()) {
                         locked.complete(Unit)
                         release.await()
                     }
                 }
-                try {
+                val (queuedSearch, ticket) = try {
                     withTimeout(10_000) { locked.await() }
                     compose.onNodeWithText("关于").performClick()
                     val reset = hasText("重置所有设置")
@@ -167,10 +174,19 @@ class QueuedReplyResetTest {
                     withTimeout(10_000) { pickerReturned.await() }
                     old.assertIsDisplayed()
                     compose.onNodeWithText("重置后导入的评论").assertDoesNotExist()
+
+                    // Append so a replacement cannot clear the old row or invalidate the old ticket for us.
+                    val queued = async(start = CoroutineStart.UNDISPATCHED) {
+                        history.addSearch("确认后排队的搜索")
+                    }
+                    assertFalse(queued.isCompleted)
+                    queued to history.acceptOperation()
                 } finally {
                     release.complete(Unit)
                 }
                 assertEquals(Unit, withTimeout(10_000) { archive.await() })
+                assertTrue(withTimeout(10_000) { queuedSearch.await() })
+                ticket
             }
 
             val newReply = hasText("重置后导入的评论")
@@ -182,6 +198,8 @@ class QueuedReplyResetTest {
             // About delivers the result from a Compose LaunchedEffect after it comes back on screen.
             compose.waitUntil(10_000) { resetNotice.isCompleted }
             assertEquals("重置成功", resetNotice.await())
+            assertFalse(history.addSearch("重置前受理的迟到搜索", oldSearch))
+            assertTrue(history.addSearch("确认后受理的迟到搜索", delayedSearch))
         } catch (error: Throwable) {
             failure = error
             throw error
@@ -233,11 +251,12 @@ class QueuedReplyResetTest {
         assertTrue(history.replyHistoryEnabled)
     }
 
-    private suspend fun AppGraph.assertNewReplyOnly() {
+    private suspend fun AppGraph.assertPostResetHistory() {
         assertEquals(listOf("52" to "重置后导入的评论"), history.savedReplies().map {
             it.getValue("id").jsonPrimitive.content to
                 it.getValue("content").jsonObject.getValue("message").jsonPrimitive.content
         })
+        assertEquals(listOf("确认后受理的迟到搜索", "确认后排队的搜索"), history.searches.first().map { it.term })
     }
 
     private fun replyJson(id: Int, message: String): String =

@@ -759,10 +759,10 @@ private class AboutViewModel(
     }
 
     fun resetAllData() {
-        val replyCutoff = history.acceptOperation()
+        val cutoff = history.acceptOperation()
         runOperation("重置失败", start = CoroutineStart.UNDISPATCHED) {
             clearIndependentStores(
-                { history.clearLocalData(context, replyCutoff) },
+                { history.clearLocalData(context, cutoff) },
                 { sessions.resetAccounts() },
                 {
                     awaitReady(AboutBackup.SETTINGS, requireReadable = false)
