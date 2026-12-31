@@ -75,8 +75,12 @@ internal class LibrarySearchViewModel private constructor(
     }
 
     fun select(items: Set<BrowseItem>) {
-        if (!mutable.value.working && !mutable.value.sorting && (items.isEmpty() || canEdit && !state.value.busy))
-            mutable.value = LibrarySelection(checked = items.toSet())
+        val page = state.value
+        if (mutable.value.working || mutable.value.sorting) return
+        if (items.isNotEmpty() && (!canEdit || page.busy)) return
+        if (scope == "favoriteFolder" && items.isNotEmpty() &&
+            (page.loading || page.items.count { it in items } != items.size)) return
+        mutable.value = LibrarySelection(checked = items.toSet())
     }
 
     fun selectAll() = select(state.value.items.toSet())
@@ -88,17 +92,17 @@ internal class LibrarySearchViewModel private constructor(
     }
 
     fun submitSearch(values: Map<String, String>) {
-        resetHistorySelection()
+        resetSearchSelection()
         filters(values)
     }
 
     fun resetSearch() {
-        resetHistorySelection()
+        resetSearchSelection()
         clearSearch()
     }
 
-    private fun resetHistorySelection() {
-        if (scope == "history") mutable.update { LibrarySelection(working = it.working) }
+    private fun resetSearchSelection() {
+        if (scope == "history" || scope == "favoriteFolder") mutable.update { LibrarySelection(working = it.working) }
     }
 
     fun startSort() {

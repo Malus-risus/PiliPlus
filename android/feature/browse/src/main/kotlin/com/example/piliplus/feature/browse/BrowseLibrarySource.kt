@@ -179,19 +179,13 @@ internal class BrowseLibrarySource(
         val rows = BrowseParsers.objects(data, "medias")
         val items = (if (reverse) rows.asReversed() else rows).map { favoriteMedia(it) }
         val total = info?.textAt("media_count")?.toLongOrNull() ?: data.textAt("count").toLongOrNull()
-        val declared = data.flag("has_more")
-        val loaded = (request.page - 1).toLong() * PAGE_SIZE + items.size
-        val hasMore = items.isNotEmpty() && when {
-            reverse -> page > 1
-            total != null && loaded >= total -> false
-            declared != null -> declared
-            else -> items.size >= PAGE_SIZE
-        }
+        val hasMore = items.isNotEmpty() && (if (reverse) page > 1 else data.flag("has_more") != false)
         return BrowsePage(
             items = items,
             cursor = if (reverse && hasMore) mapOf("previousPage" to (page - 1).toString()) else emptyMap(),
             hasMore = hasMore,
             header = info?.let { folderHeader(it) },
+            retainDuplicates = true,
             advancePage = items.isNotEmpty(),
             totalResults = total?.toInt(),
         )

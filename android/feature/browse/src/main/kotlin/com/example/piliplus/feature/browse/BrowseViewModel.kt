@@ -289,6 +289,7 @@ open class BrowseViewModel(
         val request = request(page, cursor)
         val replies = route == "reply" || route == "replyDetail"
         val folded = replies && "fold" in cursor
+        val folder = route == "favoriteFolder"
         loadJob = viewModelScope.launch {
             try {
                 val result = source.load(request)
@@ -298,7 +299,7 @@ open class BrowseViewModel(
                 val incoming = result.items.map { item ->
                     val row = snapshotBrowseItem(item)
                     // Byte-identical rows still have distinct actions. Keep identity out of navigation arguments.
-                    if (result.retainDuplicates && (route == "history" || route == "message" || route == "blacklist" || route == "following"))
+                    if (result.retainDuplicates && (folder || route == "history" || route == "message" || route == "blacklist" || route == "following"))
                         row.copy(rowId = ++nextRowId) else row
                 }
                 mutableState.update { old ->
@@ -306,9 +307,7 @@ open class BrowseViewModel(
                         preferences.saveLastRecommend && old.items.isNotEmpty()
                     val items = when {
                         append && incoming.isEmpty() -> old.items
-                        append && (result.endless || result.retainDuplicates) -> old.items + incoming
-                        append && route == "favoriteFolder" -> (old.items + incoming)
-                            .distinctBy { it.raw.str("type") to it.raw.str("id", it.id) }
+                        append && (result.endless || result.retainDuplicates || folder) -> old.items + incoming
                         append -> (old.items + incoming).distinctBy { it.kind to it.id }
                         saved -> incoming + if (old.items.size > 200) old.items.take(50) else old.items
                         else -> incoming
@@ -323,9 +322,11 @@ open class BrowseViewModel(
                     val shown = items.size - if (route == "replyDetail" && items.firstOrNull()?.let {
                         it.id == it.arguments["root"]
                     } == true) 1 else 0
-                    val reachedCount = (replies || route == "blacklist") && total != null && total >= 0 && shown > 0 && shown >= total
+                    // Folder search returns the whole folder's count, not the number of matches.
+                    val countApplies = replies || route == "blacklist" || (folder && "keyword" !in request.filters)
+                    val reachedCount = countApplies && total != null && total >= 0 && shown > 0 && shown >= total
                     old.copy(
-                        items = items, header = if (append && route == "favoriteFolder" && old.header != null) old.header
+                        items = items, header = if (append && folder && old.header != null) old.header
                             else result.header?.let(::snapshotBrowseItem) ?: if (append) old.header else null,
                         loading = false, loadingMore = false, error = null,
                         page = if (folded) old.page else result.nextPage?.minus(1) ?: page,
@@ -371,7 +372,7 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (route == "favorite" || route == "blacklist" || route == "liveHome" || systemNotices || followSearch)) {
+                if (append && (folder || route == "favorite" || route == "blacklist" || route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
                 } else if (folded) {
@@ -389,8 +390,8 @@ open class BrowseViewModel(
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
                             rootText = if (disabled) failure.message else it.rootText,
-                            items = if (replaceList) emptyList() else it.items,
-                            hasMore = route != "liveHome" && it.hasMore,
+                            items = if (replaceList || folder) emptyList() else it.items,
+                            hasMore = !folder && route != "liveHome" && it.hasMore,
                             sections = if (route == "liveHome") it.sections.filterNot { section -> section.id == "liveTags" } else it.sections,
                             liveSelectionVersion = it.liveSelectionVersion + if (liveSelection) 1 else 0,
                             header = if (replaceList) null else it.header,

@@ -282,13 +282,77 @@ class BrowseLibrarySourceTest {
         try {
             withTimeout(5000) {
                 val vm = LibrarySearchViewModel.create(
-                    BiliApiClient(session = fixture.session, client = fixture.client), route, mapOf("id" to "7"), 42L,
+                    BiliApiClient(session = fixture.session, client = fixture.client), route,
+                    if (route == "favSearch") mapOf("mediaId" to "7") else mapOf("id" to "7"), 42L,
                 )
                 vm.state.first { !it.loading }
                 check(vm)
             }
         } finally {
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun folderRefreshFailureKeepsHeaderButRetiresRowsEvenWhenRetryReturnsIdenticalData() {
+        val fixture = Fixture(ownedFolder, """{"code":-403,"message":"刷新失败"}""", ownedFolder)
+        withFolder(fixture) { vm ->
+            val first = vm.state.value
+            val old = first.items.first()
+            vm.refresh()
+            val failed = vm.state.first { !it.loading }
+            assertEquals("刷新失败", failed.error)
+            assertEquals(first.header, failed.header)
+            assertEquals(1000, failed.totalResults)
+            assertTrue(failed.items.isEmpty())
+            assertFalse(failed.hasMore)
+            vm.loadMore()
+            vm.retry()
+            val fresh = vm.state.first { !it.loading }.items.first()
+            vm.select(setOf(old))
+            assertTrue(vm.selection.value.checked.isEmpty())
+            vm.select(setOf(fresh))
+            assertEquals(setOf(fresh), vm.selection.value.checked)
+            assertEquals(listOf("1", "1", "1"), fixture.libraryRequests().map { it.url.queryParameter("pn") })
+        }
+    }
+
+    @Test fun shortFolderPagesRetryTheSamePageAndCountRepeatedRowsIndependently() {
+        val page = """{"code":0,"data":{"info":{"id":7,"mid":42,"media_count":3},"medias":[{"id":21,"type":2}]}}"""
+        val fixture = Fixture(page, """{"code":-403,"message":"续页失败"}""", page, page, """{"code":0}""")
+        withFolder(fixture) { vm ->
+            val first = vm.state.value
+            assertTrue(first.hasMore)
+            vm.loadMore()
+            val failed = vm.state.first { !it.loadingMore }
+            assertEquals(first, failed)
+            vm.loadMore()
+            assertTrue(vm.state.first { !it.loadingMore }.hasMore)
+            vm.loadMore()
+            val last = vm.state.first { !it.loadingMore }
+            assertFalse(last.hasMore)
+            assertEquals(listOf(1L, 2L, 3L), last.items.map { it.rowId })
+            assertEquals(listOf("1", "2", "2", "3"), fixture.libraryRequests().map { it.url.queryParameter("pn") })
+            vm.select(setOf(last.items[1]))
+            vm.prepare(LibraryEdit.DELETE)
+            vm.confirm(null)
+            vm.selection.first { !it.working && it.notice == "取消收藏" }
+            assertEquals(listOf(1L, 3L), vm.state.value.items.map { it.rowId })
+            assertEquals(2, vm.state.value.totalResults)
+            assertEquals("21:2", formBody(fixture.requests.last())["resources"])
+        }
+    }
+
+    @Test fun folderSearchUsesHasMoreEvenWhenTheFolderCountIsSmallerThanTheResult() {
+        val page = ownedFolder.replace("1000", "1")
+        val fixture = Fixture(page.replace("false", "true"), page)
+        withFolder(fixture, "favSearch") { vm ->
+            vm.submitSearch(mapOf("keyword" to "项目"))
+            assertTrue(vm.state.first { !it.loading }.hasMore)
+            vm.loadMore()
+            val end = vm.state.first { !it.loadingMore }
+            assertFalse(end.hasMore)
+            assertEquals(4, end.items.size)
+            assertEquals(listOf("1", "2"), fixture.libraryRequests().map { it.url.queryParameter("pn") })
         }
     }
 
