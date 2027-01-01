@@ -38,7 +38,10 @@ class FavoriteQueueOwnerTest {
     @Test fun ownedFavoriteQueueIsRetiredWhenTheSameUidGetsNewCredentials() =
         checkQueue(Change.RENEW)
 
-    private fun checkQueue(change: Change) = runBlocking {
+    @Test fun staleFavoriteConfirmationCannotRemoveBeforeRecomposition() =
+        checkQueue(Change.SWITCH, confirmBeforeFrame = true)
+
+    private fun checkQueue(change: Change, confirmBeforeFrame: Boolean = false) = runBlocking {
         val requests = CopyOnWriteArrayList<String>()
         val unexpected = CopyOnWriteArrayList<String>()
         val writes = CopyOnWriteArrayList<String>()
@@ -139,19 +142,25 @@ class FavoriteQueueOwnerTest {
                     assertEquals(listOf("a:favorite", "a:queue", "a:favorite", "a:remove"), requests.toList())
                     assertEquals(listOf("POST ${BiliEndpoints.favVideo}"), writes.toList())
                     assertEquals(mapOf("resources" to "22:2", "add_media_ids" to "", "del_media_ids" to "7",
-                        "csrf" to "csrf-a", "csrf_token" to "csrf-a"), removals.single())
+                        "csrf" to "csrf-a"), removals.single())
                     assertEquals(emptyList<String>(), unexpected.toList())
                     return@withIsolatedAppGraph
                 }
                 val staleConfirm = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
                 val ownerA = checkNotNull(graph.sessions.accountFor(AccountRole.MAIN)).roleKey
 
-                if (change == Change.RENEW) {
-                    graph.sessions.importAccounts(account(100, "a-renewed", AccountRole.MAIN))
-                } else {
-                    graph.sessions.selectTemporarily("200", AccountRole.MAIN)
+                if (confirmBeforeFrame) compose.mainClock.autoAdvance = false
+                try {
+                    if (change == Change.RENEW) {
+                        graph.sessions.importAccounts(account(100, "a-renewed", AccountRole.MAIN))
+                    } else {
+                        graph.sessions.selectTemporarily("200", AccountRole.MAIN)
+                    }
+                    assertNotEquals(ownerA, graph.sessions.accountFor(AccountRole.MAIN)?.roleKey)
+                    if (confirmBeforeFrame) compose.runOnUiThread { staleConfirm() }
+                } finally {
+                    if (confirmBeforeFrame) compose.mainClock.autoAdvance = true
                 }
-                assertNotEquals(ownerA, graph.sessions.accountFor(AccountRole.MAIN)?.roleKey)
                 compose.waitUntil("old favorite confirmation and queue title removed", 10_000) {
                     compose.onAllNodes(hasAnyAncestor(isDialog()) and hasText("确认") and hasClickAction())
                         .fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty() &&

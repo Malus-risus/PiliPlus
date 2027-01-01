@@ -215,7 +215,8 @@ class BiliApiClient(
     private fun withCsrf(parameters: Map<String, Any?>, bound: NetworkSession, endpoint: HttpUrl): Map<String, Any?> =
         parameters.toMutableMap().apply {
             val csrf = bound.csrfFor(endpoint.toString())
-            if (endpoint.encodedPath == BiliEndpoints.addFavPugv || endpoint.encodedPath == BiliEndpoints.delFavPugv ||
+            if (endpoint.encodedPath == BiliEndpoints.favVideo ||
+                endpoint.encodedPath == BiliEndpoints.addFavPugv || endpoint.encodedPath == BiliEndpoints.delFavPugv ||
                 endpoint.encodedPath == BiliEndpoints.replyDel || endpoint.encodedPath == BiliEndpoints.replyReport ||
                 endpoint.encodedPath == BiliEndpoints.replyTop || endpoint.encodedPath == BiliEndpoints.relationMod ||
                 endpoint.encodedPath == BiliEndpoints.delHistory || endpoint.encodedPath == BiliEndpoints.clearHistory ||
