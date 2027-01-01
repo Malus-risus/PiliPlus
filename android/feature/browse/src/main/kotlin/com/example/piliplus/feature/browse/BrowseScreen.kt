@@ -591,12 +591,14 @@ fun BrowseScreen(
                         sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
                         locateMainReply = true, model = detailReplies)
                 }
-                val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-                if (detailScroll == null) comments(content)
-                else Row(content) {
-                    val ratio = vm.replySettings.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)
-                    Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
-                    comments(Modifier.weight(1f - ratio).fillMaxHeight())
+                BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                    val sidePadding = (maxWidth / 2 - smallCardWidth.dp).coerceAtLeast(0.dp)
+                    if (detailScroll == null) comments(Modifier.fillMaxSize().padding(horizontal = sidePadding))
+                    else Row(Modifier.fillMaxSize().padding(horizontal = sidePadding / 4)) {
+                        val ratio = vm.replySettings.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)
+                        Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
+                        comments(Modifier.weight(1f - ratio).fillMaxHeight())
+                    }
                 }
             } else {
                 val background = if (topicHeader != null) Modifier.topicBackground(topicScroll, padding) else Modifier

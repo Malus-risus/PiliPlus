@@ -432,11 +432,17 @@ class BrowseNavigationTest {
         val api = BiliApiClient()
         compose.setContent {
             MaterialTheme {
-                BrowseScreen("dynamicDetail", mapOf("id" to "52"), { _, _ -> }, api, dataSource = source, showTopBar = false)
+                BrowseScreen("dynamicDetail", mapOf("id" to "52"), { _, _ -> }, api, dataSource = source,
+                    showTopBar = false, smallCardWidth = 150f)
             }
         }
         compose.onNodeWithText("评论版本2").assertIsDisplayed()
-        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        if (context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
+            assertTrue(list.fetchSemanticsNode().boundsInRoot.width <= 301 * context.resources.displayMetrics.density)
+        }
+        list.performTouchInput { swipeDown() }
         compose.onNodeWithText("评论刷新失败").assertIsDisplayed()
         compose.onNodeWithText("保留正文").assertIsDisplayed()
         compose.onNodeWithText("评论版本2").assertDoesNotExist()

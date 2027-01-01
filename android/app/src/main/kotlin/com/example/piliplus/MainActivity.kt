@@ -1153,7 +1153,7 @@ private fun AppDestination(
                         searchHistory = graph.history,
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
-                        smallCardWidth = if (name == "dynamic" || name == "topic") graph.launchNavigation.dynamicCardWidth
+                        smallCardWidth = if (name == "dynamic" || name == "topic" || name == "dynamicDetail") graph.launchNavigation.dynamicCardWidth
                             else preferences.double("smallCardWidth", 240.0).toFloat(),
                         dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
                         refreshDisplacement = preferences.double("refreshDisplacement", 20.0).toFloat(),
