@@ -28,7 +28,7 @@ class BiliRepository(
     val api: BiliApiClient,
     private val bindReplyHistory: () -> ReplyHistoryWrite? = { null },
     private val operationScope: CoroutineScope? = null,
-    private val heartbeatApi: (String) -> BiliApiClient? = { api.takeUnless { it.session === AnonymousSession } },
+    private val heartbeatApi: (String) -> BiliApiClient? = { path -> api.takeUnless { it.session === AnonymousSession }?.boundTo(path) },
 ) {
     suspend fun recommend(freshIndex: Int = 0, pageSize: Int = 20): PagedVideos {
         val data = api.get(BiliEndpoints.recommendListWeb, mapOf(
@@ -133,12 +133,22 @@ class BiliRepository(
     suspend fun heartbeat(
         bvid: String, cid: Long, playedSeconds: Long,
         epId: Long? = null, seasonId: Long? = null, pugvAid: Long? = null,
-    ): JsonObject? = heartbeatApi(BiliEndpoints.heartBeat)?.post(BiliEndpoints.heartBeat, mapOf(
-        (if (pugvAid != null) "aid" to pugvAid else "bvid" to bvid),
-        "cid" to cid, "played_time" to playedSeconds,
-        "type" to when { pugvAid != null -> 10; epId != null -> 4; else -> 3 },
-        "epid" to epId, "sid" to seasonId,
-    ))
+    ): JsonObject? = heartbeat(bvid, cid, epId, seasonId, pugvAid) { playedSeconds }
+
+    suspend fun heartbeat(
+        bvid: String, cid: Long, epId: Long? = null, seasonId: Long? = null, pugvAid: Long? = null,
+        playedSeconds: suspend () -> Long?,
+    ): JsonObject? {
+        // Pin the reporting account before waiting for the player's pause acknowledgement.
+        val client = heartbeatApi(BiliEndpoints.heartBeat)
+        val seconds = playedSeconds() ?: return null
+        return client?.post(BiliEndpoints.heartBeat, mapOf(
+            (if (pugvAid != null) "aid" to pugvAid else "bvid" to bvid),
+            "cid" to cid, "played_time" to seconds,
+            "type" to when { pugvAid != null -> 10; epId != null -> 4; else -> 3 },
+            "epid" to epId, "sid" to seasonId,
+        ))
+    }
 
     suspend fun sendDanmaku(
         oid: Long, message: String, progressMs: Long, bvid: String,

@@ -87,6 +87,20 @@ internal class PlaybackHistory(
 
     fun beginPause() = CompletableDeferred<Long?>().also { pause = it }
 
+    fun heartbeatSeconds(
+        progress: PlaybackProgressSnapshot, report: (PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long?,
+    ): (suspend () -> Long?)? {
+        val pending = pause
+        if (pending == null) {
+            val seconds = report(clock, progress) ?: return null
+            return { seconds }
+        }
+        return {
+            val settled = pending.await()
+            report(clock, if (settled == null) progress else progress.copy(positionMs = settled))
+        }
+    }
+
     // Controllers can leave or change source long after the last pause, seek or completion.
     fun save(position: PlaybackPosition, playing: Boolean): Deferred<Unit>? {
         val target = store ?: return null
@@ -115,7 +129,7 @@ internal fun Player.continuingHistory(previousPosition: Long?): PlaybackHistory?
 @UnstableApi
 internal fun Player.recordProgress(
     saveLocal: Boolean = false,
-    report: (PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long? = { _, _ -> null },
+    report: ((PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long?)? = null,
 ): Deferred<Unit>? {
     if (PlaybackTransport.offlineOnly) return null
     val item = currentMediaItem ?: return null
@@ -127,15 +141,12 @@ internal fun Player.recordProgress(
     if (bvid.isBlank() || cid <= 0) return null
     val progress = progressForPersistence() ?: return null
     if (saveLocal && !isPlaying) PiliPlaybackService.onIdleSample?.invoke(this, progress.positionMs)
-    val settled = if (!isPlaying && this is MediaController) history.pausedMs else null
-    val seconds = if (history.repository != null) {
-        report(history.clock, if (settled == null) progress else progress.copy(positionMs = settled))
-    } else null
+    val seconds = if (history.repository != null && report != null) history.heartbeatSeconds(progress, report) else null
     val save = if (saveLocal) history.save(PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs,
         item.mediaMetadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty()), isPlaying) else null
     if (seconds != null) PlaybackProgressSaves.sample(save) {
         history.repository?.heartbeat(
-            bvid, cid, seconds,
+            bvid, cid, playedSeconds = seconds,
             epId = extras.getLong("episodeId").takeIf { it > 0 },
             seasonId = extras.getLong("seasonId").takeIf { it > 0 },
             pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },

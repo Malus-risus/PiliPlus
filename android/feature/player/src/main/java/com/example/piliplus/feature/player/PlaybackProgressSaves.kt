@@ -33,8 +33,8 @@ internal object PlaybackProgressSaves {
     private val tails = IdentityHashMap<PlaybackProgressStore, Job>()
 
     fun sample(save: Deferred<Unit>?, heartbeat: suspend () -> Unit) {
-        // Capture both owners on the player thread. A slow request must not delay the next sample.
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        // The heartbeat clock stays on the player thread even after a pending pause.
+        scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.UNDISPATCHED) {
             try {
                 persistPlaybackSample(save, heartbeat)
             } catch (cancelled: CancellationException) {

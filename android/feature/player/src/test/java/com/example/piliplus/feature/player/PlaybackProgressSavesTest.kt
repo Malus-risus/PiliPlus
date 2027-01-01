@@ -38,6 +38,19 @@ class PlaybackProgressSavesTest {
         }
     }
 
+    private fun heartbeatRepository(server: MockWebServer, account: AtomicReference<String>): BiliRepository {
+        val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession {
+                val sampledAccount = account.get()
+                return object : NetworkSession by AnonymousSession {
+                    override fun bind(url: String): NetworkSession = this
+                    override fun cookieHeader(url: String) = "SESSDATA=$sampledAccount"
+                }
+            }
+        }
+        return BiliRepository(BiliApiClient(session, baseUrl = server.url("/").toString()))
+    }
+
     @Test fun heartbeatStartsWhileLocalSaveIsBlockedAndDoesNotMoveToTheNextAccount() = runTest {
         val releaseSave = CompletableDeferred<Unit>()
         val writing = CompletableDeferred<Unit>()
@@ -46,15 +59,7 @@ class PlaybackProgressSavesTest {
         MockWebServer().use { server ->
             server.start()
             repeat(2) { server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{}}""").build()) }
-            val session = object : NetworkSession by AnonymousSession {
-                override fun bind(url: String): NetworkSession {
-                    val sampledAccount = account.get()
-                    return object : NetworkSession by AnonymousSession {
-                        override fun cookieHeader(url: String) = "SESSDATA=$sampledAccount"
-                    }
-                }
-            }
-            val repository = BiliRepository(BiliApiClient(session, baseUrl = server.url("/").toString()))
+            val repository = heartbeatRepository(server, account)
             val oldSample = async(start = CoroutineStart.UNDISPATCHED) {
                 persistPlaybackSample(PlaybackProgressSaves.save(store, position(12_500))) {
                     repository.heartbeat("BV17x411w7KC", 42, 12)
@@ -72,6 +77,34 @@ class PlaybackProgressSavesTest {
             persistPlaybackSample(PlaybackProgressSaves.save(store, position(15_000))) { repository.heartbeat("BV17x411w7KC", 42, 15) }
             assertEquals("SESSDATA=B", requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).headers["Cookie"])
             assertEquals(listOf(12_500L, 15_000L), store.writes)
+        }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun exitBeforePauseSettlesUsesTheSameSecondAndOriginalAccountAsTheSave() = runTest {
+        val store = FakeStore()
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().body("""{"code":0}""").build())
+            val account = AtomicReference("A")
+            val repository = heartbeatRepository(server, account)
+            val history = PlaybackHistory(store, repository)
+            val pause = history.beginPause()
+            val save = history.save(position(1_990), playing = false)
+            val seconds = requireNotNull(history.heartbeatSeconds(PlaybackProgressSnapshot(1_960, 60_000)) { clock, progress ->
+                clock.leave(progress.positionMs, progress.durationMs)
+            })
+            val exit = async(start = CoroutineStart.UNDISPATCHED) {
+                persistPlaybackSample(save) { repository.heartbeat("BV17x411w7KC", 42, playedSeconds = seconds) }
+            }
+            account.set("B")
+            pause.complete(2_010)
+            exit.await()
+            assertEquals(listOf(2_010L), store.writes)
+            val request = requireNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            assertTrue("played_time=2" in request.body!!.utf8().split('&'))
+            assertEquals("SESSDATA=A", request.headers["Cookie"])
+            assertEquals(null, seconds())
         }
     }
 

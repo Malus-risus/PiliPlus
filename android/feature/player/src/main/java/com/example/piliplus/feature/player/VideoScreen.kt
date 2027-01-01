@@ -424,8 +424,9 @@ fun VideoScreen(
                 if (player != null && current != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, current.downloadId)) {
                     val wasPlaying = player.playWhenReady
                     val keepPlaying = background || context.activity()?.isInPictureInPictureMode == true
+                    val ended = player.playbackState == Player.STATE_ENDED
                     player.recordProgress(saveLocal = true) { clock, progress ->
-                        if (player.playbackState == Player.STATE_ENDED) null
+                        if (ended) null
                         else clock.leave(progress.positionMs, progress.durationMs, continuePlaying = keepPlaying)
                     }
                     if (!keepPlaying) {
