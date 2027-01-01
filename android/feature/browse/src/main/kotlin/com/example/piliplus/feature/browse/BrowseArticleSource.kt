@@ -1,16 +1,11 @@
 package com.example.piliplus.feature.browse
 
-import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
-import com.example.piliplus.core.network.NetworkSession
-import java.io.IOException
-import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -19,11 +14,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
-import okhttp3.Call
-import okhttp3.Callback
-import okhttp3.CookieJar
-import okhttp3.Request
-import okhttp3.Response
 
 internal data class BrowseArticlePage(
     val resolvedId: Long,
@@ -54,9 +44,6 @@ internal class BrowseArticleSource(
     private val historyApi: (() -> BiliApiClient?)? = null,
 ) {
     private val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
-    private val headClient = repository.api.httpClient.newBuilder()
-        .followRedirects(false).followSslRedirects(false)
-        .cookieJar(CookieJar.NO_COOKIES).build()
 
     suspend fun load(id: Long, type: String, onContent: suspend (BrowseArticlePage) -> Unit = {}): BrowseArticlePage {
         require(id > 0) { "专栏标识无效" }
@@ -174,26 +161,7 @@ internal class BrowseArticleSource(
 
     private suspend fun probeOpusId(id: Long): Long? {
         val url = "${BiliHttp.baseUrl}/read/cv$id/"
-        val request = Request.Builder().url(url).head()
-            .tag(NetworkSession::class.java, AnonymousSession)
-            .header("Accept-Encoding", "br,gzip")
-            .apply {
-                BiliBrowseDataSource.headers(browseAccountMetadata(AnonymousSession, url))
-                    .forEach { (key, value) -> header(key, value) }
-            }.build()
-        val location = suspendCancellableCoroutine<String?> { continuation ->
-            val call = headClient.newCall(request)
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) = continuation.resume(null)
-
-                override fun onResponse(call: Call, response: Response) {
-                    val target = response.use { if (it.code in 200..399) it.headers("Location").firstOrNull() else null }
-                    continuation.resume(target)
-                }
-            })
-        } ?: return null
-        val target = if (location.startsWith("http")) location else request.url.resolve(location)?.toString()
+        val target = reader.anonymousRedirect(url)
         return target?.let { REDIRECT_ID.find(it)?.groupValues?.get(1)?.toLongOrNull() }
     }
 

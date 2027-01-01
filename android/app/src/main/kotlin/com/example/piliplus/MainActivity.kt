@@ -1102,7 +1102,8 @@ private fun AppDestination(
                         navigate = { target, values ->
                             if (canNavigateFrom(name)) {
                                 val url = values["url"]
-                                if (name == "topic" && target == "webview" && values["inApp"] == "true" && url != null) openWeb(url)
+                                if (target == "webview" && values["inApp"] == "true" && url != null &&
+                                    name in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics")) openWeb(url)
                                 else navigate(target, values)
                             }
                         },

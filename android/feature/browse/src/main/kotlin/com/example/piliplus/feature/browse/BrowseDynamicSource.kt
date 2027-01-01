@@ -52,6 +52,27 @@ internal suspend fun BrowseHttpReader.thumbDynamic(id: String?, liked: Boolean, 
 
 internal val BrowseItem.dynamicLike get() = raw.obj("modules").obj("module_stat").obj("like")
 
+internal fun JsonObject.dynamicMedia(): JsonObject? {
+    val major = obj("modules").obj("module_dynamic").obj("major")
+    return when (str("type")) {
+        "DYNAMIC_TYPE_AV" -> major.obj("archive")
+        "DYNAMIC_TYPE_UGC_SEASON" -> major.obj("ugc_season")
+        "DYNAMIC_TYPE_PGC", "DYNAMIC_TYPE_PGC_UNION" -> major.obj("pgc")
+        "DYNAMIC_TYPE_COURSES_SEASON" -> major.obj("courses")
+        "DYNAMIC_TYPE_LIVE" -> major.obj("live")
+        "DYNAMIC_TYPE_LIVE_RCMD", "DYNAMIC_TYPE_SUBSCRIPTION_NEW" -> {
+            val source = if (str("type") == "DYNAMIC_TYPE_SUBSCRIPTION_NEW") major.obj("subscription_new") else major
+            val content = source.textAt("live_rcmd", "content")
+            try {
+                (Json.parseToJsonElement(content) as? JsonObject)?.obj("live_play_info")
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+        }
+        else -> null
+    }
+}
+
 internal fun BrowseItem.toggleDynamicLike(): BrowseItem {
     val modules = raw.obj("modules")
     val stat = modules.obj("module_stat")

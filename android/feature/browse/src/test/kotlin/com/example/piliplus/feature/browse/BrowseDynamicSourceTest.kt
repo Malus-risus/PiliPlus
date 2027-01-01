@@ -196,6 +196,74 @@ class BrowseDynamicSourceTest {
         assertEquals("原始错误", failure.message)
         assertEquals("denied", failure.payload!!.obj("data").str("reason"))
     }
+    private fun dynamicCard(type: String, major: String) = BrowseParsers.dynamic(Json.parseToJsonElement("""
+        {"id_str":"101","type":"DYNAMIC_TYPE_$type","modules":{"module_author":{"name":"作者"},
+         "module_dynamic":{"major":{$major}}}}
+    """).jsonObject)
+
+    @Test fun dynamicBodiesUseTheMediaIdentityWhileLongPressKeepsItsCover() = runBlocking {
+        val fixture = Fixture()
+        suspend fun open(type: String, major: String) = fixture.browse.resolveDestination(dynamicCard(type, major), null)
+        assertEquals("article" to mapOf("id" to "101", "type" to "opus"), open("ARTICLE", ""))
+        assertEquals("liveRoom" to mapOf("roomId" to "90"), open("LIVE", """"live":{"id":90}"""))
+        val live = """"live_rcmd":{"content":"{\"live_play_info\":{\"room_id\":91,\"cover\":\"//example.org/c\"}}"}"""
+        val target = "liveRoom" to mapOf("roomId" to "91")
+        assertEquals(target, open("LIVE_RCMD", live))
+        assertEquals(target, open("SUBSCRIPTION_NEW", """"subscription_new":{$live}"""))
+        assertEquals("//example.org/c", dynamicCard("LIVE_RCMD", live).raw.dynamicMedia()?.str("cover"))
+        assertEquals(null, open("LIVE_RCMD", """"live_rcmd":{"content":"{"}"""))
+        assertEquals("favoriteFolder" to mapOf("mediaId" to "35", "heroTag" to "cover"),
+            open("MEDIALIST", """"medialist":{"id":35,"cover":"cover","jump_url":"//www.bilibili.com/medialist/detail/ml35"}"""))
+        assertEquals("webview" to mapOf("url" to "https://example.org/list", "inApp" to "true"),
+            open("MEDIALIST", """"medialist":{"jump_url":"http://example.org/list"}"""))
+        assertEquals("暂未支持的类型，请联系开发者",
+            runCatching { open("PGC", """"pgc":{"epid":12}""") }.exceptionOrNull()?.message)
+        assertTrue(fixture.requests.isEmpty())
+    }
+
+    @Test fun archivesAndCollectionsReadTheFirstCidAndRotatedDimensionsByBvid() = runBlocking {
+        val data = """{"code":0,"data":[{"cid":42,"dimension":{"width":1280,"height":720,"rotate":1}},{"cid":99}]}"""
+        val fixture = Fixture(data, data)
+        val archive = dynamicCard("AV", """"archive":{"bvid":"BV123","title":"视频","cover":"//example.org/1"}""")
+        val collection = dynamicCard("UGC_SEASON", """"ugc_season":{"aid":170001,"bvid":"BVwrong","title":"合集"}""")
+        assertEquals("BV123", dynamicMenuBvid(archive.raw))
+        for (item in listOf(archive, collection)) {
+            val (route, args) = requireNotNull(fixture.browse.resolveDestination(item, null))
+            assertEquals("video", route)
+            assertEquals("42", args["cid"])
+            assertEquals("720", args["dimensionWidth"])
+            assertEquals("1280", args["dimensionHeight"])
+            assertEquals("true", args["isVertical"])
+            assertEquals(if (item == archive) "视频" else "合集", args["title"])
+            assertEquals(if (item == archive) null else "170001", args["aid"])
+            assertEquals(setOf("bvid"), fixture.requests.last().url.queryParameterNames)
+        }
+        assertEquals(listOf("BV123", browseAvToBv(170001L)), fixture.requests.map { it.url.queryParameter("bvid") })
+    }
+
+    @Test fun pgcUnionAndRedirectedArchivesResolveEpisodesBeforeOpeningThePlayer() = runBlocking {
+        val pgc = """{"code":0,"result":{"season_id":10,"episodes":[{"ep_id":12,"cid":31,"bvid":"BV12"}]}}"""
+        val fixture = Fixture(pgc, pgc, """{"code":0,"data":{"redirect_url":"/bangumi/play/ep12"}}""", pgc,
+            """{"code":0,"data":{"season_id":15,"episodes":[{"id":25,"aid":170001,"cid":41}]}}""")
+        for (card in listOf(
+            dynamicCard("PGC_UNION", """"pgc":{"epid":12}"""),
+            dynamicCard("AV", """"archive":{"type":2,"bvid":"BV12","jump_url":"/bangumi/play/ep12"}"""),
+            dynamicCard("AV", """"archive":{"type":2,"bvid":"BV12"}"""),
+        )) {
+            val args = requireNotNull(fixture.browse.resolveDestination(card, null)).second
+            assertEquals("pgc", args["videoType"])
+            assertEquals("31", args["cid"])
+            assertEquals("12", args["epId"])
+        }
+        val course = dynamicCard("COURSES_SEASON", """"courses":{"id":15}""")
+        val args = requireNotNull(fixture.browse.resolveDestination(course, null)).second
+        assertEquals("pugv", args["videoType"])
+        assertEquals("41", args["cid"])
+        assertEquals("15", fixture.requests.last().url.queryParameter("season_id"))
+        assertEquals(listOf(BiliEndpoints.pgcInfo, BiliEndpoints.pgcInfo, BiliEndpoints.videoIntro,
+            BiliEndpoints.pgcInfo, BiliEndpoints.pugvInfo), fixture.requests.map { it.url.encodedPath })
+    }
+
     @Test fun commentsOpenThePostOrOpusUnlessAFoldedLinkRequiresFreshDetail() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"item":{"basic":{"comment_type":12}}}}""",
             """{"code":0,"data":{"item":$DYNAMIC}}""")

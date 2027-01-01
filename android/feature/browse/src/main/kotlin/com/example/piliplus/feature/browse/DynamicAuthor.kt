@@ -134,7 +134,7 @@ internal fun DynamicAuthorMenu(
     }
 }
 
-private fun dynamicMenuBvid(item: JsonObject): String? {
+internal fun dynamicMenuBvid(item: JsonObject): String? {
     val module = when (item.str("type")) {
         "DYNAMIC_TYPE_AV" -> "archive"
         "DYNAMIC_TYPE_UGC_SEASON" -> "ugc_season"

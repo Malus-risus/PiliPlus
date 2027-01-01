@@ -64,17 +64,64 @@ class BiliBrowseDataSource(
     }
 
     private suspend fun resolveDynamic(item: BrowseItem): Pair<String, Map<String, String>>? {
-        require(item.id.isNotBlank()) { "动态标识缺失" }
         val comments = "viewComment" in item.arguments
+        val module = item.raw.obj("modules").obj("module_dynamic")
+        val type = item.raw.str("type")
+        if (!comments) {
+            val media = item.raw.dynamicMedia()
+            when (type) {
+                "DYNAMIC_TYPE_AV", "DYNAMIC_TYPE_UGC_SEASON" -> {
+                    media ?: return null
+                    val season = type == "DYNAMIC_TYPE_UGC_SEASON"
+                    val video = if (season) {
+                        val aid = media.number("aid").takeIf { it > 0 } ?: return null
+                        mapOf("aid" to aid.toString(), "bvid" to browseAvToBv(aid))
+                    } else {
+                        val bvid = media.str("bvid").takeIf(String::isNotBlank) ?: return null
+                        if (media.number("type") == 2L) {
+                            dynamicEpisode(media.str("jump_url"), bvid)?.let {
+                                return resolveVideoDestination(item.copy(arguments = it))
+                            }
+                        }
+                        mapOf("bvid" to bvid)
+                    }
+                    return resolveVideoDestination(item.copy(arguments = video, title = media.str("title"),
+                        cover = secureImage(media.str("cover"))))
+                }
+                "DYNAMIC_TYPE_PGC" -> throw UnsupportedOperationException("暂未支持的类型，请联系开发者")
+                "DYNAMIC_TYPE_PGC_UNION", "DYNAMIC_TYPE_COURSES_SEASON" -> {
+                    val course = type == "DYNAMIC_TYPE_COURSES_SEASON"
+                    val id = media?.number(if (course) "id" else "epid")?.takeIf { it > 0 } ?: return null
+                    val target = if (course) mapOf("seasonId" to id.toString(), "videoType" to "pugv")
+                        else mapOf("epId" to id.toString())
+                    return resolveVideoDestination(item.copy(arguments = target))
+                }
+                "DYNAMIC_TYPE_LIVE", "DYNAMIC_TYPE_LIVE_RCMD", "DYNAMIC_TYPE_SUBSCRIPTION_NEW" -> {
+                    val id = media?.number(if (type == "DYNAMIC_TYPE_LIVE") "id" else "room_id")?.takeIf { it > 0 }
+                        ?: return null
+                    return "liveRoom" to mapOf("roomId" to id.toString())
+                }
+                "DYNAMIC_TYPE_MEDIALIST" -> {
+                    val list = module.obj("major").obj("medialist")
+                    val url = secureImage(list.str("jump_url"))
+                    if ("medialist/detail/ml" in url) {
+                        val id = list.number("id").takeIf { it > 0 } ?: return null
+                        return "favoriteFolder" to mapOf("mediaId" to id.toString(), "heroTag" to list.str("cover"))
+                    }
+                    val (route, args) = browseUrlDestination(url) ?: return null
+                    return if (route == "webview") route to args + ("inApp" to "true") else route to args
+                }
+            }
+        }
+        require(item.id.isNotBlank()) { "动态标识缺失" }
         val args = buildMap {
             put("id", item.id)
             if (comments) put("viewComment", "true")
         }
         if (item.raw.obj("basic").number("comment_type") == 12L ||
-            !comments && item.raw.str("type") == "DYNAMIC_TYPE_ARTICLE") {
+            !comments && type == "DYNAMIC_TYPE_ARTICLE") {
             return "article" to args + ("type" to "opus")
         }
-        val module = item.raw.obj("modules").obj("module_dynamic")
         val body = module["desc"] as? JsonObject ?: module.obj("major").obj("opus").obj("summary")
         val folded = body.list("rich_text_nodes").any {
             when (it.str("type")) {
@@ -84,6 +131,18 @@ class BiliBrowseDataSource(
             }
         }
         return if (folded) resolveDynamicId(item.id, byRid = false) else "dynamicDetail" to args
+    }
+
+    private suspend fun dynamicEpisode(jump: String, bvid: String): Map<String, String>? {
+        episodeArgs(jump)?.let { return it }
+        val redirect = try {
+            repository.video(bvid).str("redirect_url")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ""
+        }
+        return episodeArgs(redirect) ?: reader.anonymousRedirect(secureImage(jump))?.let(::episodeArgs)
     }
 
     private suspend fun resolveDynamicId(id: String, byRid: Boolean): Pair<String, Map<String, String>> {
@@ -144,11 +203,12 @@ class BiliBrowseDataSource(
             if (watchLater) putVideoDimension(item.raw.obj("dimension"))
         }
         if (args["cid"]?.toLongOrNull()?.takeIf { it > 0 } == null) {
+            val byBvid = chatVideo || item.kind == BrowseKind.Dynamic
             val envelope = reader.get(BiliEndpoints.ab2c,
-                parameters = { _, _ -> mapOf("aid" to aid.takeUnless { chatVideo }, "bvid" to bvid) },
+                parameters = { _, _ -> mapOf("aid" to aid.takeUnless { byBvid }, "bvid" to bvid) },
                 headers = { bound, url -> headers(browseAccountMetadata(bound, url)) })
             val history = item.raw["history"] is JsonObject && !watchLater && !chatVideo
-            if ((chatVideo || history || watchLater) && envelope.int("code") != 0) {
+            if ((byBvid || history || watchLater) && envelope.int("code") != 0) {
                 throw ApiException(envelope.int("code"), "ab2c error: ${envelope.str("message")}", envelope)
             }
             checkCode(envelope)
@@ -159,7 +219,7 @@ class BiliBrowseDataSource(
             val page = (pages.getOrNull(index) ?: pages.firstOrNull()) as? JsonObject ?: return null
             val cid = optionalNumber(page, "cid")?.takeIf { it > 0 } ?: return null
             resolved["cid"] = cid.toString()
-            if (chatVideo || history) resolved.putVideoDimension(page.obj("dimension"))
+            if (byBvid || history) resolved.putVideoDimension(page.obj("dimension"))
         }
         return "video" to resolved.toMap()
     }

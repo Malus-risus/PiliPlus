@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliApiClient
@@ -20,8 +21,10 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.CookieJar
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -36,6 +39,35 @@ internal data class BrowseRequestAccount(val session: NetworkSession)
  * The account is bound once, before parameters, headers and response cookie handling are chosen.
  */
 internal class BrowseHttpReader(private val api: BiliApiClient, private val clockSeconds: () -> Long) {
+    suspend fun anonymousRedirect(url: String): String? {
+        val endpoint = url.toHttpUrlOrNull() ?: return null
+        if (!endpoint.isHttps || endpoint.port != 443 || endpoint.username.isNotEmpty() || endpoint.password.isNotEmpty() ||
+            endpoint.host != "b23.tv" && endpoint.host != "bilibili.com" && !endpoint.host.endsWith(".bilibili.com")) return null
+        val headClient = api.httpClient.newBuilder()
+            .followRedirects(false).followSslRedirects(false)
+            .cookieJar(CookieJar.NO_COOKIES).build()
+        val request = Request.Builder().url(endpoint).head()
+            .tag(NetworkSession::class.java, AnonymousSession)
+            .header("Accept-Encoding", "br,gzip")
+            .apply {
+                BiliBrowseDataSource.headers(browseAccountMetadata(AnonymousSession, url))
+                    .forEach { (key, value) -> header(key, value) }
+            }.build()
+        val location = suspendCancellableCoroutine<String?> { continuation ->
+            val call = headClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) = continuation.resume(null)
+
+                override fun onResponse(call: Call, response: Response) {
+                    val target = response.use { if (it.code in 200..399) it.headers("Location").firstOrNull() else null }
+                    continuation.resume(target)
+                }
+            })
+        } ?: return null
+        return if (location.startsWith("http")) location else request.url.resolve(location)?.toString()
+    }
+
     suspend fun get(
         path: String,
         parameters: (NetworkSession, String) -> Map<String, Any?>,

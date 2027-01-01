@@ -599,7 +599,8 @@ open class BrowseViewModel(
                 val target = source.resolveDestination(selected, currentMid)
                 ensureActive()
                 mutableState.update {
-                    it.copy(busy = false, notice = if (target == null && selected.chatShare?.source != 5) "视频资源获取失败" else it.notice)
+                    it.copy(busy = false, notice = if (target == null && selected.kind != BrowseKind.Dynamic &&
+                        selected.chatShare?.source != 5) "视频资源获取失败" else it.notice)
                 }
                 target?.let { mutableNavigation.value = it.first to it.second.toMap() }
             } catch (cancelled: CancellationException) {

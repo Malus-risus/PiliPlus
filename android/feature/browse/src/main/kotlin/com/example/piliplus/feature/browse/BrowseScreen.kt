@@ -350,6 +350,17 @@ fun BrowseScreen(
     var openDialog by rememberSaveable(vm) { mutableStateOf<String?>(null) }
     var menuItem by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var dynamicMenu by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    var dynamicCover by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    fun longPressDynamic(post: BrowseItem) {
+        val media = post.raw.dynamicMedia()
+        if (media == null) {
+            dynamicMenu = post
+            return
+        }
+        val video = dynamicMenuBvid(post.raw)
+        dynamicCover = post.copy(title = media.str("title"), cover = secureImage(media.str("cover")),
+            arguments = if (video == null) emptyMap() else mapOf("bvid" to video))
+    }
     var messageContent by remember(vm) { mutableStateOf<JsonObject?>(null) }
     val dynamicDetail = normalized == "dynamicDetail"
     if (dynamicDetail && pickerResult != null) LaunchedEffect(vm, pickerResult, state.loading) {
@@ -554,7 +565,7 @@ fun BrowseScreen(
                 }
                 val panel: @Composable () -> Unit = {
                     BrowseCard(post, normalized, currentMid, vm, navigate,
-                        onDynamicMore = { dynamicMenu = post }) { prompt = it }
+                        onDynamicMore = { dynamicMenu = post }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
                 }
                 val comments: @Composable (Modifier) -> Unit = { pane ->
                     BrowseScreen("reply", replyArgs, navigate, api, currentMid, pane, source,
@@ -592,7 +603,7 @@ fun BrowseScreen(
                             onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f).nestedScroll(scrollConnection)) {
                             DynamicFeedList(state, vm, topicScroll, topicHeader, smallCardWidth, topicDetail, ::reloadDynamicList) { item ->
                                 BrowseCard(item, normalized, currentMid, vm, navigate,
-                                    onDynamicMore = { dynamicMenu = item }) { prompt = it }
+                                    onDynamicMore = { dynamicMenu = item }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
                             }
                         }
                     } else {
@@ -709,6 +720,7 @@ fun BrowseScreen(
                                     } else item
                                     BrowseCard(displayItem, normalized, currentMid, vm, navigate,
                                         highlight = replyHighlight?.takeIf { it.first == displayItem.id.toLongOrNull() }?.second,
+                                        onDynamicLongPress = ::longPressDynamic,
                                         onDynamicMore = if (displayItem.kind == BrowseKind.Dynamic &&
                                             displayItem.raw.obj("modules").obj("module_author").isNotEmpty()) {
                                             { dynamicMenu = displayItem }
@@ -803,6 +815,9 @@ fun BrowseScreen(
             pinned = { vm.pinReply(item, it) },
             notice = vm::replyNotice,
             report = vm.replyReport, feedback = searchFeedback, sessionKey = sessionKey)
+    }
+    dynamicCover?.let { cover ->
+        BrowseCoverDialog(cover, false, api, addLater = { vm.perform("addLater", cover) }, onDismiss = { dynamicCover = null })
     }
     dynamicMenu?.let { item ->
         DynamicAuthorMenu(
@@ -1216,6 +1231,7 @@ private fun FilterRow(selected: String, options: List<Pair<String, String>>, onS
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun BrowseCard(
     item: BrowseItem,
@@ -1225,12 +1241,23 @@ private fun BrowseCard(
     navigate: (String, Map<String, String>) -> Unit,
     highlight: Color? = null,
     onDynamicMore: (() -> Unit)? = null,
+    onDynamicLongPress: ((BrowseItem) -> Unit)? = null,
     prompt: (ActionPrompt) -> Unit,
 ) {
-    val clickable = if (item.destination != null &&
-        !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
-        if (item.kind == BrowseKind.Dynamic) vm.open(item) else navigate(item.destination, item.arguments)
-    } else Modifier
+    val clickable = when {
+        item.kind == BrowseKind.Dynamic -> {
+            val canOpen = route != "dynamicDetail" || item.raw.str("type") in setOf(
+                "DYNAMIC_TYPE_AV", "DYNAMIC_TYPE_UGC_SEASON", "DYNAMIC_TYPE_PGC_UNION", "DYNAMIC_TYPE_PGC",
+                "DYNAMIC_TYPE_LIVE", "DYNAMIC_TYPE_LIVE_RCMD", "DYNAMIC_TYPE_MEDIALIST", "DYNAMIC_TYPE_COURSES_SEASON",
+            )
+            Modifier.combinedClickable(
+                onClick = { if (canOpen) vm.open(item) },
+                onLongClick = onDynamicLongPress?.let { press -> { press(item) } },
+            )
+        }
+        item.destination != null -> Modifier.clickable { navigate(item.destination, item.arguments) }
+        else -> Modifier
+    }
     val content: @Composable () -> Unit = {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (item.kind == BrowseKind.Dynamic && item.raw.obj("modules").obj("module_author").isNotEmpty()) {
@@ -1324,12 +1351,8 @@ private fun CardActions(
         if (voteId.isNotBlank()) {
             AssistChip(onClick = { navigate("vote", mapOf("id" to voteId, "dynamicId" to entry.id)) }, label = { Text("投票") })
         }
-        val bvid = dynamic.textAt("major", "archive", "bvid")
         if (author.str("type") != "AUTHOR_TYPE_NORMAL" && author.str("mid").isNotBlank()) {
             AssistChip(onClick = { navigate("member", mapOf("mid" to author.str("mid"))) }, label = { Text("UP 主") })
-        }
-        if (bvid.isNotBlank()) {
-            AssistChip(onClick = { navigate("video", mapOf("bvid" to bvid)) }, label = { Text("播放视频") })
         }
         Row(Modifier.fillMaxWidth()) {
             ArticleStatButton("转发", Icons.Outlined.Share, stats.articleStat("forward"), Modifier.weight(1f)) {
