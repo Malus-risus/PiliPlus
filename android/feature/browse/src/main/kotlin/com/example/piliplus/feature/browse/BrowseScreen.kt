@@ -104,6 +104,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -171,6 +173,8 @@ import kotlin.math.ceil
 
 /** Commands from the original root-tab and Home-tab reselect gestures. */
 enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
+
+val LocalBrowsePageActive = compositionLocalOf { true }
 
 /** Image presentation shared with the Home header; account loading remains outside this UI. */
 @Composable
@@ -299,15 +303,18 @@ fun BrowseScreen(
                     }
                 }
             }
+            val active = LocalBrowsePageActive.current
             HorizontalPager(pager, Modifier.weight(1f)) { index ->
                 val type = dynamicTabs[index].first
-                BrowseScreen("dynamic", args + ("type" to type), navigate, api, currentMid,
-                    dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
-                    listState = if (index == 0) listState else rememberLazyListState(),
-                    scrollActions = if (index == pager.currentPage) actions else emptyFlow(),
-                    searchFeedback = searchFeedback, smallCardWidth = smallCardWidth,
-                    dynamicsWaterfallFlow = dynamicsWaterfallFlow, publications = publications,
-                    dynamicFilters = dynamicFilters, sessionKey = sessionKey, shareToMessage = shareToMessage)
+                CompositionLocalProvider(LocalBrowsePageActive provides (active && index == pager.currentPage)) {
+                    BrowseScreen("dynamic", args + ("type" to type), navigate, api, currentMid,
+                        dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                        listState = if (index == 0) listState else rememberLazyListState(),
+                        scrollActions = if (index == pager.currentPage) actions else emptyFlow(),
+                        searchFeedback = searchFeedback, smallCardWidth = smallCardWidth,
+                        dynamicsWaterfallFlow = dynamicsWaterfallFlow, publications = publications,
+                        dynamicFilters = dynamicFilters, sessionKey = sessionKey, shareToMessage = shareToMessage)
+                }
             }
         }
         return
@@ -401,7 +408,8 @@ fun BrowseScreen(
     val hasReplyPreamble = mainReplies && replyPreamble != null && dynamicHeader == null
     val rootTarget = if (mainReplies && locateMainReply) args["rootRpId"] ?: args["comment_root_id"] else null
     val childTarget = args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"]
-    if (rootTarget != null && childTarget != null) {
+    val pageActive = LocalBrowsePageActive.current
+    if (pageActive && rootTarget != null && childTarget != null) {
         LaunchedEffect(vm, listState, rootTarget, childTarget, state.loading, state.error, state.items) {
             if (vm.replyTargetShown || state.loading || state.error != null) return@LaunchedEffect
             val index = state.items.indexOfFirst { it.kind == BrowseKind.Reply && it.id == rootTarget }
@@ -425,7 +433,7 @@ fun BrowseScreen(
             hasSortHeader = thread || mainReplies, main = mainReplies, parentTarget = parentTarget,
             preambleItems = if (hasReplyPreamble) 1 else 0) { parentTarget = null }
     } else null
-    if (vm.opensPosts) {
+    if (vm.opensPosts && pageActive) {
         DisposableEffect(vm) { onDispose { vm.cancelOpen() } }
     }
     val navigation = key(vm) { vm.navigation.collectAsStateWithLifecycle().value }
@@ -473,8 +481,11 @@ fun BrowseScreen(
             vm.clearNotice()
         }
     }
-    LaunchedEffect(vm, navigation) {
-        navigation?.takeIf { it == vm.navigation.value }?.let { navigate(it.first, it.second); vm.clearNavigation() }
+    LaunchedEffect(vm, navigation, pageActive) {
+        navigation?.takeIf { it == vm.navigation.value }?.let {
+            if (!vm.opensPosts || pageActive) navigate(it.first, it.second)
+            vm.clearNavigation()
+        }
     }
     LaunchedEffect(vm, listState, grid, allActions) {
         suspend fun jumpToTop() {

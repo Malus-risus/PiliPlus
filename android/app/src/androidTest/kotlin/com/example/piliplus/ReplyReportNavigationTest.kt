@@ -50,7 +50,7 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.LocalOnReplyReportStarted
-import com.example.piliplus.feature.browse.LocalReplyReportPageActive
+import com.example.piliplus.feature.browse.LocalBrowsePageActive
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -290,7 +290,7 @@ class ReplyReportNavigationTest {
                             entryProvider = entryProvider<NavKey> {
                                 entry<AppRoute> { route ->
                                     CompositionLocalProvider(
-                                        LocalReplyReportPageActive provides (stack.lastOrNull() == route),
+                                        LocalBrowsePageActive provides (stack.lastOrNull() == route),
                                         LocalOnReplyReportStarted provides onReportStarted,
                                     ) {
                                         when (route.name) {

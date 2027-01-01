@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +87,7 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
 import com.example.piliplus.feature.browse.CreateFavScreen
 import com.example.piliplus.feature.browse.DynamicFeedFilters
+import com.example.piliplus.feature.browse.LocalBrowsePageActive
 import com.example.piliplus.feature.browse.MemberSearchScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.VideoScreen
@@ -372,6 +374,55 @@ class BrowseNavigationTest {
         compose.runOnIdle {
             assertEquals("dynamicEditor", destination)
             assertEquals(listOf("all", "article", "pgc", "up", "video"), reads.sorted())
+        }
+    }
+
+    @Test fun leavingARetainedDynamicTabCancelsThePendingOpenAndAllowsAnotherTap() {
+        val pager = HomePagerState(0)
+        val gate = CompletableDeferred<Unit>()
+        var opens = 0
+        var cancelled = false
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(detailPost))
+            override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>> {
+                if (++opens == 1) {
+                    try {
+                        gate.await()
+                    } finally {
+                        cancelled = !gate.isCompleted
+                    }
+                }
+                return "dynamicDetail" to item.arguments
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                HomePager(pager, listOf(0, 1), HomeSpringDescription(), 0.0, userScrollEnabled = false) { index, active ->
+                    if (index == 0) CompositionLocalProvider(LocalBrowsePageActive provides active) {
+                        BrowseScreen("dynamic", emptyMap(), { route, args -> destinations += route to args },
+                            api, dataSource = source, showTopBar = false)
+                    } else Text("其他标签")
+                }
+            }
+        }
+        val comment = compose.onNodeWithText("评论")
+        comment.performClick()
+        compose.runOnIdle {
+            assertEquals(1, opens)
+            pager.snapToPage(1)
+        }
+        compose.onNodeWithText("其他标签").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(cancelled)
+            gate.complete(Unit)
+            pager.snapToPage(0)
+        }
+        compose.runOnIdle { assertTrue(destinations.isEmpty()) }
+        comment.performClick()
+        compose.runOnIdle {
+            assertEquals(2, opens)
+            assertEquals("dynamicDetail" to mapOf("id" to "52", "viewComment" to "true"), destinations.single())
         }
     }
 

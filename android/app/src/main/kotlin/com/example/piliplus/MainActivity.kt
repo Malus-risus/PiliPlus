@@ -99,7 +99,7 @@ import com.example.piliplus.feature.browse.BrowsePreferences
 import com.example.piliplus.feature.browse.BrowseRecommendSource
 import com.example.piliplus.feature.browse.BrowseRoutes
 import com.example.piliplus.feature.browse.BrowseScreen
-import com.example.piliplus.feature.browse.LocalReplyReportPageActive
+import com.example.piliplus.feature.browse.LocalBrowsePageActive
 import com.example.piliplus.feature.browse.BrowseScrollAction
 import com.example.piliplus.feature.browse.BubbleScreen
 import com.example.piliplus.feature.browse.CreateFavScreen
@@ -424,7 +424,7 @@ internal fun PiliPlusApp(
                             pop(stack, result)
                         }
                         val active = tab == selectedTab && stack.lastOrNull() == route
-                        CompositionLocalProvider(LocalReplyReportPageActive provides active) {
+                        CompositionLocalProvider(LocalBrowsePageActive provides active) {
                             AppDestination(
                                 route, graph, preferences, { name, args ->
                                     if (route.name == "vote" && stack.lastOrNull() != route) return@AppDestination

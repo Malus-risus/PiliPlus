@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -441,6 +442,7 @@ fun MemberSearchScreen(
                         text = { Text(memberSearchTabLabel("动态", dynamics.totalResults)) },
                     )
                 }
+                val active = LocalBrowsePageActive.current
                 HorizontalPager(state = pager, modifier = Modifier.weight(1f)) { page ->
                     if (page == 0) {
                         val videos = state.videos
@@ -450,11 +452,13 @@ fun MemberSearchScreen(
                             else -> MemberSearchVideoList(videos, navigate, videoState, vm::loadMoreVideos)
                         }
                     } else key(state.submitted) {
-                        BrowseScreen("memberSearch", vm.arguments, navigate, repository.api, currentMid,
-                            dataSource = source, model = vm, showTopBar = false, showRouteLinks = false,
-                            smallCardWidth = smallCardWidth, dynamicsWaterfallFlow = dynamicsWaterfallFlow,
-                            dynamicFilters = dynamicFilters, searchFeedback = feedback, shareToMessage = shareToMessage,
-                            scrollActions = reselect, sessionKey = sessionKey)
+                        CompositionLocalProvider(LocalBrowsePageActive provides (active && pager.currentPage == page)) {
+                            BrowseScreen("memberSearch", vm.arguments, navigate, repository.api, currentMid,
+                                dataSource = source, model = vm, showTopBar = false, showRouteLinks = false,
+                                smallCardWidth = smallCardWidth, dynamicsWaterfallFlow = dynamicsWaterfallFlow,
+                                dynamicFilters = dynamicFilters, searchFeedback = feedback, shareToMessage = shareToMessage,
+                                scrollActions = reselect, sessionKey = sessionKey)
+                        }
                     }
                 }
             }

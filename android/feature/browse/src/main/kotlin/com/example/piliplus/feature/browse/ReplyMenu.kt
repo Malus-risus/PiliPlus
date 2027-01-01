@@ -126,7 +126,6 @@ internal fun replyPosterUri(rows: List<BrowseItem>, origin: Map<String, String> 
 internal suspend fun <T> replyMenuAction(action: suspend () -> T, success: (T) -> Unit) = success(action())
 internal fun replyMenuShouldDismiss(completed: Boolean, dismissOnSuccess: Boolean) = !completed || dismissOnSuccess
 
-val LocalReplyReportPageActive = compositionLocalOf { true }
 val LocalOnReplyReportStarted = compositionLocalOf<((Job) -> Unit)?> { null }
 
 /** One open report per BrowseViewModel, retained while its navigation entry is covered. */
@@ -339,7 +338,7 @@ internal fun ReplyMenu(
         DisposableEffect(form) {
             onDispose { if (report.form !== form) reportFields.removeState(form.saveKey) }
         }
-        if (LocalReplyReportPageActive.current && report.isCurrent(form)) reportFields.SaveableStateProvider(form.saveKey) {
+        if (LocalBrowsePageActive.current && report.isCurrent(form)) reportFields.SaveableStateProvider(form.saveKey) {
             val onReportStarted = LocalOnReplyReportStarted.current
             MyReplyReport(dismiss = ::closeReport, web = {
                 val oid = form.item.raw.number("oid", form.item.arguments["oid"]?.toLongOrNull() ?: 0L)
