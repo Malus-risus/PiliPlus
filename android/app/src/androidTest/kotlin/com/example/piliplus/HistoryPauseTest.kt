@@ -416,8 +416,8 @@ class HistoryPauseTest {
 
                 assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
                 val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
-                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
-                    exported.getValue("100").jsonObject.getValue("type").jsonArray.single())
+                assertEquals(setOf(JsonPrimitive(AccountRole.MAIN.ordinal), JsonPrimitive(AccountRole.HEARTBEAT.ordinal)),
+                    exported.getValue("100").jsonObject.getValue("type").jsonArray.toSet())
                 assertTrue(exported.getValue("200").jsonObject.getValue("type").jsonArray.isEmpty())
             }
             storage.withGraph { graph ->
