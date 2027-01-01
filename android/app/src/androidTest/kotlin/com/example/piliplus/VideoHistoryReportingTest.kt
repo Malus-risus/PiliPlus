@@ -37,6 +37,8 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
+import com.example.piliplus.feature.player.PlaybackPosition
+import com.example.piliplus.feature.player.PlaybackProgressStore
 import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.SeasonAccounts
 import com.example.piliplus.feature.player.VideoScreen
@@ -461,14 +463,18 @@ class VideoHistoryReportingTest {
         val phase = InstrumentationRegistry.getArguments().getString("videoHistoryPhase")
         val receipt = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "video-history-seconds")
         val resume = if (phase == "read") receipt.readText().toLong().also { check(it in 1L..4L) } * 1_000 else 0L
-        withVideo(resume) { player, graph ->
+        val samples = CopyOnWriteArrayList<PlaybackPosition>()
+        withVideo(resume, samples = samples) { player, graph ->
             assertReports()
             if (phase != "read") {
                 clickControl("播放")
+                compose.waitUntil("short playback started", 5_000) { compose.runOnUiThread { player.isPlaying } }
+                compose.onNodeWithTag("player-surface").performTouchInput { click(Offset(width * 0.7f, height * 0.23f)) }
                 compose.waitUntil("short playback before first periodic report", 10_000) {
                     compose.runOnUiThread { player.isPlaying && player.currentPosition >= 1_500 }
                 }
-                compose.runOnUiThread { player.pause() }
+                // Pause from the screen so the observing controller receives the service's position.
+                clickControl("暂停")
                 compose.waitUntil("short playback paused", 5_000) {
                     compose.runOnUiThread { !player.isPlaying && !player.playWhenReady }
                 }
@@ -480,8 +486,24 @@ class VideoHistoryReportingTest {
             assertTrue("Expected a short play, got $position ms", position in 1_000L..4_999L)
             assertReports()
             clickControl("返回")
-            graph.awaitSaved(42, position)
-            assertReports(42 to (position / 1_000).toInt())
+            try {
+                graph.awaitSaved(42, position)
+                assertReports(42 to (position / 1_000).toInt())
+                val sample = samples.last()
+                assertEquals(BVID, sample.bvid)
+                assertEquals(42L, sample.cid)
+                assertEquals(position, sample.positionMs)
+                assertEquals(DURATION_MS, sample.durationMs)
+            } catch (failure: Throwable) {
+                val rows = graph.watchRows().first().map { "${it.accountId}/${it.cid}=${it.positionMs}/${it.durationMs}" }
+                val saves = samples.map { "${it.cid}=${it.positionMs}/${it.durationMs}" }
+                val seconds = reports.map { report ->
+                    val form = report.request.body as FormBody
+                    (0 until form.size).find { form.name(it) == "played_time" }?.let { form.value(it) }
+                }
+                throw AssertionError("phase=$phase owner=200 cid=42 controller=$position/$DURATION_MS ms " +
+                    "progress writes=$saves Room=$rows heartbeat seconds=$seconds", failure)
+            }
         }
         if (phase == "write") {
             // Only the intercepted server request crosses processes. Each graph has a fresh Room database.
@@ -583,7 +605,7 @@ class VideoHistoryReportingTest {
     private fun withVideo(
         resume: Long = 0, failSecondPart: Boolean = false, declaredDurationMs: Long = DURATION_MS,
         background: Boolean = false, reopen: Boolean = false, finalCid: Long = 42, audioOnly: Boolean = false,
-        pugv: Boolean? = null,
+        pugv: Boolean? = null, samples: MutableList<PlaybackPosition>? = null,
         checks: suspend (MediaController, AppGraph) -> Unit,
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -598,6 +620,17 @@ class VideoHistoryReportingTest {
                         "200":{"type":[${AccountRole.HEARTBEAT.ordinal}],"accessKey":"200","cookies":{"SESSDATA":"cookie-200","bili_jct":"csrf-200"}}
                     }""")
                     assertNull(graph.progress.read(BVID, 42))
+                    val progress = if (samples == null) graph.progress else object : PlaybackProgressStore by graph.progress {
+                        override fun bind(): PlaybackProgressStore {
+                            val bound = graph.progress.bind()
+                            return object : PlaybackProgressStore by bound {
+                                override suspend fun write(progress: PlaybackPosition) {
+                                    samples.add(progress)
+                                    bound.write(progress)
+                                }
+                            }
+                        }
+                    }
                     if (background) {
                         graph.settings.set("continuePlayInBackground", JsonPrimitive(true))
                         assertTrue(graph.settings.preferences.value.continuePlayInBackground)
@@ -620,7 +653,7 @@ class VideoHistoryReportingTest {
                                     episodeId = if (pugv == null) null else 10L, seasonId = if (pugv == null) null else 88L, pugv = pugv,
                                     seasonAccounts = SeasonAccounts(roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.id,
                                         roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id),
-                                    progressStore = graph.progress, onBack = { show.value = false },
+                                    progressStore = progress, onBack = { show.value = false },
                                     preferences = PlayerPreferences(showDanmaku = false, showSeekPreview = false, controlsDurationMs = 30_000),
                                     onManageDanmaku = {}, onHome = {}, mediaCover = { _, _, _ -> },
                                     replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> })
