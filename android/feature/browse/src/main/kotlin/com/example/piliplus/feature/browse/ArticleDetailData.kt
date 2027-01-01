@@ -116,7 +116,7 @@ private fun articleAuthor(raw: JsonObject) = ArticleDetailAuthor(
     raw = raw,
 )
 
-private fun JsonObject.articleStat(key: String): ArticleStatCount? {
+internal fun JsonObject.articleStat(key: String): ArticleStatCount? {
     val stat = this[key] as? JsonObject ?: return null
     val status = stat["status"] as? JsonPrimitive
     return ArticleStatCount(

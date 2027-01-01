@@ -58,26 +58,49 @@ class BiliBrowseDataSource(
     /** PageUtils.viewPgc / VideoCardV.pushDetail resolve the actual episode/CID before navigation. */
     override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? {
         item.chatShare?.let { return resolveChatShare(it) }
+        if (item.kind == BrowseKind.Dynamic) return resolveDynamic(item)
         if (item.destination != "video") return super.resolveDestination(item, currentMid)
         return resolveVideoDestination(item)
     }
 
-    private suspend fun resolveChatShare(card: ChatShareContent): Pair<String, Map<String, String>>? = when (card.source) {
-        2, 11 -> {
-            val byRid = card.source == 2
-            val id = requireNotNull(card.id) { "动态标识缺失" }
-            val data = repository.dynamicDetail(id, byRid = byRid)
-            val detail = data["item"] as? JsonObject
-                ?: throw ApiException(-32700, "浏览响应 item 格式错误", data)
-            if (detail.obj("basic").number("comment_type") == 12L) {
-                // Flutter's opus branch needs the original dynamic id. The album call supplies only a rid.
-                require(!byRid) { "动态标识缺失" }
-                "article" to mapOf("id" to id, "type" to "opus")
-            } else {
-                // shortcut: the detail screen fetches again, reuse the response when route payloads can carry it.
-                "dynamicDetail" to mapOf((if (byRid) "rid" else "id") to id)
+    private suspend fun resolveDynamic(item: BrowseItem): Pair<String, Map<String, String>>? {
+        require(item.id.isNotBlank()) { "动态标识缺失" }
+        val comments = "viewComment" in item.arguments
+        val args = buildMap {
+            put("id", item.id)
+            if (comments) put("viewComment", "true")
+        }
+        if (item.raw.obj("basic").number("comment_type") == 12L ||
+            !comments && item.raw.str("type") == "DYNAMIC_TYPE_ARTICLE") {
+            return "article" to args + ("type" to "opus")
+        }
+        val module = item.raw.obj("modules").obj("module_dynamic")
+        val body = module["desc"] as? JsonObject ?: module.obj("major").obj("opus").obj("summary")
+        val folded = body.list("rich_text_nodes").any {
+            when (it.str("type")) {
+                "RICH_TEXT_NODE_TYPE_WEB" -> it.str("jump_url").isEmpty()
+                "RICH_TEXT_NODE_TYPE_TEXT" -> it.str("orig_text") == "网页链接"
+                else -> false
             }
         }
+        return if (folded) resolveDynamicId(item.id, byRid = false) else "dynamicDetail" to args
+    }
+
+    private suspend fun resolveDynamicId(id: String, byRid: Boolean): Pair<String, Map<String, String>> {
+        val data = repository.dynamicDetail(id, byRid = byRid)
+        val detail = data["item"] as? JsonObject
+            ?: throw ApiException(-32700, "浏览响应 item 格式错误", data)
+        if (detail.obj("basic").number("comment_type") == 12L) {
+            // An album rid is not an opus id.
+            require(!byRid) { "动态标识缺失" }
+            return "article" to mapOf("id" to id, "type" to "opus")
+        }
+        // shortcut: the detail screen fetches again, reuse the response when route payloads can carry it.
+        return "dynamicDetail" to mapOf((if (byRid) "rid" else "id") to id)
+    }
+
+    private suspend fun resolveChatShare(card: ChatShareContent): Pair<String, Map<String, String>>? = when (card.source) {
+        2, 11 -> resolveDynamicId(requireNotNull(card.id) { "动态标识缺失" }, byRid = card.source == 2)
         5 -> {
             val aid = card.id?.toLongOrNull()?.takeIf { it > 0 }
             require(aid != null || card.bvid != null) { "null" }

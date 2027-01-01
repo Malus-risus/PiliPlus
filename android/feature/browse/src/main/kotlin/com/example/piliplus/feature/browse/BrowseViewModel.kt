@@ -2,6 +2,7 @@ package com.example.piliplus.feature.browse
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.network.ApiException
@@ -31,7 +32,7 @@ open class BrowseViewModel(
     private val currentMid: Long?,
     loadImmediately: Boolean = true,
 ) : ViewModel() {
-    private val arguments = arguments.toMap()
+    internal val arguments = arguments.toMap()
     // Only a watch-later tab owns a count. Search results have no tab label.
     private val laterTab = route == "later" && "viewed" in arguments
     private val initialFilters = when (route) {
@@ -72,7 +73,10 @@ open class BrowseViewModel(
     private val topicWrites = mutableMapOf<String, Job>()
     private val sectionGenerations = mutableMapOf<String, Int>()
     private var generation = 0
-    private var dynamicCommentsClosed = false
+    private val replyStore = if (route == "dynamicDetail") ViewModelStore() else null
+    internal var dynamicReplies: BrowseViewModel? = null
+        private set
+    private var subjectClosed = false
     private val mutableNavigation = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
     val navigation: StateFlow<Pair<String, Map<String, String>>?> = mutableNavigation.asStateFlow()
 
@@ -231,6 +235,7 @@ open class BrowseViewModel(
         sectionJobs.clear()
         generation += 1
         nextPage = 1
+        subjectClosed = false
         mutableState.update {
             it.copy(
                 loading = true, loadingMore = false, error = null, page = 1,
@@ -359,6 +364,7 @@ open class BrowseViewModel(
         loadJob = viewModelScope.launch {
             try {
                 val result = source.load(request)
+                ensureActive()
                 if (generation != requestGeneration) return@launch
                 failedCursor = null
                 // Equal posts and fold labels can occur on multiple pages. Keep identity out of navigation arguments.
@@ -380,6 +386,7 @@ open class BrowseViewModel(
                     }
                     return@launch
                 }
+                if (!append && replyStore != null) bindDynamicReplies(incoming.singleOrNull())
                 if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
@@ -454,21 +461,6 @@ open class BrowseViewModel(
                 if (route == "vote" && currentMid != null && result.header != null) {
                     loadSection("followeeVotes", request.copy(arguments = mapOf("id" to result.header.id)), append = false)
                 }
-                if (route == "dynamicDetail" && !append) {
-                    dynamicCommentsClosed = false
-                    val post = incoming.singleOrNull()?.takeIf { it.ownedDynamic(currentMid) } ?: return@launch
-                    val oid = post.raw.textAt("basic", "comment_id_str")
-                    val type = post.raw.textAt("basic", "comment_type")
-                    if (oid.isBlank() || (type.toIntOrNull() ?: 0) <= 0) return@launch
-                    try {
-                        val args = mapOf("oid" to oid, "type" to type)
-                        source.load(BrowseRequest("reply", args, emptyMap(), 1, emptyMap(), currentMid))
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (failure: Exception) {
-                        if (generation == requestGeneration) dynamicCommentsClosed = failure.commentsClosed()
-                    }
-                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -487,6 +479,7 @@ open class BrowseViewModel(
                     failedCursor = cursor.takeIf { append }
                     resumeThreadOnRetry = append && state.value.fetchingThread
                     val disabled = !append && replies && failure.commentsClosed()
+                    if (!append) subjectClosed = disabled
                     // CommonListController replaces the list with an error only on a failed refresh.
                     val replaceList = !append && (dynamicList || systemNotices || route in setOf(
                         "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
@@ -604,6 +597,7 @@ open class BrowseViewModel(
         viewModelScope.launch {
             try {
                 val target = source.resolveDestination(selected, currentMid)
+                ensureActive()
                 mutableState.update {
                     it.copy(busy = false, notice = if (target == null && selected.chatShare?.source != 5) "视频资源获取失败" else it.notice)
                 }
@@ -675,12 +669,32 @@ open class BrowseViewModel(
         mutableNavigation.value = "dynamicEditor" to mapOf("topicId" to id, "topicName" to name)
     }
 
+    private fun bindDynamicReplies(post: BrowseItem?, refresh: Boolean = true) {
+        val store = replyStore ?: return
+        val basic = post?.raw?.obj("basic")
+        val oid = basic?.number("comment_id_str") ?: 0L
+        val type = basic?.str("comment_type")?.toIntOrNull() ?: 0
+        val args = if (oid > 0 && type > 0) {
+            arguments.filterKeys { it in setOf("rootRpId", "secondRpId", "comment_root_id", "comment_secondary_id", "anchor") } +
+                mapOf("oid" to oid.toString(), "type" to type.toString())
+        } else null
+        val current = dynamicReplies
+        if (current?.arguments == args) {
+            if (refresh) current?.refresh()
+            return
+        }
+        store.clear()
+        dynamicReplies = args?.let {
+            ViewModelProvider(store, Factory(source, "reply", it, currentMid))[BrowseViewModel::class.java]
+        }
+    }
+
     internal fun editDynamic(item: BrowseItem) {
         val page = state.value
         if (route != "dynamicDetail" || !item.ownedDynamic(currentMid) || page.loading || page.busy ||
             page.items.none { it === item }) return
         try {
-            mutableNavigation.value = "dynamicEditor" to item.dynamicEditArgs(dynamicCommentsClosed)
+            mutableNavigation.value = "dynamicEditor" to item.dynamicEditArgs(dynamicReplies?.subjectClosed == true)
         } catch (failure: IllegalArgumentException) {
             mutableState.update { it.copy(notice = failure.message) }
         }
@@ -703,10 +717,11 @@ open class BrowseViewModel(
                 return@launch
             }
             if (updated == null || updated.id != id || !updated.ownedDynamic(currentMid)) return@launch
+            ensureActive()
+            if (version != generation || state.value.items.singleOrNull() !== post) return@launch
+            bindDynamicReplies(updated, refresh = false)
             mutableState.update { page ->
-                if (version == generation && page.items.singleOrNull() === post)
-                    page.copy(items = listOf(snapshotBrowseItem(updated)))
-                else page
+                page.copy(items = listOf(snapshotBrowseItem(updated)))
             }
         }
     }
@@ -733,6 +748,7 @@ open class BrowseViewModel(
     }
 
     override fun onCleared() {
+        replyStore?.clear()
         pendingCrop?.output?.delete()
         setReplyDraft(null)
         super.onCleared()

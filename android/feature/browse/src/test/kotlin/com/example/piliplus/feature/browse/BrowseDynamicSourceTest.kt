@@ -196,6 +196,30 @@ class BrowseDynamicSourceTest {
         assertEquals("原始错误", failure.message)
         assertEquals("denied", failure.payload!!.obj("data").str("reason"))
     }
+    @Test fun commentsOpenThePostOrOpusUnlessAFoldedLinkRequiresFreshDetail() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"item":{"basic":{"comment_type":12}}}}""",
+            """{"code":0,"data":{"item":$DYNAMIC}}""")
+        val id = "9007199254740993"
+        val args = mapOf("id" to id, "viewComment" to "true")
+        suspend fun comments(type: Int, node: String, kind: String = "DYNAMIC_TYPE_AV"): Pair<String, Map<String, String>>? {
+            val post = BrowseParsers.dynamic(Json.parseToJsonElement("""
+                {"id_str":"$id","type":"$kind","basic":{"comment_type":$type,"comment_id_str":"123"},
+                 "modules":{"module_dynamic":{"desc":{"rich_text_nodes":[$node]}}}}
+            """).jsonObject)
+            return fixture.browse.resolveDestination(post.copy(arguments = args), null)
+        }
+        val hidden = """{"type":"RICH_TEXT_NODE_TYPE_WEB"}"""
+        assertEquals("dynamicDetail" to args, comments(1, ""))
+        assertEquals("dynamicDetail" to args, comments(17, "", "DYNAMIC_TYPE_ARTICLE"))
+        assertEquals("article" to args + ("type" to "opus"), comments(12, hidden))
+        assertEquals("dynamicDetail" to args, comments(17, """{"type":"RICH_TEXT_NODE_TYPE_WEB","jump_url":"https://example.org"}"""))
+        assertTrue(fixture.requests.isEmpty())
+        assertEquals("article" to mapOf("id" to id, "type" to "opus"), comments(17, hidden))
+        assertEquals("dynamicDetail" to mapOf("id" to id),
+            comments(17, """{"type":"RICH_TEXT_NODE_TYPE_TEXT","orig_text":"网页链接"}"""))
+        assertEquals(listOf(id, id), fixture.requests.map { it.url.queryParameter("id") })
+    }
+
     @Test fun dynamicDetailLoadsItemByLongIdAndByRidWithoutLosingExactParameters() = runBlocking {
         val byId = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""")
         assertEquals("100", byId.source.load("dynamicDetail", request("dynamicDetail", mapOf("id" to "100")))

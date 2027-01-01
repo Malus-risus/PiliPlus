@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import android.content.res.Configuration
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animate
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -50,6 +52,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridS
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -65,6 +69,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ViewComfy
@@ -126,6 +132,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -211,6 +218,7 @@ fun BrowseScreen(
     onBack: (() -> Unit)? = null,
     replyPreamble: (@Composable () -> Unit)? = null,
     locateMainReply: Boolean = videoReplies,
+    replyModel: BrowseViewModel? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -299,7 +307,7 @@ fun BrowseScreen(
     val factory = remember(normalized, args, currentMid, source, publications) {
         BrowseViewModel.Factory(source, normalized, args, currentMid, publications)
     }
-    val vm: BrowseViewModel = viewModel(
+    val vm: BrowseViewModel = replyModel ?: viewModel(
         key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
             ":" + (sessionKey ?: System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source)),
         factory = factory,
@@ -353,6 +361,9 @@ fun BrowseScreen(
     }
     val weekly = normalized == "popularWeekly"
     val detailAuthor = if (dynamicDetail) state.items.firstOrNull { it.kind == BrowseKind.Dynamic } else null
+    val detailReplies = if (detailAuthor != null) vm.dynamicReplies else null
+    val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val detailScroll = if (detailReplies != null && !portrait) rememberScrollState() else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
     fun openThread(item: BrowseItem, child: String?) {
         val target = buildMap {
@@ -479,8 +490,11 @@ fun BrowseScreen(
                     expandedHeight = 56.dp,
                     title = {
                         val threshold = with(LocalDensity.current) { 55.dp.toPx() }
-                        val showAuthor by remember(listState, threshold) {
-                            derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > threshold }
+                        val showAuthor by remember(listState, detailScroll, threshold) {
+                            derivedStateOf {
+                                if (detailScroll != null) detailScroll.value > threshold
+                                else listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > threshold
+                            }
                         }
                         val alpha by animateFloatAsState(if (showAuthor) 1f else 0f, tween(300, easing = LinearEasing), label = "author")
                         detailAuthor?.let { item ->
@@ -521,6 +535,43 @@ fun BrowseScreen(
             } else if (normalized == "dynamicEditor") {
                 DynamicEditor(args, state, vm, navigate, publications, pickerResult, onPickerResultConsumed,
                     showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
+            } else if (detailAuthor != null && detailReplies != null) {
+                val post = detailAuthor
+                val author = post.raw.obj("modules").obj("module_author")
+                val replyArgs = detailReplies.arguments.toMutableMap().apply {
+                    if (author.number("mid") > 0) {
+                        put("uploaderMid", author.str("mid"))
+                        put("uploaderName", author.str("name"))
+                        put("uploaderFace", post.cover)
+                    }
+                }
+                var located by rememberSaveable(post.id) { mutableStateOf(false) }
+                LaunchedEffect(detailReplies) {
+                    if (!located && ("viewComment" in args || "rootRpId" in args || "comment_root_id" in args)) {
+                        if (portrait) listState.requestScrollToItem(1)
+                        located = true
+                    }
+                }
+                val panel: @Composable () -> Unit = {
+                    BrowseCard(post, normalized, currentMid, vm, navigate,
+                        onDynamicMore = { dynamicMenu = post }) { prompt = it }
+                }
+                val comments: @Composable (Modifier) -> Unit = { pane ->
+                    BrowseScreen("reply", replyArgs, navigate, api, currentMid, pane, source,
+                        showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                        listState = listState, searchSettings = searchSettings, searchFeedback = searchFeedback,
+                        sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
+                        locateMainReply = true, replyModel = detailReplies)
+                }
+                PullToRefreshBox(isRefreshing = state.loading, onRefresh = { vm.refresh() },
+                    modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                    if (detailScroll == null) comments(Modifier.fillMaxSize())
+                    else Row(Modifier.fillMaxSize()) {
+                        val ratio = vm.replySettings.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)
+                        Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
+                        comments(Modifier.weight(1f - ratio).fillMaxHeight())
+                    }
+                }
             } else {
                 val background = if (topicHeader != null) Modifier.topicBackground(topicScroll, padding) else Modifier
                 Column(background.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
@@ -704,7 +755,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                        if (weekly || normalized == "whisper" || replies && replyModel == null && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -1178,7 +1229,7 @@ private fun BrowseCard(
 ) {
     val clickable = if (item.destination != null &&
         !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
-        navigate(item.destination, item.arguments)
+        if (item.kind == BrowseKind.Dynamic) vm.open(item) else navigate(item.destination, item.arguments)
     } else Modifier
     val content: @Composable () -> Unit = {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1263,43 +1314,48 @@ private fun CardActions(
     navigate: (String, Map<String, String>) -> Unit,
     prompt: (ActionPrompt) -> Unit,
 ) {
+    if (entry.kind == BrowseKind.Dynamic) {
+        val modules = entry.raw.obj("modules")
+        val author = modules.obj("module_author")
+        val dynamic = modules.obj("module_dynamic")
+        val stats = modules.obj("module_stat")
+        val liked = entry.dynamicLike.flag("status") == true
+        val voteId = dynamic.textAt("additional", "vote", "vote_id")
+        if (voteId.isNotBlank()) {
+            AssistChip(onClick = { navigate("vote", mapOf("id" to voteId, "dynamicId" to entry.id)) }, label = { Text("投票") })
+        }
+        val bvid = dynamic.textAt("major", "archive", "bvid")
+        if (author.str("type") != "AUTHOR_TYPE_NORMAL" && author.str("mid").isNotBlank()) {
+            AssistChip(onClick = { navigate("member", mapOf("mid" to author.str("mid"))) }, label = { Text("UP 主") })
+        }
+        if (bvid.isNotBlank()) {
+            AssistChip(onClick = { navigate("video", mapOf("bvid" to bvid)) }, label = { Text("播放视频") })
+        }
+        Row(Modifier.fillMaxWidth()) {
+            ArticleStatButton("转发", Icons.Outlined.Share, stats.articleStat("forward"), Modifier.weight(1f)) {
+                navigate("dynamicEditor", mapOf("repostId" to entry.id))
+            }
+            if (route != "dynamicDetail" && entry.id.isNotBlank()) {
+                ArticleStatButton("评论", Icons.Outlined.ChatBubbleOutline, stats.articleStat("comment"), Modifier.weight(1f)) {
+                    vm.open(entry.copy(destination = "dynamicDetail", arguments = mapOf("id" to entry.id, "viewComment" to "true")))
+                }
+            }
+            TextButton(onClick = { vm.perform("likeDynamic", entry) }, modifier = Modifier.weight(1f),
+                enabled = "likeDynamic" in vm.capabilities) {
+                val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                    if (liked) "已赞" else "点赞", Modifier.size(16.dp), tint = color)
+                Spacer(Modifier.width(8.dp))
+                Text(entry.dynamicLike.str("count").toLongOrNull()?.let(::shortCount) ?: "点赞", color = color, maxLines = 1)
+            }
+        }
+        return
+    }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         when (entry.kind) {
             BrowseKind.Video -> {
                 item {
                     AssistChip(onClick = { vm.perform("addLater", entry) }, enabled = "addLater" in vm.capabilities, label = { Text("稍后看") })
-                }
-            }
-            BrowseKind.Dynamic -> {
-                val ownerMid = entry.raw.textAt("modules", "module_author", "mid")
-                val commentId = entry.raw.textAt("basic", "comment_id_str")
-                val commentType = entry.raw.textAt("basic", "comment_type")
-                val liked = entry.dynamicLike.flag("status") == true
-                item {
-                    TextButton(onClick = { vm.perform("likeDynamic", entry) }, enabled = "likeDynamic" in vm.capabilities) {
-                        val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                        Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                            if (liked) "已赞" else "点赞", Modifier.size(16.dp), tint = color)
-                        Spacer(Modifier.width(8.dp))
-                        Text(entry.dynamicLike.str("count").toLongOrNull()?.let(::shortCount) ?: "点赞", color = color)
-                    }
-                }
-                if (commentId.isNotBlank() && commentType.isNotBlank()) item {
-                    AssistChip(onClick = { navigate("reply", mapOf("oid" to commentId, "type" to commentType)) }, label = { Text("评论") })
-                }
-                if (ownerMid.isNotBlank() && entry.raw.obj("modules").obj("module_author").str("type") != "AUTHOR_TYPE_NORMAL") item {
-                    AssistChip(onClick = { navigate("member", mapOf("mid" to ownerMid)) }, label = { Text("UP 主") })
-                }
-                val bvid = entry.raw.textAt("modules", "module_dynamic", "major", "archive", "bvid")
-                if (bvid.isNotBlank()) item {
-                    AssistChip(onClick = { navigate("video", mapOf("bvid" to bvid)) }, label = { Text("播放视频") })
-                }
-                val voteId = entry.raw.textAt("modules", "module_dynamic", "additional", "vote", "vote_id")
-                if (voteId.isNotBlank()) item {
-                    AssistChip(onClick = { navigate("vote", mapOf("id" to voteId, "dynamicId" to entry.id)) }, label = { Text("投票") })
-                }
-                item {
-                    AssistChip(onClick = { navigate("dynamicEditor", mapOf("repostId" to entry.id)) }, label = { Text("转发") })
                 }
             }
             BrowseKind.Member -> {

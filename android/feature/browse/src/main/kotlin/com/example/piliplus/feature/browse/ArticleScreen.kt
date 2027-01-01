@@ -338,7 +338,7 @@ private fun ArticleMenuItem(label: String, icon: ImageVector, onClick: () -> Uni
 }
 
 @Composable
-private fun ArticleStatButton(
+internal fun ArticleStatButton(
     label: String, icon: ImageVector, stat: ArticleStatCount?, modifier: Modifier,
     enabled: Boolean = true, onClick: () -> Unit,
 ) {

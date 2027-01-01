@@ -371,6 +371,49 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun dynamicCommentActionKeepsThePostIdAndOpensTheEmbeddedRepliesOnce() {
+        val id = "9007199254740993"
+        val subject = mapOf("oid" to "123", "type" to "17")
+        val post = BrowseItem(id, "发布者", content = "动态内容", kind = BrowseKind.Dynamic,
+            destination = "dynamicDetail", arguments = mapOf("id" to id), raw = buildJsonObject {
+                put("basic", buildJsonObject { put("comment_id_str", "123"); put("comment_type", 17) })
+                put("modules", buildJsonObject {
+                    put("module_stat", buildJsonObject {
+                        put("comment", buildJsonObject { put("count", 32) })
+                        put("forward", buildJsonObject { put("count", 12000) })
+                    })
+                })
+            })
+        val calls = mutableListOf<BrowseRequest>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route != "reply") return BrowsePage(listOf(post))
+                calls += request
+                return BrowsePage(List(32) { index ->
+                    BrowseItem("${index + 1}", "读者", kind = BrowseKind.Reply, content = "动态评论 $index",
+                        arguments = subject + ("root" to (index + 1).toString()))
+                }, totalResults = 32)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                val page = remember { mutableStateOf("memberDynamics" to emptyMap<String, String>()) }
+                BrowseScreen(page.value.first, page.value.second, { name, args ->
+                    destinations += name to args
+                    page.value = name to args
+                }, api, dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false)
+            }
+        }
+        compose.onNodeWithText("1.2万").assertIsDisplayed()
+        compose.onNodeWithContentDescription("评论").performClick()
+        compose.onNodeWithText("动态评论 0").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("dynamicDetail" to mapOf("id" to id, "viewComment" to "true"), destinations.single())
+            assertEquals(subject, calls.single().arguments)
+        }
+    }
+
     @Test fun hiddenDynamicTailLoadsTheNextPageAndOnlyAppearsAfterUnfold() {
         val parent = BrowseItem("1", "原动态", kind = BrowseKind.Dynamic, raw = buildJsonObject {
             put("modules", buildJsonObject { put("module_fold", buildJsonObject {

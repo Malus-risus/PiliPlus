@@ -421,6 +421,40 @@ class BrowseViewModelTest {
         assertEquals(7, reads)
     }
 
+    @Test fun dynamicRepliesFollowTheSubjectAndKeepAnchorsForNonAuthors() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        var subject = "9007199254740993"
+        val anchors = mapOf("rootRpId" to "45", "secondRpId" to "46")
+        val detail = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "dynamicDetail") return BrowsePage(listOf(BrowseParsers.dynamic(
+                    kotlinx.serialization.json.Json.parseToJsonElement("""
+                        {"id_str":"52","basic":{"comment_id_str":"$subject","comment_type":17},
+                         "modules":{"module_author":{"mid":42}}}
+                    """) as JsonObject)))
+                requests += request
+                return BrowsePage(listOf(BrowseItem("45", "读者", content = subject, kind = BrowseKind.Reply)))
+            }
+        }, anchors + mapOf("id" to "52", "viewComment" to "true"), "dynamicDetail", mid = 7)
+        advanceUntilIdle()
+        val replies = checkNotNull(detail.dynamicReplies)
+        assertEquals("reply", requests.single().route)
+        assertEquals(anchors + mapOf("oid" to subject, "type" to "17"), requests.single().arguments)
+        assertEquals(subject, replies.state.value.items.single().content)
+        detail.editDynamic(detail.state.value.items.single())
+        assertNull(detail.navigation.value)
+        subject = "123"
+        detail.refresh()
+        advanceUntilIdle()
+        assertNotSame(replies, detail.dynamicReplies)
+        assertEquals(subject, detail.dynamicReplies?.state?.value?.items?.single()?.content)
+        subject = "0"
+        detail.refresh()
+        advanceUntilIdle()
+        assertNull(detail.dynamicReplies)
+        assertEquals(2, requests.size)
+    }
+
     @Test fun pendingAndSupersededCommentReadsDoNotRewriteAnEditor() = runTest(dispatcher) {
         val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
             {"id_str":"52","basic":{"comment_id_str":"123","comment_type":17},
