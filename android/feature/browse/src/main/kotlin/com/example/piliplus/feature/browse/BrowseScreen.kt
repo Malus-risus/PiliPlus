@@ -332,7 +332,7 @@ fun BrowseScreen(
     LaunchedEffect(vm, state.notice) {
         state.notice?.let {
             if ((replies || dynamicDetail || normalized == "dynamic" || normalized == "whisperDetail" ||
-                    normalized == "message" || normalized == "whisper") && searchFeedback != null) searchFeedback.showNotice(it)
+                    normalized == "message" || normalized == "whisper" || normalized == "vote") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
         }

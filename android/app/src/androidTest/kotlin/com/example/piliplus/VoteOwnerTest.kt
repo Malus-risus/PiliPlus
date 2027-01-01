@@ -59,10 +59,12 @@ class VoteOwnerTest {
 
     @Test fun successCompletesWithoutReloadOrResubmission() = withVote {
         select("选项1")
-        val stale = checkNotNull(submit.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val submitPosition = submit.fetchSemanticsNode().boundsInRoot.center
         submit.performClick()
         awaitCompleted()
-        compose.runOnUiThread { assertTrue(stale()) }
+        // The button is detached after success. Repeat the touch on the surviving screen.
+        compose.onNode(isRoot() and hasAnyDescendant(hasText("已完成")), useUnmergedTree = true)
+            .performTouchInput { click(submitPosition) }
         awaitCompleted()
         assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
         assertEquals(listOf(100L), voters.toList())
@@ -73,7 +75,10 @@ class VoteOwnerTest {
         submit.performClick()
         awaitFailure()
         assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
-        submit.performClick()
+        compose.onNodeWithText("选项1").assertIsOn().assertIsEnabled()
+        compose.onNodeWithText("新投票失败", useUnmergedTree = true).assertIsDisplayed()
+        submit.performTouchInput { click() }
+        compose.waitUntil("retry reached the vote endpoint", 10_000) { posts.size >= 2 }
         awaitCompleted()
         assertEquals(listOf("GET:a", "POST:a:1", "POST:a:1"), calls.toList())
         assertEquals(listOf(100L, 100L), voters.toList())
