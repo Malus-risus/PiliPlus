@@ -1239,8 +1239,10 @@ private fun DynamicEditor(
     var preview by remember { mutableStateOf<Int?>(null) }
     preview?.let { BrowseImagePreview(images, it) { preview = null } }
     if (addingVote && vote == null) {
+        val duration = rememberSaveable(vm) { defaultVoteDurationSeconds().toString() }
         ActionDialog(
-            ActionPrompt("createVote", "创建投票", fields = listOf("title" to "投票标题", "options" to "选项（每行一个）")),
+            ActionPrompt("createVote", "创建投票", fields = listOf("title" to "投票标题", "options" to "选项（每行一个）"),
+                values = mapOf("duration" to duration)),
             vm.capabilities, state.busy, onDismiss = { if (!state.busy) addingVote = false },
         ) { vm.perform("createVote", values = it) }
     }

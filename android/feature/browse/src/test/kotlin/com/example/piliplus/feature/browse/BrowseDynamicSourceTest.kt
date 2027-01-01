@@ -405,16 +405,42 @@ class BrowseDynamicSourceTest {
         assertTrue(invalid.requests.isEmpty())
     }
 
+    @Test fun voteDeadlineUsesTheSameLocalMinuteTomorrow() {
+        val opening = java.time.ZonedDateTime.parse("2026-03-07T12:34:12.500-05:00[America/New_York]")
+        assertEquals(82_787L, defaultVoteDurationSeconds(opening))
+        assertEquals(86_387L, defaultVoteDurationSeconds(opening.plusDays(1)))
+    }
+
     @Test fun removedVoteIsNotUpdatedWhenCreatingItsReplacement() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"vote_id":88}}""")
-        val original = mapOf("voteId" to "77", "title" to "动态标题")
-        val fields = mapOf("voteId" to "", "title" to "新投票", "options" to "甲\n乙")
+        val original = mapOf("voteId" to "77", "title" to "动态标题", "desc" to "旧说明",
+            "type" to "1", "choice_cnt" to "2", "duration" to "5")
+        val fields = mapOf("title" to " 新投票 ", "options" to " 甲\n乙 ")
         val result = fixture.source.perform(BrowseAction("createVote", "dynamicEditor", original,
             values = fields, currentMid = 42L))
-        assertEquals("88" to "新投票", result.createdVote)
+        assertEquals("88" to " 新投票 ", result.createdVote)
         val sent = fixture.requests.single()
         assertEquals(BiliEndpoints.createVote, sent.url.encodedPath)
-        assertFalse("vote_id" in json(sent).obj("vote_info"))
+        val info = json(sent).obj("vote_info")
+        assertFalse("vote_id" in info)
+        assertEquals(" 新投票 ", info.str("title"))
+        assertEquals("", info.str("desc"))
+        assertEquals(0L, info.number("type"))
+        assertEquals(1L, info.number("choice_cnt"))
+        assertTrue(info.number("duration") > 5)
+        assertEquals(listOf(" 甲", "乙 "), info.list("options").map { it.str("opt_desc") })
+    }
+
+    @Test fun voteUpdateRequiresAnExplicitIdAndNeverDropsAnEmptyOption() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_id":88}}""")
+        val action = BrowseAction("createVote", "dynamicEditor", mapOf("voteId" to "77"),
+            values = mapOf("voteId" to "88", "title" to "标题", "options" to "甲\n\n乙"), currentMid = 42L)
+        assertTrue(runCatching { fixture.source.perform(action) }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(fixture.requests.isEmpty())
+        fixture.source.perform(action.copy(values = action.values + ("options" to "甲\n乙")))
+        val sent = fixture.requests.single()
+        assertEquals(BiliEndpoints.updateVote, sent.url.encodedPath)
+        assertEquals(88L, json(sent).obj("vote_info").number("vote_id"))
     }
 
     @Test fun publishDynamicPostsDynReqWithTopicVoteFlagsAndEditWbiParameters() = runBlocking {

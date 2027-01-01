@@ -7,6 +7,8 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import java.time.Duration
+import java.time.ZonedDateTime
 import java.util.concurrent.ThreadLocalRandom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -21,6 +23,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
+
+internal fun defaultVoteDurationSeconds(now: ZonedDateTime = ZonedDateTime.now()): Long =
+    Duration.between(now, now.plusDays(1).withSecond(0).withNano(0)).seconds
 
 internal fun BrowseItem.ownedDynamic(mid: Long?): Boolean =
     kind == BrowseKind.Dynamic && id.isNotBlank() && mid != null && mid > 0 &&
@@ -449,26 +454,24 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     }
 
     private suspend fun createVote(action: BrowseAction): BrowseActionResult {
+        // The editor route describes the post, including any vote the author already removed.
         val values = action.values
-        val args = action.arguments
-        val title = values["title"].orEmpty().trim()
+        val title = values["title"].orEmpty()
         require(title.isNotBlank()) { "投票标题不能为空" }
-        val options = firstText(values["options"].orEmpty(), args["options"].orEmpty())
-            .lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+        val options = values["options"].orEmpty().lines()
         require(options.size >= 2) { "投票选项不能少于2项" }
         require(options.size <= 20) { "投票选项不能超过20项" }
+        require(options.all { it.isNotEmpty() }) { "投票选项不能为空" }
         val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
-        val type = firstText(values["type"].orEmpty(), args["type"].orEmpty()).trim().ifBlank { "0" }
+        val type = values["type"].orEmpty().trim().ifBlank { "0" }
             .toIntOrNull()?.takeIf { it == 0 || it == 1 } ?: throw IllegalArgumentException("无效的投票类型")
-        val choiceCount = firstText(
-            values["choice_cnt"].orEmpty(), values["choiceCnt"].orEmpty(),
-            args["choice_cnt"].orEmpty(), args["choiceCnt"].orEmpty(),
-        ).trim().ifBlank { "1" }.toIntOrNull()?.takeIf { it in 1..options.size }
+        val choiceCount = firstText(values["choice_cnt"].orEmpty(), values["choiceCnt"].orEmpty())
+            .trim().ifBlank { "1" }.toIntOrNull()?.takeIf { it in 1..options.size }
             ?: throw IllegalArgumentException("无效的投票选项数量")
-        val duration = firstText(values["duration"].orEmpty(), args["duration"].orEmpty()).trim()
-            .ifBlank { DEFAULT_VOTE_DURATION_SECONDS.toString() }.toIntOrNull()?.takeIf { it > 0 }
+        val duration = values["duration"].orEmpty().trim()
+            .ifBlank { defaultVoteDurationSeconds().toString() }.toIntOrNull()?.takeIf { it > 0 }
             ?: throw IllegalArgumentException("无效的投票时长")
-        val existingVote = pick(action, "voteId", "vote_id").trim().takeIf(String::isNotBlank)?.let {
+        val existingVote = (values["voteId"] ?: values["vote_id"]).orEmpty().trim().takeIf(String::isNotBlank)?.let {
             it.toLongOrNull()?.takeIf { value -> value > 0 } ?: throw IllegalArgumentException("无效的投票id")
         }
         val endpoint = if (existingVote == null) BiliEndpoints.createVote else BiliEndpoints.updateVote
@@ -476,7 +479,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val csrf = dynamicCsrf(api.session, BiliHttp.apiBaseUrl + endpoint, mid)
         val voteInfo = buildJsonObject {
             put("title", title)
-            put("desc", firstText(values["desc"].orEmpty(), args["desc"].orEmpty()))
+            put("desc", values["desc"].orEmpty())
             put("type", JsonPrimitive(type))
             put("choice_cnt", JsonPrimitive(choiceCount))
             put("duration", JsonPrimitive(duration))
@@ -767,7 +770,6 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     }
 
     private companion object {
-        const val DEFAULT_VOTE_DURATION_SECONDS = 86400
         val DYNAMIC_TYPES = setOf("all", "video", "pgc", "article", "up")
     }
 }

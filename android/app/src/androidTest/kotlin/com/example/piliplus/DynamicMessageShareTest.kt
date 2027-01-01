@@ -44,6 +44,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -212,7 +213,9 @@ class DynamicMessageShareTest {
         compose.runOnIdle {
             assertNull(destination)
             assertEquals(listOf("createVote", "createVote", "publishDynamic"), actions.map { it.name })
-            assertEquals("", actions.first().values["voteId"])
+            assertNull(actions.first().values["voteId"])
+            assertNull(actions.first().values["vote_id"])
+            assertTrue(actions.first().values.getValue("duration").toInt() > 0)
             assertEquals(actions.first().values, actions[1].values)
             assertEquals("新投票", actions[1].values["title"])
             assertEquals("甲\n乙", actions[1].values["options"])

@@ -864,11 +864,7 @@ open class BrowseViewModel(
             return
         }
         val draft = editor.value?.takeIf { name == "sendReply" && it.item?.id == item?.id }
-        val fields = when {
-            draft != null -> mapOf("message" to draft.message)
-            route == "dynamicEditor" && name == "createVote" -> values + ("voteId" to "")
-            else -> values.toMap()
-        }
+        val fields = if (draft != null) mapOf("message" to draft.message) else values.toMap()
         val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem), fields, currentMid,
             mentions = draft?.mentions.orEmpty(), pictureUris = draft?.pictures.orEmpty().toList(),
             syncToDynamic = draft?.sync == true, historyRows = viewed.map(::snapshotBrowseItem),
