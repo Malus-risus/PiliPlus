@@ -127,6 +127,12 @@ fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
     AsyncImage(model = url, contentDescription = null, modifier = modifier.clip(CircleShape), contentScale = ContentScale.Crop)
 }
 
+internal fun toggleVoteOption(votes: List<String>, id: String, limit: Int?): List<String> = when {
+    id in votes -> votes - id
+    limit != null && votes.size >= limit -> votes.drop(1) + id
+    else -> votes + id
+}
+
 /**
  * Public integration point. The default reader uses the supplied API and its bound account session.
  */
@@ -516,9 +522,8 @@ fun BrowseScreen(
                                     ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)
                                 } else if (normalized == "vote" && item.kind == BrowseKind.Vote) {
                                     OutlinedCard(Modifier.fillMaxWidth().clickable {
-                                        val limit = state.header?.raw?.number("choice_cnt", 1)?.toInt()?.coerceAtLeast(1) ?: 1
-                                        votes = if (item.id in votes) votes - item.id
-                                            else if (votes.size < limit) votes + item.id else votes
+                                        val limit = state.header?.raw?.str("choice_cnt")?.toIntOrNull()
+                                        votes = toggleVoteOption(votes, item.id, limit)
                                     }) {
                                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Checkbox(checked = item.id in votes, onCheckedChange = null)

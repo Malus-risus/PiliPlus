@@ -231,6 +231,23 @@ class BrowseDynamicSourceTest {
         assertEquals("100", form(delete)["dyn_id_str"])
     }
 
+    @Test fun voteSelectionReplacesTheOldestChoiceAndKeepsSubmissionOrder() = runBlocking {
+        val first = listOf("0")
+        assertEquals(listOf("1"), toggleVoteOption(first, "1", 1))
+        val both = toggleVoteOption(first, "1", null)
+        assertEquals(listOf("0", "1"), both)
+        val replaced = toggleVoteOption(both, "2", 2)
+        assertEquals(listOf("1", "2"), replaced)
+        val remaining = toggleVoteOption(replaced, "1", 2)
+        assertEquals(listOf("2"), remaining)
+        val reordered = toggleVoteOption(remaining, "1", 2)
+        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55}}}""")
+        fixture.source.perform(BrowseAction("vote", "vote", articleVoteArgs(55L),
+            values = mapOf("votes" to reordered.joinToString(",")), currentMid = 42L))
+        val body = json(fixture.requests.single())
+        assertEquals(listOf(2, 1), (body["votes"] as JsonArray).map { (it as JsonPrimitive).intOrNull })
+    }
+
     @Test fun articleVoteUsesZeroDynamicId() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55}}}""")
         fixture.source.perform(BrowseAction("vote", "vote", articleVoteArgs(55L),
