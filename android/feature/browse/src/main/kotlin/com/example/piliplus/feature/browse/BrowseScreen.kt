@@ -46,6 +46,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
@@ -568,6 +569,15 @@ fun BrowseScreen(
                                             })
                                             else -> null
                                         }, onMore = showMenu, prompt = ::requestAction)
+                                    }
+                                } else if (topicDetail && item.isTopicFold) {
+                                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
+                                        .clickable(enabled = !state.loading && !state.loadingMore && rows.lastOrNull() === item,
+                                            role = Role.Button) { vm.loadTopicFold(item) }
+                                        .padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically) {
+                                        Text(item.title)
+                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(22.dp))
                                     }
                                 } else if (normalized == "whisperDetail" && item.chatShare != null) {
                                     ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)

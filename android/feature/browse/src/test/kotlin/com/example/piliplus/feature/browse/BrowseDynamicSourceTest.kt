@@ -184,6 +184,24 @@ class BrowseDynamicSourceTest {
         assertTrue(page.hasMore)
     }
 
+    @Test fun topicFoldRequestsOnlyTheTopicAndItsCurrentSortAndParsesReturnedCards() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"topic_card_list":{"items":[{"fold_card_item":{"fold_count":2,"fold_desc":"展开"}}]}}}""",
+            """{"code":0,"data":{"topic_card_list":{"items":[{"dynamic_card_item":$DYNAMIC}]}}}""",
+        )
+        val initial = request("topic", mapOf("id" to "7"))
+        val fold = fixture.browse.load(initial).items.single()
+        assertTrue(fold.isTopicFold)
+        assertEquals("展开", fold.title)
+        val page = fixture.browse.load(initial.copy(filters = mapOf("sort_by" to "3"), cursor = mapOf("fold" to fold.id)))
+        val url = fixture.requests.last().url
+        assertEquals(BiliEndpoints.topicFold, url.encodedPath)
+        assertEquals("7", url.queryParameter("topic_id"))
+        assertEquals("3", url.queryParameter("sort_by"))
+        assertTrue(listOf("offset", "page_size", "source", "features").none { it in url.queryParameterNames })
+        assertEquals(BrowseKind.Dynamic, page.items.single().kind)
+    }
+
     @Test fun topicSearchUsesRecommendationsWithoutKeywordAndPagedPubSearchWithKeyword() = runBlocking {
         val recommended = Fixture("""{"code":0,"data":{"topic_items":[{"id":7,"name":"话题"}]}}""")
         val first = recommended.source.load("topicSearch", request("topicSearch"))

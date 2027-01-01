@@ -91,6 +91,52 @@ class BrowseViewModelTest {
         assertEquals("账号未登录", guest.state.value.notice)
     }
 
+    @Test fun topicFoldRetriesOnlyTheCurrentTailAndCannotReplaceANewerSort() = runTest(dispatcher) {
+        val fold = BrowseItem("tail", "展开", kind = BrowseKind.Text,
+            raw = JsonObject(mapOf("fold_card_item" to JsonObject(emptyMap()))))
+        var reads = 0
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if ("fold" !in request.cursor) {
+                    val sort = request.filters["sort_by"]?.toInt() ?: 3
+                    return BrowsePage(listOf(BrowseItem("post", "排序$sort"), fold), topicSortBy = sort)
+                }
+                assertEquals("3", request.filters["sort_by"])
+                when (++reads) {
+                    1 -> error("加载失败")
+                    2 -> return BrowsePage(emptyList())
+                    4 -> withContext(NonCancellable) { delay(500) }
+                }
+                return BrowsePage(listOf(BrowseItem("extra", "已展开")))
+            }
+        }, mapOf("id" to "7"), "topic")
+        advanceUntilIdle()
+        val tail = model.state.value.items.last()
+        repeat(2) {
+            model.loadTopicFold(tail)
+            model.loadTopicFold(tail)
+            advanceUntilIdle()
+            assertEquals(fold, model.state.value.items.last())
+            assertFalse(model.state.value.loadingMore)
+            assertNull(model.state.value.error)
+        }
+        model.loadTopicFold(tail)
+        advanceUntilIdle()
+        assertEquals(listOf("排序3", "已展开"), model.state.value.items.map { it.title })
+        assertEquals("3", model.state.value.filters["sort_by"])
+        assertEquals(1, model.state.value.page)
+        model.refresh()
+        advanceUntilIdle()
+        model.loadTopicFold(tail)
+        assertFalse(model.state.value.loadingMore)
+        model.loadTopicFold(model.state.value.items.last())
+        runCurrent()
+        model.filters(mapOf("sort_by" to "2"))
+        advanceUntilIdle()
+        assertEquals(4, reads)
+        assertEquals(listOf("排序2", "展开"), model.state.value.items.map { it.title })
+    }
+
     @Test fun repostEditorUsesOnlyTheAuthorsTextAndChecksTheOriginalReplySubject() = runTest(dispatcher) {
         val raw = kotlinx.serialization.json.Json.parseToJsonElement("""
             {"id_str":"52","orig":{"id_str":"51","modules":{"module_dynamic":{"desc":{"text":"被转发正文"}}}},

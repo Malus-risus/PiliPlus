@@ -152,6 +152,8 @@ internal fun BrowseItem.canVote(nowSeconds: Long) =
 internal fun Map<String, String>.topicId() =
     firstText(get("id").orEmpty(), get("topicId").orEmpty(), get("topic_id").orEmpty()).trim()
 
+internal val BrowseItem.isTopicFold get() = kind == BrowseKind.Text && raw["fold_card_item"] is JsonObject
+
 internal class BrowseDynamicSource(private val repository: BiliRepository) {
     val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
     val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote")
@@ -233,21 +235,25 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val sortBy = request.parameters["sort_by"]?.trim().orEmpty().ifBlank { "0" }
             .toIntOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException("无效的排序方式")
         val offset = request.cursor["offset"].orEmpty().trim()
+        val fold = "fold" in request.cursor
         val parameters = buildMap<String, Any?> {
             put("topic_id", topicId)
             put("sort_by", sortBy)
-            if (offset.isNotBlank()) put("offset", offset)
-            put("page_size", 20)
-            put("source", "Web")
-            put("features", BiliRepository.DYNAMIC_FEATURES)
+            if (!fold) {
+                if (offset.isNotBlank()) put("offset", offset)
+                put("page_size", 20)
+                put("source", "Web")
+                put("features", BiliRepository.DYNAMIC_FEATURES)
+            }
         }
-        val data = repository.api.get(BiliEndpoints.topicFeed, parameters)
+        val data = repository.api.get(if (fold) BiliEndpoints.topicFold else BiliEndpoints.topicFeed, parameters)
         val list = when (val value = data["topic_card_list"]) {
             null, JsonNull -> return BrowsePage(emptyList())
             is JsonObject -> value
             else -> throw ApiException(-32700, "浏览响应 topic_card_list 格式错误", data)
         }
         val items = BrowseParsers.objects(list, "items").mapNotNull(::topicFeedItem)
+        if (fold) return BrowsePage(items)
         val sort = list.obj("topic_sort_by_conf")
         val options = sort.list("all_sort_by").mapNotNull { option ->
             val value = option.str("sort_by").toIntOrNull()?.takeIf { it >= 0 } ?: return@mapNotNull null

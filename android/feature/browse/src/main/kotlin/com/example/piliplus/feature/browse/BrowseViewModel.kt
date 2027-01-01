@@ -302,6 +302,12 @@ open class BrowseViewModel(
         appendPage(mapOf("fold" to token))
     }
 
+    internal fun loadTopicFold(item: BrowseItem) {
+        if (route == "topic" && item.isTopicFold && state.value.items.lastOrNull() === item) {
+            appendPage(mapOf("fold" to item.id))
+        }
+    }
+
     private fun appendPage(cursor: Map<String, String>) {
         val current = state.value
         if (current.loading || current.loadingMore || current.showThread || current.threadConfirmation) return
@@ -316,12 +322,23 @@ open class BrowseViewModel(
         val request = request(page, cursor)
         val replies = route == "reply" || route == "replyDetail"
         val folded = replies && "fold" in cursor
+        val topicFold = route == "topic" && "fold" in cursor
         val folder = route == "favoriteFolder"
         loadJob = viewModelScope.launch {
             try {
                 val result = source.load(request)
                 if (generation != requestGeneration) return@launch
                 failedCursor = null
+                if (topicFold) {
+                    // Expanding the tail does not advance the feed cursor or change its sort.
+                    val rows = result.items.map(::snapshotBrowseItem)
+                    mutableState.update { old ->
+                        val tail = old.items.lastOrNull()
+                        val replace = rows.isNotEmpty() && tail?.isTopicFold == true && tail.id == cursor["fold"]
+                        old.copy(loadingMore = false, items = if (replace) old.items.dropLast(1) + rows else old.items)
+                    }
+                    return@launch
+                }
                 if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
                 val incoming = result.items.map { item ->
                     val row = snapshotBrowseItem(item)
@@ -421,7 +438,7 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (folder || route == "favorite" || route == "blacklist" || route == "later" ||
+                if (append && (topicFold || folder || route == "favorite" || route == "blacklist" || route == "later" ||
                         route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
