@@ -336,6 +336,52 @@ class LegacyHistoryResetTest {
         }
     }
 
+    @Test fun duplicateSearchesAfterHiveRepairMatchAnUninterruptedImport() = runBlocking {
+        val newer = int(3) + "new".encodeToByteArray()
+        val older = int(3) + "old".encodeToByteArray()
+        val source = frame("cacheList", byteArrayOf(9) + int(3) + newer + older + newer)
+        val original = listOf("new", "old", "new")
+        val normal = mutableListOf<List<String>>()
+        withSearchHive { context, search ->
+            search.writeBytes(source)
+            withHistory(context) { history, migrator, _ ->
+                assertTrue(migrator.migrate().isEmpty())
+                assertEquals(original, history.searches.first().map { it.term })
+                repeat(2) {
+                    history.addSearch("new")
+                    normal.add(history.searches.first().map { it.term })
+                    assertTrue(history.deleteSearch("new"))
+                    normal.add(history.searches.first().map { it.term })
+                }
+            }
+        }
+        assertEquals(listOf(original, listOf("old", "new"), listOf("new", "old"), listOf("old")), normal)
+
+        for (step in 1..normal.size) {
+            val beforeRetry = if (step % 2 == 1) listOf("new") else emptyList()
+            checkSearchRetry(old = source, beforeRetry = beforeRetry, afterRetry = normal[step - 1]) { history, db, _ ->
+                if (step >= 2) assertTrue(history.deleteSearch("new"))
+                if (step >= 3) assertTrue(history.addSearch("new"))
+                if (step >= 4) assertTrue(history.deleteSearch("new"))
+                assertEquals(step / 2, db.legacyImportDao().deletedKeys("historyword").size)
+            }
+        }
+    }
+
+    private suspend fun withSearchHive(block: suspend (Context, File) -> Unit) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val fixture = "search-retry-${UUID.randomUUID()}"
+        val files = temporary.newFolder(fixture)
+        val context = historyContext(app, files)
+        val search = files.resolve("hive").apply { check(mkdir()) }.resolve("historyword.hive")
+        try {
+            block(context, search)
+        } finally {
+            app.deleteDatabase("$fixture.db")
+            app.deleteSharedPreferences("$fixture-compose-danmaku-rules")
+        }
+    }
+
     private suspend fun checkSearchRetry(
         replacement: List<String>? = null,
         old: ByteArray = oldSearchFrame(),
@@ -343,13 +389,8 @@ class LegacyHistoryResetTest {
         afterRetry: List<String> = replacement ?: listOf("new", "old"),
         edit: suspend (LocalHistoryRepository, PiliDatabase, LocalHistoryRepository.HistoryOperation) -> Unit,
     ) {
-        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val fixture = "search-retry-${UUID.randomUUID()}"
-        val files = temporary.newFolder(fixture)
-        val context = historyContext(app, files)
-        val search = files.resolve("hive").apply { check(mkdir()) }.resolve("historyword.hive")
-        search.writeBytes(old.copyOf(old.size - 1))
-        try {
+        withSearchHive { context, search ->
+            search.writeBytes(old.copyOf(old.size - 1))
             withHistory(context) { history, migrator, db ->
                 assertEquals("historyword", migrator.migrate().single().box)
                 val beforeAdd = history.acceptOperation()
@@ -361,15 +402,14 @@ class LegacyHistoryResetTest {
                 assertEquals(beforeRetry, history.searches.first().map { it.term })
             }
             search.writeBytes(old)
-            withHistory(context) { history, migrator, db ->
-                assertTrue(migrator.migrate().isEmpty())
-                assertEquals(afterRetry, history.searches.first().map { it.term })
-                assertTrue(db.legacyImportDao().completed("historyword"))
-                assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
+            repeat(2) {
+                withHistory(context) { history, migrator, db ->
+                    assertTrue(migrator.migrate().isEmpty())
+                    assertEquals(afterRetry, history.searches.first().map { it.term })
+                    assertTrue(db.legacyImportDao().completed("historyword"))
+                    assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
+                }
             }
-        } finally {
-            app.deleteDatabase("$fixture.db")
-            app.deleteSharedPreferences("$fixture-compose-danmaku-rules")
         }
     }
 

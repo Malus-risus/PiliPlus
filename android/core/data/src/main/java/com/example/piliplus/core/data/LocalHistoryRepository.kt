@@ -9,6 +9,7 @@ import com.example.piliplus.core.network.ReplyHistoryWrite
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -186,7 +187,10 @@ class LocalHistoryRepository(
 
     private suspend fun rememberDeletion(source: String, key: String) {
         if (source in pendingImports && !legacy.completed(source)) {
-            legacy.complete(LegacyImport(deletedKey(source, key)))
+            val receipt = deletedKey(source, key)
+            // A term can be searched and deleted again before Hive recovers.
+            val repeated = source == "historyword" && legacy.completed(receipt)
+            legacy.complete(LegacyImport(if (repeated) "$receipt#${UUID.randomUUID()}" else receipt))
         }
     }
 
@@ -203,10 +207,15 @@ class LocalHistoryRepository(
             if (!legacy.completed("historyword")) {
                 if (terms.isNotEmpty()) {
                     val existing = dao.listSearches()
-                    val existingTerms = existing.mapTo(mutableSetOf()) { it.term }
-                    // Older Room used a term key with INSERT IGNORE: a retried import must not duplicate existing rows.
-                    val deleted = legacy.deletedKeys("historyword").toHashSet()
-                    val missing = terms.filterNot { it in existingTerms || (deleted.isNotEmpty() && deletedKey("historyword", it) in deleted) }
+                    // Each native row or deletion consumes only the first remaining match, including old unsuffixed receipts.
+                    val skip = legacy.deletedKeys("historyword").groupingBy { it.substringBefore('#') }.eachCountTo(mutableMapOf())
+                    existing.groupingBy { deletedKey("historyword", it.term) }.eachCountTo(skip)
+                    val missing = if (skip.isEmpty()) terms else terms.filter { term ->
+                        val key = deletedKey("historyword", term)
+                        val count = skip[key] ?: 0
+                        if (count > 0) skip[key] = count - 1
+                        count == 0
+                    }
                     if (missing.isNotEmpty()) {
                         dao.importSearches(legacySearchRecords(missing, existing.lastOrNull()?.searchedAt ?: System.currentTimeMillis()))
                     }
