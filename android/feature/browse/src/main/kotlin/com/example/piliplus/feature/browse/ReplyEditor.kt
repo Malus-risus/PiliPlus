@@ -159,7 +159,7 @@ internal fun ReplyEditor(
         val panelFocus = remember(panel) {
             if (panel == ReplyPanel.More || panel == ReplyPanel.Emote) FocusRequester() else null
         }
-        PublishKeyboardEffect(focus, panelFocus, showKeyboard = panel == ReplyPanel.Keyboard)
+        PublishKeyboardEffect(focus, panelFocus, showKeyboard = panel == ReplyPanel.Keyboard, pickerOpen = panel == ReplyPanel.Mention)
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
             vm.closeReplyEditor()
         }.safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
