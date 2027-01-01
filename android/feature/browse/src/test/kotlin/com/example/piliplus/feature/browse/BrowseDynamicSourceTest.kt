@@ -197,6 +197,23 @@ class BrowseDynamicSourceTest {
         assertFalse(second.hasMore)
     }
 
+    @Test fun emptyEditorSearchUsesPublishTopicsAndStopsOnAnEmptyContinuation() = runBlocking {
+        val picker = Fixture(
+            """{"code":0,"data":{"topic_items":[{"id":8,"name":"结果"}],"page_info":{"has_more":true}}}""",
+            """{"code":0,"data":{"topic_items":[],"page_info":{"has_more":true}}}""",
+        )
+        val args = mapOf("returnTo" to "dynamicEditor")
+        val page = picker.source.load("topicSearch", request("topicSearch", args))
+        val first = picker.requests.single().url
+        assertEquals(BiliEndpoints.topicPubSearch, first.newBuilder().query(null).build().toString())
+        assertEquals("", first.queryParameter("keywords"))
+        assertEquals("", first.queryParameter("content"))
+        assertTrue(page.hasMore)
+        val end = picker.source.load("topicSearch", request("topicSearch", args, page = 2, cursor = page.cursor))
+        assertEquals("20", picker.requests.last().url.queryParameter("offset"))
+        assertFalse(end.hasMore)
+    }
+
     @Test fun voteLoadsSeparatedVoteInfoAndRejectsMissingId() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"title":"投票","desc":"说明","choice_cnt":2,"options":[{"opt_idx":0,"opt_desc":"甲","cnt":2},{"opt_idx":1,"opt_desc":"乙","cnt":3}]},"my_votes":[0]}}""")
         val page = fixture.source.load("vote", request("vote", mapOf("id" to "55")))

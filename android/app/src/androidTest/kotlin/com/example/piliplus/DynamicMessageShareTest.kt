@@ -97,11 +97,13 @@ class DynamicMessageShareTest {
         }
         val args = mapOf("title" to "稿件标题", "text" to "正文", "private" to "1", "closeComments" to "1",
             "voteId" to "77", "voteTitle" to "旧投票")
+        val selected = mutableStateOf<Map<String, String>?>(null)
         val api = BiliApiClient(baseUrl = "https://example.invalid/")
         compose.setContent {
             MaterialTheme {
                 BrowseScreen("dynamicEditor", args, { name, values -> destination = name to values },
-                    api, currentMid = 42L, dataSource = source, showTopBar = false)
+                    api, currentMid = 42L, dataSource = source, showTopBar = false,
+                    pickerResult = selected.value, onPickerResultConsumed = { selected.value = null })
             }
         }
         fun click(label: String) {
@@ -117,6 +119,13 @@ class DynamicMessageShareTest {
         compose.onNodeWithText("甲\n乙").assertIsDisplayed()
         compose.onNodeWithText("确认").performClick()
         compose.onNodeWithText("创建投票").assertDoesNotExist()
+        click("添加话题")
+        compose.runOnIdle {
+            assertEquals("topicSearch" to mapOf("returnTo" to "dynamicEditor"), destination)
+            destination = null
+            selected.value = mapOf("topicId" to "7", "topicName" to "话题")
+        }
+        compose.onNodeWithText("#话题").assertIsDisplayed()
         click("发布")
         compose.runOnIdle {
             assertNull(destination)
@@ -126,6 +135,9 @@ class DynamicMessageShareTest {
             assertEquals("新投票", actions[1].values["title"])
             assertEquals("甲\n乙", actions[1].values["options"])
             val published = actions.last().values
+            assertNull(selected.value)
+            assertEquals("7", published["topicId"])
+            assertEquals("话题", published["topicName"])
             for ((key, value) in args + mapOf("voteId" to "88", "voteTitle" to "新投票")) {
                 assertEquals(key, value, published[key])
             }

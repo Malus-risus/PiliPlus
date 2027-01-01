@@ -218,8 +218,8 @@ class BrowseNavigationTest {
         compose.setContent {
             MaterialTheme {
                 BrowseScreen("/fav", emptyMap(), { route, args -> destinations += route to args }, api,
-                    currentMid = 42L, dataSource = data, showTopBar = false, folderResult = result.value,
-                    onFolderResultConsumed = { result.value = null })
+                    currentMid = 42L, dataSource = data, showTopBar = false, pickerResult = result.value,
+                    onPickerResultConsumed = { result.value = null })
             }
         }
         compose.onNodeWithText("我的收藏").assertIsDisplayed()

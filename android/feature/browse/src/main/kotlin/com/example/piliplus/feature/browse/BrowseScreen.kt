@@ -167,8 +167,8 @@ fun BrowseScreen(
     replyOrigin: Map<String, String> = args,
     onOpenVideoThread: ((Map<String, String>) -> Unit)? = null,
     dismissVideoThread: (() -> Unit)? = null,
-    folderResult: Map<String, String>? = null,
-    onFolderResultConsumed: () -> Unit = {},
+    pickerResult: Map<String, String>? = null,
+    onPickerResultConsumed: () -> Unit = {},
     smallCardWidth: Float = 240f,
     publications: DynamicPublications? = null,
     refreshDisplacement: Float = 20f,
@@ -190,7 +190,7 @@ fun BrowseScreen(
     if (normalized == "favorite") {
         key(currentMid, args, sessionKey) {
             FavoriteScreen(args, navigate, api, currentMid, dataSource, modifier, searchFeedback, smallCardWidth,
-                refreshDisplacement, folderImage, folderResult, onFolderResultConsumed, sessionKey)
+                refreshDisplacement, folderImage, pickerResult, onPickerResultConsumed, sessionKey)
         }
         return
     }
@@ -210,7 +210,7 @@ fun BrowseScreen(
     }
     if (normalized == "favoriteFolder") {
         FavoriteFolderScreen(args, navigate, api, currentMid, dataSource, modifier, searchSettings, searchFeedback,
-            enablePlayAll, smallCardWidth, folderResult, onFolderResultConsumed, publications, sessionKey)
+            enablePlayAll, smallCardWidth, pickerResult, onPickerResultConsumed, publications, sessionKey)
         return
     }
     val source = remember(api, dataSource) {
@@ -240,9 +240,7 @@ fun BrowseScreen(
             if (published.isNotEmpty() && vm.insertPublishedDynamics(published)) publications.inserted(published)
         }
     }
-    LaunchedEffect(vm, folderResult, state.loading, state.loadingMore, state.header != null) {
-        if (folderResult != null && vm.applyFavoriteFolderResult(folderResult)) onFolderResultConsumed()
-    }
+    val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
     val detail = normalized == "replyDetail"
     val mainReplies = normalized == "reply"
     val replies = detail || mainReplies
@@ -409,12 +407,14 @@ fun BrowseScreen(
             if (normalized == "message" && args["type"] == "sys") {
                 SystemNoticeList(state, vm, listState, navigate, Modifier.padding(padding).consumeWindowInsets(padding))
             } else if (normalized == "dynamicEditor") {
-                DynamicEditor(args, state, vm, navigate, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
+                DynamicEditor(args, state, vm, navigate, pickerResult, onPickerResultConsumed,
+                    showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
-                    if (normalized != "whisper" && normalized != "vote") BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks,
-                        showRefreshControl && !homeFeed && !replies && !weekly) { prompt = it }
+                    if (normalized != "whisper" && normalized != "vote") BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
+                        showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic,
+                        listState.takeIf { pickingTopic }) { prompt = it }
                     if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
                         BrowseFeedList(normalized, state, vm, navigate, listState,
@@ -551,8 +551,8 @@ fun BrowseScreen(
                                         }
                                     }
                                 } else {
-                                    val displayItem = if (normalized == "topicSearch" && args["returnTo"] == "dynamicEditor" && item.kind == BrowseKind.Topic) {
-                                        item.copy(destination = "dynamicEditor", arguments = args + mapOf(
+                                    val displayItem = if (pickingTopic && item.kind == BrowseKind.Topic) {
+                                        item.copy(destination = "back", arguments = mapOf(
                                             "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
                                         ))
                                     } else item
@@ -593,7 +593,9 @@ fun BrowseScreen(
                                 }
                             } else if (state.hasMore && !state.loading && state.error == null) {
                                 item(key = "more") {
-                                    OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
+                                    if (pickingTopic && state.items.isNotEmpty()) {
+                                        LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
+                                    } else OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
                                 }
                             } else if (!weekly && normalized != "vote" && state.items.isNotEmpty() && state.error == null) {
                                 item(key = "end") {
@@ -908,6 +910,7 @@ private fun BrowseControls(
     showTopBar: Boolean,
     showRouteLinks: Boolean,
     showRefreshControl: Boolean,
+    topicPicker: LazyListState?,
     prompt: (ActionPrompt) -> Unit,
 ) {
     val links = when (route) {
@@ -933,14 +936,25 @@ private fun BrowseControls(
     val searchable = route in setOf("memberVideos", "topicSearch")
     if (searchable) {
         var query by rememberSaveable(route, args["keyword"]) { mutableStateOf(args["keyword"].orEmpty()) }
+        if (topicPicker != null) LaunchedEffect(vm, query) {
+            if (query != state.filters["keyword"].orEmpty()) {
+                if (query.isNotEmpty()) kotlinx.coroutines.delay(300)
+                vm.filters(mapOf("keyword" to query))
+                topicPicker.scrollToItem(0)
+            }
+        }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 query, { query = it }, Modifier.weight(1f),
-                label = { Text("关键词") },
+                label = { Text(if (topicPicker != null) "搜索话题" else "关键词") },
+                trailingIcon = if (topicPicker != null && query.isNotEmpty()) {
+                    { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "清空") } }
+                } else null,
                 singleLine = true, keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { vm.filters(mapOf("keyword" to query.trim())) }),
+                keyboardActions = if (topicPicker == null) KeyboardActions(onSearch = { vm.filters(mapOf("keyword" to query.trim())) })
+                    else KeyboardActions.Default,
             )
-            TextButton(onClick = { vm.filters(mapOf("keyword" to query.trim())) }) { Text("搜索") }
+            if (topicPicker == null) TextButton(onClick = { vm.filters(mapOf("keyword" to query.trim())) }) { Text("搜索") }
         }
     }
     when (route) {
@@ -1175,7 +1189,8 @@ private fun ActionDialog(
 @Composable
 private fun DynamicEditor(
     args: Map<String, String>, state: BrowseState, vm: BrowseViewModel,
-    navigate: (String, Map<String, String>) -> Unit, showTopBar: Boolean, modifier: Modifier,
+    navigate: (String, Map<String, String>) -> Unit,
+    topicResult: Map<String, String>?, onTopicConsumed: () -> Unit, showTopBar: Boolean, modifier: Modifier,
 ) {
     var text by rememberSaveable(args["id"]) { mutableStateOf(args["text"].orEmpty()) }
     var title by rememberSaveable(args["id"]) { mutableStateOf(args["title"].orEmpty()) }
@@ -1191,11 +1206,13 @@ private fun DynamicEditor(
             vm.capabilities, state.busy, onDismiss = { if (!state.busy) addingVote = false },
         ) { vm.perform("createVote", values = it) }
     }
-    fun draft() = args + mapOf(
-        "text" to text, "title" to title, "topicId" to topicId, "topicName" to topicName,
-        "voteId" to vote?.first.orEmpty(), "voteTitle" to vote?.second.orEmpty(),
-        "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
-    )
+    LaunchedEffect(topicResult) {
+        if (topicResult != null) {
+            topicId = topicResult.getValue("topicId")
+            topicName = topicResult.getValue("topicName")
+            onTopicConsumed()
+        }
+    }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showTopBar) item { Text(if (args["id"].isNullOrBlank()) "发布动态" else "编辑动态", style = MaterialTheme.typography.headlineSmall) }
         if (!args["repostId"].isNullOrBlank()) item {
@@ -1206,7 +1223,7 @@ private fun DynamicEditor(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
-                    onClick = { navigate("topicSearch", draft() + mapOf("returnTo" to "dynamicEditor")) },
+                    onClick = { navigate("topicSearch", mapOf("returnTo" to "dynamicEditor")) },
                     label = { Text(if (topicName.isBlank()) "添加话题" else "#" + topicName) },
                 )
                 if (topicId.isNotBlank()) TextButton(onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }

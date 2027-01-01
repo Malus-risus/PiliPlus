@@ -323,7 +323,7 @@ internal fun PiliPlusApp(
     val mainKey = main?.roleKey ?: graph.sessions.guestMainKey
     // Keep an in-progress picker across process recreation, but retire it on every live MAIN change.
     val folderOwner = "${main?.id}:${rememberSaveable(mainKey) { mainKey }}"
-    var folderResults by rememberSaveable(folderOwner) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
+    var pickerResults by rememberSaveable(folderOwner) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
     fun pop(stack: MutableList<NavKey>, result: Map<String, String> = emptyMap()) {
         val route = stack.last() as? AppRoute
         val caller = stack[stack.lastIndex - 1] as? AppRoute
@@ -333,9 +333,12 @@ internal fun PiliPlusApp(
                 caller.name in setOf("video", "audio")
             val browse = result.isNotEmpty() && (caller.name == "favorite" ||
                 route?.name == "createFav" && caller.name == "favoriteFolder")
-            if (picker || browse) {
+            val topic = route?.pickingDynamicTopic == true && route.mainOwnerKey == mainKey &&
+                caller.name == "dynamicEditor" && caller.mainOwnerKey == mainKey &&
+                result.keys == setOf("topicId", "topicName")
+            if (picker || browse || topic) {
                 if (!graph.sessions.ownsPage(mainKey)) return
-                folderResults = folderResults + ("$folderOwner:${caller.instanceId}" to result)
+                pickerResults = pickerResults + ("$folderOwner:${caller.instanceId}" to result)
             }
         }
         stack.removeAt(stack.lastIndex)
@@ -404,7 +407,7 @@ internal fun PiliPlusApp(
                 entryProvider = entryProvider<NavKey> {
                     entry<AppRoute> { route ->
                         val resultKey = "$folderOwner:${route.instanceId}"
-                        fun returnFolder(result: Map<String, String>) {
+                        fun returnResult(result: Map<String, String>) {
                             if (stack.lastOrNull() != route || stack.size < 2) return
                             pop(stack, result)
                         }
@@ -412,7 +415,8 @@ internal fun PiliPlusApp(
                         CompositionLocalProvider(LocalReplyReportPageActive provides active) {
                             AppDestination(
                                 route, graph, preferences, { name, args ->
-                                    if (route.name == "favoriteFolder" && name == "back" && "deletedFolderId" in args) returnFolder(args)
+                                    if (name == "back" && (route.pickingDynamicTopic ||
+                                            route.name == "favoriteFolder" && "deletedFolderId" in args)) returnResult(args)
                                     else navigate(name, args)
                                 }, back,
                                 stack.firstOrNull() == route, tab.route, feedback,
@@ -422,9 +426,9 @@ internal fun PiliPlusApp(
                                 roles = roles,
                                 publications = publications,
                                 folderOwner = folderOwner,
-                                folderResult = folderResults[resultKey],
-                                onFolderResultConsumed = { folderResults = folderResults - resultKey },
-                                onFolderSaved = { raw -> returnFolder(if (raw == null) emptyMap() else mapOf("folder" to raw)) },
+                                pickerResult = pickerResults[resultKey],
+                                onPickerResultConsumed = { pickerResults = pickerResults - resultKey },
+                                onFolderSaved = { raw -> returnResult(if (raw == null) emptyMap() else mapOf("folder" to raw)) },
                             )
                         }
                     }
@@ -608,8 +612,8 @@ private fun AppDestination(
     roles: Map<AccountRole, Account?>,
     publications: DynamicPublications,
     folderOwner: String,
-    folderResult: Map<String, String>?,
-    onFolderResultConsumed: () -> Unit,
+    pickerResult: Map<String, String>?,
+    onPickerResultConsumed: () -> Unit,
     onFolderSaved: (String?) -> Unit,
 ) {
     val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
@@ -806,8 +810,8 @@ private fun AppDestination(
                 },
                 courseImage = { url, modifier, avatar -> MineImage(url, images, modifier, avatar) },
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                folderResult = folderResult,
-                onFolderResultConsumed = onFolderResultConsumed,
+                folderResult = pickerResult,
+                onFolderResultConsumed = onPickerResultConsumed,
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
                 replies = { target, list, onCount, position, frame, openThread ->
@@ -880,8 +884,8 @@ private fun AppDestination(
                     ownsMain = ::isCurrentMain,
                     folderOwner = folderOwner,
                     onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                    folderResult = folderResult,
-                    onFolderResultConsumed = onFolderResultConsumed,
+                    folderResult = pickerResult,
+                    onFolderResultConsumed = onPickerResultConsumed,
                 )
             } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
             else AudioScreen(
@@ -894,8 +898,8 @@ private fun AppDestination(
                 ownsMain = ::isCurrentMain,
                 folderOwner = folderOwner,
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                folderResult = folderResult,
-                onFolderResultConsumed = onFolderResultConsumed,
+                folderResult = pickerResult,
+                onFolderResultConsumed = onPickerResultConsumed,
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
             )
         }
@@ -1104,8 +1108,8 @@ private fun AppDestination(
                                 preferences.long("reduceLuxColor", 0xffffffffL)), imageModifier, shape = shape)
                         },
                         publications = publications,
-                        folderResult = folderResult,
-                        onFolderResultConsumed = onFolderResultConsumed,
+                        pickerResult = pickerResult,
+                        onPickerResultConsumed = onPickerResultConsumed,
                         shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                         onBack = onBack,
                     )

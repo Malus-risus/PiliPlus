@@ -162,8 +162,10 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     }
 
     private suspend fun loadTopicSearch(request: BrowseRequest): BrowsePage {
-        val keyword = firstText(request.parameters["keyword"].orEmpty(), request.parameters["keywords"].orEmpty()).trim()
-        if (keyword.isBlank()) {
+        val picking = request.arguments["returnTo"] == "dynamicEditor"
+        val keyword = if (picking) request.parameters["keyword"].orEmpty()
+            else firstText(request.parameters["keyword"].orEmpty(), request.parameters["keywords"].orEmpty()).trim()
+        if (!picking && keyword.isBlank()) {
             val data = repository.api.get(
                 BiliEndpoints.dynTopicRcmd,
                 mapOf("source" to "Web", "page_size" to 25, "web_location" to 333.1365),
@@ -185,7 +187,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val data = repository.api.get(BiliEndpoints.topicPubSearch, parameters)
         val items = BrowseParsers.objects(data, "topic_items").map(BrowseParsers::topic)
-        val hasMore = data.obj("page_info").flag("has_more") ?: items.isNotEmpty()
+        val hasMore = items.isNotEmpty() && data.obj("page_info").flag("has_more") != false
         val next = if (hasMore) mapOf("offset" to (offset + 20).toString()) else emptyMap()
         return BrowsePage(items = items, cursor = next, hasMore = hasMore)
     }
