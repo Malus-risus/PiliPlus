@@ -56,6 +56,21 @@ class AccountScreenInstrumentedTest {
     @Before fun setUp() = fixture.start()
     @After fun tearDown() = fixture.close()
 
+    @Test fun conflictingFileCannotReplaceAnotherSavedAccountOrItsRoles() = runBlocking {
+        val sessions = fixture.sessions
+        val original = sessions.exportAccounts()
+        val roles = fixture.persistedRoles()
+        val binding = sessions.sessionFor(AccountRole.MAIN)
+        val pending = checkNotNull(fixture.model.importAccounts {
+            """{"200":{"cookies":{"DedeUserID":"100","SESSDATA":"invalid-file"},"type":[0]}}""".byteInputStream()
+        })
+        withTimeout(AccountTestFixture.TIMEOUT_MS) { pending.join() }
+        assertEquals("账号备份格式错误", fixture.model.state.value.error)
+        assertTrue(sessions.isCurrent(binding, AccountRole.MAIN))
+        assertTrue(original == sessions.exportAccounts())
+        assertEquals(roles, fixture.persistedRoles())
+    }
+
     @Test fun slowAccountFileCannotUndoDeletionOrANewerTemporaryGuest() = runBlocking {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

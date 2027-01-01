@@ -129,10 +129,12 @@ class LegacyHiveImporterTest {
         assertEquals("access-key", imported.accessKey)
         assertEquals("refresh-token", imported.refresh)
         assertEquals("buvid", imported.buvid)
+        assertNull(imported.expiresIn)
         assertEquals(JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(2))), result.preferences.setting["msgUnReadTypeV2"])
         assertEquals(LegacyHiveRuleFilter(listOf("ABC"), listOf("/^spam$/"), setOf("aabb")), result.boxes.getValue("localcache").entries["danmakuFilterRules"])
         val json = result.accountsJson().getValue("123").jsonObject
         assertEquals(JsonArray((0..3).map(::JsonPrimitive)), json["type"])
+        assertFalse(json.containsKey("expires_in"))
         assertEquals(JsonPrimitive("session-cookie"), json.getValue("cookies").jsonObject["SESSDATA"])
         assertFalse(imported.toString().contains("session-cookie"))
         assertFalse(result.toString().contains("refresh-token"))
@@ -243,6 +245,7 @@ class LegacyHiveImporterTest {
         val invalidFields = listOf(
             1 to integer(1), 2 to typed(3, byteArrayOf(1)), 4 to integer(1),
             3 to string("not-roles"), 3 to typed(6, intList(0)),
+            5 to string("1700000000"), 5 to typed(2, doubleBytes(1.5)),
         )
         for (field in invalidFields) {
             val result = LegacyHiveImporter.importBoxes(mapOf("account" to
@@ -270,17 +273,19 @@ class LegacyHiveImporterTest {
     @Test fun missingRolesAndNullableTokensKeepTheBaselineAccountJsonShape() {
         val record = fields(9, 0 to typed(40, map(
             string("DedeUserID") to string("123"), string("SESSDATA") to string("session"), string("future_cookie") to string("a=b+%20"),
-        )), 1 to typed(0), 2 to typed(0), 4 to typed(0))
+        )), 1 to typed(0), 2 to typed(0), 4 to typed(0), 5 to typed(0))
         val result = LegacyHiveImporter.importBoxes(mapOf("account" to frame("123", record)))
         val account = result.accounts.single()
         assertTrue(result.issues.isEmpty())
         assertTrue(account.types.isEmpty())
         assertEquals("a=b+%20", account.cookies["future_cookie"])
         assertNull(account.buvid)
+        assertNull(account.expiresIn)
         assertEquals(JsonArray(emptyList()), account.toJson()["type"])
         assertEquals(JsonNull, account.toJson()["accessKey"])
         assertEquals(JsonNull, account.toJson()["refresh"])
         assertFalse(account.toJson().containsKey("buvid"))
+        assertFalse(account.toJson().containsKey("expires_in"))
     }
 
     @Test fun corruptCrcStopsAtTheValidPrefixWithoutInventingLaterRecords() {
@@ -622,11 +627,19 @@ class LegacyHiveImporterTest {
 
     @Test fun missingAccountsPreserveExistingCredentialsAndAnonymousRoleAssignments() {
         val cookies = typed(40, map(string("DedeUserID") to string("456"), string("SESSDATA") to string("session")))
+        val expiresIn = 4_102_444_800L
         val data = LegacyHiveImporter.importBoxes(mapOf(
             "account" to frame("123", account(123, 0, 3)) +
-                frame("456", fields(9, 0 to cookies, 3 to typed(10, uint32(1) + typed(42, byteArrayOf(1))))),
+                frame("456", fields(
+                    9, 0 to cookies, 3 to typed(10, uint32(1) + typed(42, byteArrayOf(1))),
+                    5 to integer(expiresIn),
+                )),
         ))
+        assertTrue(data.issues.isEmpty())
+        assertEquals(expiresIn, data.accounts.single { it.mid == 456L }.expiresIn)
+        assertEquals(JsonPrimitive(expiresIn), data.accountsJson().getValue("456").jsonObject["expires_in"])
         val fresh = data.missingAccounts(emptyList(), "fallback")
+        assertEquals(JsonPrimitive(expiresIn), fresh.getValue("456").jsonObject["expires_in"])
         assertEquals(JsonPrimitive("buvid"), fresh.getValue("123").jsonObject["buvid"])
         assertEquals(JsonPrimitive("fallback"), fresh.getValue("456").jsonObject["buvid"])
         assertEquals(JsonArray(listOf(JsonPrimitive(1))), fresh.getValue("456").jsonObject["type"])
@@ -634,6 +647,7 @@ class LegacyHiveImporterTest {
         val missing = data.missingAccounts(listOf(existing), null)
         assertEquals(setOf("456"), missing.keys)
         assertEquals(JsonArray(emptyList()), missing.getValue("456").jsonObject["type"])
+        assertEquals(JsonPrimitive(expiresIn), missing.getValue("456").jsonObject["expires_in"])
         assertTrue(data.missingAccounts(listOf(existing, Account("456", 456, "saved")), null).isEmpty())
     }
 

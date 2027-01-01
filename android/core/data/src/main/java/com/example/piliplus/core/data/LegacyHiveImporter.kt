@@ -14,6 +14,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
 
+internal fun backupCookie(name: String, value: String): Cookie {
+    require(name.isNotEmpty() && name.all { it in '!'..'~' && it !in "()<>@,;:\\\"/[]?={}" })
+    require(value.all { it in ' '..'~' && it != ';' })
+    return Cookie.Builder().name(name).value(value).domain("bilibili.com").path("/").secure().build()
+}
+
+internal fun accountMid(text: String?): Long? =
+    text?.takeIf { it.all { char -> char in '0'..'9' } }?.toLongOrNull()
+
 data class LegacyHiveAccount(
     val mid: Long,
     val cookies: Map<String, String>,
@@ -23,6 +32,7 @@ data class LegacyHiveAccount(
     val types: Set<Int>,
     val name: String = "",
     val face: String = "",
+    val expiresIn: Long? = null, // Flutter stores an absolute Unix timestamp in seconds.
 ) {
     /** Same shape as LoginAccount.toJson() and SessionRepository.importAccounts(). */
     fun toJson(): JsonObject = buildJsonObject {
@@ -31,6 +41,7 @@ data class LegacyHiveAccount(
         put("refresh", refresh?.let(::JsonPrimitive) ?: JsonNull)
         buvid?.let { put("buvid", it) }
         put("type", JsonArray(types.sorted().map(::JsonPrimitive)))
+        expiresIn?.let { put("expires_in", it) }
         if (name.isNotEmpty()) put("name", name)
         if (face.isNotEmpty()) put("face", face)
     }
@@ -182,17 +193,10 @@ object LegacyHiveImporter {
         val rawCookies = record.fields[0] as? Map<*, *>
         require(rawCookies != null && rawCookies.all { it.key is String && it.value is String })
         val cookies = rawCookies.entries.associate { it.key as String to it.value as String }
-        cookies.forEach { (name, cookie) ->
-            require(name.isNotEmpty() && name.all { it in '!'..'~' && it !in "()<>@,;:\\\"/[]?={}" })
-            require(cookie.all { it in ' '..'~' && it != ';' })
-            Cookie.Builder().name(name).value(cookie).domain("bilibili.com").path("/").secure().build()
-        }
+        cookies.forEach { (name, cookie) -> backupCookie(name, cookie) }
         require(!cookies["SESSDATA"].isNullOrBlank())
-        fun midText(text: String?): Long? = text?.takeIf {
-            it.isNotEmpty() && it.all { char -> char in '0'..'9' }
-        }?.toLongOrNull()
-        val keyMid = if (key is String) midText(key) else long(key)
-        val mid = midText(cookies["DedeUserID"])
+        val keyMid = if (key is String) accountMid(key) else long(key)
+        val mid = accountMid(cookies["DedeUserID"])
         require(mid != null && mid > 0 && keyMid == mid)
         val rawTypes = record.fields[3]
         require(rawTypes == null || rawTypes is Iterable<*>)
@@ -210,6 +214,7 @@ object LegacyHiveImporter {
             mid, cookies.toMap(), text(1), text(2), text(4), types.toSet(),
             user?.fields?.get(12) as? String ?: "",
             user?.fields?.get(2) as? String ?: "",
+            expiresIn = record.fields[5]?.let { requireNotNull(it as? Long) },
         )
     }
 

@@ -392,6 +392,67 @@ class SearchArchiveRestoreTest {
         restoreZipAfterMainChange(replace = true)
     }
 
+    private val conflictingAccounts = """{"200":{"cookies":{"DedeUserID":"100","SESSDATA":"wrong"},"type":[1]}}"""
+
+    @Test fun typedAccountConflictKeepsTheOldBindingAndShowsAnInlineError() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected account request") }.build()
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph { graph ->
+                val sessions = graph.sessions
+                sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"original"},"type":[0]}}""")
+                val original = sessions.sessionFor(AccountRole.MAIN)
+                val mounted = mutableStateOf(true)
+                try {
+                    compose.setContent {
+                        if (mounted.value) PiliPlusTheme {
+                            AboutScreen(graph.settings, sessions, graph.history, onBack = {})
+                        }
+                    }
+                    val login = hasText("导入/导出登录信息")
+                    val dialog = hasAnyAncestor(isDialog())
+                    compose.onNode(hasScrollToIndexAction()).performScrollToNode(login)
+                    compose.onNode(login).performClick()
+                    compose.onNode(dialog and hasText("输入")).performClick()
+                    compose.onNode(dialog and hasSetTextAction()).performTextReplacement(conflictingAccounts)
+                    compose.onNode(dialog and hasText("确定") and isEnabled()).performClick()
+                    compose.onNode(dialog and hasText("导入失败：账号备份格式错误")).assertIsDisplayed()
+                    assertTrue(sessions.isCurrent(original, AccountRole.MAIN))
+                } finally {
+                    compose.runOnUiThread { mounted.value = false }
+                    compose.waitForIdle()
+                }
+            }
+            storage.withGraph { graph ->
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+                assertEquals("SESSDATA=original", graph.sessions.cookieHeader("https://api.bilibili.com/"))
+            }
+        }
+    }
+
+    @Test fun invalidZipAccountsPreserveProfilesWithoutBlockingIndependentDrafts() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive request") }.build()
+        val profile = MineProfile(100, "Original", "")
+        suspend fun checkRestored(graph: AppGraph) {
+            assertEquals(listOf("100"), graph.sessions.accounts.value.map { it.id })
+            assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+            assertEquals("SESSDATA=original", graph.sessions.cookieHeader("https://api.bilibili.com/"))
+            assertEquals(profile, graph.mine.cachedProfile(graph.bindMainProfile(100)))
+            val local = graph.database.localDataDao()
+            assertEquals(listOf("100"), local.profileCacheAccountIds())
+            assertEquals("Archived draft", local.draft("200", 1, 0)?.text)
+        }
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"original"},"type":[0]}}""")
+                graph.mine.cache(graph.bindMainProfile(100), profile)
+                val feedback = importCombinedZip(graph, MineProfile(200, "Archived", ""), accountJson = conflictingAccounts)
+                assertTrue(feedback.contains("account.json：账号备份格式错误"))
+                checkRestored(graph)
+            }
+            storage.withGraph { graph -> checkRestored(graph) }
+        }
+    }
+
     @Test fun pastedAccountConfirmedBeforeResetIsImportedThenCleared() = runBlocking {
         confirmQueuedAccountImport(paste = true)
     }
@@ -665,6 +726,7 @@ class SearchArchiveRestoreTest {
         graph: AppGraph,
         restored: MineProfile,
         settingsJson: String? = null,
+        accountJson: String? = null,
         afterContinue: (() -> Unit)? = null,
         beforeWarningConfirmation: (() -> Unit)? = null,
     ): String {
@@ -678,10 +740,10 @@ class SearchArchiveRestoreTest {
             val archived100 = JsonPrimitive(Json.encodeToString(MineProfile(100, "Archived 100", "")))
             val archived200 = JsonPrimitive(Json.encodeToString(restored))
             val archiveFiles = mutableMapOf(
-                "account.json" to """{
+                "account.json" to (accountJson ?: """{
                   "100":{"cookies":{"SESSDATA":"archived-100"},"type":[0]},
                   "200":{"cookies":{"SESSDATA":"archived-200"},"type":[1]}
-                }""".trimIndent(),
+                }""".trimIndent()),
                 "local_data.json" to """{
                   "watch_history":[],
                   "reply_drafts":[{"accountId":"200","oid":1,"parentId":0,"text":"Archived draft","updatedAt":12}],

@@ -94,8 +94,10 @@ internal class SettingsDataArchive(
                 catch (error: Exception) { errors += "$name：${error.message ?: error.javaClass.simpleName}" }
             }
             restore("setting.json") { settings.importJson(SettingsArchiveCodec.utf8(contents.files.getValue("setting.json"))) }
+            var accountImportFailed = "account.json" in contents.files
             restore("account.json") {
                 sessions.importAccounts(SettingsArchiveCodec.utf8(contents.files.getValue("account.json")), accountRoleSnapshot)
+                accountImportFailed = false
             }
             restore("blacklist.json") {
                 val mids = requireNotNull(contents.json("blacklist.json") as? JsonArray) { "黑名单数据格式不正确" }
@@ -111,7 +113,7 @@ internal class SettingsDataArchive(
                 }
             }
             restore("local_data.json") {
-                restoreSnapshot(contents.json("local_data.json") as JsonObject, operation, accountRoleSnapshot)
+                restoreSnapshot(contents.json("local_data.json") as JsonObject, operation, accountRoleSnapshot, accountImportFailed)
             }
             restore(SettingsArchiveCodec.FONT_FILE) {
                 require(settings.preferences.value.string("appFont").contains('/')) { "无法获取字体名" }
@@ -153,6 +155,7 @@ internal class SettingsDataArchive(
         data: JsonObject,
         operation: LocalHistoryRepository.HistoryOperation,
         accounts: AccountRoleImportSnapshot,
+        accountImportFailed: Boolean,
     ) {
         SettingsArchiveCodec.validateNativeTables(data)
         var changedProfile = false
@@ -160,7 +163,7 @@ internal class SettingsDataArchive(
             val sql = database.openHelper.writableDatabase
             var skipped = false
             fun canRestore(id: String, key: String): Boolean {
-                if (key == "userInfoCache:$id" && !sessions.canRestoreProfile(id, accounts)) {
+                if (key == "userInfoCache:$id" && !sessions.canRestoreProfile(id, accounts, accountImportFailed)) {
                     changedProfile = true
                     return false
                 }

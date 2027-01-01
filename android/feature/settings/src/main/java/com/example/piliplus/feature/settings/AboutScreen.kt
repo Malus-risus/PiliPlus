@@ -754,7 +754,7 @@ private class AboutViewModel(
                 ?: throw IOException("无法打开所选文件")
             input.use { JsonBackup.readText(it) }
         }
-        validateJson(text)
+        if (kind == AboutBackup.SETTINGS) validateJson(text)
         importJson(kind, text, accounts)
     }
 

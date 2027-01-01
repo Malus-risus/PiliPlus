@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.JsonReader
+import android.util.JsonToken
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -40,6 +42,7 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -94,6 +97,7 @@ internal data class StoredAccount(
     val refresh: String? = null,
     val buvid: String? = null,
     val needsLogin: Boolean = false,
+    val expiresIn: Long? = null,
 ) {
     val id: String get() = mid.toString()
 }
@@ -165,7 +169,16 @@ class LoginSession internal constructor(internal val resetGeneration: Any = Any(
     }
 
     internal fun snapshot(): List<Cookie> = synchronized(lock) { cookies.toList() }
-    fun hasSession(): Boolean = synchronized(lock) { cookies.any { it.name == "SESSDATA" && it.value.isNotBlank() } }
+}
+
+private fun List<Cookie>.verifiedMid(id: String): Long {
+    val mid = accountMid(id)
+    require(mid != null && mid > 0) { "账号 ID 无效" }
+    require(any { it.name == "SESSDATA" && it.value.isNotBlank() }) { "账号凭据无效" }
+    require(all { it.name != "DedeUserID" || accountMid(it.value) == mid }) {
+        "账号 ID 与登录信息不一致"
+    }
+    return mid
 }
 
 /** Encrypted persistence plus independent role assignments from Flutter Accounts. */
@@ -400,15 +413,16 @@ class SessionRepository(
 
     suspend fun completeLogin(login: LoginSession, profile: JsonObject, accessKey: String? = null, refresh: String? = null): Account {
         initialized.await()
-        val mid = (profile["mid"] as? JsonPrimitive)?.longOrNull
-            ?: login.snapshot().firstOrNull { it.name == "DedeUserID" }?.value?.toLongOrNull()
+        val cookies = login.snapshot()
+        val id = (profile["mid"] as? JsonPrimitive)?.contentOrNull
+            ?: cookies.firstOrNull { it.name == "DedeUserID" }?.value
             ?: throw IllegalArgumentException("登录响应中缺少用户 ID")
-        require(mid > 0 && login.hasSession()) { "登录会话无效" }
+        val mid = cookies.verifiedMid(id)
         val account = StoredAccount(
             mid = mid,
             name = (profile["uname"] as? JsonPrimitive)?.contentOrNull ?: "用户 $mid",
             avatarUrl = (profile["face"] as? JsonPrimitive)?.contentOrNull.orEmpty(),
-            cookies = login.snapshot().map(::encodeCookie),
+            cookies = cookies.map(::encodeCookie),
             accessKey = accessKey, refresh = refresh,
             buvid = inheritedBuvid(),
         )
@@ -702,6 +716,7 @@ class SessionRepository(
                     put("cookies", JsonObject(account.cookies.mapNotNull(::restoreCookie).associate { it.name to JsonPrimitive(it.value) }))
                     account.accessKey?.let { put("accessKey", it) }
                     account.refresh?.let { put("refresh", it) }
+                    account.expiresIn?.let { put("expires_in", it) }
                     put("buvid", account.buvid)
                     put("type", JsonArray(AccountRole.entries.filter { state.roles[it] == account.id }.map { JsonPrimitive(it.ordinal) }))
                     put("name", account.name)
@@ -715,10 +730,10 @@ class SessionRepository(
         AccountRoleImportSnapshot(temporaryRoleRevisions.toMap(), persistedRoleRevisions.toMap(), accountRevisions.toMap(), resetGeneration)
     }
 
-    fun canRestoreProfile(id: String, snapshot: AccountRoleImportSnapshot): Boolean = synchronized(lock) {
+    fun canRestoreProfile(id: String, snapshot: AccountRoleImportSnapshot, requireImport: Boolean): Boolean = synchronized(lock) {
         val revision = accountRevisions[id]
         snapshot.resetGeneration === resetGeneration &&
-            (revision === snapshot.accountRevisions[id] || revision === snapshot.importRevision)
+            (revision === snapshot.importRevision || (!requireImport && revision === snapshot.accountRevisions[id]))
     }
 
     /** Join earlier account writes, then release the lock before reading a potentially slow file. */
@@ -731,7 +746,27 @@ class SessionRepository(
         val temporary = snapshot?.temporaryRevisions ?: synchronized(lock) { temporaryRoleRevisions.toMap() }
         checkAccountSize(text)
         initialized.await()
-        val imported = parseAccountBackup(json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject)
+        val source = text.removePrefix("\uFEFF")
+        val imported = try {
+            // JsonObject retains only the last occurrence of a duplicate account, field or cookie.
+            JsonReader(source.reader()).use { reader ->
+                fun checkKeys(depth: Int) {
+                    val keys = mutableSetOf<String>()
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        require(keys.add(reader.nextName()))
+                        if (depth < 2 && reader.peek() == JsonToken.BEGIN_OBJECT) checkKeys(depth + 1)
+                        else reader.skipValue()
+                    }
+                    reader.endObject()
+                }
+                checkKeys(0)
+            }
+            parseAccountBackup(json.parseToJsonElement(source).jsonObject)
+        } catch (_: Exception) {
+            // Parser diagnostics can contain fragments of a credential.
+            throw IllegalArgumentException("账号备份格式错误")
+        }
         mutex.withLock {
             // Removal can invalidate a binding before it queues its disk write.
             val (before, now) = synchronized(lock) {
@@ -822,25 +857,40 @@ class SessionRepository(
         require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "账号文件过大" }
     }
 
-    private fun parseAccountBackup(root: JsonObject): List<Pair<StoredAccount, List<AccountRole>>> =
-        root.map { (id, element) ->
+    private fun parseAccountBackup(root: JsonObject): List<Pair<StoredAccount, List<AccountRole>>> {
+        val ids = mutableSetOf<Long>()
+        return root.map { (id, element) ->
             val source = element.jsonObject
+            fun text(key: String): String? {
+                val value = source[key]?.jsonPrimitive ?: return null
+                require(value == JsonNull || value.isString)
+                return value.contentOrNull
+            }
             val cookieMap = source["cookies"]?.jsonObject ?: throw IllegalArgumentException("账号缺少 cookies")
             val cookies = cookieMap.map { (name, value) ->
-                Cookie.Builder().name(name).value(value.jsonPrimitive.content).domain("bilibili.com").path("/").secure().build()
+                require(value.jsonPrimitive.isString)
+                backupCookie(name, value.jsonPrimitive.content)
             }
-            val mid = cookies.firstOrNull { it.name == "DedeUserID" }?.value?.toLongOrNull() ?: id.toLongOrNull()
-            require(mid != null && mid > 0 && cookies.any { it.name == "SESSDATA" }) { "账号凭据无效" }
-            val roleList = (source["type"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.content.toIntOrNull()?.let(AccountRole.entries::getOrNull) }.orEmpty()
-            val buvid = source["buvid"]?.jsonPrimitive
-            require(buvid == null || buvid.contentOrNull == null || buvid.isString) { "账号 buvid 格式错误" }
+            val mid = cookies.verifiedMid(id)
+            require(ids.add(mid))
+            val roleList = when (val types = source["type"]) {
+                null, JsonNull -> emptyList()
+                is JsonArray -> types.map {
+                    require(!it.jsonPrimitive.isString)
+                    AccountRole.entries[it.jsonPrimitive.content.toInt()]
+                }
+                else -> throw IllegalArgumentException("账号类型格式错误")
+            }
+            val expiresIn = source["expires_in"]?.takeUnless { it == JsonNull }?.jsonPrimitive?.let {
+                require(!it.isString)
+                it.content.toLong()
+            }
             StoredAccount(
-                mid, source["name"]?.jsonPrimitive?.content ?: "用户 $mid",
-                source["face"]?.jsonPrimitive?.content.orEmpty(), cookies.map(::encodeCookie),
-                source["accessKey"]?.jsonPrimitive?.contentOrNull, source["refresh"]?.jsonPrimitive?.contentOrNull,
-                buvid?.contentOrNull,
+                mid, text("name") ?: "用户 $mid", text("face").orEmpty(), cookies.map(::encodeCookie),
+                text("accessKey"), text("refresh"), text("buvid"), expiresIn = expiresIn,
             ) to roleList
         }
+    }
 
     // A damaged settings store must not block recovery of valid credentials.
     private suspend fun inheritedBuvid(): String? = try {

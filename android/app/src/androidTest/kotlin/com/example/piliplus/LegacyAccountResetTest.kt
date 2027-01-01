@@ -470,6 +470,69 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun accountExpirySurvivesReopenAndReimportWithoutCarryingOverToNewCredentials() = runBlocking {
+        withFixture { fixture ->
+            val expiry = JsonPrimitive(4_102_444_800L)
+            fun checkExpiry(sessions: SessionRepository) {
+                val exported = Json.parseToJsonElement(sessions.exportAccounts()).jsonObject
+                assertEquals(expiry, exported.getValue("100").jsonObject["expires_in"])
+                assertFalse("expires_in" in exported.getValue("200").jsonObject)
+                sessions.assertImportedAccounts("main", "video")
+            }
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts("""{
+                    "100":{"cookies":{"SESSDATA":"main"},"type":[0],"expires_in":$expiry},
+                    "200":{"cookies":{"SESSDATA":"video"},"type":[3],"expires_in":null}
+                }""")
+                checkExpiry(sessions)
+            }
+            fixture.open { sessions, _, _ ->
+                checkExpiry(sessions)
+                val text = sessions.exportAccounts()
+                sessions.resetAccounts()
+                sessions.importAccounts(text)
+                checkExpiry(sessions)
+                sessions.importAccounts(backup(100, "fresh", 0))
+            }
+            fixture.open { sessions, _, _ ->
+                sessions.assertImportedAccounts("fresh", "video")
+                assertFalse("expires_in" in sessions.exportAccounts())
+            }
+        }
+    }
+
+    @Test fun invalidAccountBatchAndConflictingLoginKeepTheOldIdentityAcrossReopen() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(backup(100, "original", 0))
+                val original = sessions.sessionFor(AccountRole.MAIN)
+                val first = """"200":{"cookies":{"SESSDATA":"video"},"type":[3]}"""
+                for (invalid in listOf(
+                    """"100":{"cookies":{"DedeUserID":"200","SESSDATA":"bad"}}""",
+                    """"100":{"cookies":{"DedeUserID":"bad","SESSDATA":"bad"}}""",
+                    """"100":{"cookies":{"SESSDATA":null}}""",
+                    """"100":{"cookies":{"SESSDATA":""}}""",
+                    """"100":{"cookies":{"SESSDATA":"bad","DedeUserID":"200","DedeUserID":"100"}}""",
+                    """"100":{"cookies":{"SESSDATA":"bad"},"expires_in":"42"}""",
+                    """"100":{"cookies":{"SESSDATA":"bad"},"expires_in":1.5}""",
+                    """"100":{"cookies":{"SESSDATA":"bad"},"type":[9]}""",
+                    """"0200":{"cookies":{"SESSDATA":"bad"}}""",
+                    first,
+                )) {
+                    val result = runCatching { sessions.importAccounts("{$first,$invalid}") }
+                    assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+                    assertTrue(sessions.isCurrent(original, AccountRole.MAIN))
+                    sessions.assertImportedAccounts("original")
+                }
+                val pending = sessions.newLoginSession().apply { importCookieHeader("SESSDATA=other; DedeUserID=200") }
+                val login = runCatching { sessions.completeLogin(pending, buildJsonObject { put("mid", 100) }) }
+                assertTrue(login.exceptionOrNull() is IllegalArgumentException)
+                assertTrue(sessions.isCurrent(original, AccountRole.MAIN))
+            }
+            fixture.open { sessions, _, _ -> sessions.assertImportedAccounts("original") }
+        }
+    }
+
     @Test fun roleSessionKeysChangeOnlyForReplacedCredentials() = runBlocking {
         withFixture { fixture ->
             fixture.open { sessions, _, _ ->
