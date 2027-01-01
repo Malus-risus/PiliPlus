@@ -184,15 +184,16 @@ class AccountViewModel(
             try {
                 pendingLogin?.join()
                 sessions.awaitReady()
-                val bindings = if (remote) selected.associateWith(sessions::sessionForAccount) else emptyMap()
+                if (!remote) {
+                    _state.value = _state.value.copy(message = null, error = null)
+                    val removed = sessions.removeAccounts(current.logoutTargets)
+                    require(removed == selected) { "所选账号已被移除，请重新选择" }
+                    return@launch
+                }
+                val bindings = selected.associateWith(sessions::sessionForAccount)
                 val existing = sessions.accounts.value.associateBy { it.id }
                 require(current.logoutTargets.all { (id, key) -> existing[id]?.sessionKey == key }) {
                     "所选账号已被移除，请重新选择"
-                }
-                if (!remote) {
-                    _state.value = _state.value.copy(message = null, error = null)
-                    sessions.removeAccounts(selected)
-                    return@launch
                 }
                 val succeededBindings = coroutineScope {
                     _actions.value = _actions.value.copy(remoteLoading = true)

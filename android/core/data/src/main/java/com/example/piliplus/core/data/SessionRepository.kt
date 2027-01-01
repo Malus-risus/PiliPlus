@@ -609,18 +609,32 @@ class SessionRepository(
         }
     }
 
-    /** Accounts.deleteAll invalidates the account before awaiting its deletion. */
     suspend fun removeAccounts(accountIds: Set<String>) {
         val targets = accountIds.toSet()
         initialized.await()
-        if (targets.isEmpty()) return
-        val generation = changeRoles {
-            if (beginRemovalLocked(targets)) resetGeneration else null
-        } ?: return retryProfileDeletes()
+        removeAccounts(accounts.value.filter { it.id in targets }.associate { it.id to it.sessionKey })
+    }
+
+    /** Accounts.deleteAll invalidates the selected accounts before awaiting their deletion. */
+    suspend fun removeAccounts(selection: Map<String, String>): Set<String> {
+        val selected = selection.toMap()
+        initialized.await()
+        val targets = changeRoles {
+            accountTokens.filter { (id, token) -> token.sessionKey == selected[id] }
+                .takeIf { beginRemovalLocked(it.keys) }
+        } ?: run {
+            retryProfileDeletes()
+            return emptySet()
+        }
         // Flutter's started deletion Future survives the settings page being popped.
-        withContext(NonCancellable) {
+        return withContext(NonCancellable) {
             mutex.withLock {
-                if (synchronized(lock) { resetGeneration === generation }) persistRemoval(targets)
+                // An earlier queued login or import may have replaced only part of this batch.
+                val remaining = synchronized(lock) {
+                    targets.filter { (id, token) -> accountTokens[id] === token }.keys
+                }
+                if (remaining.isNotEmpty()) persistRemoval(remaining)
+                remaining
             }
         }
     }

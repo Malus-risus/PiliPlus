@@ -601,6 +601,113 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun localLogoutSkipsReplacementQueuedFirstAtRoleLock() = checkLocalLogout(LogoutOrder.ROLE_LOCK)
+
+    @Test fun localLogoutSkipsReplacementQueuedFirstAtStore() = checkLocalLogout(LogoutOrder.STORE)
+
+    @Test fun localLogoutInvalidatesBeforeCommitAndAllowsLaterLogin() = checkLocalLogout(LogoutOrder.LOGOUT_FIRST)
+
+    private enum class LogoutOrder { ROLE_LOCK, STORE, LOGOUT_FIRST }
+
+    private fun SessionRepository.replacementLogin() = newLoginSession().apply { importCookieHeader("SESSDATA=renewed") }
+
+    private fun checkLocalLogout(order: LogoutOrder) = runBlocking {
+        for (login in listOf(false, true)) withFixture { fixture ->
+            val original = """{"mid":100,"name":"原资料","face":""}"""
+            val fresh = """{"mid":100,"name":"新资料","face":""}"""
+            val logoutFirst = order == LogoutOrder.LOGOUT_FIRST
+            suspend fun verify(sessions: SessionRepository, history: LocalHistoryRepository) {
+                assertEquals(listOf("100"), sessions.accounts.value.map { it.id })
+                assertEquals("100", sessions.currentAccount.value?.id)
+                for (role in AccountRole.entries) {
+                    val assigned = role == AccountRole.MAIN || (logoutFirst && login)
+                    assertEquals(if (assigned) "100" else null, sessions.accountFor(role)?.id)
+                }
+                assertNull(history.withArchiveTransaction(history.acceptOperation()) {
+                    it.localDataDao().cache("200", "userInfoCache:200", System.currentTimeMillis())
+                })
+            }
+            fixture.openStores(deviceBuvid = { "fixture-device" }) { sessions, history, store ->
+                sessions.importAccounts(startupAccounts)
+                sessions.select("200")
+                history.bindProfile(200).save("""{"mid":200,"name":"移除","face":""}""")
+                assertTrue(history.bindProfile(200).read() != null)
+                sessions.select("100")
+                val old = history.bindProfile(100)
+                old.save(original)
+                val main = sessions.sessionForAccount("100")
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":0,"data":false}""".toResponseBody()).build()
+                }.build()
+                val api = BiliApiClient(session = sessions, client = client)
+                val model = AccountViewModel(sessions, BiliRepository(api))
+                withContext(Dispatchers.Main) {
+                    model.openAction(AccountDialogAction.LOGOUT)
+                    model.toggleLogoutAccount("100")
+                    model.toggleLogoutAccount("200")
+                    model.confirmLogoutSelection()
+                }
+                val before = model.actions.value.logoutTargets
+                val videoRevision = requireNotNull(sessions.accountFor(AccountRole.VIDEO)).credentialRevision
+                sessions.checkStartupRefresh(1_700_000_000L, infoSeconds = 60) { true }
+                assertEquals(videoRevision + 1, sessions.accountFor(AccountRole.VIDEO)?.credentialRevision)
+                assertEquals(before.getValue("200"), sessions.accountFor(AccountRole.VIDEO)?.sessionKey)
+                suspend fun replace() {
+                    if (login) sessions.completeLogin(sessions.replacementLogin(), buildJsonObject { put("mid", 100) })
+                    else sessions.importAccounts(backup(100, "renewed", 0))
+                }
+                val roleLock = order == LogoutOrder.ROLE_LOCK
+                val pauseGate = if (roleLock) fixture.settingsStore.pauseNextWrite() else null
+                val gate = store.pauseNextWrite(afterCommit = roleLock)
+                withTimeout(15_000) {
+                    try {
+                        val pause = if (roleLock) async { history.syncHistoryPause(api) } else null
+                        pauseGate?.entered?.await()
+                        val writer = if (order == LogoutOrder.STORE) async { sessions.select("100", AccountRole.HEARTBEAT) } else null
+                        if (writer != null) gate.entered.await()
+                        val first = if (logoutFirst) null else async(Dispatchers.Unconfined) { replace() }
+                        if (roleLock) {
+                            gate.entered.await()
+                            // Resume the unconfined writer into changeRoles before starting logout.
+                            gate.release.complete(Unit)
+                        }
+                        val logout = withContext(Dispatchers.Main) {
+                            requireNotNull(model.logoutSelected(remote = false))
+                        }
+                        if (logoutFirst) gate.entered.await()
+                        assertFalse(logout.isCompleted)
+                        assertEquals(roleLock, sessions.isCurrent(main, AccountRole.MAIN))
+                        if (!roleLock) assertTrue(sessions.roleAccounts.value.values.all { it == null })
+                        val replacement = first ?: async(start = CoroutineStart.UNDISPATCHED) { replace() }
+                        gate.release.complete(Unit)
+                        pauseGate?.release?.complete(Unit)
+                        pause?.let { assertEquals(false, it.await()) }
+                        writer?.await()
+                        replacement.await()
+                        logout.join()
+                    } finally {
+                        gate.release.complete(Unit)
+                        pauseGate?.release?.complete(Unit)
+                    }
+                }
+                assertNull(model.actions.value.action)
+                assertEquals(if (logoutFirst) null else "所选账号已被移除，请重新选择", model.actions.value.error)
+                assertFalse(sessions.isCurrent(main, AccountRole.MAIN))
+                assertTrue(before.getValue("100") != sessions.currentAccount.value?.sessionKey)
+                verify(sessions, history)
+                assertEquals(if (logoutFirst) null else original, history.bindProfile(100).read())
+                history.bindProfile(100).save(fresh)
+                old.save(original)
+                assertEquals(fresh, history.bindProfile(100).read())
+            }
+            fixture.openStores { sessions, history, _ ->
+                verify(sessions, history)
+                assertEquals(fresh, history.bindProfile(100).read())
+            }
+        }
+    }
+
     @Test fun remoteLogoutRetriesOnlyTheRenewedAccountAfterPartialRemoval() = runBlocking {
         withFixture { fixture ->
             fixture.openStores { sessions, _, _ ->
@@ -993,7 +1100,7 @@ class LegacyAccountResetTest {
             fixture.open { sessions, _, _ ->
                 sessions.importAccounts(backup(100, "original", 0))
                 val snapshot = sessions.beginAccountImport()
-                val login = sessions.newLoginSession().apply { importCookieHeader("SESSDATA=renewed") }
+                val login = sessions.replacementLogin()
                 sessions.completeLogin(login, buildJsonObject { put("mid", 100) })
                 val renewed = sessions.sessionFor(AccountRole.MAIN)
                 val failure = runCatching { sessions.importAccounts(mixedBackup, snapshot) }
@@ -1171,12 +1278,13 @@ class LegacyAccountResetTest {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.IO)
         try {
-            val settings = SettingsRepository(PreferenceDataStoreFactory.create(scope = scope) {
+            val settingsStore = ControlledStore(PreferenceDataStoreFactory.create(scope = scope) {
                 File(files, "settings.preferences_pb")
-            }, scope)
+            })
+            val settings = SettingsRepository(settingsStore, scope)
             withTimeout(30_000) { settings.ready.first { it } }
             settings.set("buvid", JsonPrimitive("fixture-device"))
-            assertions(Fixture(app, name, files, settings))
+            assertions(Fixture(app, name, files, settings, settingsStore))
         } finally {
             job.cancelAndJoin()
             app.deleteDatabase("$name.db")
@@ -1190,6 +1298,7 @@ class LegacyAccountResetTest {
         private val name: String,
         private val files: File,
         val settings: SettingsRepository,
+        val settingsStore: ControlledStore,
     ) {
         val context = object : ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
@@ -1238,7 +1347,7 @@ class LegacyAccountResetTest {
     }
 
     private class ControlledStore(private val delegate: DataStore<Preferences>) : DataStore<Preferences> by delegate {
-        class Gate {
+        class Gate(val afterCommit: Boolean) {
             val entered = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
         }
@@ -1246,7 +1355,7 @@ class LegacyAccountResetTest {
         @Volatile var failNextWrite = false
         @Volatile private var nextGate: Gate? = null
 
-        fun pauseNextWrite(): Gate = Gate().also { nextGate = it }
+        fun pauseNextWrite(afterCommit: Boolean = false): Gate = Gate(afterCommit).also { nextGate = it }
 
         override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
             if (failNextWrite) {
@@ -1258,8 +1367,10 @@ class LegacyAccountResetTest {
             }
             nextGate?.let { gate ->
                 nextGate = null
+                val committed = if (gate.afterCommit) delegate.updateData(transform) else null
                 gate.entered.complete(Unit)
                 gate.release.await()
+                if (committed != null) return committed
             }
             return delegate.updateData(transform)
         }
