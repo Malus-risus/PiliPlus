@@ -56,7 +56,7 @@ class PlaybackProgressSavesTest {
             }
             val repository = BiliRepository(BiliApiClient(session, baseUrl = server.url("/").toString()))
             val oldSample = async(start = CoroutineStart.UNDISPATCHED) {
-                persistPlaybackSample(store, position(12_500)) {
+                persistPlaybackSample(PlaybackProgressSaves.save(store, position(12_500))) {
                     repository.heartbeat("BV17x411w7KC", 42, 12)
                 }
             }
@@ -69,10 +69,39 @@ class PlaybackProgressSavesTest {
                 account.set("B")
             } finally { releaseSave.complete(Unit) }
             oldSample.await()
-            persistPlaybackSample(store, position(15_000)) { repository.heartbeat("BV17x411w7KC", 42, 15) }
+            persistPlaybackSample(PlaybackProgressSaves.save(store, position(15_000))) { repository.heartbeat("BV17x411w7KC", 42, 15) }
             assertEquals("SESSDATA=B", requireNotNull(server.takeRequest(5, TimeUnit.SECONDS)).headers["Cookie"])
             assertEquals(listOf(12_500L, 15_000L), store.writes)
         }
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun failedIdleSampleRetriesWithItsOriginalBindingUntilPlaybackOrSeek() = runTest {
+        var fail = true
+        val first = FakeStore {
+            if (fail) throw IOException("Room unavailable")
+        }
+        var current = first
+        val store = object : PlaybackProgressStore by first {
+            override fun bind(): PlaybackProgressStore = current
+        }
+        val history = PlaybackHistory(store, null)
+        val next = FakeStore()
+        current = next
+        val paused = position(2_500)
+        val failure = runCatching { history.save(paused, playing = false)?.await() }
+        assertTrue(failure.exceptionOrNull() is IOException)
+        fail = false
+        repeat(2) { history.save(paused, playing = false)?.await() }
+        assertEquals(listOf(2_500L), first.writes)
+        assertTrue(next.writes.isEmpty())
+        history.resumeSampling()
+        history.save(paused, playing = false)?.await()
+        history.resumeSampling()
+        history.save(position(5_000), playing = true)?.await()
+        history.save(position(60_000), playing = false)?.await()
+        history.save(position(60_000), playing = false)?.await()
+        assertEquals(listOf(2_500L, 5_000L, 60_000L), next.writes)
     }
 
     @Test fun immediateReadWaitsForTheSampledFinalSave() = runTest {
@@ -156,7 +185,7 @@ class PlaybackProgressSavesTest {
         started.await()
         try {
             val other = FakeStore()
-            PlaybackProgressSaves.write(other, position(2_500))
+            PlaybackProgressSaves.save(other, position(2_500)).await()
             assertEquals(2_500L, PlaybackProgressSaves.read(other, "BV17x411w7KC", 42))
             assertFalse(first.isCompleted)
         } finally { release.complete(Unit) }

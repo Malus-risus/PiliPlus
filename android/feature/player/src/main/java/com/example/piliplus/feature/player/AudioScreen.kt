@@ -129,10 +129,6 @@ fun AudioScreen(
 
     fun ownsPlayer(): Boolean = ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken &&
         isPlaybackMedia(controller?.currentMediaItem?.mediaId, source?.let(::mediaId).orEmpty())
-    fun progress(player: MediaController, media: PlaybackSource): PlaybackPosition? =
-        if (oid != null) null else player.progressForPersistence()?.let {
-            PlaybackPosition(media.bvid, media.cid, it.positionMs, it.durationMs, media.title, media.cover)
-        }
     fun selectPlayback(item: VideoPlaylistItem) { activeBvid = item.bvid; selectedCid = item.cid; selectedSubId = 0 }
     fun movePlayback(direction: Int) {
         val index = playlist.indexOfFirst { it.cid == source?.cid && it.bvid == source?.bvid }
@@ -162,9 +158,7 @@ fun AudioScreen(
             controller?.let { player ->
                 val media = source ?: model.configuredSource
                 if (media != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(media))) {
-                    progress(player, media)?.let { value ->
-                        progressStore?.let { PlaybackProgressSaves.save(it, value) }
-                    }
+                    player.recordProgress(saveLocal = true)
                     model.playbackIntent.onDetached(player.playWhenReady)
                     if (context.activity()?.isChangingConfigurations != true) {
                         player.pause()
@@ -217,9 +211,7 @@ fun AudioScreen(
             val previous = source ?: model.configuredSource
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(previous))
             val previousPosition = player.currentPosition.takeIf { previousMatches && previous != null && previous.cid == media.cid && previous.bvid == media.bvid }
-            if (previous != null && previousMatches) progress(player, previous)?.let { value ->
-                progressStore?.let { PlaybackProgressSaves.write(it, value) }
-            }
+            if (previousMatches) player.recordProgress(saveLocal = true)?.await()
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             PlaybackTransport.headers = model.audioHeaders(media, track.url)
             PlaybackTransport.offlineOnly = false

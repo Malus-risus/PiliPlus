@@ -25,6 +25,7 @@ import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
 import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -64,9 +65,25 @@ internal object PlaybackTransport {
 }
 
 @UnstableApi
-internal class PlaybackHistory(val store: PlaybackProgressStore?, val repository: BiliRepository?) {
+internal class PlaybackHistory(private val store: PlaybackProgressStore?, val repository: BiliRepository?) {
     private val id = java.util.UUID.randomUUID().toString()
     val clock = PlaybackHeartbeat()
+    private var idleOwner = store?.bind()
+    private var idleSave: Deferred<Unit>? = null
+
+    fun resumeSampling() {
+        idleOwner = null
+        idleSave = null
+    }
+
+    // Controllers can leave or change source long after the last pause, seek or completion.
+    fun save(position: PlaybackPosition, playing: Boolean): Deferred<Unit>? {
+        val target = store ?: return null
+        if (playing) return PlaybackProgressSaves.save(target, position)
+        idleSave?.takeUnless { it.isCancelled }?.let { return it }
+        val owner = idleOwner ?: target.bind().also { idleOwner = it }
+        return PlaybackProgressSaves.save(target, position, owner).also { idleSave = it }
+    }
 
     fun tag(item: MediaItem): MediaItem {
         val extras = android.os.Bundle(item.mediaMetadata.extras ?: android.os.Bundle())
@@ -80,30 +97,29 @@ internal class PlaybackHistory(val store: PlaybackProgressStore?, val repository
 @UnstableApi
 internal fun Player.recordProgress(
     saveLocal: Boolean = false,
-    report: (PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long?,
-) {
-    if (PlaybackTransport.offlineOnly) return
-    val item = currentMediaItem ?: return
-    val history = PlaybackTransport.history?.takeIf { it.owns(item) } ?: return
-    val store = history.store.takeIf { saveLocal }
-    if (history.repository == null && store == null) return
-    val extras = item.mediaMetadata.extras ?: return
+    report: (PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long? = { _, _ -> null },
+): Deferred<Unit>? {
+    if (PlaybackTransport.offlineOnly) return null
+    val item = currentMediaItem ?: return null
+    val history = PlaybackTransport.history?.takeIf { it.owns(item) } ?: return null
+    if (history.repository == null && !saveLocal) return null
+    val extras = item.mediaMetadata.extras ?: return null
     val bvid = extras.getString("bvid").orEmpty()
     val cid = extras.getLong("cid")
-    if (bvid.isBlank() || cid <= 0) return
-    val progress = progressForPersistence() ?: return
+    if (bvid.isBlank() || cid <= 0) return null
+    val progress = progressForPersistence() ?: return null
     val seconds = if (history.repository != null) report(history.clock, progress) else null
-    if (seconds == null && store == null) return
-    val position = PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs,
-        item.mediaMetadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty())
-    PlaybackProgressSaves.sample(store, position) {
-        if (seconds != null) history.repository?.heartbeat(
+    val save = if (saveLocal) history.save(PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs,
+        item.mediaMetadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty()), isPlaying) else null
+    if (seconds != null) PlaybackProgressSaves.sample(save) {
+        history.repository?.heartbeat(
             bvid, cid, seconds,
             epId = extras.getLong("episodeId").takeIf { it > 0 },
             seasonId = extras.getLong("seasonId").takeIf { it > 0 },
             pugvAid = extras.getLong("pugvAid").takeIf { it > 0 },
         )
     }
+    return save
 }
 
 /** Playback belongs to a foreground media session, so PiP and background audio retain the same player. */
@@ -128,16 +144,23 @@ class PiliPlaybackService : MediaSessionService() {
                 if (reason != Player.DISCONTINUITY_REASON_SEEK) return
                 val item = newPosition.mediaItem ?: return
                 val history = PlaybackTransport.history?.takeIf { it.owns(item) } ?: return
+                history.resumeSampling()
                 item.globalPlaybackPositionMs(newPosition.positionMs)?.let(history.clock::seek)
+                if (!player.playWhenReady) player.recordProgress(saveLocal = true)
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) player.recordProgress { clock, progress -> clock.playing(progress.positionMs, resumed = true) }
+                if (isPlaying) {
+                    player.currentMediaItem?.let { item -> PlaybackTransport.history?.takeIf { it.owns(item) }?.resumeSampling() }
+                    player.recordProgress { clock, progress -> clock.playing(progress.positionMs, resumed = true) }
+                } else if (player.playbackState == Player.STATE_READY) {
+                    player.recordProgress(saveLocal = true)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED && player.currentMediaItemIndex == player.mediaItemCount - 1) {
-                    player.recordProgress { clock, _ -> clock.complete() }
+                    player.recordProgress(saveLocal = true) { clock, _ -> clock.complete() }
                 }
             }
         })
@@ -154,8 +177,8 @@ class PiliPlaybackService : MediaSessionService() {
                         PlaybackTransport.stopAtMs = 0
                     }
                 }
-                if (saveLocal || player.isPlaying) player.recordProgress(saveLocal) { clock, progress ->
-                    if (player.isPlaying) clock.playing(progress.positionMs) else null
+                if (player.isPlaying) player.recordProgress(saveLocal) { clock, progress ->
+                    clock.playing(progress.positionMs)
                 }
             }
         }

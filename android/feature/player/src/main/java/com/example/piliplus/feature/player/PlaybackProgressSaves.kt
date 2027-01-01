@@ -12,9 +12,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 internal suspend fun persistPlaybackSample(
-    store: PlaybackProgressStore?, position: PlaybackPosition, sendHeartbeat: suspend () -> Unit,
+    save: Deferred<Unit>?, sendHeartbeat: suspend () -> Unit,
 ) {
-    val save = store?.let { PlaybackProgressSaves.save(it, position) }
     // Bind the heartbeat before a slow local write can move this sample to a different account.
     val heartbeatFailure = try {
         sendHeartbeat()
@@ -33,11 +32,11 @@ internal object PlaybackProgressSaves {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tails = IdentityHashMap<PlaybackProgressStore, Job>()
 
-    fun sample(store: PlaybackProgressStore?, value: PlaybackPosition, heartbeat: suspend () -> Unit) {
+    fun sample(save: Deferred<Unit>?, heartbeat: suspend () -> Unit) {
         // Capture both owners on the player thread. A slow request must not delay the next sample.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                persistPlaybackSample(store, value, heartbeat)
+                persistPlaybackSample(save, heartbeat)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -46,14 +45,8 @@ internal object PlaybackProgressSaves {
         }
     }
 
-    fun save(store: PlaybackProgressStore, value: PlaybackPosition): Deferred<Unit> {
-        val bound = store.bind()
-        return enqueue(store) { bound.write(value) }
-    }
-
-    suspend fun write(store: PlaybackProgressStore, value: PlaybackPosition) {
-        save(store, value).await()
-    }
+    fun save(store: PlaybackProgressStore, value: PlaybackPosition, bound: PlaybackProgressStore = store.bind()): Deferred<Unit> =
+        enqueue(store) { bound.write(value) }
 
     suspend fun read(store: PlaybackProgressStore, bvid: String, cid: Long): Long? {
         val bound = store.bind()

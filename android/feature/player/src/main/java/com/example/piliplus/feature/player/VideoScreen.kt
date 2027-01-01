@@ -412,12 +412,9 @@ fun VideoScreen(
                 if (player != null && current != null && ownsCurrentMedia && PlaybackTransport.ownerToken == ownershipToken && isPlaybackMedia(player.currentMediaItem?.mediaId, current.downloadId)) {
                     val wasPlaying = player.playWhenReady
                     val keepPlaying = background || context.activity()?.isInPictureInPictureMode == true
-                    if (player.playbackState != Player.STATE_ENDED) player.recordProgress { clock, progress ->
-                        clock.leave(progress.positionMs, progress.durationMs, continuePlaying = keepPlaying)
-                    }
-                    player.progressForPersistence()?.let { progress ->
-                        val value = PlaybackPosition(current.bvid, current.cid, progress.positionMs, progress.durationMs, current.title, current.cover)
-                        progressStore?.let { store -> PlaybackProgressSaves.save(store, value) }
+                    player.recordProgress(saveLocal = true) { clock, progress ->
+                        if (player.playbackState == Player.STATE_ENDED) null
+                        else clock.leave(progress.positionMs, progress.durationMs, continuePlaying = keepPlaying)
                     }
                     if (!keepPlaying) {
                         player.pause()
@@ -504,12 +501,7 @@ fun VideoScreen(
             val previous = source ?: model.configuredSource
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, previous.downloadId)
             val previousPosition = previous?.takeIf { previousMatches && it.downloadId == media.downloadId }?.globalPositionMs(player.currentMediaItemIndex, player.currentPosition)
-            if (previous != null && previousMatches) {
-                player.progressForPersistence()?.let { progress ->
-                    val old = PlaybackPosition(previous.bvid, previous.cid, progress.positionMs, progress.durationMs, previous.title, previous.cover)
-                    progressStore?.let { PlaybackProgressSaves.write(it, old) }
-                }
-            }
+            if (previousMatches) player.recordProgress(saveLocal = true)?.await()
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             val (baseItem, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext

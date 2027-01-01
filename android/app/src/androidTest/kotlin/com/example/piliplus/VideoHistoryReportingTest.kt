@@ -1,7 +1,10 @@
 package com.example.piliplus
 
 import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
@@ -26,8 +29,12 @@ import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.OfflinePlaybackProgress
+import com.example.piliplus.core.data.WatchHistory
+import com.example.piliplus.core.data.clearIndependentStores
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.PlayerPreferences
 import com.example.piliplus.feature.player.VideoScreen
@@ -35,10 +42,12 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -139,6 +148,210 @@ class VideoHistoryReportingTest {
             assertEquals(1_500L, graph.progress.read(BVID, 42))
         }
         assertReports(42 to 1, 84 to 3)
+    }
+
+    @Test fun retainedPausePreservesTheNextWatchAccountsPositionUntilItsOwnSeek() {
+        val prior = savedRow("100", 6_000)
+        withVideo(background = true, reopen = true) { player, graph ->
+            graph.database.historyDao().save(prior)
+            leavePaused(player, graph)
+            val original = graph.database.historyDao().history("200").first().single()
+            graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+            assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            assertEquals(prior.positionMs, graph.progress.read(BVID, 42))
+            graph.assertHistoryStable(listOf(prior, original))
+            awaitPaused(player, 42, 1_500)
+
+            // The retained service must still accept a new seek without reopening the screen.
+            compose.runOnUiThread { player.seekTo(3_500) }
+            awaitPaused(player, 42, 3_500)
+            graph.awaitSaved(42, 3_500, "100")
+            assertEquals(original, graph.database.historyDao().history("200").first().single())
+            assertTrue(graph.database.historyDao().history("guest").first().isEmpty())
+        }
+        assertReports(42 to 1)
+    }
+
+    @Test fun retainedPauseAndNaturalEndDoNotRestoreClearedHistory() {
+        withVideo(background = true, reopen = true) { player, graph ->
+            leavePaused(player, graph)
+            graph.history.clear()
+            graph.assertHistoryStable(emptyList())
+            awaitPaused(player, 42, 1_500)
+
+            compose.runOnUiThread { player.seekTo(4_500) }
+            awaitPaused(player, 42, 4_500)
+            compose.runOnUiThread { player.play() }
+            compose.waitUntil("retained CID 42 advances after clearing history", 10_000) {
+                compose.runOnUiThread { player.isPlaying && player.currentPosition >= 5_000 }
+            }
+            awaitEnd(player)
+            assertReports(42 to 1, 42 to -1)
+            graph.awaitSaved(42, DURATION_MS)
+            graph.history.clear()
+            graph.assertHistoryStable(emptyList())
+            awaitEnd(player)
+        }
+        assertReports(42 to 1, 42 to -1)
+    }
+
+    @Test fun switchingBeforePartChangeAndResettingBeforeExitDoNotReassignPausedProgress() {
+        val prior = savedRow("100", 6_000)
+        withVideo(reopen = true, finalCid = 84) { player, graph ->
+            graph.database.historyDao().save(prior)
+            seekPaused(player, 42, 1_500)
+            graph.awaitRoom(42, 1_500, "200", DURATION_MS)
+            val original = graph.watchRows().first()
+            graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+            clickControl("下一集")
+            awaitPaused(player, 84, 0)
+            assertReports(42 to 1, owners = listOf("100"))
+            assertEquals(original, graph.watchRows().first())
+            assertEquals(prior.positionMs, graph.progress.read(BVID, 42))
+            seekPaused(player, 84, 3_500)
+            graph.awaitRoom(84, 3_500, "100", DURATION_MS)
+            graph.resetPlaybackStores()
+            awaitPaused(player, 84, 3_500)
+            clickControl("返回")
+            compose.onNodeWithTag("player-surface").assertDoesNotExist()
+            graph.assertHistoryStable(emptyList())
+        }
+        assertReports(42 to 1, owners = listOf("100"))
+    }
+
+    @Test fun retainedServiceAfterResetOnlyWritesGuestProgressForANewSeek() {
+        withVideo(background = true, reopen = true) { player, graph ->
+            leavePaused(player, graph)
+            graph.resetPlaybackStores()
+            graph.assertHistoryStable(emptyList())
+            awaitPaused(player, 42, 1_500)
+            compose.runOnUiThread { player.seekTo(3_500) }
+            awaitPaused(player, 42, 3_500)
+            graph.awaitSaved(42, 3_500, "guest")
+            assertEquals("guest", graph.watchRows().first().single().accountId)
+        }
+        assertReports(42 to 1)
+    }
+
+    @Test fun pausedVideoAudioDoesNotRebindOnNextTrackOrExitAfterReset() {
+        withVideo(audioOnly = true, reopen = true, finalCid = 84) { player, graph ->
+            suspend fun pauseAndSeek(cid: Long, position: Long, owner: String) {
+                compose.waitUntil("video audio CID $cid playing", 15_000) {
+                    compose.runOnUiThread {
+                        player.isPlaying && player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid") == cid
+                    }
+                }
+                clickControl("暂停")
+                compose.waitUntil("video audio paused", 5_000) {
+                    compose.runOnUiThread { !player.playWhenReady && !player.isPlaying }
+                }
+                compose.runOnUiThread { player.seekTo(position) }
+                awaitPaused(player, cid, position)
+                graph.awaitRoom(cid, position, owner, DURATION_MS)
+            }
+
+            val prior = savedRow("100", 6_000)
+            graph.database.historyDao().save(prior)
+            pauseAndSeek(42, 1_500, "200")
+            val original = graph.database.historyDao().history("200").first().single()
+            graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+            clickControl("下一首")
+            pauseAndSeek(84, 3_500, "100")
+            assertEquals(prior, graph.database.historyDao().history("100").first().single { it.cid == 42L })
+            assertEquals(original, graph.database.historyDao().history("200").first().single())
+            graph.resetPlaybackStores()
+            clickControl("返回")
+            compose.onNode(hasContentDescription("下一首")).assertDoesNotExist()
+            graph.assertHistoryStable(emptyList())
+        }
+        assertReports()
+    }
+
+    private suspend fun AppGraph.resetPlaybackStores() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val prefs = "video-reset-" + java.util.UUID.randomUUID()
+        val isolated = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences = app.getSharedPreferences(prefs, mode)
+        }
+        try {
+            OfflinePlaybackProgress.save(isolated, 42, 2_500, OfflinePlaybackProgress.generation)
+            assertEquals(2_500L, OfflinePlaybackProgress.read(isolated, 42))
+            val cutoff = history.acceptOperation()
+            clearIndependentStores(
+                { history.clearLocalData(isolated, cutoff) },
+                { sessions.resetAccounts() },
+                { settings.resetAll() },
+            )
+            assertTrue(sessions.accounts.value.isEmpty())
+            assertNull(OfflinePlaybackProgress.read(isolated, 42))
+            assertTrue(watchRows().first().isEmpty())
+        } finally {
+            app.deleteSharedPreferences(prefs)
+        }
+    }
+
+    @Test fun temporaryIncognitoSuppressesPlaybackAndExitHistory() = checkPrivatePlayback(expired = false)
+
+    @Test fun expiredWatchAccountSuppressesPlaybackAndExitHistory() = checkPrivatePlayback(expired = true)
+
+    private fun checkPrivatePlayback(expired: Boolean) {
+        val prior = listOf(savedRow("100", 1_000), savedRow("200", 2_000))
+        withVideo(reopen = true) { player, graph ->
+            val sessions = graph.sessions
+            assertTrue(graph.repository.canReportPlayback())
+            prior.forEach { graph.database.historyDao().save(it) }
+            if (expired) {
+                sessions.sessionFor(AccountRole.HEARTBEAT).onAuthenticationExpired()
+                withTimeout(10_000) { sessions.roleAccounts.first { it[AccountRole.HEARTBEAT]?.needsLogin == true } }
+                assertEquals("200", sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            } else {
+                sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+                assertNull(sessions.accountFor(AccountRole.HEARTBEAT))
+            }
+            assertEquals("100", sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }?.id)
+            assertEquals(false, graph.repository.canReportPlayback())
+            assertEquals(prior, graph.watchRows().first())
+            clickControl("播放")
+            compose.waitUntil("private CID 42 plays past the first heartbeat", 12_000) {
+                compose.runOnUiThread {
+                    player.isPlaying && player.currentPosition >= 5_500 &&
+                        player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid") == 42L
+                }
+            }
+            compose.runOnUiThread { player.pause() }
+            compose.waitUntil("private playback paused before exit", 5_000) {
+                compose.runOnUiThread { !player.playWhenReady && player.playbackState == Player.STATE_READY }
+            }
+            assertEquals(prior, graph.watchRows().first())
+            assertReports()
+            clickControl("返回")
+            compose.onNodeWithTag("player-surface").assertDoesNotExist()
+            graph.assertHistoryStable(prior)
+        }
+        assertReports()
+    }
+
+    private fun savedRow(owner: String, position: Long) =
+        WatchHistory(owner, BVID, 42, "原记录-$owner", "cover-$owner", position, DURATION_MS, 123)
+
+    private fun AppGraph.watchRows() = database.historyDao().run {
+        combine(history("100"), history("200"), history("guest")) { main, watch, guest -> main + watch + guest }
+    }
+
+    private suspend fun AppGraph.assertHistoryStable(expected: List<WatchHistory>) {
+        assertEquals(expected, watchRows().first())
+        // Use wall time: the service saves every five seconds, independently of Compose's clock.
+        assertNull(withTimeoutOrNull(7_000) { watchRows().first { it != expected } })
+        assertEquals(expected, watchRows().first())
+    }
+
+    private suspend fun leavePaused(player: MediaController, graph: AppGraph) {
+        seekPaused(player, 42, 1_500)
+        clickControl("返回")
+        graph.awaitSaved(42, 1_500)
+        assertReports(42 to 1)
+        awaitPaused(player, 42, 1_500)
     }
 
     @Test fun failedPartSwitchKeepsReportingTheOriginalVideoWithoutSeeking() {
@@ -274,6 +487,10 @@ class VideoHistoryReportingTest {
 
     private suspend fun AppGraph.awaitSaved(cid: Long, position: Long, owner: String = "200", durationMs: Long = DURATION_MS) {
         compose.onNodeWithTag("player-surface").assertDoesNotExist()
+        awaitRoom(cid, position, owner, durationMs)
+    }
+
+    private suspend fun AppGraph.awaitRoom(cid: Long, position: Long, owner: String, durationMs: Long) {
         withTimeout(10_000) {
             database.historyDao().history(owner).first { rows ->
                 rows.any { it.bvid == BVID && it.cid == cid && it.positionMs == position && it.durationMs == durationMs }
@@ -304,19 +521,25 @@ class VideoHistoryReportingTest {
 
     private fun withVideo(
         resume: Long = 0, failSecondPart: Boolean = false, declaredDurationMs: Long = DURATION_MS,
+        background: Boolean = false, reopen: Boolean = false, finalCid: Long = 42, audioOnly: Boolean = false,
         checks: suspend (MediaController, AppGraph) -> Unit,
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val wav = File.createTempFile("video-history-", ".wav", context.cacheDir)
         try {
             writeSilentWav(wav, seconds = (DURATION_MS / 1_000).toInt())
-            withIsolatedAppGraphStorage(client(Uri.fromFile(wav), resume, failSecondPart, declaredDurationMs)) { storage ->
+            withIsolatedAppGraphStorage(client(Uri.fromFile(wav), resume, failSecondPart, declaredDurationMs, audioOnly)) { storage ->
+                var saved: List<WatchHistory>? = null
                 storage.withGraph { graph ->
                     graph.sessions.importAccounts("""{
                         "100":{"type":[${AccountRole.MAIN.ordinal}],"accessKey":"100","cookies":{"SESSDATA":"cookie-100","bili_jct":"csrf-100"}},
                         "200":{"type":[${AccountRole.HEARTBEAT.ordinal}],"accessKey":"200","cookies":{"SESSDATA":"cookie-200","bili_jct":"csrf-200"}}
                     }""")
                     assertNull(graph.progress.read(BVID, 42))
+                    if (background) {
+                        graph.settings.set("continuePlayInBackground", JsonPrimitive(true))
+                        assertTrue(graph.settings.preferences.value.continuePlayInBackground)
+                    }
                     val show = mutableStateOf(true)
                     val service = ComponentName(context, PiliPlaybackService::class.java)
                     val session = compose.runOnUiThread {
@@ -327,16 +550,32 @@ class VideoHistoryReportingTest {
                         compose.runOnUiThread { player.clearMediaItems() }
                         compose.setContent {
                             MaterialTheme {
-                                if (show.value) VideoScreen(graph.repository, BVID, graph.settings, graph.videoDanmaku,
+                                if (show.value && audioOnly) {
+                                    AudioScreen(graph.repository, graph.settings, BVID, cid = 42, progressStore = graph.progress,
+                                        onBack = { show.value = false })
+                                } else if (show.value) VideoScreen(graph.repository, BVID, graph.settings, graph.videoDanmaku,
                                     progressStore = graph.progress, onBack = { show.value = false },
                                     preferences = PlayerPreferences(showDanmaku = false, showSeekPreview = false, controlsDurationMs = 30_000),
                                     onManageDanmaku = {}, onHome = {}, mediaCover = { _, _, _ -> },
                                     replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> })
                             }
                         }
-                        awaitPaused(player, 42, resume)
+                        if (!audioOnly) awaitPaused(player, 42, resume)
                         checks(player, graph)
+                        if (reopen) {
+                            compose.runOnUiThread {
+                                assertTrue(player.isConnected)
+                                assertEquals(finalCid, player.currentMediaItem?.mediaMetadata?.extras?.getLong("cid"))
+                            }
+                            saved = graph.watchRows().first()
+                        }
                         compose.runOnUiThread { player.clearMediaItems() }
+                        if (reopen) {
+                            compose.waitUntil("retained playlist cleared", 5_000) {
+                                compose.runOnUiThread { player.isConnected && player.mediaItemCount == 0 && player.currentMediaItem == null }
+                            }
+                            assertEquals(saved, graph.watchRows().first())
+                        }
                     } finally {
                         try {
                             compose.runOnUiThread { show.value = false }
@@ -349,13 +588,14 @@ class VideoHistoryReportingTest {
                         }
                     }
                 }
+                if (reopen) storage.withGraph { graph -> assertEquals(saved, graph.watchRows().first()) }
             }
         } finally {
             wav.delete()
         }
     }
 
-    private fun client(wave: Uri, resume: Long, failSecondPart: Boolean, declaredDurationMs: Long) = OkHttpClient.Builder().addInterceptor { chain ->
+    private fun client(wave: Uri, resume: Long, failSecondPart: Boolean, declaredDurationMs: Long, audioOnly: Boolean) = OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request()
         val data = when (request.url.encodedPath) {
             BiliEndpoints.heartBeat -> {
@@ -364,7 +604,9 @@ class VideoHistoryReportingTest {
             }
             BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"$BVID","cid":42,"title":"视频上报",
                 "pages":[{"page":1,"cid":42,"part":"P1"},{"page":2,"cid":84,"part":"P2"}]}"""
-            BiliEndpoints.ugcUrl -> """{"timelength":$declaredDurationMs,"last_play_time":$resume,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}"""
+            BiliEndpoints.ugcUrl -> if (audioOnly) {
+                """{"timelength":$declaredDurationMs,"dash":{"audio":[{"id":30280,"base_url":"$wave","mime_type":"audio/wav"}]}}"""
+            } else """{"timelength":$declaredDurationMs,"last_play_time":$resume,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}"""
             BiliEndpoints.userInfo -> """{"wbi_img":{"img_url":"https://i.invalid/7cd084941338484aae1ad9425b84077c.png",
                 "sub_url":"https://i.invalid/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
             else -> "{}"
