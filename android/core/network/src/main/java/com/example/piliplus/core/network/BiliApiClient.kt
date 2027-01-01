@@ -223,6 +223,7 @@ class BiliApiClient(
                 endpoint.encodedPath == BiliEndpoints.pauseHistory || endpoint.encodedPath == BiliEndpoints.heartBeat ||
                 endpoint.encodedPath == BiliEndpoints.toViewDel || endpoint.encodedPath == BiliEndpoints.toViewClear ||
                 endpoint.encodedPath == BiliEndpoints.copyToview || endpoint.encodedPath == BiliEndpoints.moveToview ||
+                endpoint.encodedPath == BiliEndpoints.removeDynamic ||
                 endpoint.encodedPath == BiliEndpoints.delSysMsg ||
                 endpoint.encodedPath == BiliEndpoints.liveLikeReport.toHttpUrl().encodedPath ||
                 endpoint.encodedPath == BiliEndpoints.roomEntryAction.toHttpUrl().encodedPath) {

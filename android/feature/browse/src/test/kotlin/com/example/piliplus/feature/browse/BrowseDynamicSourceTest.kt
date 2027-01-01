@@ -324,7 +324,9 @@ class BrowseDynamicSourceTest {
         assertEquals(BiliEndpoints.removeDynamic, delete.url.encodedPath)
         assertEquals("web", delete.url.queryParameter("platform"))
         assertEquals("main-csrf", delete.url.queryParameter("csrf"))
-        assertEquals("100", form(delete)["dyn_id_str"])
+        assertEquals(setOf("platform", "csrf"), delete.url.queryParameterNames)
+        assertEquals("application/json", delete.body?.contentType()?.toString()?.substringBefore(';'))
+        assertEquals(Json.parseToJsonElement("""{"dyn_id_str":"100"}"""), json(delete))
     }
 
     @Test fun voteSelectionReplacesTheOldestChoiceAndKeepsSubmissionOrder() = runBlocking {
