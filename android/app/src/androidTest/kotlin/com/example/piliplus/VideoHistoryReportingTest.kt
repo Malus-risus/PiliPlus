@@ -536,6 +536,8 @@ class VideoHistoryReportingTest {
         val samples = CopyOnWriteArrayList<ProgressWrite>()
         withVideo(resume, samples = samples) { player, graph ->
             assertReports()
+            var service: Player? = null
+            val idle = mutableListOf<String>()
             var pauseRequest: Long? = null
             if (phase != "read") {
                 clickControl("播放")
@@ -543,6 +545,14 @@ class VideoHistoryReportingTest {
                 compose.onNodeWithTag("player-surface").performTouchInput { click(Offset(width * 0.7f, height * 0.23f)) }
                 compose.waitUntil("short playback before first periodic report", 10_000) {
                     compose.runOnUiThread { player.isPlaying && player.currentPosition >= 1_500 }
+                }
+                compose.runOnUiThread {
+                    PiliPlaybackService.onIdleSample = { source, position ->
+                        val controller = source is MediaController
+                        if (!controller) service = source
+                        val cid = source.currentMediaItem?.mediaMetadata?.extras?.getLong("cid")
+                        idle += "${if (controller) "controller" else "service"} cid=$cid ms=$position at=${SystemClock.elapsedRealtime()}"
+                    }
                 }
                 pauseRequest = SystemClock.elapsedRealtime()
                 clickControl("暂停")
@@ -587,6 +597,15 @@ class VideoHistoryReportingTest {
                     ?.takeIf { range -> range.range.endInclusive == DURATION_MS.toFloat() }?.current
             }
             val leaving = SystemClock.elapsedRealtime()
+            val settled = compose.runOnUiThread {
+                service?.let {
+                    assertEquals(player.currentMediaItem?.mediaId, it.currentMediaItem?.mediaId)
+                    assertEquals(42L, it.currentMediaItem?.mediaMetadata?.extras?.getLong("cid"))
+                    assertTrue(!it.isPlaying && !it.playWhenReady)
+                    assertEquals(Player.STATE_READY, it.playbackState)
+                    it.currentPosition
+                }
+            }
             clickControl("返回")
             try {
                 graph.awaitSaved(42, position)
@@ -596,6 +615,7 @@ class VideoHistoryReportingTest {
                 assertEquals(42L, sample.cid)
                 assertEquals(position, sample.positionMs)
                 assertEquals(DURATION_MS, sample.durationMs)
+                if (phase != "read") assertEquals(position, checkNotNull(settled))
             } catch (failure: Throwable) {
                 val rows = graph.watchRows().first().map { "${it.accountId}/${it.cid}=${it.positionMs}/${it.durationMs}" }
                 val saves = samples.map { (bound, start, value) ->
@@ -606,7 +626,8 @@ class VideoHistoryReportingTest {
                     (0 until form.size).find { form.name(it) == "played_time" }?.let { form.value(it) }
                 }
                 throw AssertionError("phase=$phase owner=200 cid=42 controller=$controllerPosition/$DURATION_MS ms paused=$position " +
-                    "pause=$pauseRequest observed=$observed slider=$slider exit=$leaving " +
+                    "pause=$pauseRequest observed=$observed slider=$slider exit=$leaving settled=$settled " +
+                    "idle=${compose.runOnUiThread { idle.toList() }} " +
                     "progress writes=$saves Room=$rows heartbeat seconds=$seconds", failure)
             }
         }
@@ -789,6 +810,7 @@ class VideoHistoryReportingTest {
                             compose.waitForIdle()
                         } finally {
                             compose.runOnUiThread {
+                                if (samples != null) PiliPlaybackService.onIdleSample = null
                                 MediaController.releaseFuture(session)
                                 context.stopService(Intent().setComponent(service))
                             }

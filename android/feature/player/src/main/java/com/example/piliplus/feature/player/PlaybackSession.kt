@@ -118,6 +118,7 @@ internal fun Player.recordProgress(
     val cid = extras.getLong("cid")
     if (bvid.isBlank() || cid <= 0) return null
     val progress = progressForPersistence() ?: return null
+    if (saveLocal && !isPlaying) PiliPlaybackService.onIdleSample?.invoke(this, progress.positionMs)
     val seconds = if (history.repository != null) report(history.clock, progress) else null
     val save = if (saveLocal) history.save(PlaybackPosition(bvid, cid, progress.positionMs, progress.durationMs,
         item.mediaMetadata.title?.toString().orEmpty(), extras.getString("cover").orEmpty()), isPlaying) else null
@@ -135,6 +136,11 @@ internal fun Player.recordProgress(
 /** Playback belongs to a foreground media session, so PiP and background audio retain the same player. */
 @UnstableApi
 class PiliPlaybackService : MediaSessionService() {
+    companion object {
+        @set:androidx.annotation.VisibleForTesting
+        var onIdleSample: ((Player, Long) -> Unit)? = null
+    }
+
     private var session: MediaSession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     override fun onCreate() {
