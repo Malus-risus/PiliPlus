@@ -232,8 +232,8 @@ fun BrowseScreen(
             ":" + (sessionKey ?: System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source)),
         factory = factory,
     )
-    // Capture one snapshot for the root and the deferred LazyColumn content during sort changes.
-    val state = vm.state.collectAsStateWithLifecycle().value
+    // Equal rows from a previous session must not replace the current model's row references.
+    val state = key(vm) { vm.state.collectAsStateWithLifecycle().value }
     if (normalized == "dynamic" && publications != null) {
         val published by publications.pending.collectAsStateWithLifecycle()
         LaunchedEffect(vm, published, state.loading, state.filters["type"]) {
