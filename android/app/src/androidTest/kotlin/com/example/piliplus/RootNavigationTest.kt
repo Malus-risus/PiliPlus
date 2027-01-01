@@ -141,11 +141,14 @@ class RootNavigationTest {
         awaitRootNavigation()
         compose.onNodeWithTag("nav-dynamics").performClick()
         assertSelectedTab("nav-dynamics")
+        compose.onNodeWithText("投稿").performClick()
+        compose.onNodeWithText("投稿").assertIsSelected()
 
         compose.activityRule.scenario.recreate()
 
         awaitRootNavigation()
         assertSelectedTab("nav-dynamics")
+        compose.onNodeWithText("投稿").assertIsSelected()
     }
 
     private fun awaitRootNavigation() {

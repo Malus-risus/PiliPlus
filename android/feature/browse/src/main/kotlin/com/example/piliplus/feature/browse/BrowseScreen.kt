@@ -48,6 +48,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -55,6 +57,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -66,6 +69,8 @@ import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.PrimaryScrollableTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
@@ -97,6 +102,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -143,6 +149,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
 import kotlin.math.ceil
@@ -245,6 +252,46 @@ fun BrowseScreen(
     }
     if (normalized == "rank") {
         BrowseRankScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
+        return
+    }
+    if (normalized == "dynamic" && showRouteLinks) {
+        val initial = dynamicTabs.indexOfFirst { it.first == args["type"] }.takeIf { it >= 0 }
+            ?: dynamicFilters?.defaultTab ?: 0
+        val pager = rememberPagerState(initialPage = initial) { dynamicTabs.size }
+        val scope = rememberCoroutineScope()
+        val reselect = remember { MutableSharedFlow<BrowseScrollAction>(extraBufferCapacity = 1) }
+        val actions = remember(scrollActions, reselect) { merge(scrollActions, reselect) }
+        Column(modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().height(50.dp), verticalAlignment = Alignment.CenterVertically) {
+                PrimaryScrollableTabRow(selectedTabIndex = pager.currentPage, modifier = Modifier.weight(1f),
+                    edgePadding = 0.dp, minTabWidth = 0.dp, divider = {}) {
+                    dynamicTabs.forEachIndexed { index, (_, label) ->
+                        val selected = pager.currentPage == index
+                        Tab(selected, onClick = {
+                            if (selected && !pager.isScrollInProgress) reselect.tryEmit(BrowseScrollAction.SCROLL_TO_TOP)
+                            else scope.launch { pager.animateScrollToPage(index, animationSpec = browseTabAnimation) }
+                        }, text = { Text(label, fontSize = 13.sp) },
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+                IconButton(onClick = { navigate("dynamicEditor", emptyMap()) }, modifier = Modifier.padding(end = 9.dp)) {
+                    Box(Modifier.size(34.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                        contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.Add, "发布动态", Modifier.size(18.dp))
+                    }
+                }
+            }
+            HorizontalPager(pager, Modifier.weight(1f)) { index ->
+                val type = dynamicTabs[index].first
+                BrowseScreen("dynamic", args + ("type" to type), navigate, api, currentMid,
+                    dataSource = source, showTopBar = false, showRouteLinks = false, showRefreshControl = false,
+                    listState = if (index == 0) listState else rememberLazyListState(),
+                    scrollActions = if (index == pager.currentPage) actions else emptyFlow(),
+                    searchFeedback = searchFeedback, smallCardWidth = smallCardWidth,
+                    dynamicsWaterfallFlow = dynamicsWaterfallFlow, publications = publications,
+                    dynamicFilters = dynamicFilters, sessionKey = sessionKey, shareToMessage = shareToMessage)
+            }
+        }
         return
     }
     val factory = remember(normalized, args, currentMid, source, publications) {
@@ -955,7 +1002,7 @@ private fun BrowseControls(
             "following" to "关注", "fans" to "粉丝", "followGroups" to "分组",
         )
         "message", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
-        "dynamic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
+        "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
         else -> emptyList()
     }
     if (showRouteLinks && links.isNotEmpty()) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -988,7 +1035,6 @@ private fun BrowseControls(
         }
     }
     when (route) {
-        "dynamic" -> FilterRow(state.filters["type"] ?: "all", listOf("all" to "全部", "video" to "视频")) { vm.filters(mapOf("type" to it)) }
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
         )) { if (it == "sys") navigate("/sysMsg", emptyMap()) else vm.filters(mapOf("type" to it)) }

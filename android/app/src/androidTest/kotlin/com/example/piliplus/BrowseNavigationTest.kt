@@ -66,6 +66,7 @@ import androidx.navigation3.ui.NavDisplay
 import androidx.savedstate.serialization.SavedStateConfiguration
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -81,6 +82,7 @@ import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
 import com.example.piliplus.feature.browse.CreateFavScreen
+import com.example.piliplus.feature.browse.DynamicFeedFilters
 import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
@@ -89,6 +91,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonArray
@@ -331,6 +334,40 @@ class BrowseNavigationTest {
             assertEquals(mapOf("offset" to "next"), reads[1])
             assertEquals(reads[1], reads[2])
             assertTrue("fold" in reads.last())
+        }
+    }
+
+    @Test fun dynamicTabsReadTheDefaultKeepSeparatePagesAndOpenTheEditor() {
+        val settings = MutableStateFlow(AppPreferences(buildJsonObject { put("defaultDynamicType", 2) }))
+        val filters = DynamicFeedFilters(settings)
+        val reads = CopyOnWriteArrayList<String>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                val type = request.parameters.getValue("type")
+                reads.add(type)
+                return BrowsePage(listOf(BrowseItem(type, "列表 $type", kind = BrowseKind.Dynamic)))
+            }
+        }
+        val api = BiliApiClient()
+        var destination: String? = null
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamic", emptyMap(), { name, _ -> destination = name }, api,
+                    dataSource = source, dynamicFilters = filters, showTopBar = false)
+            }
+        }
+        compose.onNodeWithText("番剧").assertIsSelected()
+        compose.onNodeWithText("列表 pgc").assertIsDisplayed()
+        settings.value = AppPreferences()
+        for ((label, type) in listOf("专栏" to "article", "UP" to "up", "全部" to "all", "投稿" to "video", "番剧" to "pgc")) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.onNodeWithText(label).assertIsSelected()
+            compose.onNodeWithText("列表 $type").assertIsDisplayed()
+        }
+        compose.onNodeWithContentDescription("发布动态").performClick()
+        compose.runOnIdle {
+            assertEquals("dynamicEditor", destination)
+            assertEquals(listOf("all", "article", "pgc", "up", "video"), reads.sorted())
         }
     }
 

@@ -175,8 +175,11 @@ internal fun Map<String, String>.topicId() =
 internal val BrowseItem.isTopicFold get() = kind == BrowseKind.Text && raw["fold_card_item"] is JsonObject
 internal val BrowseItem.hiddenDynamic get() = kind == BrowseKind.Dynamic && raw.flag("visible") == false
 
+internal val dynamicTabs = listOf("all" to "全部", "video" to "投稿", "pgc" to "番剧", "article" to "专栏", "up" to "UP")
+
 class DynamicFeedFilters(private val preferences: StateFlow<AppPreferences>) : ViewModel() {
     private val hiddenAuthors = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    internal val defaultTab get() = preferences.value.defaultDynamicType.takeIf { it in dynamicTabs.indices } ?: 0
 
     internal fun hide(mid: Long) {
         hiddenAuthors.add(mid)
@@ -256,9 +259,9 @@ internal class BrowseDynamicSource(
 
     private suspend fun loadDynamic(request: BrowseRequest): BrowsePage {
         val type = request.parameters["type"]?.trim().orEmpty().ifBlank { "all" }
-        require(type in DYNAMIC_TYPES) { "无效的动态类型" }
-        val hostMid = if (type == "up") optionalPositiveLong(request.parameters, "hostMid", "host_mid", "mid") else null
-        require(type != "up" || hostMid != null) { "UP 标识缺失" }
+        require(dynamicTabs.any { it.first == type }) { "无效的动态类型" }
+        // DynamicsController starts with hostMid = -1 until the first UP selection.
+        val hostMid = if (type == "up") optionalPositiveLong(request.parameters, "hostMid", "host_mid", "mid") ?: -1L else null
         var cursor = request.cursor
         val seen = mutableSetOf<String>()
         cursor["offset"]?.let(seen::add)
@@ -864,9 +867,5 @@ internal class BrowseDynamicSource(
         val raw = value.trim()
         if (raw.isEmpty()) return null
         return raw.toLongOrNull() ?: throw IllegalArgumentException(error)
-    }
-
-    private companion object {
-        val DYNAMIC_TYPES = setOf("all", "video", "pgc", "article", "up")
     }
 }

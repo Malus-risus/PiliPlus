@@ -105,6 +105,20 @@ class BrowseDynamicSourceTest {
         assertEquals("100", page.items.single().id)
     }
 
+    @Test fun upTabUsesTheInitialHostUntilSelectionAndRejectsInvalidExplicitIds() = runBlocking {
+        val fixture = Fixture(responseFor = { """{"code":0,"data":{"items":[]}}""" })
+        val up = request("dynamic", filters = mapOf("type" to "up"))
+        fixture.browse.load(up)
+        fixture.browse.load(up.copy(arguments = mapOf("hostMid" to "42")))
+        assertEquals(listOf("-1", "42"), fixture.requests.map { it.url.queryParameter("host_mid") })
+        assertTrue(fixture.requests.none { "type" in it.url.queryParameterNames })
+        for (id in listOf("0", "-1", "invalid")) {
+            val failure = runCatching { fixture.browse.load(up.copy(arguments = mapOf("hostMid" to id))) }
+            assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertEquals(2, fixture.requests.size)
+    }
+
     @Test fun dynamicFiltersReadTheOriginalAndCurrentPostAndContinuePastFullyHiddenPages() = runBlocking {
         val goods = """{"modules":{"module_dynamic":{"additional":{"type":"ADDITIONAL_TYPE_GOODS"}}}}"""
         val word = """{"modules":{"module_dynamic":{"desc":{"text":"hI"},"major":{"type":"MAJOR_TYPE_ARCHIVE",

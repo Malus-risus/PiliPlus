@@ -397,7 +397,8 @@ internal fun PiliPlusApp(
     }
     BackHandler(atRoot, onBack = back)
 
-    val dynamicFilters: DynamicFeedFilters = viewModel(key = "dynamic-filters:$mainKey") {
+    // Flutter reloads the feeds on login changes but keeps temporary blocks until restart.
+    val dynamicFilters: DynamicFeedFilters = viewModel {
         DynamicFeedFilters(graph.settings.preferences)
     }
     val publications: DynamicPublications = viewModel(key = "publications:$mainKey") {
