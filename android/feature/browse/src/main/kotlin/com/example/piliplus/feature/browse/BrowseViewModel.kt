@@ -404,7 +404,21 @@ open class BrowseViewModel(
                     }
                     return@launch
                 }
-                if (!append && replyStore != null) bindDynamicReplies(incoming.singleOrNull())
+                if (!append && replyStore != null) {
+                    val post = incoming.singleOrNull()
+                    bindDynamicReplies(post)
+                    if (result.suppliedDynamic && dynamicReplies == null && post != null && post.id.isNotBlank()) {
+                        // Flutter shows the supplied post immediately and only looks up its missing reply subject.
+                        mutableState.update { it.copy(items = incoming, hasMore = false) }
+                        val resolved = source.load(request.copy(arguments = mapOf("id" to post.id), filters = emptyMap()))
+                            .items.singleOrNull()
+                        ensureActive()
+                        if (generation != requestGeneration) return@launch
+                        if (resolved?.id == post.id) bindDynamicReplies(resolved)
+                        mutableState.update { it.copy(loading = false) }
+                        return@launch
+                    }
+                }
                 if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
@@ -486,7 +500,9 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (dynamicList || folder || route == "favorite" || route == "blacklist" || route == "later" ||
+                if (replyStore != null && state.value.items.isNotEmpty()) {
+                    mutableState.update { it.copy(loading = false, loadingMore = false, hasMore = false, notice = message) }
+                } else if (append && (dynamicList || folder || route == "favorite" || route == "blacklist" || route == "later" ||
                         route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }

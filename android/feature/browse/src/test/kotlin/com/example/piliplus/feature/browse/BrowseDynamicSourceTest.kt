@@ -64,6 +64,7 @@ class BrowseDynamicSourceTest {
         val preferences = MutableStateFlow(AppPreferences())
         val filters = DynamicFeedFilters(preferences)
         val browse = BiliBrowseDataSource(repository, dynamicFilters = filters)
+        fun forSession(key: String) = BiliBrowseDataSource(repository, dynamicFilters = filters, dynamicDetailOwner = key)
     }
 
     private fun request(
@@ -297,6 +298,48 @@ class BrowseDynamicSourceTest {
         assertEquals("dynamicDetail" to mapOf("id" to id),
             comments(17, """{"type":"RICH_TEXT_NODE_TYPE_TEXT","orig_text":"网页链接"}"""))
         assertEquals(listOf(id, id), fixture.requests.map { it.url.queryParameter("id") })
+    }
+
+    @Test fun suppliedPostsAreConsumedOnceAndNeverCrossSessionsOrTargets() = runBlocking {
+        val fixture = Fixture(responseFor = { request ->
+            val id = request.url.queryParameter("id")
+            """{"code":0,"data":{"item":{"id_str":"$id","modules":{"module_dynamic":{"desc":{"text":"刷新"}}}}}}"""
+        })
+        val feed = fixture.forSession("main:watch:recommend")
+        val detail = fixture.forSession("main:watch:recommend")
+        val post = BrowseParsers.dynamic(Json.parseToJsonElement(DYNAMIC).jsonObject)
+        suspend fun open(): Map<String, String> {
+            val (route, args) = requireNotNull(feed.resolveDestination(post, 42L))
+            assertEquals("dynamicDetail", route)
+            assertEquals(mapOf("id" to "100"), args - "detailToken")
+            java.util.UUID.fromString(args.getValue("detailToken"))
+            return args
+        }
+        val first = request("dynamicDetail", open())
+        assertEquals(post.raw, detail.load(first).items.single().raw)
+        assertTrue(fixture.requests.isEmpty())
+        assertEquals("刷新", detail.load(first).items.single().content)
+        for (key in listOf("other:watch:recommend", "relogin:watch:recommend", "main:new:recommend", "main:watch:new")) {
+            val mid = if (key.startsWith("other")) 7L else 42L
+            val next = request("dynamicDetail", open(), mid = mid)
+            assertEquals("刷新", fixture.forSession(key).load(next).items.single().content)
+        }
+        val changed = request("dynamicDetail", open() + ("id" to "101"))
+        assertEquals("101", detail.load(changed).items.single().id)
+        assertEquals(List(5) { "100" } + "101", fixture.requests.map { it.url.queryParameter("id") })
+    }
+
+    @Test fun foldedLinkHandsTheResolvedBodyToTheDetailWithoutAnotherRequest() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"item":$DYNAMIC}}""")
+        val post = BrowseParsers.dynamic(Json.parseToJsonElement("""
+            {"id_str":"100","modules":{"module_dynamic":{"desc":{"rich_text_nodes":[{"type":"RICH_TEXT_NODE_TYPE_WEB"}]}}}}
+        """).jsonObject)
+        val (route, args) = requireNotNull(fixture.forSession("main").resolveDestination(
+            post.copy(arguments = post.arguments + ("viewComment" to "true")), 42L))
+        assertEquals("dynamicDetail", route)
+        assertEquals(mapOf("id" to "100"), args - "detailToken")
+        assertEquals("正文", fixture.forSession("main").load(request(route, args)).items.single().content)
+        assertEquals("100", fixture.requests.single().url.queryParameter("id"))
     }
 
     @Test fun dynamicDetailLoadsItemByLongIdAndByRidWithoutLosingExactParameters() = runBlocking {

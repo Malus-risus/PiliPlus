@@ -11,6 +11,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.time.Duration
 import java.time.ZonedDateTime
+import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -48,6 +49,25 @@ internal suspend fun BrowseHttpReader.thumbDynamic(id: String?, liked: Boolean, 
         put("spmid", "333.1365.0.0")
     })
     BiliBrowseDataSource.checkCode(envelope)
+}
+
+private object DynamicDetailHandoff {
+    private data class Entry(val owner: String, val id: String?, val rid: String?, val item: JsonObject)
+
+    private const val MAX_ENTRIES = 32
+    private val entries = LinkedHashMap<String, Entry>()
+
+    @Synchronized
+    fun put(owner: String, args: Map<String, String>, item: JsonObject): String {
+        if (entries.size >= MAX_ENTRIES) entries.remove(entries.keys.first())
+        return UUID.randomUUID().toString().also { entries[it] = Entry(owner, args["id"], args["rid"], item) }
+    }
+
+    @Synchronized
+    fun take(owner: String?, args: Map<String, String>): JsonObject? {
+        val entry = entries.remove(args["detailToken"] ?: return null) ?: return null
+        return entry.item.takeIf { entry.owner == owner && entry.id == args["id"] && entry.rid == args["rid"] }
+    }
 }
 
 internal val BrowseItem.dynamicLike get() = raw.obj("modules").obj("module_stat").obj("like")
@@ -276,10 +296,17 @@ internal class BrowseDynamicSource(
     private val repository: BiliRepository,
     private val filters: DynamicFeedFilters? = null,
     private val reader: BrowseHttpReader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 },
+    private val detailOwner: String? = null,
 ) {
     val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
     val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote",
         "likeTopic", "favoriteTopic")
+
+    fun detailDestination(args: Map<String, String>, item: JsonObject): Pair<String, Map<String, String>> {
+        // Only MAIN-bound sources can pass a post across pages. Never persist the body in the back stack.
+        val owner = detailOwner ?: return "dynamicDetail" to args
+        return "dynamicDetail" to args + ("detailToken" to DynamicDetailHandoff.put(owner, args, item))
+    }
 
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
         require(request.page > 0)
@@ -345,6 +372,9 @@ internal class BrowseDynamicSource(
 
     private suspend fun loadDynamicDetail(request: BrowseRequest): BrowsePage {
         val args = request.arguments
+        DynamicDetailHandoff.take(detailOwner, args)?.let {
+            return BrowsePage(listOf(BrowseParsers.dynamic(it)), suppliedDynamic = true)
+        }
         val id = firstText(
             args["id"].orEmpty(), args["dynId"].orEmpty(), args["dyn_id"].orEmpty(), args["id_str"].orEmpty(),
         ).trim()

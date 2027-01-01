@@ -599,14 +599,15 @@ private fun homeBrowsePreferences(preferences: AppPreferences, tabs: List<Browse
 }
 
 @Composable
-internal fun rememberReplySource(graph: AppGraph, roleKey: String): BiliBrowseDataSource {
+internal fun rememberReplySource(graph: AppGraph, roleKey: String, dynamicKey: String? = null): BiliBrowseDataSource {
     val context = LocalContext.current.applicationContext
-    return remember(graph, roleKey) {
+    return remember(graph, roleKey, dynamicKey) {
         val repository = graph.replyRepository(roleKey)
         BiliBrowseDataSource(repository,
             replyGrpc = com.example.piliplus.core.data.ReplyGrpc(repository.api, graph.settings::deviceBuvid),
             replyContext = context,
-            replyPreferences = { graph.settings.preferences.value })
+            replyPreferences = { graph.settings.preferences.value },
+            dynamicDetailOwner = dynamicKey)
     }
 }
 
@@ -643,6 +644,9 @@ private fun AppDestination(
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
     if (route.expiredForMain(main?.roleKey, graph.sessions.guestMainKey)) return
     val historyKey = historyAccount?.roleKey ?: replyRoleKey
+    // Topic and space search use RECOMMEND, while detail and replies use HEARTBEAT.
+    val recommendKey = roles[AccountRole.RECOMMEND]?.roleKey
+    val dynamicKey = "$replyRoleKey:$historyKey:$recommendKey"
     fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     fun openWeb(url: String) {
@@ -659,7 +663,10 @@ private fun AppDestination(
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
         "later", "laterSearch", "favorite", "favoriteFolder", "favSearch", "vote",
-        "dynamic", "dynamicDetail", "member", "memberSearch", "memberDynamics", "dynamicEditor", "topic", "topicSearch" -> isCurrentMain()
+        "member", "dynamicEditor", "topicSearch" -> isCurrentMain()
+        "dynamic", "dynamicDetail", "memberSearch", "memberDynamics", "topic", "whisperDetail" ->
+            graph.sessions.ownsPage(replyRoleKey, historyKey) &&
+                graph.sessions.accountFor(AccountRole.RECOMMEND)?.roleKey == recommendKey
         else -> true
     }
     fun navigateFromBrowse(page: String, target: String, values: Map<String, String>) {
@@ -977,10 +984,10 @@ private fun AppDestination(
         "memberSearch" -> {
             val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
             if (mid == null) PageNotice("空间搜索", "缺少有效的用户编号", onBack)
-            else key(replyRoleKey) {
+            else key(dynamicKey) {
                 MemberSearchScreen(
                     repository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) },
-                    mid = mid, uname = args["uname"].orEmpty(), currentMid = main?.mid, sessionKey = replyRoleKey,
+                    mid = mid, uname = args["uname"].orEmpty(), currentMid = main?.mid, sessionKey = dynamicKey,
                     smallCardWidth = graph.launchNavigation.dynamicCardWidth,
                     dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
                     dynamicFilters = dynamicFilters, feedback = feedback,
@@ -1098,18 +1105,17 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail", "favorite", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
+                    "reply", "replyDetail", "favorite", "favoriteFolder", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
-                    "topic" -> "$replyRoleKey:${roles[AccountRole.RECOMMEND]?.roleKey}"
-                    "member", "following", "fans", "followGroups", "memberDynamics", "dynamicDetail",
-                    "dynamicEditor", "topicSearch" -> replyRoleKey
+                    "dynamic", "memberDynamics", "topic", "dynamicDetail", "whisperDetail" -> dynamicKey
+                    "member", "following", "fans", "followGroups", "dynamicEditor", "topicSearch" -> replyRoleKey
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
                         "favorite", "vote", "dynamicEditor" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
-                        "topic", "topicSearch",
+                        "topic", "topicSearch", "whisperDetail",
                         "favoriteFolder", "dynamic", "dynamicDetail", "memberDynamics", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }
@@ -1121,7 +1127,7 @@ private fun AppDestination(
                         sessionKey = sessionKey,
                         dynamicFilters = dynamicFilters,
                         dataSource = when (name) {
-                            "reply", "replyDetail", "dynamicDetail" -> rememberReplySource(graph, replyRoleKey)
+                            "reply", "replyDetail", "dynamicDetail" -> rememberReplySource(graph, replyRoleKey, sessionKey)
                             "member", "following", "fans", "followGroups" -> remember(graph, replyRoleKey) {
                                 BiliBrowseDataSource(graph.replyRepository(replyRoleKey),
                                     blacklistSettings = graph.settings, isCurrentMain = ::isCurrentMain)
@@ -1137,7 +1143,7 @@ private fun AppDestination(
                             "history" -> historyAccount?.takeUnless { it.needsLogin }?.mid
                             "reply", "replyDetail", "member", "following", "fans", "followGroups", "later",
                             "dynamic", "dynamicDetail", "memberDynamics", "dynamicEditor", "topic", "topicSearch",
-                            "favorite", "favoriteFolder", "favSearch", "message", "whisper", "vote" -> main?.mid
+                            "favorite", "favoriteFolder", "favSearch", "message", "whisper", "whisperDetail", "vote" -> main?.mid
                             else -> account?.mid
                         },
                         showTopBar = false,

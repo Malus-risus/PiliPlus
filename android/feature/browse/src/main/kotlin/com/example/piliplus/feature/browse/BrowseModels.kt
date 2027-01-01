@@ -72,6 +72,7 @@ data class BrowsePage(
     val historyTabs: List<Pair<String, String>> = emptyList(),
     val topicSortBy: Int? = null,
     val topicSortOptions: List<Pair<String, String>> = emptyList(),
+    val suppliedDynamic: Boolean = false,
 )
 
 data class BrowseState(

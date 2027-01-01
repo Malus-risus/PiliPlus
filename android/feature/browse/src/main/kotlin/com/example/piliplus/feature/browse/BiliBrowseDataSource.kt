@@ -34,10 +34,11 @@ class BiliBrowseDataSource(
     isCurrentMain: () -> Boolean = { true },
     historyRepository: BiliRepository = repository,
     private val dynamicFilters: DynamicFeedFilters? = null,
+    dynamicDetailOwner: String? = null,
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
-    private val dynamicSource = BrowseDynamicSource(repository, dynamicFilters, reader)
+    private val dynamicSource = BrowseDynamicSource(repository, dynamicFilters, reader, dynamicDetailOwner)
     private val memberSource = BrowseMemberSource(repository, blacklistSettings, isCurrentMain)
     private val librarySource = BrowseLibrarySource(repository, clockSeconds)
     private val historySource = if (historyRepository === repository) librarySource else BrowseLibrarySource(historyRepository, clockSeconds)
@@ -132,7 +133,7 @@ class BiliBrowseDataSource(
                 else -> false
             }
         }
-        return if (folded) resolveDynamicId(item.id, byRid = false) else "dynamicDetail" to args
+        return if (folded) resolveDynamicId(item.id, byRid = false) else dynamicSource.detailDestination(args, item.raw)
     }
 
     private suspend fun dynamicEpisode(jump: String, bvid: String): Map<String, String>? {
@@ -156,8 +157,7 @@ class BiliBrowseDataSource(
             require(!byRid) { "动态标识缺失" }
             return "article" to mapOf("id" to id, "type" to "opus")
         }
-        // shortcut: the detail screen fetches again, reuse the response when route payloads can carry it.
-        return "dynamicDetail" to mapOf((if (byRid) "rid" else "id") to id)
+        return dynamicSource.detailDestination(mapOf((if (byRid) "rid" else "id") to id), detail)
     }
 
     private suspend fun resolveChatShare(card: ChatShareContent): Pair<String, Map<String, String>>? = when (card.source) {

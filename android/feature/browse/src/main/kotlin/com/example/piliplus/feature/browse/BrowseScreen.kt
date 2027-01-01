@@ -258,8 +258,9 @@ fun BrowseScreen(
             enablePlayAll, smallCardWidth, pickerResult, onPickerResultConsumed, publications, sessionKey)
         return
     }
-    val source = remember(api, dataSource, dynamicFilters) {
-        if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api), dynamicFilters = dynamicFilters)
+    val source = remember(api, dataSource, dynamicFilters, sessionKey) {
+        if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api),
+            dynamicFilters = dynamicFilters, dynamicDetailOwner = sessionKey)
         else dataSource
     }
     if (normalized == "home" && showHomeTabs) {

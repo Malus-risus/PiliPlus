@@ -90,6 +90,21 @@ class ChatShareCardTest {
         }.exceptionOrNull()?.message)
     }
 
+    @Test fun sharedAlbumHandsOffTheResolvedPostAndRetriesByRid() = runBlocking {
+        val fixture = Fixture {
+            """{"code":0,"data":{"item":{"id_str":"123","basic":{"comment_type":11,"comment_id_str":"19"}}}}"""
+        }
+        val source = BiliBrowseDataSource(fixture.repository, dynamicDetailOwner = "main")
+        val (route, args) = requireNotNull(source.resolveDestination(chat("""{"source":2,"id":19}"""), 42L))
+        assertEquals("dynamicDetail", route)
+        assertEquals(mapOf("rid" to "19"), args - "detailToken")
+        val request = BrowseRequest(route, args, emptyMap(), 1, emptyMap(), 42L)
+        assertEquals("123", source.load(request).items.single().id)
+        assertEquals(1, fixture.requests.size)
+        assertEquals("123", source.load(request).items.single().id)
+        assertEquals(listOf("19", "19"), fixture.requests.map { it.url.queryParameter("rid") })
+    }
+
     @Test fun albumAndDynamicResolveDistinctKeysAndOnlyDynamicIdCanOpenAnOpus() = runBlocking {
         val fixture = Fixture { request ->
             assertEquals(BiliEndpoints.dynamicDetail, request.url.encodedPath)
@@ -167,6 +182,7 @@ class ChatShareCardTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body(request).toResponseBody()).build()
         }.build()
-        val source = BiliBrowseDataSource(BiliRepository(BiliApiClient(client = client)))
+        val repository = BiliRepository(BiliApiClient(client = client))
+        val source = BiliBrowseDataSource(repository)
     }
 }

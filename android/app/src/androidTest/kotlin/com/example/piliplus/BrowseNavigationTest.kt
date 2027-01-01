@@ -1439,7 +1439,10 @@ class BrowseNavigationTest {
         compose.runOnIdle { assertEquals("liveRoom" to mapOf("roomId" to "123"), destination) }
         compose.onNodeWithContentDescription("评论").performScrollTo().performClick()
         compose.runOnIdle {
-            assertEquals("dynamicDetail" to mapOf("id" to "900", "viewComment" to "true"), destination)
+            val (route, args) = requireNotNull(destination)
+            assertEquals("dynamicDetail", route)
+            assertTrue(args.getValue("detailToken").isNotBlank())
+            assertEquals(mapOf("id" to "900", "viewComment" to "true"), args - "detailToken")
         }
         compose.onNodeWithContentDescription("清空").performClick()
         compose.onNodeWithText("搜索「示例作者」的动态、视频").assertExists()

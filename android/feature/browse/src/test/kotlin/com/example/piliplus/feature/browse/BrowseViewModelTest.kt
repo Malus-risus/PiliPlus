@@ -421,6 +421,41 @@ class BrowseViewModelTest {
         assertEquals(7, reads)
     }
 
+    @Test fun suppliedPostStaysVisibleWhileResolvingItsMissingSubjectAndAfterRefreshFailure() = runTest(dispatcher) {
+        val post = BrowseItem("52", "原文", kind = BrowseKind.Dynamic)
+        val anchor = mapOf("rootRpId" to "46")
+        var reads = 0
+        val detail = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "reply") {
+                    assertEquals(anchor + mapOf("oid" to "17", "type" to "11"), request.arguments)
+                    return BrowsePage(emptyList())
+                }
+                if (++reads == 1) return BrowsePage(listOf(post), suppliedDynamic = true)
+                if (reads > 2) error("刷新失败")
+                assertEquals(mapOf("id" to "52"), request.arguments)
+                assertTrue(request.filters.isEmpty())
+                delay(100)
+                return BrowsePage(listOf(post.copy(title = "新内容", raw = JsonObject(mapOf(
+                    "basic" to JsonObject(mapOf("comment_id_str" to JsonPrimitive("17"), "comment_type" to JsonPrimitive(11)))
+                )))))
+            }
+        }, anchor + mapOf("rid" to "17"), "dynamicDetail")
+        runCurrent()
+        assertEquals("原文", detail.state.value.items.single().title)
+        assertNull(detail.dynamicReplies)
+        advanceUntilIdle()
+        val replies = checkNotNull(detail.dynamicReplies)
+        assertEquals("原文", detail.state.value.items.single().title)
+        detail.refresh()
+        advanceUntilIdle()
+        assertEquals(3, reads)
+        assertEquals("刷新失败", detail.state.value.notice)
+        assertFalse(detail.state.value.loading)
+        assertSame(replies, detail.dynamicReplies)
+        assertEquals("原文", detail.state.value.items.single().title)
+    }
+
     @Test fun dynamicRepliesFollowTheSubjectAndKeepAnchorsForNonAuthors() = runTest(dispatcher) {
         val requests = mutableListOf<BrowseRequest>()
         var subject = "9007199254740993"
