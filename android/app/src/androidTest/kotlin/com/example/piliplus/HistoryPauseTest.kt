@@ -257,10 +257,10 @@ class HistoryPauseTest {
                 graph.sessions.importAccounts(account(100, AccountRole.MAIN))
                 graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
                 graph.sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
-                assertEquals("SESSDATA=cookie-200",
+                assertEquals("SESSDATA=cookie-200; bili_jct=csrf-200",
                     graph.sessions.sessionForAccount("200").cookieHeader("https://api.bilibili.com/"))
                 committing.set(true)
-                val pendingImport = async { graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT, 201)) }
+                val pendingImport = async { graph.sessions.importAccounts(account(300, AccountRole.HEARTBEAT)) }
                 var pendingRemoval: Deferred<Unit>? = null
                 try {
                     withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
@@ -279,13 +279,149 @@ class HistoryPauseTest {
                 assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
                 assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
                 assertFalse(graph.repository.canReportPlayback())
+                assertNull(graph.repository.heartbeat(BVID, 42, 5))
                 val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
                 assertFalse("200" in exported)
+                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
+                    exported.getValue("300").jsonObject.getValue("type").jsonArray.single())
             }
             storage.withGraph { graph ->
-                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertEquals("300", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertTrue(graph.repository.canReportPlayback())
+            }
+        }
+    }
+
+    @Test fun resetQueuedAfterSingleFileImportClearsTheImportedRoles() = runBlocking {
+        val importing = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                if (importing.get()) {
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }) { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                importing.set(true)
+                val pendingImport = async(start = CoroutineStart.UNDISPATCHED) {
+                    graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                }
+                var pendingReset: Deferred<Unit>? = null
+                try {
+                    withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
+                    pendingReset = async(start = CoroutineStart.UNDISPATCHED) { graph.sessions.resetAccounts() }
+                    assertFalse(checkNotNull(pendingReset).isCompleted)
+                } finally {
+                    release.countDown()
+                }
+                pendingImport.await()
+                checkNotNull(pendingReset).await()
+
+                assertTrue(graph.sessions.accounts.value.isEmpty())
+                assertNull(graph.sessions.accountFor(AccountRole.MAIN))
                 assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
                 assertFalse(graph.repository.canReportPlayback())
+            }
+            storage.withGraph { graph ->
+                assertTrue(graph.sessions.accounts.value.isEmpty())
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+            }
+        }
+    }
+
+    @Test fun persistentRoleSelectionAndSingleFileImportFollowQueuedOrderAfterReset() = runBlocking {
+        for (selectionFirst in listOf(true, false)) {
+            val resetting = AtomicBoolean(false)
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            withIsolatedAppGraphStorage(client()) { storage ->
+                storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                    if (resetting.get()) {
+                        entered.countDown()
+                        check(release.await(10, TimeUnit.SECONDS))
+                    }
+                }) { graph ->
+                    resetting.set(true)
+                    val pendingReset = async(start = CoroutineStart.UNDISPATCHED) { graph.sessions.resetAccounts() }
+                    var pendingSelection: Deferred<Unit>? = null
+                    var pendingImport: Deferred<Unit>? = null
+                    try {
+                        withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
+                        if (selectionFirst) {
+                            pendingSelection = async(start = CoroutineStart.UNDISPATCHED) {
+                                graph.sessions.select(null, AccountRole.HEARTBEAT)
+                            }
+                            pendingImport = async(start = CoroutineStart.UNDISPATCHED) {
+                                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                            }
+                        } else {
+                            pendingImport = async(start = CoroutineStart.UNDISPATCHED) {
+                                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                            }
+                            pendingSelection = async(start = CoroutineStart.UNDISPATCHED) {
+                                graph.sessions.select(null, AccountRole.HEARTBEAT)
+                            }
+                        }
+                        assertFalse(checkNotNull(pendingSelection).isCompleted)
+                        assertFalse(checkNotNull(pendingImport).isCompleted)
+                    } finally {
+                        release.countDown()
+                    }
+                    pendingReset.await()
+                    checkNotNull(pendingSelection).await()
+                    checkNotNull(pendingImport).await()
+
+                    assertEquals(if (selectionFirst) "200" else null,
+                        graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                }
+                storage.withGraph { graph ->
+                    assertEquals(if (selectionFirst) "200" else null,
+                        graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                }
+            }
+        }
+    }
+
+    @Test fun persistentHeartbeatSelectionQueuedDuringSingleFileImportWins() = runBlocking {
+        val committing = AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client()) { storage ->
+            storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                if (committing.get()) {
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+            }) { graph ->
+                graph.sessions.importAccounts(account(100, AccountRole.MAIN))
+                graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT))
+                committing.set(true)
+                val pendingImport = async(start = CoroutineStart.UNDISPATCHED) {
+                    graph.sessions.importAccounts(account(200, AccountRole.HEARTBEAT, 201))
+                }
+                lateinit var pendingSelection: Deferred<Unit>
+                try {
+                    withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
+                    pendingSelection = async(start = CoroutineStart.UNDISPATCHED) {
+                        graph.sessions.select("100", AccountRole.HEARTBEAT)
+                    }
+                    assertFalse(pendingSelection.isCompleted)
+                } finally {
+                    release.countDown()
+                }
+                pendingImport.await()
+                pendingSelection.await()
+
+                assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
+                assertEquals(JsonPrimitive(AccountRole.HEARTBEAT.ordinal),
+                    exported.getValue("100").jsonObject.getValue("type").jsonArray.single())
+                assertTrue(exported.getValue("200").jsonObject.getValue("type").jsonArray.isEmpty())
+            }
+            storage.withGraph { graph ->
+                assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
             }
         }
     }

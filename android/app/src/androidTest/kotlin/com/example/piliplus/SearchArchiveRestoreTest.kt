@@ -335,6 +335,45 @@ class SearchArchiveRestoreTest {
         }
     }
 
+    @Test fun combinedZipAccountSnapshotIsRejectedAfterResetDuringSettingsRestore() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        val archiveStarted = AtomicBoolean(false)
+        val settingsEntered = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph(beforeSettingsCommit = { if (archiveStarted.get()) {
+                settingsEntered.countDown()
+                check(releaseSettings.await(10, TimeUnit.SECONDS))
+            } }) { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"main"},"type":[0]}}""")
+                archiveStarted.set(true)
+                val feedback = importCombinedZip(
+                    graph,
+                    MineProfile(200, "Archived 200", ""),
+                    settingsJson = """{"setting":{"themeMode":1},"video":{}}""",
+                    afterContinue = {
+                        try {
+                            assertTrue(settingsEntered.await(10, TimeUnit.SECONDS))
+                            runBlocking { graph.sessions.resetAccounts() }
+                        } finally {
+                            releaseSettings.countDown()
+                        }
+                    },
+                )
+
+                assertTrue(feedback, feedback.startsWith("导入成功"))
+                assertTrue(feedback, feedback.contains("account.json：账号数据已重置"))
+                assertTrue(graph.sessions.accounts.value.isEmpty())
+                assertNull(graph.sessions.accountFor(AccountRole.MAIN))
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+            }
+            storage.withGraph { graph ->
+                assertTrue(graph.sessions.accounts.value.isEmpty())
+                assertNull(graph.sessions.accountFor(AccountRole.HEARTBEAT))
+            }
+        }
+    }
+
     private suspend fun restoreCombinedZip(failProfileWrite: Boolean) {
         val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
         val retired = MineProfile(100, "Retired 100", "")

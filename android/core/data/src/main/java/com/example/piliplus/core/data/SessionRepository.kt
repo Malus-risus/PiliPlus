@@ -522,9 +522,7 @@ class SessionRepository(
                 persistSessions(null, retired)
                 changeRoles {
                     resetGeneration = Any()
-                    AccountRole.entries.filter { state.roles[it] != null }.forEach { role ->
-                        persistedRoleRevisions[role] = persistedRoleRevisions.getValue(role) + 1
-                    }
+                    AccountRole.entries.forEach { role -> persistedRoleRevisions[role] = 0L }
                     state = StoredSessions()
                     accountTokens.clear()
                     temporaryRoles.clear()
@@ -710,12 +708,26 @@ class SessionRepository(
         AccountRoleImportSnapshot(temporaryRoleRevisions.toMap(), persistedRoleRevisions.toMap(), resetGeneration)
     }
 
-    suspend fun importAccounts(text: String) = importAccounts(text, accountRoleImportSnapshot())
+    suspend fun importAccounts(text: String) = importAccountBackup(
+        text, accountRoleImportSnapshot(), expectedResetGeneration = null, capturePersistentRoleSnapshotAtCommit = true,
+    )
 
     suspend fun importAccounts(text: String, snapshot: AccountRoleImportSnapshot) {
+        importAccountBackup(
+            text, snapshot, expectedResetGeneration = snapshot.resetGeneration, capturePersistentRoleSnapshotAtCommit = false,
+        )
+    }
+
+    private suspend fun importAccountBackup(
+        text: String,
+        snapshot: AccountRoleImportSnapshot,
+        expectedResetGeneration: Any?,
+        capturePersistentRoleSnapshotAtCommit: Boolean,
+    ) {
         checkAccountSize(text)
         importAccounts(json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject,
-            expectedResetGeneration = snapshot.resetGeneration, temporaryRoleSnapshot = snapshot, refreshMainLogin = true)
+            expectedResetGeneration = expectedResetGeneration, temporaryRoleSnapshot = snapshot,
+            capturePersistentRoleSnapshotAtCommit = capturePersistentRoleSnapshotAtCommit, refreshMainLogin = true)
     }
 
     /** A verified login replaces credentials without assigning any roles. */
@@ -727,20 +739,31 @@ class SessionRepository(
 
     private suspend fun importAccounts(
         accounts: JsonObject, expectedResetGeneration: Any?, temporaryRoleSnapshot: AccountRoleImportSnapshot? = null,
+        capturePersistentRoleSnapshotAtCommit: Boolean = false,
         refreshMainLogin: Boolean = expectedResetGeneration == null,
     ) {
         initialized.await()
         val imported = parseAccountBackup(accounts)
+        var resolvedRoleSnapshot: AccountRoleImportSnapshot? = null
+        val roleSnapshotProvider: (() -> AccountRoleImportSnapshot?)? = temporaryRoleSnapshot?.let { requestSnapshot ->
+            {
+                resolvedRoleSnapshot ?: synchronized(lock) {
+                    if (!capturePersistentRoleSnapshotAtCommit) requestSnapshot else requestSnapshot.copy(
+                        persistedRevisions = persistedRoleRevisions.toMap(), resetGeneration = resetGeneration,
+                    )
+                }.also { resolvedRoleSnapshot = it }
+            }
+        }
         update(
             recoverUnreadStorage = imported.isNotEmpty(),
             renewedAccountIds = imported.mapTo(mutableSetOf()) { it.first.id },
             publishMainSelection = imported.any { AccountRole.MAIN in it.second },
             refreshMainLogin = refreshMainLogin,
             clearTemporaryRolesAfterImport = if (temporaryRoleSnapshot == null) emptySet() else setOf(AccountRole.HEARTBEAT),
-            accountRoleImportSnapshot = temporaryRoleSnapshot,
+            accountRoleImportSnapshotProvider = roleSnapshotProvider,
             expectedResetGeneration = expectedResetGeneration,
         ) { current ->
-            val eligible = temporaryRoleSnapshot?.let { snapshot ->
+            val eligible = roleSnapshotProvider?.invoke()?.let { snapshot ->
                 val revisions = synchronized(lock) { persistedRoleRevisions.toMap() }
                 imported.map { (account, roles) ->
                     account to roles.filter { role -> snapshot.persistedRevisions.getValue(role) == revisions.getValue(role) }
@@ -923,13 +946,14 @@ class SessionRepository(
         refreshMainLogin: Boolean = false,
         clearTemporaryRoles: Set<AccountRole> = emptySet(),
         clearTemporaryRolesAfterImport: Set<AccountRole> = emptySet(),
-        accountRoleImportSnapshot: AccountRoleImportSnapshot? = null,
+        accountRoleImportSnapshotProvider: (() -> AccountRoleImportSnapshot?)? = null,
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
         expectedResetGeneration: Any? = null,
         transform: suspend (StoredSessions) -> StoredSessions,
     ): List<Account> = mutex.withLock {
         currentCoroutineContext().ensureActive()
+        val roleImportSnapshot = accountRoleImportSnapshotProvider?.invoke()
         val snapshot = synchronized(lock) {
             check(expectedResetGeneration == null || expectedResetGeneration === resetGeneration) {
                 "账号数据已重置，请重新登录"
@@ -970,7 +994,7 @@ class SessionRepository(
                         persistedRoleRevisions[role] = persistedRoleRevisions.getValue(role) + 1
                     }
                     clearTemporaryRolesAfterImport.forEach { role ->
-                        val roleSnapshot = accountRoleImportSnapshot ?: return@forEach
+                        val roleSnapshot = roleImportSnapshot ?: return@forEach
                         if (temporaryRoleRevisions.getValue(role) == roleSnapshot.temporaryRevisions.getValue(role) &&
                             persistedRoleRevisions.getValue(role) == roleSnapshot.persistedRevisions.getValue(role)) {
                             temporaryRoles.remove(role)
@@ -998,7 +1022,7 @@ class SessionRepository(
                 val committedTokens = resolveTokensLocked(next, snapshot.tokens, proposedTokens)
                 val nextState = withoutDeletedRoles(next, committedTokens)
                 val clearImportedOverrides = clearTemporaryRolesAfterImport.filterTo(mutableSetOf()) { role ->
-                    val roleSnapshot = accountRoleImportSnapshot ?: return@filterTo false
+                    val roleSnapshot = roleImportSnapshot ?: return@filterTo false
                     temporaryRoleRevisions.getValue(role) == roleSnapshot.temporaryRevisions.getValue(role) &&
                         persistedRoleRevisions.getValue(role) == roleSnapshot.persistedRevisions.getValue(role)
                 }
