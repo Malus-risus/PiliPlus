@@ -118,7 +118,7 @@ class PlaybackParityTest {
         assertTrue(urls.none { it.encodedPath == BiliEndpoints.pgcInfo })
     }
 
-    @Test fun courseMetadataCacheBelongsToBothMainAndWatchAccounts() = runBlocking {
+    @Test fun courseMetadataCacheFollowsMainWatchAndVideoAssignments() = runBlocking {
         suspend fun load(accounts: SeasonAccounts) {
             model.load("", 10, 101, 80, seasonId = 88, pugv = true, seasonAccounts = accounts)
             val state = withTimeout(10_000) { model.state.first { !it.loading && it.seasonAccounts == accounts } }
@@ -129,6 +129,8 @@ class PlaybackParityTest {
         load(SeasonAccounts("a", "watch"))
         load(SeasonAccounts("b", "watch"))
         load(SeasonAccounts("b", null))
-        assertEquals(3, requests.count { server.url(it).encodedPath == BiliEndpoints.pugvInfo })
+        load(SeasonAccounts("b", null, "video"))
+        load(SeasonAccounts("b", null, "renewed-video"))
+        assertEquals(5, requests.count { server.url(it).encodedPath == BiliEndpoints.pugvInfo })
     }
 }

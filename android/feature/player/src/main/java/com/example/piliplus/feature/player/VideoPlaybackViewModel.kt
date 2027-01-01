@@ -3,6 +3,8 @@ package com.example.piliplus.feature.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.Account
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.avToBv
@@ -127,7 +129,15 @@ internal class VideoPlaybackIntent(initialAutoPlay: Boolean) {
     fun onPlayUrlUnavailable() { autoPlay = false; playUrlUnavailable = true }
 }
 
-data class SeasonAccounts(val main: String?, val heartbeat: String?)
+data class SeasonAccounts(val main: String?, val heartbeat: String?, val video: String? = null, val mainKey: String? = main) {
+    companion object {
+        fun from(roles: Map<AccountRole, Account?>, guestMainKey: String): SeasonAccounts {
+            fun key(role: AccountRole) = roles[role]?.takeUnless { it.needsLogin }?.roleKey
+            val main = key(AccountRole.MAIN)
+            return SeasonAccounts(main, key(AccountRole.HEARTBEAT), key(AccountRole.VIDEO), main ?: guestMainKey)
+        }
+    }
+}
 
 internal data class VideoPlaybackState(
     val detail: JsonObject? = null,
@@ -227,6 +237,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
                     seasonRequest -> loadPgcSeason(seasonHint, episodeId, initialPugv, allowFallback)
                     else -> repository.video(bvid, aid) to false
                 }
+                ensureActive()
                 val episode = if (seasonRequest) metadata.findPgcEpisode(episodeId, pugvMode, pugvAid ?: aid) else null
                 val resolvedSeasonId = seasonHint ?: metadata.number("season_id").takeIf { it > 0 } ?: episode?.number("season_id")?.takeIf { it > 0 }
                 // A course can be favorited even when the episode stream is unavailable.
@@ -296,6 +307,7 @@ internal class VideoPlaybackViewModel(private val repository: BiliRepository, in
                 loadRelated(actualBvid)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
+                ensureActive()
                 mutableState.update { it.copy(loading = false, error = error.message ?: "视频加载失败") }
             }
         }

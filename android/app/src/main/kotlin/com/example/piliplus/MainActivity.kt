@@ -768,11 +768,9 @@ private fun AppDestination(
                 onBack = onBack,
                 onHome = onHome,
                 accountId = account?.id,
-                seasonAccounts = SeasonAccounts(
-                    main?.id,
-                    roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id,
-                ),
-                apiForAccount = graph::apiForAccount,
+                seasonAccounts = SeasonAccounts.from(roles, graph.sessions.guestMainKey),
+                ownsMain = { it != null && graph.sessions.ownsPage(it) },
+                apiWhileMain = { graph.apiWhileMain(checkNotNull(it)) },
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                 shareToDynamic = { content, dismiss ->
                     if (main != null) {

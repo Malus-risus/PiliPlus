@@ -17,36 +17,38 @@ import kotlinx.coroutines.launch
 
 internal data class PugvFavoriteState(
     val seasonId: Long? = null,
-    val accountId: String? = null,
+    val mainKey: String? = null,
     val favorited: Boolean = false,
     val busy: Boolean = false,
     val notice: String? = null,
 )
 
-/** Call from main. [apiForAccount] supplies the bound MAIN client, including for guests. */
-internal class PugvFavoriteViewModel(private val apiForAccount: (String?) -> BiliApiClient) : ViewModel() {
+internal class PugvFavoriteViewModel(
+    private val ownsMain: (String?) -> Boolean,
+    private val apiWhileMain: (String?) -> BiliApiClient,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(PugvFavoriteState())
     val state = mutableState.asStateFlow()
     private var requests = requestScope()
     private var pending = 0
 
     /** Seed from the initial user_status.favored for this season and account. */
-    fun bind(seasonId: Long?, accountId: String?, favored: Long?) {
+    fun bind(seasonId: Long?, mainKey: String?, favored: Long?) {
         val season = seasonId?.takeIf { it > 0 }
-        val account = accountId?.takeIf(String::isNotBlank)
         val current = state.value
-        if (season == current.seasonId && account == current.accountId) return
+        if (season == current.seasonId && mainKey == current.mainKey) return
 
         val previous = requests
         requests = requestScope()
         pending = 0
-        mutableState.value = PugvFavoriteState(season, account, favorited = season != null && favored == 1L)
+        mutableState.value = PugvFavoriteState(season, mainKey, favorited = season != null && favored == 1L)
         previous.cancel()
     }
 
-    fun toggle() {
+    fun toggle(rendered: PugvFavoriteState) {
         val current = state.value
         val season = current.seasonId ?: return
+        if (rendered.seasonId != season || rendered.mainKey != current.mainKey || !ownsMain(current.mainKey)) return
         val path = if (current.favorited) BiliEndpoints.delFavPugv else BiliEndpoints.addFavPugv
         val batch = requests
         batch.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -57,7 +59,7 @@ internal class PugvFavoriteViewModel(private val apiForAccount: (String?) -> Bil
             var notice: String? = null
             try {
                 ensureActive()
-                apiForAccount(current.accountId).post(path, mapOf("season_id" to season))
+                apiWhileMain(current.mainKey).post(path, mapOf("season_id" to season))
                 ensureActive()
                 succeeded = true
                 notice = if (current.favorited) "取消收藏成功" else "收藏成功"
@@ -70,7 +72,8 @@ internal class PugvFavoriteViewModel(private val apiForAccount: (String?) -> Bil
                 if (batch === requests) {
                     pending--
                     val latest = state.value
-                    mutableState.value = latest.copy(
+                    mutableState.value = if (!ownsMain(current.mainKey)) latest.copy(busy = pending > 0, notice = null)
+                    else latest.copy(
                         favorited = if (succeeded) !latest.favorited else latest.favorited,
                         busy = pending > 0,
                         notice = notice ?: latest.notice,
@@ -87,9 +90,9 @@ internal class PugvFavoriteViewModel(private val apiForAccount: (String?) -> Bil
     private fun requestScope() = CoroutineScope(viewModelScope.coroutineContext + Job(viewModelScope.coroutineContext[Job]))
 
     companion object {
-        fun factory(apiForAccount: (String?) -> BiliApiClient): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+        fun factory(ownsMain: (String?) -> Boolean, apiWhileMain: (String?) -> BiliApiClient): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = PugvFavoriteViewModel(apiForAccount) as T
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = PugvFavoriteViewModel(ownsMain, apiWhileMain) as T
         }
     }
 }

@@ -123,10 +123,7 @@ class VideoMessageShareTest {
                                     onHome = {}, episodeId = 10, seasonId = 88, pugv = false,
                                     replies = { _, _, _, _, _, _ -> }, replyThread = { _, _, _, _ -> }, mediaCover = { _, _, _ -> },
                                     accountId = account?.id,
-                                    seasonAccounts = SeasonAccounts(
-                                        roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.id,
-                                        roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id,
-                                    ),
+                                    seasonAccounts = SeasonAccounts.from(roles, sessions.guestMainKey),
                                     // Capture the card without opening the graph-backed recipient sheet.
                                     shareToMessage = { content, dismiss ->
                                         SideEffect { message = content }

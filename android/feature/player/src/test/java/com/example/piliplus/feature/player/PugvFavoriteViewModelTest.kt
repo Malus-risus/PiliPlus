@@ -45,6 +45,7 @@ class PugvFavoriteViewModelTest {
     private val responseGates = mutableListOf<CountDownLatch>()
     private val cancelledPaths = Channel<String>(Channel.UNLIMITED)
     private val resolvedAccounts = mutableListOf<String?>()
+    private val retired = mutableSetOf<String?>()
 
     @Before fun setUp() {
         Dispatchers.setMain(main)
@@ -58,7 +59,7 @@ class PugvFavoriteViewModelTest {
                 if (call.isCanceled()) cancelledPaths.trySend(call.request().url.encodedPath)
             }
         }).build()
-        model = PugvFavoriteViewModel.factory { account ->
+        model = PugvFavoriteViewModel.factory({ it !in retired }) { account ->
             resolvedAccounts += account
             BiliApiClient(
                 session = if (account == null) AnonymousSession else TestSession(account),
@@ -99,7 +100,7 @@ class PugvFavoriteViewModelTest {
     @Test fun addThenDeletePostsTheSeasonAndKeepsSuccessfulChangesAcrossEpisodeMetadata() = runBlocking(main) {
         model.bind(42, "a", 0)
         enqueueSuccess()
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("add", 42, "a")
         assertEquals(PugvFavoriteState(42, "a", true, notice = "收藏成功"), settled())
         model.clearNotice()
@@ -108,7 +109,7 @@ class PugvFavoriteViewModelTest {
         model.bind(42, "a", 0)
         assertTrue(model.state.value.favorited)
         enqueueSuccess()
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("del", 42, "a")
         assertEquals(PugvFavoriteState(42, "a", false, notice = "取消收藏成功"), settled())
         model.bind(42, "a", 1)
@@ -139,12 +140,12 @@ class PugvFavoriteViewModelTest {
     @Test fun serverErrorKeepsTheOriginalValueAndRetryUsesTheSameEndpoint() = runBlocking(main) {
         model.bind(42, "a", 1)
         enqueueResponse("""{"code":-400,"message":"课程收藏失败"}""")
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("del", 42, "a")
         assertEquals(PugvFavoriteState(42, "a", true, notice = "课程收藏失败"), settled())
 
         enqueueSuccess()
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("del", 42, "a")
         assertEquals(PugvFavoriteState(42, "a", false, notice = "取消收藏成功"), settled())
     }
@@ -176,28 +177,46 @@ class PugvFavoriteViewModelTest {
         assertCancelled("del")
         oldSeason.countDown()
         enqueueSuccess()
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("del", 43, "b")
         assertEquals(PugvFavoriteState(43, "b", false, notice = "取消收藏成功"), settled())
         assertEquals(listOf("a", "a", "b", "b"), resolvedAccounts)
     }
 
+    @Test fun retiredMainRejectsClicksAndResultsEvenBeforeRecomposition() = runBlocking(main) {
+        model.bind(42, "a", 0)
+        val rendered = model.state.value
+        val old = toggleAndHoldResponse("add", 42, "a")
+        retired += "a"
+        model.toggle(rendered)
+        old.countDown()
+        assertEquals(rendered, settled())
+        model.bind(42, "a-renewed", 0)
+        model.toggle(rendered)
+        assertEquals(listOf("a"), resolvedAccounts)
+        enqueueSuccess()
+        model.toggle(model.state.value)
+        assertRequest("add", 42, "a-renewed")
+        assertTrue(settled().favorited)
+        assertEquals(2, server.requestCount)
+    }
+
     @Test fun guestAndSessionWithoutCsrfStillPostButInvalidSeasonDoesNot() = runBlocking(main) {
         model.bind(0, "a", 1)
-        model.toggle()
-        assertEquals(PugvFavoriteState(accountId = "a"), model.state.value)
+        model.toggle(model.state.value)
+        assertEquals(PugvFavoriteState(mainKey = "a"), model.state.value)
         assertTrue(resolvedAccounts.isEmpty())
         assertEquals(0, server.requestCount)
 
         model.bind(42, null, null)
         enqueueResponse("""{"code":-101,"message":"请先登录"}""")
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("add", 42, null)
         assertEquals(PugvFavoriteState(42, notice = "请先登录"), settled())
 
         model.bind(42, "expired", 1)
         enqueueSuccess()
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest("del", 42, "expired")
         assertEquals(PugvFavoriteState(42, "expired", false, notice = "取消收藏成功"), settled())
         assertEquals(listOf(null, "expired"), resolvedAccounts)
@@ -228,7 +247,7 @@ class PugvFavoriteViewModelTest {
             check(release.await(10, TimeUnit.SECONDS))
             response(json)
         }
-        model.toggle()
+        model.toggle(model.state.value)
         assertRequest(action, season, account)
         // Ensure this server response is assigned before another request can start.
         assertTrue(started.await(5, TimeUnit.SECONDS))

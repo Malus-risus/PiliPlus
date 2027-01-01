@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -72,6 +74,9 @@ class VideoHistoryReportingTest {
     private data class Report(val request: Request, val accessKey: String?, val boundCookie: String?)
     private val reports = CopyOnWriteArrayList<Report>()
     private val seasonReaders = CopyOnWriteArrayList<String>()
+    private val streamReaders = CopyOnWriteArrayList<String>()
+    private val courseWrites = CopyOnWriteArrayList<String>()
+    private val notices = CopyOnWriteArrayList<String>()
     private var expireFirstReport: CountDownLatch? = null
 
     @Test fun delayedExpiryCannotMoveTheNextPartsReportsOrLocalSavesToTheOldWatchAccount() {
@@ -236,6 +241,68 @@ class VideoHistoryReportingTest {
 
     @Test fun pausedCourseReloadAllowsANewOwnersSeek() =
         checkPausedSeasonReload(pugv = true, seek = true)
+
+    @Test fun courseStarRejectsPreFrameClicksOnSwitchReturnAndSameUidRenewal() {
+        withVideo(pugv = true) { player, graph ->
+            fun tag() = compose.runOnUiThread { player.currentMediaItem?.mediaMetadata?.extras?.getString("historySession") }
+            val star = hasContentDescription("收藏") and isEnabled()
+            suspend fun retire(change: suspend (() -> Unit) -> Unit) {
+                compose.waitUntil("course star ready", 10_000) { compose.onAllNodes(star).fetchSemanticsNodes().size == 1 }
+                val click = checkNotNull(compose.onNode(star).fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                val oldTag = checkNotNull(tag())
+                compose.mainClock.autoAdvance = false
+                try {
+                    change { compose.runOnUiThread { assertTrue(click()) } }
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
+                compose.waitUntil("course rebound", 15_000) { tag()?.let { it != oldTag } == true }
+                awaitPaused(player, 42, 0)
+                assertTrue(courseWrites.isEmpty())
+                assertTrue(notices.none { it.contains("收藏") })
+            }
+            retire { click ->
+                graph.sessions.selectTemporarily("200", AccountRole.MAIN)
+                click()
+                graph.sessions.selectTemporarily("100", AccountRole.MAIN)
+                click()
+            }
+            retire { click ->
+                graph.sessions.importAccounts("""{
+                    "100":{"type":[0],"accessKey":"renewed","cookies":{"SESSDATA":"fixture-new","bili_jct":"csrf-new"}}
+                }""")
+                click()
+            }
+            compose.onNode(star).performClick()
+            compose.waitUntil("current course favorite accepted", 10_000) {
+                "收藏成功" in notices && compose.onAllNodes(hasContentDescription("取消收藏")).fetchSemanticsNodes().size == 1
+            }
+            assertEquals(listOf("renewed"), courseWrites.toList())
+        }
+    }
+
+    @Test fun courseReloadsEqualMediaAfterSameUidWatchAndStreamRenewals() {
+        withVideo(pugv = true) { player, graph ->
+            fun tag() = compose.runOnUiThread { player.currentMediaItem?.mediaMetadata?.extras?.getString("historySession") }
+            suspend fun renew(id: Int, role: AccountRole, key: String) {
+                val previous = checkNotNull(tag())
+                graph.sessions.importAccounts("""{
+                    "$id":{"type":[${role.ordinal}],"accessKey":"$key","cookies":{"SESSDATA":"fixture-$key"}}
+                }""")
+                compose.waitUntil("new media configured for $role", 15_000) {
+                    tag()?.let { it != previous } == true &&
+                        (if (role == AccountRole.VIDEO) streamReaders else seasonReaders).lastOrNull() == key
+                }
+                awaitPaused(player, 42, 0)
+            }
+            renew(300, AccountRole.VIDEO, "video-first")
+            renew(300, AccountRole.VIDEO, "video-next")
+            renew(200, AccountRole.HEARTBEAT, "watch-next")
+            assertEquals(listOf("200", "watch-next"), seasonReaders.distinct())
+            assertEquals(listOf("", "video-first", "video-next"), streamReaders.distinct())
+            assertEquals("video-next", streamReaders.last())
+        }
+    }
 
     private fun checkPausedSeasonReload(pugv: Boolean, seek: Boolean) {
         withVideo(reopen = true, pugv = pugv) { player, graph ->
@@ -651,8 +718,10 @@ class VideoHistoryReportingTest {
                                         onBack = { show.value = false })
                                 } else if (show.value) VideoScreen(graph.repository, if (pugv == null) BVID else "", graph.settings, graph.videoDanmaku,
                                     episodeId = if (pugv == null) null else 10L, seasonId = if (pugv == null) null else 88L, pugv = pugv,
-                                    seasonAccounts = SeasonAccounts(roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.id,
-                                        roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id),
+                                    seasonAccounts = SeasonAccounts.from(roles, graph.sessions.guestMainKey),
+                                    ownsMain = { it != null && graph.sessions.ownsPage(it) },
+                                    apiWhileMain = { graph.apiWhileMain(checkNotNull(it)) },
+                                    onNotice = { notices.add(it) },
                                     progressStore = progress, onBack = { show.value = false },
                                     preferences = PlayerPreferences(showDanmaku = false, showSeekPreview = false, controlsDurationMs = 30_000),
                                     onManageDanmaku = {}, onHome = {}, mediaCover = { _, _, _ -> },
@@ -711,7 +780,14 @@ class VideoHistoryReportingTest {
                     {"id":10,"ep_id":10,"cid":42,"aid":170001,"bvid":"$BVID","title":"第一集"},
                     {"id":20,"ep_id":20,"cid":84,"aid":170002,"bvid":"BV2","title":"第二集"}]}"""
             }
-            BiliEndpoints.ogvUrl -> """{"video_info":{"timelength":$declaredDurationMs,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}}"""
+            BiliEndpoints.addFavPugv, BiliEndpoints.delFavPugv -> {
+                courseWrites += request.tag(NetworkSession::class.java)?.accessKey.orEmpty()
+                "{}"
+            }
+            BiliEndpoints.ogvUrl -> {
+                streamReaders += request.tag(NetworkSession::class.java)?.accessKey.orEmpty()
+                """{"video_info":{"timelength":$declaredDurationMs,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}}"""
+            }
             BiliEndpoints.ugcUrl -> if (audioOnly) {
                 """{"timelength":$declaredDurationMs,"dash":{"audio":[{"id":30280,"base_url":"$wave","mime_type":"audio/wav"}]}}"""
             } else """{"timelength":$declaredDurationMs,"last_play_time":$resume,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}"""

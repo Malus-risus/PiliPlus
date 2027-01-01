@@ -117,7 +117,8 @@ fun VideoScreen(
     folderResult: String? = null,
     onFolderResultConsumed: () -> Unit = {},
     seasonAccounts: SeasonAccounts = SeasonAccounts(accountId, accountId),
-    apiForAccount: (String?) -> BiliApiClient = { repository.api.boundTo(BiliEndpoints.addFavPugv) },
+    ownsMain: (String?) -> Boolean = { it == null },
+    apiWhileMain: (String?) -> BiliApiClient = { repository.api.boundTo(BiliEndpoints.addFavPugv) },
     shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
     shareToDynamic: (@Composable (VideoDynamicShare, () -> Unit) -> Unit)? = null,
     courseImage: @Composable (String, Modifier, Boolean) -> Unit = { url, imageModifier, _ ->
@@ -194,19 +195,22 @@ fun VideoScreen(
     val courseId = ui.pugvSeasonId.takeIf { detail != null && course }
     val courseFavorites = if (course) viewModel<PugvFavoriteViewModel>(
         key = "course-favorite-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv",
-        factory = PugvFavoriteViewModel.factory(apiForAccount),
+        factory = PugvFavoriteViewModel.factory(ownsMain, apiWhileMain),
     ) else null
     val favorite = courseFavorites?.state?.collectAsStateWithLifecycle()?.value
     val favored = (detail?.obj("user_status")?.get("favored") as? JsonPrimitive)?.longOrNull
     val boundFavorite = favorite?.takeIf {
-        courseId != null && it.seasonId == courseId && it.accountId == metadataAccounts?.main
+        courseId != null && it.seasonId == courseId && it.mainKey == seasonAccounts.mainKey
     }
     if (courseFavorites != null) {
         LaunchedEffect(courseFavorites, courseId, metadataAccounts, favored) {
-            courseFavorites.bind(courseId, metadataAccounts?.main, favored)
+            courseFavorites.bind(courseId, seasonAccounts.mainKey, favored)
         }
-        LaunchedEffect(courseFavorites, boundFavorite?.notice) {
-            boundFavorite?.notice?.let { onNotice(it); courseFavorites.clearNotice() }
+        LaunchedEffect(courseFavorites, boundFavorite?.mainKey, boundFavorite?.notice) {
+            boundFavorite?.notice?.let {
+                if (ownsMain(boundFavorite.mainKey)) onNotice(it)
+                courseFavorites.clearNotice()
+            }
         }
     }
     val showRelatedContent = ugc && savedSettings.bool("showRelatedVideo", true)
@@ -491,8 +495,9 @@ fun VideoScreen(
             controller?.repeatMode = Player.REPEAT_MODE_OFF
         }
     }
-    LaunchedEffect(controller, ui.source, ui.seasonAccounts, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
+    LaunchedEffect(controller, ui.source, ui.seasonAccounts, metadataAccounts, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
         val media = ui.source ?: return@LaunchedEffect
+        if (ui.seasonAccounts != metadataAccounts) return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid ||
             activeEpisodeId != null && media.episodeId != activeEpisodeId ||
             ugc && activeBvid.isNotBlank() && media.bvid != activeBvid) return@LaunchedEffect
@@ -662,7 +667,7 @@ fun VideoScreen(
             if (course) {
                 if (detail != null) item {
                     PugvIntroduction(detail, boundFavorite?.favorited ?: (favored == 1L),
-                        if (boundFavorite != null && courseFavorites != null) courseFavorites::toggle else null,
+                        if (boundFavorite != null && courseFavorites != null) ({ courseFavorites.toggle(boundFavorite) }) else null,
                         onUploader, courseImage)
                 }
             } else item {
