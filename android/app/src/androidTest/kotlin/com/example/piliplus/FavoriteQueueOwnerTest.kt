@@ -113,8 +113,8 @@ class FavoriteQueueOwnerTest {
         withIsolatedAppGraph(client) { graph ->
             graph.settings.setAll(mapOf("navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
                 "mineTabs" to JsonArray(emptyList()), "enablePlayAll" to JsonPrimitive(true)))
-            graph.sessions.importAccounts(account(100, "a", AccountRole.MAIN))
-            graph.sessions.importAccounts(account(200, "b", AccountRole.HEARTBEAT))
+            graph.sessions.importAccounts(roleAccountFixture(100, "a", AccountRole.MAIN))
+            graph.sessions.importAccounts(roleAccountFixture(200, "b", AccountRole.HEARTBEAT))
             val incoming = mutableStateOf<AppRoute?>(AppRoute("favoriteFolder", mapOf("mediaId" to "7")))
             try {
                 compose.setContent {
@@ -159,7 +159,7 @@ class FavoriteQueueOwnerTest {
                 if (confirmBeforeFrame) compose.mainClock.autoAdvance = false
                 try {
                     if (change == Change.RENEW) {
-                        graph.sessions.importAccounts(account(100, "a-renewed", AccountRole.MAIN))
+                        graph.sessions.importAccounts(roleAccountFixture(100, "a-renewed", AccountRole.MAIN))
                     } else {
                         graph.sessions.selectTemporarily("200", AccountRole.MAIN)
                     }
@@ -198,7 +198,4 @@ class FavoriteQueueOwnerTest {
     private fun await(text: String) = compose.waitUntil("visible $text", 10_000) {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
     }
-
-    private fun account(mid: Int, credential: String, role: AccountRole) =
-        """{"$mid":{"type":[${role.ordinal}],"accessKey":"key-$credential","cookies":{"SESSDATA":"cookie-$credential","bili_jct":"csrf-$credential"}}}"""
 }

@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.test.platform.app.InstrumentationRegistry
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
@@ -21,6 +22,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+
+internal fun roleAccountFixture(mid: Int, credential: String, role: AccountRole) =
+    """{"$mid":{"type":[${role.ordinal}],"accessKey":"key-$credential","cookies":{"SESSDATA":"cookie-$credential","bili_jct":"csrf-$credential"}}}"""
 
 internal fun awaitTestAppGraph(): AppGraph = runBlocking {
     val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication

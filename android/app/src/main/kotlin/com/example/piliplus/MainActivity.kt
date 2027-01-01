@@ -1018,7 +1018,7 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper", "later" -> replyRoleKey
+                    "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
                     "member", "following", "fans", "followGroups" -> replyRoleKey
                     else -> null
@@ -1026,6 +1026,10 @@ private fun AppDestination(
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
+                        "vote" -> remember(graph, replyRoleKey) {
+                            if (main == null) graph.apiWhileMain(replyRoleKey)
+                            else graph.apiWhileRole(AccountRole.MAIN, replyRoleKey)
+                        }
                         "favoriteFolder", "dynamic", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }
@@ -1051,7 +1055,7 @@ private fun AppDestination(
                         currentMid = when (name) {
                             "history" -> historyAccount?.takeUnless { it.needsLogin }?.mid
                             "reply", "replyDetail", "member", "following", "fans", "followGroups", "later",
-                            "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper" -> main?.mid
+                            "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper", "vote" -> main?.mid
                             else -> account?.mid
                         },
                         showTopBar = false,
