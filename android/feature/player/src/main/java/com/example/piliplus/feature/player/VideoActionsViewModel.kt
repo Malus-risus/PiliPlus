@@ -185,19 +185,19 @@ internal class VideoActionsViewModel(
         }
     }
 
-    private fun canAct(): Boolean {
+    private fun canAct(requireAuStat: Boolean = true): Boolean {
         val current = state.value
         if (!ownsMain() || current.busy || current.au != null && current.loading) return false
         if (!current.loggedIn) { notice("账号未登录"); return false }
-        if (current.au != null && current.auStat == null) {
+        if (requireAuStat && current.au != null && current.auStat == null) {
             bind(current.bvid, current.aid, current.copyright, current.au, listener)
             return false
         }
         return true
     }
 
-    private fun action(block: suspend () -> Unit) {
-        if (!canAct()) return
+    private fun action(requireAuStat: Boolean = true, block: suspend () -> Unit) {
+        if (!canAct(requireAuStat)) return
         mutableState.update { it.copy(busy = true, notice = null) }
         actionJob = viewModelScope.launch {
             try { block() }
@@ -254,7 +254,8 @@ internal class VideoActionsViewModel(
         }
     }
 
-    fun showFavorites(quick: Boolean = false, quickId: Long? = null, clearInvalidId: () -> Unit = {}) = action {
+    // The picker restores and submits explicit membership changes from the live folder list.
+    fun showFavorites(quick: Boolean = false, quickId: Long? = null, clearInvalidId: () -> Unit = {}) = action(requireAuStat = quick) {
         val current = state.value
         val (rid, type) = current.resource
         if (!quick) mutableState.update { it.copy(folders = emptyList(), loadingFolders = true, folderError = null) }
@@ -298,7 +299,7 @@ internal class VideoActionsViewModel(
         mutableState.update { it.copy(folders = null, busy = it.busy && !it.loadingFolders,
             loadingFolders = false, folderError = null) }
     }
-    fun confirmFavorites() = action {
+    fun confirmFavorites() = action(requireAuStat = false) {
         val current = state.value
         if (current.folders == null || current.folderError != null) return@action
         val changes = favoriteChanges(current.originalFolderIds, current.selectedFolderIds)

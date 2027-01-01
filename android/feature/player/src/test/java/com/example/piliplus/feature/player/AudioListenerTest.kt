@@ -153,6 +153,12 @@ class AudioListenerTest {
                 return@addInterceptor response.body("""{"code":0,"data":{"mid":42,"money":5}}""".toResponseBody()).build()
             }
             val method = request.url.pathSegments.last()
+            if (request.url.encodedPath == BiliEndpoints.favFolder) {
+                check(request.url.queryParameter("up_mid") == "42" && request.url.queryParameter("type") == "12")
+                calls += method to checkNotNull(request.url.queryParameter("rid")).toLong()
+                val data = """{"code":0,"data":{"list":[{"id":7,"fav_state":1},{"id":8,"fav_state":0}]}}"""
+                return@addInterceptor response.body(data.toResponseBody()).build()
+            }
             val body = listenerReply(Buffer().also { request.body!!.writeTo(it) }.readByteArray())
             // Field 2 is the playlist oid or the ThumbUp action (0 like, 1 cancel).
             calls += method to body.number(2)
@@ -247,6 +253,27 @@ class AudioListenerTest {
             model.like()
             assertFalse(model.state.first { !it.busy }.liked)
             assertEquals(listOf("ThumbUp" to 0L, "Playlist" to 300L, "ThumbUp" to 1L), calls)
+        }
+    }
+
+    @Test fun restoredPickerUsesLiveFoldersEvenWhenAuStatsAreMissing() {
+        val page = listenerProto(4 to song(300, stat = null))
+        val item = auPage(ListenerMessage(page)).items.single()
+        withAuActions({ page }) { model, listener, calls ->
+            model.bind("", item.oid, 1, item, listener)
+            val ready = model.state.first { !it.loading }
+            assertNull(ready.auStat)
+            val draft = FavoriteDraft(42, 300, 12, setOf(8L), setOf(7L), "b")
+            val result = """{"id":9,"title":"新夹"}"""
+            model.showFavorites()
+            val reopened = model.state.first { !it.busy }
+            assertEquals(setOf(7L), reopened.selectedFolderIds)
+            model.applyCreatedFolder(result, draft.copy(owner = "old"))
+            assertEquals(reopened, model.state.value)
+            repeat(2) { model.applyCreatedFolder(result, draft) }
+            assertEquals(setOf(8L, 9L), model.state.value.selectedFolderIds)
+            assertEquals(1, model.state.value.folders.orEmpty().count { it.id == 9L })
+            assertEquals(listOf("Playlist" to 300L, BiliEndpoints.favFolder.substringAfterLast('/') to 300L), calls)
         }
     }
 
