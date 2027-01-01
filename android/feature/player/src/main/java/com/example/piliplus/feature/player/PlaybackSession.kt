@@ -65,6 +65,11 @@ internal object PlaybackTransport {
     }
 }
 
+internal class PlaybackPause(private val sampledMs: Long) {
+    val positionMs = CompletableDeferred<Long>()
+    fun complete(settledMs: Long? = null) = positionMs.complete(settledMs ?: sampledMs)
+}
+
 @UnstableApi
 internal class PlaybackHistory(
     private val store: PlaybackProgressStore?, val repository: BiliRepository?, previous: PlaybackHistory? = null,
@@ -74,18 +79,18 @@ internal class PlaybackHistory(
     // Reconfiguring the same paused position changes the media tag, not the owner of the last sample.
     private var idleOwner: PlaybackProgressStore? = previous?.idleOwner ?: store?.bind()
     private var idleSave: Deferred<Unit>? = previous?.idleSave
-    private var pause: CompletableDeferred<Long?>? = previous?.pause
+    private var pause: PlaybackPause? = previous?.pause
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val pausedMs: Long? get() = pause?.takeIf { it.isCompleted }?.getCompleted()
+    val pausedMs: Long? get() = pause?.positionMs?.takeIf { it.isCompleted }?.getCompleted()
 
     fun resumeSampling() {
-        pause?.complete(null)
+        pause?.complete()
         pause = null
         idleOwner = null
         idleSave = null
     }
 
-    fun beginPause() = CompletableDeferred<Long?>().also { pause = it }
+    fun beginPause(sampledMs: Long) = PlaybackPause(sampledMs).also { pause = it }
 
     fun heartbeatSeconds(
         progress: PlaybackProgressSnapshot, report: (PlaybackHeartbeat, PlaybackProgressSnapshot) -> Long?,
@@ -95,10 +100,7 @@ internal class PlaybackHistory(
             val seconds = report(clock, progress) ?: return null
             return { seconds }
         }
-        return {
-            val settled = pending.await()
-            report(clock, if (settled == null) progress else progress.copy(positionMs = settled))
-        }
+        return { report(clock, progress.copy(positionMs = pending.positionMs.await())) }
     }
 
     // Controllers can leave or change source long after the last pause, seek or completion.
@@ -107,7 +109,7 @@ internal class PlaybackHistory(
         if (playing) return PlaybackProgressSaves.save(target, position)
         idleSave?.takeUnless { it.isCancelled }?.let { return it }
         val owner = idleOwner ?: target.bind().also { idleOwner = it }
-        return PlaybackProgressSaves.save(target, position, owner, pause).also { idleSave = it }
+        return PlaybackProgressSaves.save(target, position, owner, pause?.positionMs).also { idleSave = it }
     }
 
     fun tag(item: MediaItem): MediaItem {
@@ -164,7 +166,7 @@ class PiliPlaybackService : MediaSessionService() {
     }
 
     private var session: MediaSession? = null
-    private var pendingPause: CompletableDeferred<Long?>? = null
+    private var pendingPause: PlaybackPause? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     override fun onCreate() {
         super.onCreate()
@@ -195,13 +197,13 @@ class PiliPlaybackService : MediaSessionService() {
                     history.resumeSampling()
                     player.recordProgress { clock, progress -> clock.playing(progress.positionMs, resumed = true) }
                 } else if (player.playbackState == Player.STATE_READY) {
-                    pendingPause?.complete(null)
-                    val pause = history.beginPause()
+                    pendingPause?.complete()
+                    val pause = history.beginPause(player.progressForPersistence()?.positionMs ?: return)
                     pendingPause = pause
                     val index = player.currentMediaItemIndex
                     // Media3 masks pause immediately. Sample after the playback thread acknowledges it.
                     player.createMessage { _, _ ->
-                        if (!pause.isCompleted) {
+                        if (!pause.positionMs.isCompleted) {
                             val sameItem = player.currentMediaItemIndex == index &&
                                 player.currentMediaItem?.let(history::owns) == true
                             pause.complete(if (sameItem && !player.isPlaying && player.playbackState == Player.STATE_READY)
@@ -243,7 +245,7 @@ class PiliPlaybackService : MediaSessionService() {
     }
     override fun onDestroy() {
         // Release can discard undelivered messages. Let the queued write use its original sample.
-        pendingPause?.complete(null)
+        pendingPause?.complete()
         serviceScope.cancel()
         session?.let { it.player.release(); it.release() }
         session = null

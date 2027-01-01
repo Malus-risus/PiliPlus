@@ -21,6 +21,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class PlaybackProgressSavesTest {
     private fun position(value: Long) = PlaybackPosition("BV17x411w7KC", 42, value, 60_000, "Video", "")
 
@@ -80,7 +81,6 @@ class PlaybackProgressSavesTest {
         }
     }
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun exitBeforePauseSettlesUsesTheSameSecondAndOriginalAccountAsTheSave() = runTest {
         val store = FakeStore()
         MockWebServer().use { server ->
@@ -89,7 +89,7 @@ class PlaybackProgressSavesTest {
             val account = AtomicReference("A")
             val repository = heartbeatRepository(server, account)
             val history = PlaybackHistory(store, repository)
-            val pause = history.beginPause()
+            val pause = history.beginPause(1_990)
             val save = history.save(position(1_990), playing = false)
             val seconds = requireNotNull(history.heartbeatSeconds(PlaybackProgressSnapshot(1_960, 60_000)) { clock, progress ->
                 clock.leave(progress.positionMs, progress.durationMs)
@@ -108,7 +108,6 @@ class PlaybackProgressSavesTest {
         }
     }
 
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun failedIdleSampleRetriesWithItsOriginalBindingUntilPlaybackOrSeek() = runTest {
         var fail = true
         val first = FakeStore {
@@ -150,7 +149,7 @@ class PlaybackProgressSavesTest {
         }
         val history = PlaybackHistory(store, null)
         history.resumeSampling()
-        val paused = history.beginPause()
+        val paused = history.beginPause(1_520)
         val save = requireNotNull(history.save(position(1_520), playing = false))
         val read = async(start = CoroutineStart.UNDISPATCHED) { PlaybackProgressSaves.read(store, "BV17x411w7KC", 42) }
         active = replacement
@@ -174,12 +173,31 @@ class PlaybackProgressSavesTest {
     @Test fun seekBeforePauseAcknowledgementKeepsTheOriginalSampleAndUnblocksTheNextSave() = runTest {
         val store = FakeStore()
         val history = PlaybackHistory(store, null)
-        val pause = history.beginPause()
+        val pause = history.beginPause(1_520)
         history.save(position(1_520), playing = false)
+        val exit = requireNotNull(history.heartbeatSeconds(PlaybackProgressSnapshot(2_010, 60_000)) { clock, progress ->
+            clock.leave(progress.positionMs, progress.durationMs)
+        })
         history.resumeSampling()
         assertFalse(pause.complete(1_564))
+        assertEquals(1L, exit())
         requireNotNull(history.save(position(500), playing = false)).await()
         assertEquals(listOf(1_520L, 500L), store.writes)
+    }
+
+    @Test fun releaseBeforeAcknowledgementDoesNotTurnTheControllerEstimateIntoCompletion() = runTest {
+        val store = FakeStore()
+        val history = PlaybackHistory(store, null)
+        val pause = history.beginPause(58_999)
+        val save = requireNotNull(history.save(position(58_999), playing = false))
+        val exit = requireNotNull(history.heartbeatSeconds(PlaybackProgressSnapshot(59_000, 60_000)) { clock, progress ->
+            clock.leave(progress.positionMs, progress.durationMs)
+        })
+        pause.complete()
+        save.await()
+        assertEquals(listOf(58_999L), store.writes)
+        assertEquals(58L, exit())
+        assertEquals(58_999L, PlaybackHistory(store, null, history).pausedMs)
     }
 
     @Test fun immediateReadWaitsForTheSampledFinalSave() = runTest {
