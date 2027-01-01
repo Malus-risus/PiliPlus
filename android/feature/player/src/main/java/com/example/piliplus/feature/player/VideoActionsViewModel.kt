@@ -1,7 +1,6 @@
 package com.example.piliplus.feature.player
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.BiliEndpoints
@@ -41,8 +40,10 @@ internal fun favoriteChanges(original: Set<Long>, selected: Set<Long>): Favorite
 
 internal data class FavoriteDraft(
     val mid: Long, val rid: Long, val type: Int, val added: Set<Long>, val removed: Set<Long>,
+    val owner: String?,
 ) : java.io.Serializable {
-    fun matches(state: VideoActionsState) = mid > 0 && mid == state.accountMid && state.resource == (rid to type)
+    fun matches(state: VideoActionsState) = owner == state.folderOwner && mid > 0 &&
+        mid == state.accountMid && state.resource == (rid to type)
 
     fun restore(state: VideoActionsState, raw: String): VideoActionsState {
         if (!matches(state)) return state
@@ -70,6 +71,7 @@ internal data class VideoActionsState(
     val aid: Long = 0,
     val copyright: Int = 1,
     val accountMid: Long = 0,
+    val folderOwner: String? = null,
     val liked: Boolean = false,
     val paidCoins: Int = 0,
     val favorited: Boolean = false,
@@ -97,7 +99,7 @@ internal data class VideoActionsState(
     val loggedIn: Boolean get() = accountMid > 0
     val resource get() = favoriteResource(episodeId, aid, au?.oid)
     fun favoriteDraft() = FavoriteDraft(accountMid, resource.first, resource.second,
-        selectedFolderIds - originalFolderIds, originalFolderIds - selectedFolderIds)
+        selectedFolderIds - originalFolderIds, originalFolderIds - selectedFolderIds, folderOwner)
     fun favoriteCount(count: Long, audio: Boolean = false): String {
         val initial = if (initiallyFavorited && !audio) count.coerceAtLeast(1) else count
         return mediaCount(initial + (if (favorited) 1 else 0) - (if (initiallyFavorited) 1 else 0))
@@ -118,8 +120,11 @@ internal data class VideoActionsState(
     }
 }
 
-internal class VideoActionsViewModel(repository: BiliRepository) : ViewModel() {
-    private val repository = BiliRepository(repository.api.boundTo(BiliEndpoints.userInfo))
+internal class VideoActionsViewModel(
+    private val repository: BiliRepository,
+    private val folderOwner: String?,
+    val ownsMain: () -> Boolean,
+) : ViewModel() {
     private val mutableState = MutableStateFlow(VideoActionsState())
     val state = mutableState.asStateFlow()
     private var loadJob: Job? = null
@@ -133,12 +138,14 @@ internal class VideoActionsViewModel(repository: BiliRepository) : ViewModel() {
         listener = audio
         val stat = au?.detail?.obj("stat")
         mutableState.value = VideoActionsState(bvid = bvid, aid = aid, copyright = copyright, au = au, episodeId = episodeId,
+            folderOwner = folderOwner,
             liked = stat?.flag("hasLike") == true, favorited = stat?.flag("hasFav") == true,
             initiallyFavorited = stat?.flag("hasFav") == true,
             paidCoins = if (stat?.flag("hasCoin") == true) 2 else 0)
         loadJob = viewModelScope.launch {
             try {
                 val account = repository.nav()
+                if (!ownsMain()) return@launch
                 val mid = account.number("mid")
                 mutableState.update { it.copy(accountMid = mid, balance = account["money"]?.let { _ -> account.decimal("money") }) }
                 if (mid > 0 && au == null) {
@@ -157,13 +164,13 @@ internal class VideoActionsViewModel(repository: BiliRepository) : ViewModel() {
     }
 
     private fun action(block: suspend () -> Unit) {
-        if (state.value.busy) return
+        if (!ownsMain() || state.value.busy) return
         if (!state.value.loggedIn) { notice("账号未登录"); return }
         mutableState.update { it.copy(busy = true, notice = null) }
         actionJob = viewModelScope.launch {
             try { block() }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { notice(failure.message ?: "操作失败") }
+            catch (failure: Exception) { if (ownsMain()) notice(failure.message ?: "操作失败") }
             finally { if (isActive) mutableState.update { it.copy(busy = false) } }
         }
     }
@@ -225,19 +232,23 @@ internal class VideoActionsViewModel(repository: BiliRepository) : ViewModel() {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            if (!ownsMain()) return@action
             if (quick) throw failure
             mutableState.update { it.copy(loadingFolders = false, folderError = failure.message ?: "加载失败") }
             return@action
         }
+        if (!ownsMain()) return@action
         if (quick) {
-            if (current.favorited) repository.unfavoriteAll(rid, type)
+            // An AU playlist can outlive MAIN. Its cached star cannot decide a new account's write.
+            val wasFavorite = if (current.au == null) current.favorited else folders.any(FavoriteChoice::selected)
+            if (wasFavorite) repository.unfavoriteAll(rid, type)
             else {
                 val target = folders.firstOrNull { it.id == quickId }
                 if (quickId != null && target == null) clearInvalidId()
                 val folder = requireNotNull(target ?: folders.firstOrNull()) { "暂无收藏夹" }
                 repository.favorite(rid, listOf(folder.id), type = type)
             }
-            mutableState.update { it.copy(favorited = !current.favorited, notice = if (current.favorited) "取消收藏成功" else "收藏成功") }
+            if (ownsMain()) mutableState.update { it.copy(favorited = !wasFavorite, notice = if (wasFavorite) "取消收藏成功" else "收藏成功") }
         } else {
             val original = folders.filter(FavoriteChoice::selected).map(FavoriteChoice::id).toSet()
             mutableState.update { it.copy(folders = folders, loadingFolders = false,
@@ -259,6 +270,7 @@ internal class VideoActionsViewModel(repository: BiliRepository) : ViewModel() {
         val changes = favoriteChanges(current.originalFolderIds, current.selectedFolderIds)
         val (rid, type) = current.resource
         repository.favorite(rid, changes.added, changes.removed, type)
+        if (!ownsMain()) return@action
         val favorited = current.selectedFolderIds.isNotEmpty()
         mutableState.update { it.copy(folders = null, favorited = favorited, notice = if (favorited) "收藏成功" else "取消收藏成功") }
     }
@@ -320,11 +332,4 @@ internal class VideoActionsViewModel(repository: BiliRepository) : ViewModel() {
     }
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
     private fun notice(message: String) = mutableState.update { it.copy(notice = message) }
-
-    companion object {
-        fun factory(repository: BiliRepository): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = VideoActionsViewModel(repository) as T
-        }
-    }
 }

@@ -158,11 +158,10 @@ internal data class CreateFavState(
 )
 
 internal class CreateFavViewModel(
-    repository: BiliRepository,
+    private val repository: BiliRepository,
     private val mediaId: Long?,
     private val readCover: suspend (String) -> CreateFavCover = { throw IllegalStateException("无法读取封面") },
 ) : ViewModel() {
-    private val repository = BiliRepository(repository.api.boundTo(BiliEndpoints.favFolderInfo))
     private val mutableState = MutableStateFlow(CreateFavState(loading = mediaId != null))
     val state = mutableState.asStateFlow()
     private var loadJob: Job? = null
@@ -327,13 +326,14 @@ fun CreateFavScreen(
     onSaved: (String) -> Unit = { onBack() },
     onNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    owner: String = System.identityHashCode(repository).toString(),
 ) {
     val context = LocalContext.current.applicationContext
     val factory = remember(repository, mediaId, context) {
         CreateFavViewModel.factory(repository, mediaId, context)
     }
     val model: CreateFavViewModel = viewModel(
-        key = "create-fav:${System.identityHashCode(repository)}:${mediaId}",
+        key = "create-fav:$owner:$mediaId",
         factory = factory,
     )
     val state by model.state.collectAsStateWithLifecycle()

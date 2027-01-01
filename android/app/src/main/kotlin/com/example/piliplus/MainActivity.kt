@@ -333,6 +333,9 @@ internal fun PiliPlusApp(
     val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
     val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
     val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+    val mainKey = main?.roleKey ?: graph.sessions.guestMainKey
+    // Keep an in-progress picker across process recreation, but retire it on every live MAIN change.
+    val folderOwner = "${main?.id}:${rememberSaveable(mainKey) { mainKey }}"
     LaunchedEffect(main?.roleKey) {
         stacks.forEach { stack -> stack.removeAll { it is AppRoute && it.expiredForMain(main?.roleKey) } }
     }
@@ -341,6 +344,9 @@ internal fun PiliPlusApp(
         val tab = tabs.firstOrNull { it.route == route.name }
         when {
             route.name == "back" -> back()
+            route.name == "createFav" -> if (graph.sessions.ownsPage(mainKey)) {
+                backStack.add(route.copy(mainOwnerKey = folderOwner))
+            }
             tab != null && route.arguments.isEmpty() -> select(tab)
             else -> route.forEntry(main?.roleKey, main?.mid, graph.sessions.guestMainKey)?.let { backStack.add(it) }
         }
@@ -361,13 +367,12 @@ internal fun PiliPlusApp(
     }
     BackHandler(atRoot, onBack = back)
 
-    val mainKey = main?.roleKey ?: graph.sessions.guestMainKey
     val publications: DynamicPublications = viewModel(key = "publications:$mainKey") {
         DynamicPublications(graph.replyRepository(mainKey), graph.settings.preferences, main?.mid) {
             graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }?.roleKey == mainKey
         }
     }
-    var folderResults by rememberSaveable(account?.id) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
+    var folderResults by rememberSaveable(folderOwner) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
     // Each configured root keeps its own decorated stack while another root is displayed.
     val entries = RootTab.entries.map { tab ->
         key(tab.id) {
@@ -380,13 +385,14 @@ internal fun PiliPlusApp(
                 ),
                 entryProvider = entryProvider<NavKey> {
                     entry<AppRoute> { route ->
-                        val resultKey = "${account?.id}:${route.instanceId}"
+                        val resultKey = "$folderOwner:${route.instanceId}"
                         fun returnFolder(result: Map<String, String>) {
                             if (stack.lastOrNull() != route || stack.size < 2) return
+                            if (result.isNotEmpty() && !graph.sessions.ownsPage(mainKey)) return
                             val caller = stack[stack.lastIndex - 1] as? AppRoute
                             if (caller != null && result.isNotEmpty() && (caller.name == "favorite" ||
                                 route.name == "createFav" && caller.name in setOf("favoriteFolder", "video", "audio"))) {
-                                folderResults = folderResults + ("${account?.id}:${caller.instanceId}" to result)
+                                folderResults = folderResults + ("$folderOwner:${caller.instanceId}" to result)
                             }
                             stack.removeAt(stack.lastIndex)
                         }
@@ -401,9 +407,9 @@ internal fun PiliPlusApp(
                                 bars, header, bottom, actions[tab.id], mine, message, feedbackOnTap,
                                 onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
                                 account = account,
-                                main = main,
-                                historyAccount = roles[AccountRole.HEARTBEAT] ?: main,
+                                roles = roles,
                                 publications = publications,
+                                folderOwner = folderOwner,
                                 folderResult = folderResults[resultKey],
                                 onFolderResultConsumed = { folderResults = folderResults - resultKey },
                                 onFolderSaved = { raw -> returnFolder(if (raw == null) emptyMap() else mapOf("folder" to raw)) },
@@ -587,16 +593,20 @@ private fun AppDestination(
     onTabFeedback: () -> Unit,
     onHome: () -> Unit,
     account: Account?,
-    main: Account?,
-    historyAccount: Account?,
+    roles: Map<AccountRole, Account?>,
     publications: DynamicPublications,
+    folderOwner: String,
     folderResult: Map<String, String>?,
     onFolderResultConsumed: () -> Unit,
     onFolderSaved: (String?) -> Unit,
 ) {
+    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+    val historyAccount = roles[AccountRole.HEARTBEAT] ?: main
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
     val historyKey = historyAccount?.roleKey ?: replyRoleKey
     fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
+    fun mainApi(key: String) = if (key == graph.sessions.guestMainKey) graph.apiWhileMain(key)
+        else graph.apiWhileRole(AccountRole.MAIN, key)
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
         "later", "laterSearch", "favoriteFolder", "favSearch" -> isCurrentMain()
@@ -727,7 +737,6 @@ private fun AppDestination(
         )
         "video" -> {
             val replySource = rememberReplySource(graph, replyRoleKey)
-            val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
             val images = MineImages(preferences.int("defaultPicQa", 10), preferences.long("reduceLuxColor", 0xffffffffL))
             val bvid = args["bvid"].orEmpty()
             val aid = args["aid"]?.toLongOrNull()?.takeIf { it > 0 }
@@ -743,7 +752,7 @@ private fun AppDestination(
                 mediaArguments = args,
                 mediaQueueApi = remember(graph, route.mainOwnerKey, replyRoleKey) {
                     route.mainOwnerKey?.takeIf { it == replyRoleKey }?.let {
-                        if (main == null) graph.apiWhileMain(it) else graph.apiWhileRole(AccountRole.MAIN, it)
+                        mainApi(it)
                     }
                 },
                 mediaCover = { raw, addLater, dismiss ->
@@ -770,7 +779,8 @@ private fun AppDestination(
                 accountId = account?.id,
                 seasonAccounts = SeasonAccounts.from(roles, graph.sessions.guestMainKey),
                 ownsMain = { it != null && graph.sessions.ownsPage(it) },
-                apiWhileMain = { graph.apiWhileMain(checkNotNull(it)) },
+                apiWhileMain = { mainApi(checkNotNull(it)) },
+                folderOwner = folderOwner,
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                 shareToDynamic = { content, dismiss ->
                     if (main != null) {
@@ -851,7 +861,10 @@ private fun AppDestination(
                     cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                     preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                     oid = oid, memberId = memberId, onNavigate = navigate,
-                    accountId = account?.id,
+                    accountId = replyRoleKey,
+                    actionRepository = remember(graph, replyRoleKey) { BiliRepository(mainApi(replyRoleKey)) },
+                    ownsMain = ::isCurrentMain,
+                    folderOwner = folderOwner,
                     onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
                     folderResult = folderResult?.get("folder"),
                     onFolderResultConsumed = onFolderResultConsumed,
@@ -862,7 +875,10 @@ private fun AppDestination(
                 cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                 preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                 onNavigate = navigate,
-                accountId = account?.id,
+                accountId = replyRoleKey,
+                actionRepository = remember(graph, replyRoleKey) { BiliRepository(mainApi(replyRoleKey)) },
+                ownsMain = ::isCurrentMain,
+                folderOwner = folderOwner,
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
                 folderResult = folderResult?.get("folder"),
                 onFolderResultConsumed = onFolderResultConsumed,
@@ -904,14 +920,15 @@ private fun AppDestination(
             else MemberSearchScreen(graph.repository, mid, args["uname"].orEmpty(), onBack, navigate)
         }
         "createFav" -> {
-            val owner = rememberSaveable { account?.id.orEmpty() }
-            if (owner != account?.id.orEmpty()) LaunchedEffect(Unit) { onFolderSaved(null) }
+            val owner = rememberSaveable { route.mainOwnerKey ?: folderOwner }
+            if (owner != folderOwner) LaunchedEffect(Unit) { onFolderSaved(null) }
             else CreateFavScreen(
-                repository = graph.repository,
+                repository = remember(graph, replyRoleKey) { BiliRepository(mainApi(replyRoleKey)) },
+                owner = folderOwner,
                 mediaId = (args["mediaId"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 },
                 onBack = onBack,
-                onSaved = onFolderSaved,
-                onNotice = feedback::showNotice,
+                onSaved = { if (isCurrentMain()) onFolderSaved(it) },
+                onNotice = { if (isCurrentMain()) feedback.showNotice(it) },
             )
         }
         "editProfile" -> if (main != null && !route.expiredForMain(main.roleKey)) {
@@ -1026,10 +1043,7 @@ private fun AppDestination(
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
-                        "vote" -> remember(graph, replyRoleKey) {
-                            if (main == null) graph.apiWhileMain(replyRoleKey)
-                            else graph.apiWhileRole(AccountRole.MAIN, replyRoleKey)
-                        }
+                        "vote" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
                         "favoriteFolder", "dynamic", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }

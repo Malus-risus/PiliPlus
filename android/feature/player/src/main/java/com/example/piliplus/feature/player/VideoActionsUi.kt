@@ -158,7 +158,7 @@ internal fun VideoActionsDialogs(
     var reopened by remember(model, folderResult) { mutableStateOf(false) }
     LaunchedEffect(model, folderResult, state.loading, state.busy, state.accountMid, state.resource,
         state.folders != null, state.folderError) {
-        if (folderResult == null || state.loading || state.busy) return@LaunchedEffect
+        if (folderResult == null || state.loading || state.busy || !model.ownsMain()) return@LaunchedEffect
         val pending = draft
         if (pending != null && pending.matches(state)) {
             if (state.folderError != null) {
@@ -210,6 +210,7 @@ internal fun VideoActionsDialogs(
                     Text("添加到收藏夹", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (onCreateFavoriteFolder != null) {
                         TextButton(onClick = {
+                            if (!model.ownsMain()) return@TextButton
                             draft = state.favoriteDraft()
                             onCreateFavoriteFolder()
                         }, enabled = !state.busy && folderResult == null) {
@@ -265,6 +266,7 @@ internal fun VideoActionsDialogs(
                         containerColor = MaterialTheme.colorScheme.inverseOnSurface, contentColor = MaterialTheme.colorScheme.outline,
                     )) { Text("取消") }
                     FilledTonalButton(onClick = {
+                        if (!model.ownsMain()) return@FilledTonalButton
                         if (feedbackEnabled) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                         model.confirmFavorites()
                     }, enabled = !state.busy && state.folderError == null) { Text("完成") }

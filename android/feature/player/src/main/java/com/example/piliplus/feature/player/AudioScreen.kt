@@ -68,6 +68,9 @@ fun AudioScreen(
     memberId: Long? = null,
     onNavigate: ((String, Map<String, String>) -> Unit)? = null,
     accountId: String? = null,
+    actionRepository: BiliRepository = repository,
+    ownsMain: () -> Boolean = { true },
+    folderOwner: String? = accountId,
     onCreateFavoriteFolder: (() -> Unit)? = null,
     folderResult: String? = null,
     onFolderResultConsumed: () -> Unit = {},
@@ -83,8 +86,13 @@ fun AudioScreen(
     val identity = oid?.let { "au$it-$memberId" } ?: bvid
     val model: AudioPlaybackViewModel = viewModel(key = "audio-$identity", factory = AudioPlaybackViewModel.factory(repository, settingsRepository))
     val ui by model.state.collectAsStateWithLifecycle()
-    val actionsModel: VideoActionsViewModel = viewModel(key = "audio-actions-$accountId-$identity", factory = VideoActionsViewModel.factory(repository))
-    val actions by actionsModel.state.collectAsStateWithLifecycle()
+    val actionsModel = viewModel(key = "audio-actions-$accountId-$identity") {
+        VideoActionsViewModel(actionRepository, folderOwner, ownsMain)
+    }
+    val actions by key(actionsModel) { actionsModel.state.collectAsStateWithLifecycle() }
+    val actionListener = remember(actionRepository, settingsRepository) {
+        AudioListenerRepository(actionRepository.api, settingsRepository::deviceBuvid)
+    }
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
     val activeOwner by PlaybackTransport.owners.collectAsStateWithLifecycle()
     var ownsCurrentMedia by remember(model) { mutableStateOf(model.lastOwnershipToken != null && PlaybackTransport.ownerToken == model.lastOwnershipToken) }
@@ -268,10 +276,12 @@ fun AudioScreen(
     LaunchedEffect(actionsModel, detail, ui.au, ui.source) {
         val aid = ui.au?.oid ?: detail?.number("aid") ?: return@LaunchedEffect
         if (aid > 0 && ui.source?.bvid == activeBvid) actionsModel.bind(activeBvid, aid,
-            detail?.number("copyright", 1)?.toInt() ?: 1, ui.au, model.listener)
+            detail?.number("copyright", 1)?.toInt() ?: 1, ui.au, actionListener)
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
-    LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
+    LaunchedEffect(actionsModel, actions.notice) {
+        actions.notice?.let { if (actionsModel.ownsMain()) snackbar.showSnackbar(it); actionsModel.clearNotice() }
+    }
     LaunchedEffect(settingsError) { settingsError?.let { snackbar.showSnackbar(it); settings.clearError() } }
 
     val au = ui.au

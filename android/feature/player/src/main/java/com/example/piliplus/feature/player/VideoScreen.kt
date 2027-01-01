@@ -117,6 +117,7 @@ fun VideoScreen(
     folderResult: String? = null,
     onFolderResultConsumed: () -> Unit = {},
     seasonAccounts: SeasonAccounts = SeasonAccounts(accountId, accountId),
+    folderOwner: String? = seasonAccounts.mainKey,
     ownsMain: (String?) -> Boolean = { it == null },
     apiWhileMain: (String?) -> BiliApiClient = { repository.api.boundTo(BiliEndpoints.addFavPugv) },
     shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
@@ -135,8 +136,11 @@ fun VideoScreen(
     val resolvedPreferences = remember(savedPreferences, panel) { panel?.preview(savedPreferences) ?: savedPreferences }
     val settingsError by settingsModel.error.collectAsStateWithLifecycle()
     val model: VideoPlaybackViewModel = viewModel(key = "video-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoPlaybackViewModel.factory(repository, resolvedPreferences.autoPlay))
-    val actionsModel: VideoActionsViewModel = viewModel(key = "video-actions-$accountId-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoActionsViewModel.factory(repository))
-    val actions by actionsModel.state.collectAsStateWithLifecycle()
+    val mainKey = seasonAccounts.mainKey
+    val actionsModel = viewModel(key = "video-actions-$mainKey-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv") {
+        VideoActionsViewModel(BiliRepository(apiWhileMain(mainKey)), folderOwner) { ownsMain(mainKey) }
+    }
+    val actions by key(actionsModel) { actionsModel.state.collectAsStateWithLifecycle() }
     val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoDownloadViewModel.factory(context, repository, videoDanmaku))
     val downloadState by downloadModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
@@ -559,7 +563,9 @@ fun VideoScreen(
         )
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
-    LaunchedEffect(actions.notice) { actions.notice?.let { snackbar.showSnackbar(it); actionsModel.clearNotice() } }
+    LaunchedEffect(actionsModel, actions.notice) {
+        actions.notice?.let { if (actionsModel.ownsMain()) snackbar.showSnackbar(it); actionsModel.clearNotice() }
+    }
     LaunchedEffect(actions.sentDanmaku) {
         actions.sentDanmaku?.let { shootDanmaku = false; model.addSentDanmaku(it) }
     }

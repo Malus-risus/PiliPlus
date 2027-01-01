@@ -31,7 +31,7 @@ internal data class AudioPlaybackState(
     val error: String? = null,
 )
 
-internal class AudioPlaybackViewModel(private val repository: BiliRepository, val listener: AudioListenerRepository? = null) : ViewModel() {
+internal class AudioPlaybackViewModel(private val repository: BiliRepository, private val listener: AudioListenerRepository? = null) : ViewModel() {
     private val mutableState = MutableStateFlow(AudioPlaybackState())
     val state = mutableState.asStateFlow()
     private var request: Job? = null

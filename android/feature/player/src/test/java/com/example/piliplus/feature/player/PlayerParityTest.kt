@@ -103,7 +103,7 @@ class PlayerParityTest {
     }
 
     @Test fun pickerDraftRestoresOnlyForTheSameAccountAndMedia() {
-        val current = VideoActionsState(accountMid = 42, aid = 10, episodeId = 77,
+        val current = VideoActionsState(accountMid = 42, folderOwner = "a", aid = 10, episodeId = 77,
             folders = listOf(FavoriteChoice(1, "默认", true, mediaCount = 2), FavoriteChoice(2, "其他", false)),
             originalFolderIds = setOf(1), selectedFolderIds = setOf(1))
         val draft = current.toggleFavoriteFolder(1).toggleFavoriteFolder(2).favoriteDraft()
@@ -112,7 +112,7 @@ class PlayerParityTest {
         assertEquals(setOf(2L, 3L), restored.selectedFolderIds)
         assertEquals(listOf(1L, 1L, 1L), restored.folders?.map { it.mediaCount })
         assertEquals(restored, draft.restore(restored, raw))
-        for (other in listOf(current.copy(accountMid = 43), current.copy(episodeId = 78),
+        for (other in listOf(current.copy(accountMid = 43), current.copy(folderOwner = "renewed"), current.copy(episodeId = 78),
             current.copy(episodeId = null, aid = 77))) {
             assertEquals(other, draft.restore(other, raw))
         }
