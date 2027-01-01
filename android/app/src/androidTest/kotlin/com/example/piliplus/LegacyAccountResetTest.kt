@@ -37,6 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -627,7 +628,9 @@ class LegacyAccountResetTest {
                     it.localDataDao().cache("200", "userInfoCache:200", System.currentTimeMillis())
                 })
             }
-            fixture.openStores(deviceBuvid = { "fixture-device" }) { sessions, history, store ->
+            val roleLock = order == LogoutOrder.ROLE_LOCK
+            val commits = if (roleLock) Dispatchers.IO.limitedParallelism(1) else Dispatchers.Unconfined
+            fixture.openStores(deviceBuvid = { "fixture-device" }, commits = commits) { sessions, history, store ->
                 sessions.importAccounts(startupAccounts)
                 sessions.select("200")
                 history.bindProfile(200).save("""{"mid":200,"name":"移除","face":""}""")
@@ -657,9 +660,9 @@ class LegacyAccountResetTest {
                     if (login) sessions.completeLogin(sessions.replacementLogin(), buildJsonObject { put("mid", 100) })
                     else sessions.importAccounts(backup(100, "renewed", 0))
                 }
-                val roleLock = order == LogoutOrder.ROLE_LOCK
                 val pauseGate = if (roleLock) fixture.settingsStore.pauseNextWrite() else null
                 val gate = store.pauseNextWrite(afterCommit = roleLock)
+                val notices = mutableListOf<String>()
                 withTimeout(15_000) {
                     try {
                         val pause = if (roleLock) async { history.syncHistoryPause(api) } else null
@@ -669,11 +672,12 @@ class LegacyAccountResetTest {
                         val first = if (logoutFirst) null else async(Dispatchers.Unconfined) { replace() }
                         if (roleLock) {
                             gate.entered.await()
-                            // Resume the unconfined writer into changeRoles before starting logout.
                             gate.release.complete(Unit)
+                            // Drain the writer's turn so it has queued at changeRoles before logout.
+                            withContext(commits) { assertFalse(requireNotNull(first).isCompleted) }
                         }
                         val logout = withContext(Dispatchers.Main) {
-                            requireNotNull(model.logoutSelected(remote = false))
+                            requireNotNull(model.logoutSelected(remote = false, onNotice = { notices.add(it) }))
                         }
                         if (logoutFirst) gate.entered.await()
                         assertFalse(logout.isCompleted)
@@ -692,7 +696,6 @@ class LegacyAccountResetTest {
                     }
                 }
                 assertNull(model.actions.value.action)
-                assertEquals(if (logoutFirst) null else "所选账号已被移除，请重新选择", model.actions.value.error)
                 assertFalse(sessions.isCurrent(main, AccountRole.MAIN))
                 assertTrue(before.getValue("100") != sessions.currentAccount.value?.sessionKey)
                 verify(sessions, history)
@@ -700,6 +703,9 @@ class LegacyAccountResetTest {
                 history.bindProfile(100).save(fresh)
                 old.save(original)
                 assertEquals(fresh, history.bindProfile(100).read())
+                val expectedNotice = if (logoutFirst) null else "所选账号已被移除，请重新选择"
+                assertEquals(expectedNotice, model.actions.value.error)
+                assertEquals(listOfNotNull(expectedNotice), notices)
             }
             fixture.openStores { sessions, history, _ ->
                 verify(sessions, history)
@@ -1321,6 +1327,7 @@ class LegacyAccountResetTest {
         suspend fun openStores(
             deviceBuvid: suspend () -> String = settings::deviceBuvid,
             callback: RoomDatabase.QueryCallback? = null,
+            commits: CoroutineDispatcher = Dispatchers.Unconfined,
             assertions: suspend (SessionRepository, LocalHistoryRepository, ControlledStore) -> Unit,
         ) {
             val job = SupervisorJob()
@@ -1333,7 +1340,7 @@ class LegacyAccountResetTest {
                 .setQueryCallback(callback, Executor { it.run() }).build()
             try {
                 val sessions = SessionRepository(
-                    context, CoroutineScope(job + Dispatchers.Unconfined), Dispatchers.Unconfined, store, deviceBuvid,
+                    context, CoroutineScope(job + Dispatchers.Unconfined), commits, store, deviceBuvid,
                     profileCache = db.localDataDao(),
                 )
                 val history = LocalHistoryRepository(db, sessions, settings)
