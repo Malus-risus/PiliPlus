@@ -38,6 +38,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.AndroidClipboard
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
@@ -366,7 +372,11 @@ internal fun ReplyInput(
     CompositionLocalProvider(LocalClipboard provides editorClipboard) {
         BasicTextField(
             state = field.state, inputTransformation = field, outputTransformation = styles, scrollState = scroll,
-            modifier = modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onFocused() },
+            modifier = modifier.fillMaxWidth().focusRequester(focus).onFocusChanged { if (it.isFocused) onFocused() }
+                .onPreviewKeyEvent {
+                    // Flutter's rich field has no undo action. Compose would restore text without its rich nodes.
+                    it.isCtrlPressed && !it.isAltPressed && !it.isMetaPressed && (it.key == Key.Z || it.key == Key.Y)
+                },
             enabled = enabled,
             onKeyboardAction = onKeyboardAction,
             textStyle = body,

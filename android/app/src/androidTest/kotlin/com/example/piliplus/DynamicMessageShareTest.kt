@@ -9,6 +9,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -19,9 +20,11 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -52,6 +55,7 @@ class DynamicMessageShareTest {
     private val actions = mutableListOf<BrowseAction>()
     private val list = LazyListState()
     private var destination: Pair<String, Map<String, String>>? = null
+    private val selected = mutableStateOf<Map<String, String>?>(null)
 
     @Test fun guestCanOpenMessageShareWithTheExactDynamicCard() {
         showDynamic(blocked = false)
@@ -96,20 +100,7 @@ class DynamicMessageShareTest {
     }
 
     @OptIn(ExperimentalTestApi::class)
-    @Test fun failedVoteKeepsInputsAndRetryRestoresOneInlineVoteAtTheCaret() {
-        val source = object : BrowseDataSource {
-            override val capabilities = setOf("createVote", "publishDynamic")
-            override suspend fun load(request: BrowseRequest): BrowsePage = error("无需加载")
-            override suspend fun perform(action: BrowseAction): BrowseActionResult {
-                actions.add(action)
-                if (actions.size == 1) error("创建失败")
-                return if (action.name == "createVote") BrowseActionResult("创建成功", false, createdVote = "88" to "新投票")
-                else BrowseActionResult("发布成功", false)
-            }
-        }
-        val args = mapOf("title" to "稿件标题", "text" to "正文", "private" to "1", "closeComments" to "1",
-            "voteId" to "77", "voteTitle" to "旧投票")
-        val selected = mutableStateOf<Map<String, String>?>(null)
+    private fun editor(args: Map<String, String>, source: BrowseDataSource): StateRestorationTester {
         val api = BiliApiClient(baseUrl = "https://example.invalid/")
         val restoration = StateRestorationTester(compose)
         restoration.setContent {
@@ -123,10 +114,78 @@ class DynamicMessageShareTest {
                 }
             }
         }
-        fun click(label: String) {
-            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
-            compose.onNodeWithText(label).performClick()
+        return restoration
+    }
+
+    private fun show(label: String) = compose.onNodeWithText(label).also {
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun restoredRichEditKeepsIdsUntilReplacedAndDoesNotUndoAsPlainText() {
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("publishDynamic")
+            override suspend fun load(request: BrowseRequest) = error("无需加载")
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                actions.add(action)
+                error("发布失败")
+            }
         }
+        val args = mapOf("id" to "52", "editNodes" to """[
+            {"text":"前"},{"text":"甲","type":"RICH_TEXT_NODE_TYPE_AT","rid":"42"},
+            {"text":"投票","type":"RICH_TEXT_NODE_TYPE_VOTE","rid":"51"},
+            {"text":"[笑]","type":"RICH_TEXT_NODE_TYPE_EMOJI"},
+            {"text":"甲","type":"RICH_TEXT_NODE_TYPE_AT","rid":"99"},{"text":"后"}
+        ]""")
+        val restoration = editor(args, source)
+        show("前甲投票[笑]甲后").performClick().performTextInputSelection(TextRange(0))
+        compose.onNodeWithText("前甲投票[笑]甲后").performTextInput("新")
+        restoration.emulateSavedInstanceStateRestore()
+        show("发布").performClick()
+        compose.runOnIdle {
+            val parts = actions.single().dynamicContents
+            assertEquals(listOf("新前", "@甲", " ", "投票", " ", "[笑]", "@甲", " ", "后"),
+                parts.map { it.getValue("raw_text").jsonPrimitive.content })
+            assertEquals(listOf("", "42", "", "51", "", "", "99", "", ""),
+                parts.map { it.getValue("biz_id").jsonPrimitive.content })
+            assertEquals("9", parts[5].getValue("type").jsonPrimitive.content)
+        }
+        val field = show("新前甲投票[笑]甲后")
+        field.performClick().performTextInputSelection(TextRange(2, 8))
+        field.performTextInput("改")
+        compose.onNodeWithText("新前改甲后").performKeyInput {
+            keyDown(Key.CtrlLeft)
+            pressKey(Key.Z)
+            keyUp(Key.CtrlLeft)
+        }
+        compose.onNodeWithText("新前改甲后").assertIsDisplayed()
+        restoration.emulateSavedInstanceStateRestore()
+        show("发布").performClick()
+        compose.runOnIdle {
+            assertNull(destination)
+            assertEquals(2, actions.size)
+            val parts = actions.last().dynamicContents
+            assertEquals(listOf("新前改", "@甲", " ", "后"), parts.map { it.getValue("raw_text").jsonPrimitive.content })
+            assertEquals(listOf("", "99", "", ""), parts.map { it.getValue("biz_id").jsonPrimitive.content })
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun failedVoteKeepsInputsAndRetryRestoresOneInlineVoteAtTheCaret() {
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("createVote", "publishDynamic")
+            override suspend fun load(request: BrowseRequest): BrowsePage = error("无需加载")
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                actions.add(action)
+                if (actions.size == 1) error("创建失败")
+                return if (action.name == "createVote") BrowseActionResult("创建成功", false, createdVote = "88" to "新投票")
+                else BrowseActionResult("发布成功", false)
+            }
+        }
+        val args = mapOf("title" to "稿件标题", "text" to "正文", "private" to "1", "closeComments" to "1",
+            "voteId" to "77", "voteTitle" to "旧投票")
+        val restoration = editor(args, source)
+        fun click(label: String) = show(label).performClick()
         click("移除投票")
         restoration.emulateSavedInstanceStateRestore()
         click("正文")
