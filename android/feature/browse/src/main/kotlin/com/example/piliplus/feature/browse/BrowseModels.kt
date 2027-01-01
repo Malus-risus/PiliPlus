@@ -102,6 +102,7 @@ data class BrowseState(
     val historyPaused: Boolean = false,
     val historyPauseTarget: Boolean? = null,
     val historyTabs: List<Pair<String, String>> = emptyList(),
+    val attachedVote: Pair<String, String>? = null,
 ) {
     internal val featuredReplies: Boolean get() = replyTitle == "精选评论"
     internal val threadReady: Boolean get() = replyTree != null

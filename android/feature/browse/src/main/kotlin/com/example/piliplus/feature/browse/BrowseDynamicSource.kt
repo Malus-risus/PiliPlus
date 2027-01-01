@@ -303,7 +303,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     private suspend fun createVote(action: BrowseAction): BrowseActionResult {
         val values = action.values
         val args = action.arguments
-        val title = firstText(values["title"].orEmpty(), args["title"].orEmpty()).trim()
+        val title = values["title"].orEmpty().trim()
         require(title.isNotBlank()) { "投票标题不能为空" }
         val options = firstText(values["options"].orEmpty(), args["options"].orEmpty())
             .lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
@@ -320,10 +320,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val duration = firstText(values["duration"].orEmpty(), args["duration"].orEmpty()).trim()
             .ifBlank { DEFAULT_VOTE_DURATION_SECONDS.toString() }.toIntOrNull()?.takeIf { it > 0 }
             ?: throw IllegalArgumentException("无效的投票时长")
-        val existingVote = firstText(
-            values["voteId"].orEmpty(), values["vote_id"].orEmpty(),
-            args["voteId"].orEmpty(), args["vote_id"].orEmpty(),
-        ).trim().takeIf(String::isNotBlank)?.let {
+        val existingVote = pick(action, "voteId", "vote_id").trim().takeIf(String::isNotBlank)?.let {
             it.toLongOrNull()?.takeIf { value -> value > 0 } ?: throw IllegalArgumentException("无效的投票id")
         }
         val endpoint = if (existingVote == null) BiliEndpoints.createVote else BiliEndpoints.updateVote
@@ -350,17 +347,11 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val resolvedId = firstText(data.str("vote_id"), data.str("id")).trim().ifBlank {
             existingVote?.toString().orEmpty()
         }
-        if (resolvedId.isBlank()) throw ApiException(-32700, "浏览响应 vote_id 格式错误", data)
-        val draft = (action.values + action.arguments).toMutableMap().apply {
-            listOf("options", "desc", "type", "choice_cnt", "choiceCnt", "duration").forEach(::remove)
-            put("voteId", resolvedId)
-            put("voteTitle", title)
-            if (action.arguments.containsKey("title")) put("title", action.arguments["title"].orEmpty())
-        }
+        if ((resolvedId.toLongOrNull() ?: 0L) <= 0L) throw ApiException(-32700, "浏览响应 vote_id 格式错误", data)
         return BrowseActionResult(
             if (existingVote == null) "创建成功" else "更新成功",
             refresh = false,
-            navigation = "dynamicEditor" to draft,
+            createdVote = resolvedId to title,
         )
     }
 

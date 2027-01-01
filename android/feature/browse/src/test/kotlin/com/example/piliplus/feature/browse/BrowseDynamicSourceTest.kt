@@ -317,14 +317,14 @@ class BrowseDynamicSourceTest {
         assertTrue(anonymous.requests.isEmpty())
     }
 
-    @Test fun createVotePostsBaselineVoteInfoAndNavigatesBackWithId() = runBlocking {
+    @Test fun createVotePostsBaselineVoteInfoAndReturnsOnlyTheAttachment() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"vote_id":77}}""")
         val action = BrowseAction("createVote", "dynamicEditor", mapOf("text" to "正文", "title" to "保留"),
             values = mapOf("title" to "投票标题", "options" to "甲\n乙\n丙", "desc" to "说明"), currentMid = 42L)
         val result = fixture.source.perform(action)
         assertEquals("创建成功", result.message)
-        assertEquals("77", result.navigation!!.second["voteId"])
-        assertEquals("投票标题", result.navigation.second["voteTitle"])
+        assertEquals("77" to "投票标题", result.createdVote)
+        assertEquals(null, result.navigation)
         val sent = fixture.requests.single()
         assertEquals(BiliEndpoints.createVote, sent.url.encodedPath)
         assertEquals("main-csrf", sent.url.queryParameter("csrf"))
@@ -339,6 +339,18 @@ class BrowseDynamicSourceTest {
         assertTrue(runCatching { invalid.source.perform(BrowseAction("createVote", "dynamicEditor", emptyMap(),
             values = mapOf("title" to "标题", "options" to "只有一项"), currentMid = 42L)) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(invalid.requests.isEmpty())
+    }
+
+    @Test fun removedVoteIsNotUpdatedWhenCreatingItsReplacement() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_id":88}}""")
+        val original = mapOf("voteId" to "77", "title" to "动态标题")
+        val fields = mapOf("voteId" to "", "title" to "新投票", "options" to "甲\n乙")
+        val result = fixture.source.perform(BrowseAction("createVote", "dynamicEditor", original,
+            values = fields, currentMid = 42L))
+        assertEquals("88" to "新投票", result.createdVote)
+        val sent = fixture.requests.single()
+        assertEquals(BiliEndpoints.createVote, sent.url.encodedPath)
+        assertFalse("vote_id" in json(sent).obj("vote_info"))
     }
 
     @Test fun publishDynamicPostsDynReqWithTopicVoteFlagsAndEditWbiParameters() = runBlocking {

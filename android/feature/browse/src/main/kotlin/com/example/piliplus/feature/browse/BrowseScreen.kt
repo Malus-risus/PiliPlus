@@ -409,7 +409,7 @@ fun BrowseScreen(
             if (normalized == "message" && args["type"] == "sys") {
                 SystemNoticeList(state, vm, listState, navigate, Modifier.padding(padding).consumeWindowInsets(padding))
             } else if (normalized == "dynamicEditor") {
-                DynamicEditor(args, state, vm, navigate, { prompt = it }, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
+                DynamicEditor(args, state, vm, navigate, showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
@@ -1146,7 +1146,7 @@ private fun ActionDialog(
     onDismiss: () -> Unit,
     onSubmit: (Map<String, String>) -> Unit,
 ) {
-    var values by remember(prompt) { mutableStateOf(prompt.values) }
+    var values by rememberSaveable(prompt) { mutableStateOf(prompt.values) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(prompt.title) },
@@ -1175,17 +1175,26 @@ private fun ActionDialog(
 @Composable
 private fun DynamicEditor(
     args: Map<String, String>, state: BrowseState, vm: BrowseViewModel,
-    navigate: (String, Map<String, String>) -> Unit, prompt: (ActionPrompt) -> Unit, showTopBar: Boolean, modifier: Modifier,
+    navigate: (String, Map<String, String>) -> Unit, showTopBar: Boolean, modifier: Modifier,
 ) {
     var text by rememberSaveable(args["id"]) { mutableStateOf(args["text"].orEmpty()) }
     var title by rememberSaveable(args["id"]) { mutableStateOf(args["title"].orEmpty()) }
     var topicId by rememberSaveable(args["topicId"]) { mutableStateOf(args["topicId"].orEmpty()) }
     var topicName by rememberSaveable(args["topicName"]) { mutableStateOf(args["topicName"].orEmpty()) }
-    var voteId by rememberSaveable(args["voteId"]) { mutableStateOf(args["voteId"].orEmpty()) }
-    var privatePost by rememberSaveable { mutableStateOf(false) }
-    var closeComments by rememberSaveable { mutableStateOf(false) }
+    val vote = state.attachedVote
+    var addingVote by rememberSaveable(vote) { mutableStateOf(false) }
+    var privatePost by rememberSaveable { mutableStateOf(args["private"] == "1") }
+    var closeComments by rememberSaveable { mutableStateOf(args["closeComments"] == "1") }
+    if (addingVote && vote == null) {
+        ActionDialog(
+            ActionPrompt("createVote", "创建投票", fields = listOf("title" to "投票标题", "options" to "选项（每行一个）")),
+            vm.capabilities, state.busy, onDismiss = { if (!state.busy) addingVote = false },
+        ) { vm.perform("createVote", values = it) }
+    }
     fun draft() = args + mapOf(
-        "text" to text, "title" to title, "topicId" to topicId, "topicName" to topicName, "voteId" to voteId,
+        "text" to text, "title" to title, "topicId" to topicId, "topicName" to topicName,
+        "voteId" to vote?.first.orEmpty(), "voteTitle" to vote?.second.orEmpty(),
+        "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
     )
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showTopBar) item { Text(if (args["id"].isNullOrBlank()) "发布动态" else "编辑动态", style = MaterialTheme.typography.headlineSmall) }
@@ -1205,19 +1214,15 @@ private fun DynamicEditor(
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (voteId.isBlank()) {
+                if (vote == null) {
                     AssistChip(
-                        onClick = {
-                            prompt(ActionPrompt("createVote", "创建投票",
-                                fields = listOf("title" to "投票标题", "options" to "选项（每行一个）"),
-                                values = draft()))
-                        },
-                        enabled = "createVote" in vm.capabilities,
+                        onClick = { addingVote = true },
+                        enabled = !state.busy && "createVote" in vm.capabilities,
                         label = { Text("添加投票") },
                     )
                 } else {
-                    AssistChip(onClick = { navigate("vote", mapOf("id" to voteId)) }, label = { Text("已附加投票") })
-                    TextButton(onClick = { voteId = "" }) { Text("移除投票") }
+                    AssistChip(onClick = { navigate("vote", mapOf("id" to vote.first)) }, label = { Text("已附加投票") })
+                    TextButton(enabled = !state.busy, onClick = vm::removeVote) { Text("移除投票") }
                 }
             }
         }
@@ -1233,7 +1238,7 @@ private fun DynamicEditor(
                 onClick = {
                     vm.perform("publishDynamic", values = mapOf(
                         "text" to text.trim(), "title" to title.trim(), "topicId" to topicId,
-                        "topicName" to topicName, "voteId" to voteId,
+                        "topicName" to topicName,
                         "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
                     ))
                 },

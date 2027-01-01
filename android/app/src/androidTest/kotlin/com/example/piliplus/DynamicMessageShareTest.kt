@@ -7,11 +7,15 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.feature.browse.BrowseAction
 import com.example.piliplus.feature.browse.BrowseActionResult
@@ -77,6 +81,54 @@ class DynamicMessageShareTest {
         compose.runOnIdle {
             assertEquals("dynamicEditor", destination?.first)
             assertEquals("9007199254740993", destination?.second?.get("id"))
+        }
+    }
+
+    @Test fun failedReplacementKeepsVoteInputsAndSuccessUpdatesOnlyTheAttachment() {
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("createVote", "publishDynamic")
+            override suspend fun load(request: BrowseRequest): BrowsePage = error("无需加载")
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                actions.add(action)
+                if (actions.size == 1) error("创建失败")
+                return if (action.name == "createVote") BrowseActionResult("创建成功", false, createdVote = "88" to "新投票")
+                else BrowseActionResult("发布成功", false)
+            }
+        }
+        val args = mapOf("title" to "稿件标题", "text" to "正文", "private" to "1", "closeComments" to "1",
+            "voteId" to "77", "voteTitle" to "旧投票")
+        val api = BiliApiClient(baseUrl = "https://example.invalid/")
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamicEditor", args, { name, values -> destination = name to values },
+                    api, currentMid = 42L, dataSource = source, showTopBar = false)
+            }
+        }
+        fun click(label: String) {
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label))
+            compose.onNodeWithText(label).performClick()
+        }
+        click("移除投票")
+        click("添加投票")
+        compose.onNodeWithText("投票标题").performTextInput("新投票")
+        compose.onNodeWithText("选项（每行一个）").performTextInput("甲\n乙")
+        compose.onNodeWithText("确认").performClick()
+        compose.onNodeWithText("新投票").assertIsDisplayed()
+        compose.onNodeWithText("甲\n乙").assertIsDisplayed()
+        compose.onNodeWithText("确认").performClick()
+        compose.onNodeWithText("创建投票").assertDoesNotExist()
+        click("发布")
+        compose.runOnIdle {
+            assertNull(destination)
+            assertEquals(listOf("createVote", "createVote", "publishDynamic"), actions.map { it.name })
+            assertEquals("", actions.first().values["voteId"])
+            assertEquals(actions.first().values, actions[1].values)
+            assertEquals("新投票", actions[1].values["title"])
+            assertEquals("甲\n乙", actions[1].values["options"])
+            val published = actions.last().values
+            for ((key, value) in args + mapOf("voteId" to "88", "voteTitle" to "新投票")) {
+                assertEquals(key, value, published[key])
+            }
         }
     }
 
