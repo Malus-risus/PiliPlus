@@ -170,7 +170,7 @@ internal fun VideoActionsDialogs(
         if (folderResult != null) onFolderResultConsumed()
     }
     fun dismissCoins() { model.forMedia(state)?.dismissCoins() }
-    if (state.coinDialog) AlertDialog(
+    if (state.coinDialog != null) AlertDialog(
         onDismissRequest = ::dismissCoins,
         title = { Text("投币") },
         text = {

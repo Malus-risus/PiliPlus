@@ -190,6 +190,10 @@ class AudioListenerTest {
             calls += method to body.number(2)
             val data = when (method) {
                 "Playlist" -> page(active)
+                "CoinAdd" -> {
+                    check(body.child(1)?.number(3) == 300L)
+                    listenerProto()
+                }
                 "ThumbUp" -> {
                     check(body.child(1)?.number(3) == 300L)
                     beforeLikeReply()
@@ -226,6 +230,27 @@ class AudioListenerTest {
                 assertEquals(!selected, model.state.first { !it.busy }.liked)
                 assertEquals(listOf("Playlist" to 300L, "ThumbUp" to if (selected) 1L else 0L), calls)
             }
+        }
+    }
+
+    @Test fun dismissedOrAlreadyConfirmedCoinDialogCannotSpendAgain() {
+        val item = auPage(ListenerMessage(listenerProto(4 to song(300, flags(false))))).items.single()
+        withAuActions({ error("Unexpected lookup") }) { model, listener, calls ->
+            model.bind("", item.oid, 1, item, listener, auOwned = true)
+            model.state.first { !it.loading }
+            model.showCoins()
+            val first = model.state.value
+            assertNotNull(first.coinDialog)
+            model.dismissCoins()
+            model.payCoin(1, false)
+            assertEquals(0, model.state.first { !it.busy }.paidCoins)
+            model.showCoins()
+            assertNull(model.forMedia(first))
+            checkNotNull(model.forMedia(model.state.value)).payCoin(1, false)
+            assertEquals(1, model.state.first { !it.busy }.paidCoins)
+            model.payCoin(1, false)
+            assertEquals(4.0, checkNotNull(model.state.first { !it.busy }.balance), 0.0)
+            assertEquals(listOf("CoinAdd" to 1L), calls)
         }
     }
 
@@ -377,6 +402,8 @@ class AudioListenerTest {
             val restored = model.state.value
             assertEquals(setOf(8L, 9L), restored.selectedFolderIds)
             assertEquals(listOf(7L, 9L, 8L), restored.folders.orEmpty().map { it.id })
+            model.bind("", item.oid, 1, item, listener)
+            assertEquals(restored, model.state.value)
             model.applyCreatedFolder(result, draft)
             assertEquals(restored, model.state.value)
             val lookup = BiliEndpoints.favFolder.substringAfterLast('/') to 300L

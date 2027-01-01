@@ -82,7 +82,7 @@ internal data class VideoActionsState(
     val balance: Double? = null,
     val loading: Boolean = true,
     val busy: Boolean = false,
-    val coinDialog: Boolean = false,
+    val coinDialog: Any? = null,
     val folders: List<FavoriteChoice>? = null,
     val selectedFolderIds: Set<Long> = emptySet(),
     val message: String = "",
@@ -145,14 +145,18 @@ internal class VideoActionsViewModel(
     private data class AuActions(val stat: JsonObject, val liked: Boolean, val coins: Int, val favorite: Boolean)
     private val songs = mutableMapOf<Long, AuActions?>()
 
-    fun forMedia(rendered: VideoActionsState) = takeIf { rendered.binding === state.value.binding && ownsMain() }
+    fun forMedia(rendered: VideoActionsState): VideoActionsViewModel? {
+        val current = state.value
+        return takeIf { rendered.binding === current.binding && rendered.coinDialog === current.coinDialog && ownsMain() }
+    }
 
     fun bind(bvid: String, aid: Long, copyright: Int, au: AuItem? = null, audio: AudioListenerRepository? = null,
         episodeId: Long? = null, auOwned: Boolean = false) {
         val old = state.value
         if (!ownsMain()) return
         val same = bvid == old.bvid && aid == old.aid && au == old.au && episodeId == old.episodeId
-        if (same && (old.loading || old.navError == null && (au == null || old.auStat != null))) return
+        if (same && (old.loading || old.busy || old.folders != null)) return
+        if (same && old.navError == null && (au == null || old.auStat != null)) return
         if (old.au != null && old.auStat != null) {
             // Cancelling a write cannot tell us whether it reached the server. Recheck before the next action.
             songs[old.au.oid] = if (old.busy) null else AuActions(old.auStat, old.liked, old.paidCoins, old.favorited)
@@ -238,11 +242,12 @@ internal class VideoActionsViewModel(
         val current = state.value
         if (!canAct()) return
         if (current.paidCoins >= coinLimit(current.copyright)) { notice("达到投币上限啦~"); return }
-        mutableState.update { it.copy(coinDialog = true, notice = if (it.balance != null && it.balance < 1) "硬币不足" else null) }
+        mutableState.update { it.copy(coinDialog = Any(), notice = if (it.balance != null && it.balance < 1) "硬币不足" else null) }
     }
-    fun dismissCoins() = mutableState.update { it.copy(coinDialog = false) }
+    fun dismissCoins() = mutableState.update { it.copy(coinDialog = null) }
     fun payCoin(count: Int, alsoLike: Boolean) {
-        if (count !in state.value.coinCounts) return
+        val dialog = state.value
+        if (dialog.coinDialog == null || count !in dialog.coinCounts) return
         dismissCoins()
         action {
             val current = state.value
