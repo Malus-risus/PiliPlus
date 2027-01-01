@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -566,11 +567,11 @@ class VideoHistoryReportingTest {
             val controllerPosition = compose.runOnUiThread { player.currentPosition }
             val observed = SystemClock.elapsedRealtime()
             assertTrue("Expected a short play, got $controllerPosition ms", controllerPosition in 1_000L..4_999L)
-            val position = if (phase == "read") {
+            val pausedController = if (phase == "read") {
                 assertEquals(resume, controllerPosition)
                 controllerPosition
             } else {
-                // A controller connected during playback can retain its extrapolated position after pause.
+                // Both controllers can retain an estimate until the service finishes pausing.
                 val context = InstrumentationRegistry.getInstrumentation().targetContext
                 val paused = compose.runOnUiThread {
                     MediaController.Builder(context, checkNotNull(player.connectedToken)).buildAsync()
@@ -589,14 +590,18 @@ class VideoHistoryReportingTest {
                     compose.runOnUiThread { MediaController.releaseFuture(paused) }
                 }
             }
-            assertTrue("Expected a short play, got $position ms", position in 1_000L..4_999L)
+            assertTrue("Expected a short play, got $pausedController ms", pausedController in 1_000L..4_999L)
             assertReports()
             val ranges = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
             val slider = compose.onAllNodes(ranges).fetchSemanticsNodes().mapNotNull {
                 it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)
                     ?.takeIf { range -> range.range.endInclusive == DURATION_MS.toFloat() }?.current
             }
-            val leaving = SystemClock.elapsedRealtime()
+            if (phase != "read") {
+                compose.waitUntil("service observed the pause", 5_000) { compose.runOnUiThread { service != null } }
+                val barrier = compose.runOnUiThread { (service as ExoPlayer).createMessage { _, _ -> }.send() }
+                assertTrue(barrier.blockUntilDelivered(5_000))
+            }
             val settled = compose.runOnUiThread {
                 service?.let {
                     assertEquals(player.currentMediaItem?.mediaId, it.currentMediaItem?.mediaId)
@@ -606,6 +611,9 @@ class VideoHistoryReportingTest {
                     it.currentPosition
                 }
             }
+            val position = if (phase == "read") resume else checkNotNull(settled)
+            assertTrue("Expected a short play, got $position ms", position in 1_000L..4_999L)
+            val leaving = SystemClock.elapsedRealtime()
             clickControl("返回")
             try {
                 graph.awaitSaved(42, position)
@@ -615,7 +623,6 @@ class VideoHistoryReportingTest {
                 assertEquals(42L, sample.cid)
                 assertEquals(position, sample.positionMs)
                 assertEquals(DURATION_MS, sample.durationMs)
-                if (phase != "read") assertEquals(position, checkNotNull(settled))
             } catch (failure: Throwable) {
                 val rows = graph.watchRows().first().map { "${it.accountId}/${it.cid}=${it.positionMs}/${it.durationMs}" }
                 val saves = samples.map { (bound, start, value) ->
@@ -625,7 +632,7 @@ class VideoHistoryReportingTest {
                     val form = report.request.body as FormBody
                     (0 until form.size).find { form.name(it) == "played_time" }?.let { form.value(it) }
                 }
-                throw AssertionError("phase=$phase owner=200 cid=42 controller=$controllerPosition/$DURATION_MS ms paused=$position " +
+                throw AssertionError("phase=$phase owner=200 cid=42 controller=$controllerPosition/$DURATION_MS ms paused=$pausedController " +
                     "pause=$pauseRequest observed=$observed slider=$slider exit=$leaving settled=$settled " +
                     "idle=${compose.runOnUiThread { idle.toList() }} " +
                     "progress writes=$saves Room=$rows heartbeat seconds=$seconds", failure)

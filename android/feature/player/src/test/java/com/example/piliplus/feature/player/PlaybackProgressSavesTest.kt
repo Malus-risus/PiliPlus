@@ -108,6 +108,40 @@ class PlaybackProgressSavesTest {
         assertEquals(listOf(2_500L, 5_000L, 60_000L), next.writes)
     }
 
+    @Test fun pauseReservesItsWriterAndQueuePositionBeforeThePlayerSettles() = runTest {
+        val original = FakeStore()
+        val replacement = FakeStore()
+        var active = original
+        val store = object : PlaybackProgressStore by original {
+            override fun bind(): PlaybackProgressStore = active
+        }
+        val history = PlaybackHistory(store, null)
+        history.resumeSampling()
+        val paused = history.beginPause()
+        val save = requireNotNull(history.save(position(1_520), playing = false))
+        val read = async(start = CoroutineStart.UNDISPATCHED) { PlaybackProgressSaves.read(store, "BV17x411w7KC", 42) }
+        active = replacement
+        val next = PlaybackProgressSaves.save(store, position(500))
+        assertFalse(save.isCompleted)
+        assertFalse(read.isCompleted)
+        paused.complete(1_564)
+        next.await()
+        assertEquals(1_564L, read.await())
+        assertEquals(listOf(1_564L), original.writes)
+        assertEquals(listOf(500L), replacement.writes)
+    }
+
+    @Test fun seekBeforePauseAcknowledgementKeepsTheOriginalSampleAndUnblocksTheNextSave() = runTest {
+        val store = FakeStore()
+        val history = PlaybackHistory(store, null)
+        val pause = history.beginPause()
+        history.save(position(1_520), playing = false)
+        history.resumeSampling()
+        assertFalse(pause.complete(1_564))
+        requireNotNull(history.save(position(500), playing = false)).await()
+        assertEquals(listOf(1_520L, 500L), store.writes)
+    }
+
     @Test fun immediateReadWaitsForTheSampledFinalSave() = runTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

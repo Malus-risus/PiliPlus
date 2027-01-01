@@ -45,8 +45,13 @@ internal object PlaybackProgressSaves {
         }
     }
 
-    fun save(store: PlaybackProgressStore, value: PlaybackPosition, bound: PlaybackProgressStore = store.bind()): Deferred<Unit> =
-        enqueue(store) { bound.write(value) }
+    fun save(
+        store: PlaybackProgressStore, value: PlaybackPosition, bound: PlaybackProgressStore = store.bind(),
+        pausedMs: Deferred<Long?>? = null,
+    ): Deferred<Unit> = enqueue(store) {
+        val settled = pausedMs?.await()
+        bound.write(if (settled == null) value else value.copy(positionMs = settled))
+    }
 
     suspend fun read(store: PlaybackProgressStore, bvid: String, cid: Long): Long? {
         val bound = store.bind()
