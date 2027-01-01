@@ -63,7 +63,7 @@ open class BrowseViewModel(
     val preferences: BrowsePreferences get() = source.preferences
     internal val replySettings get() = source.replySettings
     private var loadJob: Job? = null
-    internal val dynamicList = route == "dynamic" || route == "topic"
+    internal val dynamicList = route == "dynamic" || route == "topic" || route == "memberSearch"
     internal val opensPosts = dynamicList || route == "memberDynamics" || route == "dynamicDetail" || route == "whisperDetail"
     private var opening: Job? = null
     private var failedCursor: Map<String, String>? = null
@@ -406,7 +406,7 @@ open class BrowseViewModel(
                     val noProgress = append && items.size == old.items.size && result.cursor == cursor
                     val total = when {
                         folded -> old.totalResults?.plus(result.items.size)
-                        !append || route == "blacklist" || route == "later" -> result.totalResults
+                        !append || route == "blacklist" || route == "later" || route == "memberSearch" -> result.totalResults
                         replies -> result.totalResults ?: old.totalResults
                         else -> old.totalResults
                     }
@@ -414,7 +414,7 @@ open class BrowseViewModel(
                         it.id == it.arguments["root"]
                     } == true) 1 else 0
                     // Library searches page until empty. Only the unfiltered lists use the server count.
-                    val countApplies = replies || route == "blacklist" ||
+                    val countApplies = replies || route == "blacklist" || route == "memberSearch" ||
                         ((folder || route == "later") && "keyword" !in request.filters)
                     val reachedCount = countApplies && total != null && total >= 0 && shown > 0 && shown >= total
                     old.copy(

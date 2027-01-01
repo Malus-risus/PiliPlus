@@ -11,7 +11,7 @@ internal class BrowseMemberSource(
     private val settings: SettingsRepository? = null,
     private val isCurrent: () -> Boolean = { true },
 ) {
-    val routes: Set<String> = setOf("member", "memberVideos", "memberDynamics", "following", "fans", "blacklist", "followGroups")
+    val routes: Set<String> = setOf("member", "memberVideos", "memberDynamics", "memberSearch", "following", "fans", "blacklist", "followGroups")
     val capabilities: Set<String> = setOf("follow", "unfollow", "block", "unblock", "createGroup")
 
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
@@ -20,6 +20,12 @@ internal class BrowseMemberSource(
             "member" -> loadMember(request)
             "memberVideos" -> loadMemberVideos(request)
             "memberDynamics" -> loadMemberDynamics(request)
+            "memberSearch" -> {
+                val page = loadMemberSearchDynamics(repository, targetMid(request), request.page,
+                    request.parameters["keyword"].orEmpty(), request.cursor["offset"].orEmpty())
+                BrowsePage(page.items, mapOf("offset" to page.nextOffset), page.hasMore,
+                    retainDuplicates = true, totalResults = page.total ?: 0)
+            }
             "following" -> loadFollowing(request)
             "fans" -> loadFans(request)
             "blacklist" -> loadBlacklist(request)

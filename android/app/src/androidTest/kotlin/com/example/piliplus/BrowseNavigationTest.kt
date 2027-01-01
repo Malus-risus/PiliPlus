@@ -83,6 +83,7 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
 import com.example.piliplus.feature.browse.CreateFavScreen
 import com.example.piliplus.feature.browse.DynamicFeedFilters
+import com.example.piliplus.feature.browse.MemberSearchScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
@@ -1353,6 +1354,64 @@ class BrowseNavigationTest {
             assertEquals(expandedCount, list.layoutInfo.totalItemsCount)
             assertEquals(1, loads)
         }
+    }
+
+    @Test fun spaceSearchDispatchesMediaAndCommentsIndependentlyAndClearsTheQuery() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val data = when (request.url.encodedPath) {
+                BiliEndpoints.dynSearch -> """{"total":1,"has_more":false,"items":[{
+                  "id_str":"900","type":"DYNAMIC_TYPE_LIVE","modules":{"module_author":{"name":"示例作者"},
+                  "module_dynamic":{"desc":{"text":"直播预告"},"major":{"live":{"id":123}}}}
+                }]}"""
+                "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
+                BiliEndpoints.searchArchive -> """{"page":{"count":0},"list":{"vlist":[]}}"""
+                else -> throw java.io.IOException("unexpected request")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"code":0,"data":$data}""".toResponseBody()).build()
+        }.build()
+        val repository = BiliRepository(BiliApiClient(client = client))
+        val filters = DynamicFeedFilters(MutableStateFlow(AppPreferences()))
+        compose.setContent {
+            MaterialTheme {
+                val target = remember { mutableStateOf<Map<String, String>?>(null) }
+                val args = target.value
+                if (args == null) {
+                    val source = remember { object : BrowseDataSource {
+                        override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(member))
+                    } }
+                    BrowseScreen("member", member.arguments, { name, values ->
+                        assertEquals("memberSearch", name)
+                        target.value = values
+                    }, repository.api, dataSource = source, showTopBar = false, onBack = {})
+                } else {
+                    MemberSearchScreen(repository, args.getValue("mid").toLong(), args.getValue("uname"),
+                        7L, "viewer", 240f, false, filters,
+                        com.example.piliplus.core.designsystem.rememberRootFeedbackState(),
+                        shareToMessage = { _, _ -> }, onBack = {},
+                        navigate = { name, values -> destinations += name to values })
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("搜索").performClick()
+        compose.onNodeWithText("搜索「示例作者」的动态、视频").assertExists()
+        compose.onNode(hasSetTextAction()).performTextReplacement("直播")
+        compose.onNodeWithContentDescription("搜索").performClick()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasText("动态 1")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("动态 1").performClick()
+        compose.onNodeWithText("直播预告").performClick()
+        compose.runOnIdle { assertEquals("liveRoom" to mapOf("roomId" to "123"), destination) }
+        compose.onNodeWithContentDescription("评论").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals("dynamicDetail" to mapOf("id" to "900", "viewComment" to "true"), destination)
+        }
+        compose.onNodeWithContentDescription("清空").performClick()
+        compose.onNodeWithText("搜索「示例作者」的动态、视频").assertExists()
+        compose.onNodeWithText("搜索历史").assertDoesNotExist()
+        compose.onNodeWithText("直播预告").assertDoesNotExist()
     }
 
     @Test fun ownSpaceOpensProfileEditor() {

@@ -123,13 +123,26 @@ class MemberSearchTest {
     }
 
     @Test
-    fun historyMovesLatestKeywordToFrontAndCapsAtTwenty() {
-        assertEquals(listOf("狗", "old", "猫"), mergeMemberSearchHistory(listOf("old", "猫"), " 狗 "))
-        val full = (1..20).map { it.toString() }
-        val merged = mergeMemberSearchHistory(full, "21")
-        assertEquals(20, merged.size)
-        assertEquals("21", merged.first())
-        assertEquals(listOf("old", "猫"), mergeMemberSearchHistory(listOf("old", "猫"), " "))
+    fun spaceSearchUsesThePostDispatcherAndKeepsTheMemberSeparateFromTheViewer() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"total":3,"offset":"more","has_more":true,"items":[
+              {"id_str":"11","type":"DYNAMIC_TYPE_LIVE","modules":{"module_dynamic":{"major":{"live":{"id":33}}}}},
+              {"id_str":"12","type":"DYNAMIC_TYPE_ARTICLE"}
+            ]}}""",
+            """{"code":0,"data":{"total":3,"offset":"more","has_more":true,"items":[{"id_str":"11"}]}}""",
+        )
+        val source = BiliBrowseDataSource(fixture.repository)
+        val request = BrowseRequest("memberSearch", mapOf("mid" to "42"), mapOf("keyword" to "查询"),
+            1, emptyMap(), 7L)
+        val page = source.load(request)
+        assertEquals("42", fixture.apiRequests().single().url.queryParameter("host_mid"))
+        assertEquals(3, page.totalResults)
+        assertTrue(page.retainDuplicates && page.hasMore)
+        assertEquals("liveRoom" to mapOf("roomId" to "33"), source.resolveDestination(page.items.first(), 7))
+        assertEquals("article" to mapOf("type" to "opus", "id" to "12"), source.resolveDestination(page.items.last(), 7))
+        val next = source.load(request.copy(page = 2, cursor = page.cursor))
+        assertEquals("more", fixture.apiRequests().last().url.queryParameter("offset"))
+        assertFalse(next.hasMore)
     }
 
     private companion object {

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Tag
@@ -119,6 +120,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -219,7 +221,7 @@ fun BrowseScreen(
     onBack: (() -> Unit)? = null,
     replyPreamble: (@Composable () -> Unit)? = null,
     locateMainReply: Boolean = videoReplies,
-    replyModel: BrowseViewModel? = null,
+    model: BrowseViewModel? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -308,7 +310,7 @@ fun BrowseScreen(
     val factory = remember(normalized, args, currentMid, source, publications) {
         BrowseViewModel.Factory(source, normalized, args, currentMid, publications)
     }
-    val vm: BrowseViewModel = replyModel ?: viewModel(
+    val vm: BrowseViewModel = model ?: viewModel(
         key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
             ":" + (sessionKey ?: System.identityHashCode(if (dataSource === BrowseDataSource.Unavailable) api else source)),
         factory = factory,
@@ -495,9 +497,16 @@ fun BrowseScreen(
                 if (topicDetail) TopicAppBar(topicHeader, state.topicTop?.loading == true,
                     state.topicTop?.items?.singleOrNull()?.title ?: args["name"].orEmpty(),
                     topicScroll, vm, navigate, onBack ?: { navigate("back", emptyMap()) })
-                else if (weekly && onBack != null) TopAppBar(
+                else if ((weekly || normalized == "member") && onBack != null) TopAppBar(
                     expandedHeight = 56.dp,
-                    title = { Text(state.header?.title ?: BrowseRoutes.title(normalized)) },
+                    title = { Text(state.header?.title ?: BrowseRoutes.title(normalized), Modifier.testTag("page-frame-title")) },
+                    actions = {
+                        if (normalized == "member") state.items.singleOrNull()?.let { author ->
+                            IconButton(onClick = {
+                                navigate("memberSearch", mapOf("mid" to author.id, "uname" to author.title))
+                            }) { Icon(Icons.Outlined.Search, "搜索") }
+                        }
+                    },
                     navigationIcon = {
                         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") }
                     },
@@ -543,7 +552,7 @@ fun BrowseScreen(
                     }
                 }
             },
-            contentWindowInsets = if (showTopBar || weekly || topicDetail) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
+            contentWindowInsets = if (showTopBar || weekly || topicDetail || normalized == "member") ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         ) { padding ->
             if (normalized == "message" && args["type"] == "sys") {
                 SystemNoticeList(state, vm, listState, navigate, Modifier.padding(padding).consumeWindowInsets(padding))
@@ -576,7 +585,7 @@ fun BrowseScreen(
                         showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                         listState = listState, searchSettings = searchSettings, searchFeedback = searchFeedback,
                         sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
-                        locateMainReply = true, replyModel = detailReplies)
+                        locateMainReply = true, model = detailReplies)
                 }
                 PullToRefreshBox(isRefreshing = state.loading, onRefresh = { vm.refresh() },
                     modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
@@ -605,7 +614,7 @@ fun BrowseScreen(
                     } else if (dynamicList) {
                         PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                             onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f).nestedScroll(scrollConnection)) {
-                            DynamicFeedList(state, vm, topicScroll, topicHeader, smallCardWidth, topicDetail, ::reloadDynamicList) { item ->
+                            DynamicFeedList(state, vm, topicScroll, topicHeader, smallCardWidth, normalized, ::reloadDynamicList) { item ->
                                 BrowseCard(item, normalized, currentMid, vm, navigate,
                                     onDynamicMore = { dynamicMenu = item }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
                             }
@@ -771,7 +780,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || replies && replyModel == null && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                        if (weekly || normalized == "whisper" || replies && model == null && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -1132,11 +1141,12 @@ private fun browseRowKey(index: Int, item: BrowseItem) = "$index:${item.kind}:${
 @Composable
 private fun DynamicFeedList(
     state: BrowseState, vm: BrowseViewModel, scroll: TopicScroll, header: BrowseItem?,
-    smallCardWidth: Float, topic: Boolean, reload: (String?) -> Unit, card: @Composable (BrowseItem) -> Unit,
+    smallCardWidth: Float, route: String, reload: (String?) -> Unit, card: @Composable (BrowseItem) -> Unit,
 ) {
     val grid = scroll.grid
     val width = smallCardWidth.takeIf { it in 150f..500f }?.times(2) ?: 480f
-    val padding = PaddingValues(bottom = if (topic) 0.dp else 100.dp)
+    val topic = route == "topic"
+    val padding = PaddingValues(bottom = if (route == "dynamic") 100.dp else 0.dp)
     val showSort = topic && state.topicSortOptions.isNotEmpty()
     // A late header must not anchor the old first sort key above the viewport.
     val sortKey = if (header == null) "topic-sort-first" else "topic-sort"
@@ -1299,7 +1309,7 @@ private fun BrowseCard(
             CardActions(item, route, currentMid, vm, navigate, prompt)
         }
     }
-    if (item.kind == BrowseKind.Dynamic && (route == "dynamic" || route == "topic")) {
+    if (item.kind == BrowseKind.Dynamic && vm.dynamicList) {
         Column(Modifier.fillMaxWidth().then(clickable)) {
             content()
             val fold = item.raw.at("modules", "module_fold") as? JsonObject

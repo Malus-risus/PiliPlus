@@ -659,8 +659,15 @@ private fun AppDestination(
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
         "later", "laterSearch", "favorite", "favoriteFolder", "favSearch", "vote",
-        "dynamic", "dynamicDetail", "memberDynamics", "dynamicEditor", "topic", "topicSearch" -> isCurrentMain()
+        "dynamic", "dynamicDetail", "member", "memberSearch", "memberDynamics", "dynamicEditor", "topic", "topicSearch" -> isCurrentMain()
         else -> true
+    }
+    fun navigateFromBrowse(page: String, target: String, values: Map<String, String>) {
+        if (!canNavigateFrom(page)) return
+        val url = values["url"]
+        if (target == "webview" && values["inApp"] == "true" && url != null &&
+            page in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics", "memberSearch")) openWeb(url)
+        else navigate(target, values)
     }
     val playerPreferences = remember(preferences) {
         PlayerPreferences(
@@ -970,7 +977,18 @@ private fun AppDestination(
         "memberSearch" -> {
             val mid = (args["mid"] ?: account?.mid?.toString())?.toLongOrNull()?.takeIf { it > 0 }
             if (mid == null) PageNotice("空间搜索", "缺少有效的用户编号", onBack)
-            else MemberSearchScreen(graph.repository, mid, args["uname"].orEmpty(), onBack, navigate)
+            else key(replyRoleKey) {
+                MemberSearchScreen(
+                    repository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) },
+                    mid = mid, uname = args["uname"].orEmpty(), currentMid = main?.mid, sessionKey = replyRoleKey,
+                    smallCardWidth = graph.launchNavigation.dynamicCardWidth,
+                    dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
+                    dynamicFilters = dynamicFilters, feedback = feedback,
+                    shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
+                    onBack = onBack,
+                    navigate = { target, values -> navigateFromBrowse("memberSearch", target, values) },
+                )
+            }
         }
         "createFav" -> {
             val owner = rememberSaveable { route.mainOwnerKey ?: folderOwner }
@@ -1099,14 +1117,7 @@ private fun AppDestination(
                     }
                     BrowseScreen(
                         route = name, args = args, api = pageApi,
-                        navigate = { target, values ->
-                            if (canNavigateFrom(name)) {
-                                val url = values["url"]
-                                if (target == "webview" && values["inApp"] == "true" && url != null &&
-                                    name in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics")) openWeb(url)
-                                else navigate(target, values)
-                            }
-                        },
+                        navigate = { target, values -> navigateFromBrowse(name, target, values) },
                         sessionKey = sessionKey,
                         dynamicFilters = dynamicFilters,
                         dataSource = when (name) {
@@ -1151,7 +1162,7 @@ private fun AppDestination(
                         onBack = if (name == "vote") null else onBack,
                     )
                 } }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "dynamicDetail", "topic", "popularWeekly", "vote")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "member", "dynamicDetail", "topic", "popularWeekly", "vote")) browse()
                 else if (name == "following") key(replyRoleKey) {
                     val mid = route.followingMid(main?.mid)
                     val owner = mid != null && mid == main?.mid
