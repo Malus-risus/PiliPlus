@@ -63,6 +63,9 @@ open class BrowseViewModel(
     val preferences: BrowsePreferences get() = source.preferences
     internal val replySettings get() = source.replySettings
     private var loadJob: Job? = null
+    internal val dynamicList = route == "dynamic" || route == "topic"
+    internal val opensPosts = dynamicList || route == "memberDynamics" || route == "dynamicDetail" || route == "whisperDetail"
+    private var opening: Job? = null
     private var failedCursor: Map<String, String>? = null
     internal var replyTargetShown = false
     private var threadDelay: Job? = null
@@ -156,6 +159,7 @@ open class BrowseViewModel(
     }
 
     fun clearSearch() {
+        cancelOpen()
         generation++
         loadJob?.cancel()
         mutableState.value = BrowseState(filters = arguments, hasMore = false)
@@ -227,6 +231,7 @@ open class BrowseViewModel(
         // A vote panel loads once per owner. Only a failed initial read can be retried.
         if (route == "vote" && (state.value.loading || state.value.header != null)) return
         if ((route == "favoriteFolder" || route == "blacklist") && state.value.busy) return
+        if (opensPosts) cancelOpen()
         threadDelay?.cancel()
         resumeThreadOnRetry = false
         failedCursor = null
@@ -368,7 +373,7 @@ open class BrowseViewModel(
                 if (generation != requestGeneration) return@launch
                 failedCursor = null
                 // Equal posts and fold labels can occur on multiple pages. Keep identity out of navigation arguments.
-                val keyed = route == "topic" || route == "dynamic" || result.retainDuplicates &&
+                val keyed = dynamicList || result.retainDuplicates &&
                     (folder || route == "history" || route == "later" ||
                         route == "message" || route == "blacklist" || route == "following")
                 val incoming = result.items.map { item ->
@@ -468,7 +473,6 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                val dynamicList = route == "dynamic" || route == "topic"
                 if (append && (dynamicList || folder || route == "favorite" || route == "blacklist" || route == "later" ||
                         route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
@@ -586,6 +590,15 @@ open class BrowseViewModel(
                 timeline = section.timeline.map { it.copy(episodes = it.episodes.map(::snapshotBrowseItem)) })
         }
 
+    internal fun cancelOpen() {
+        val job = opening ?: return
+        if (job.isActive) {
+            job.cancel()
+            mutableState.update { it.copy(busy = false) }
+        }
+        clearNavigation()
+    }
+
     fun open(item: BrowseItem) {
         if (route == "history" && item.raw.offlineHistoryRoom()) {
             mutableState.update { it.copy(notice = "直播未开播") }
@@ -594,7 +607,7 @@ open class BrowseViewModel(
         if (mutableState.value.busy || (item.destination == null && item.chatShare == null)) return
         val selected = snapshotBrowseItem(item)
         mutableState.update { it.copy(busy = true) }
-        viewModelScope.launch {
+        opening = viewModelScope.launch {
             try {
                 val target = source.resolveDestination(selected, currentMid)
                 ensureActive()
@@ -604,9 +617,11 @@ open class BrowseViewModel(
                 }
                 target?.let { mutableNavigation.value = it.first to it.second.toMap() }
             } catch (cancelled: CancellationException) {
+                ensureActive()
                 mutableState.update { it.copy(busy = false) }
                 throw cancelled
             } catch (failure: Exception) {
+                ensureActive()
                 mutableState.update { it.copy(busy = false,
                     notice = failure.message?.takeIf(String::isNotBlank) ?: "视频资源获取失败") }
             }
@@ -1165,7 +1180,10 @@ open class BrowseViewModel(
     }
 
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
-    fun clearNavigation() { mutableNavigation.value = null }
+    fun clearNavigation() {
+        if (opening?.isActive != true) opening = null
+        mutableNavigation.value = null
+    }
 
     class Factory(
         private val source: BrowseDataSource,

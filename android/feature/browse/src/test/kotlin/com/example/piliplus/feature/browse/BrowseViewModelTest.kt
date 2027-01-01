@@ -2423,6 +2423,33 @@ class BrowseViewModelTest {
         assertNull(model.navigation.value)
     }
 
+    @Test fun replacingDynamicRowsDiscardsOldNavigationAndDoesNotUnlockTheNextTap() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>> {
+                withContext(NonCancellable) { delay(if (item.id == "new") 200 else 100) }
+                if (item.id == "error") error("过期")
+                return "dynamicDetail" to mapOf("id" to item.id)
+            }
+        }
+        val model = vm(source, route = "dynamic")
+        fun post(id: String) = BrowseItem(id, id, kind = BrowseKind.Dynamic, destination = "dynamicDetail")
+        for (id in listOf("old", "error")) {
+            model.open(post(id))
+            runCurrent()
+            model.refresh()
+            model.open(post("new"))
+            advanceTimeBy(150)
+            assertTrue(model.state.value.busy)
+            assertNull(model.state.value.notice)
+            assertNull(model.navigation.value)
+            advanceUntilIdle()
+            assertEquals("new", model.navigation.value?.second?.get("id"))
+            model.cancelOpen()
+            assertNull(model.navigation.value)
+        }
+    }
+
     @Test fun failedOrMissingPlaybackResolutionPreservesTheFeedAndClearsBusyState() = runTest(dispatcher) {
         for (fail in listOf(false, true)) {
             val source = object : BrowseDataSource {

@@ -102,6 +102,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -320,7 +321,7 @@ fun BrowseScreen(
     }
     val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
     val topicDetail = normalized == "topic"
-    val dynamicList = topicDetail || normalized == "dynamic"
+    val dynamicList = vm.dynamicList
     val grid = if (dynamicList && dynamicsWaterfallFlow) rememberLazyStaggeredGridState() else null
     val topicScroll = remember(listState, grid) { TopicScroll(listState, grid) }
     val scrollable: ScrollableState = grid ?: listState
@@ -407,6 +408,9 @@ fun BrowseScreen(
             hasSortHeader = thread || mainReplies, main = mainReplies, parentTarget = parentTarget,
             preambleItems = if (hasReplyPreamble) 1 else 0) { parentTarget = null }
     } else null
+    if (vm.opensPosts) {
+        DisposableEffect(vm) { onDispose { vm.cancelOpen() } }
+    }
     val navigation = key(vm) { vm.navigation.collectAsStateWithLifecycle().value }
     val snackbar = remember { SnackbarHostState() }
     var prompt by remember(vm) { mutableStateOf<ActionPrompt?>(null) }
@@ -453,7 +457,7 @@ fun BrowseScreen(
         }
     }
     LaunchedEffect(vm, navigation) {
-        navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
+        navigation?.takeIf { it == vm.navigation.value }?.let { navigate(it.first, it.second); vm.clearNavigation() }
     }
     LaunchedEffect(vm, listState, grid, allActions) {
         suspend fun jumpToTop() {
