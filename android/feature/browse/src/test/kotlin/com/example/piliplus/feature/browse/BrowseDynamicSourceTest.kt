@@ -408,6 +408,25 @@ class BrowseDynamicSourceTest {
         assertEquals("create.dynamic.web", (json(editSent)["dyn_req"]!!.jsonObject["meta"]!!.jsonObject["app_meta"]!!.jsonObject["from"] as JsonPrimitive).content)
     }
 
+    @Test fun repostEditSeparatesIdsAndSendsBothRetainedAndExplicitlyClearedPermissions() = runBlocking {
+        val args = mapOf("id" to "52", "repostId" to "51", "text" to " 我的转发 ",
+            "private" to "1", "closeComments" to "1")
+        for (retain in listOf(true, false)) {
+            val fixture = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
+            val values = if (retain) emptyMap() else mapOf("private" to "0", "closeComments" to "0")
+            fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor", args,
+                values = values, currentMid = 42L))
+            val body = json(fixture.requests.last())
+            assertEquals("52", body.str("dyn_id_str"))
+            assertEquals("51", body.textAt("web_repost_src", "dyn_id_str"))
+            val dyn = body.obj("dyn_req")
+            assertEquals(4L, dyn.number("scene"))
+            assertEquals(" 我的转发 ", dyn.obj("content").list("contents").single().str("raw_text"))
+            val options = if (retain) """{"private_pub":1,"close_comment":1}""" else "{}"
+            assertEquals(Json.parseToJsonElement(options), dyn["option"])
+        }
+    }
+
     private fun folder(attr: Int = 2) = BrowseItem(
         "321", "收藏夹名称", kind = BrowseKind.Text,
         raw = Json.parseToJsonElement("""{"id":321,"attr":$attr,"mid":99}""").jsonObject,

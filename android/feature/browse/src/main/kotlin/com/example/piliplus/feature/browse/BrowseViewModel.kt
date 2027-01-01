@@ -399,8 +399,7 @@ open class BrowseViewModel(
                 } else {
                     failedCursor = cursor.takeIf { append }
                     resumeThreadOnRetry = append && state.value.fetchingThread
-                    val disabled = !append && replies &&
-                        failure is ApiException && (failure.code == 12061 || failure.code == 12002)
+                    val disabled = !append && replies && failure.commentsClosed()
                     // CommonListController replaces the list with an error only on a failed refresh.
                     val replaceList = !append && (systemNotices || route in setOf(
                         "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
@@ -523,6 +522,36 @@ open class BrowseViewModel(
             } catch (failure: Exception) {
                 mutableState.update { it.copy(busy = false,
                     notice = failure.message?.takeIf(String::isNotBlank) ?: "视频资源获取失败") }
+            }
+        }
+    }
+
+    private fun Exception.commentsClosed() = this is ApiException && (code == 12061 || code == 12002)
+
+    internal fun editDynamic(item: BrowseItem) {
+        val page = state.value
+        if (route != "dynamicDetail" || !item.ownedDynamic(currentMid) || page.loading || page.busy ||
+            page.items.none { it === item }) return
+        val version = generation
+        mutableState.update { it.copy(busy = true) }
+        viewModelScope.launch {
+            try {
+                val oid = item.raw.textAt("basic", "comment_id_str")
+                val type = item.raw.textAt("basic", "comment_type")
+                val closed = if (oid.isBlank() || (type.toIntOrNull() ?: 0) <= 0) false else try {
+                    val args = mapOf("oid" to oid, "type" to type)
+                    source.load(BrowseRequest("reply", args, emptyMap(), 1, emptyMap(), currentMid))
+                    false
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    failure.commentsClosed()
+                }
+                if (generation == version && state.value.items.any { it === item }) {
+                    mutableNavigation.value = "dynamicEditor" to item.dynamicEditArgs(closed)
+                }
+            } finally {
+                mutableState.update { it.copy(busy = false) }
             }
         }
     }

@@ -1075,7 +1075,7 @@ private fun AppDestination(
                         navigate = { target, values -> if (canNavigateFrom(name)) navigate(target, values) },
                         sessionKey = sessionKey,
                         dataSource = when (name) {
-                            "reply", "replyDetail" -> rememberReplySource(graph, replyRoleKey)
+                            "reply", "replyDetail", "dynamicDetail" -> rememberReplySource(graph, replyRoleKey)
                             "member", "following", "fans", "followGroups" -> remember(graph, replyRoleKey) {
                                 BiliBrowseDataSource(graph.replyRepository(replyRoleKey),
                                     blacklistSettings = graph.settings, isCurrentMain = ::isCurrentMain)
@@ -1130,7 +1130,11 @@ private fun AppDestination(
                         }
                     }, content = browse)
                 }
-                else PageFrame(if (name == "message" && args["type"] == "sys") "系统通知" else BrowseRoutes.title(name), onBack, actions = {
+                else PageFrame(when {
+                    name == "message" && args["type"] == "sys" -> "系统通知"
+                    name == "dynamicEditor" && !args["id"].isNullOrBlank() -> "编辑动态"
+                    else -> BrowseRoutes.title(name)
+                }, onBack, actions = {
                     if (name == "replyDetail") CommentSourceButton(args["enterUri"], navigate)
                 }, content = browse)
             } else PageNotice("页面", args["reason"] ?: "此页面暂未完成迁移", onBack)

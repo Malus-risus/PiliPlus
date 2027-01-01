@@ -683,7 +683,7 @@ fun BrowseScreen(
             } else null,
             onMessage = if (shareToMessage != null) { content -> messageContent = content } else null,
             onEdit = if (dynamicDetail && item.ownedDynamic(currentMid)) {
-                { navigate("dynamicEditor", mapOf("id" to item.id, "text" to item.content)) }
+                { vm.editDynamic(item) }
             } else null,
             onRemove = if (item.canDeleteDynamic(normalized, currentMid) && "deleteDynamic" in vm.capabilities) {
                 { prompt = ActionPrompt("deleteDynamic", "确定删除该动态?", item, message = "", confirm = "确定") }
@@ -1215,7 +1215,7 @@ private fun DynamicEditor(
     }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showTopBar) item { Text(if (args["id"].isNullOrBlank()) "发布动态" else "编辑动态", style = MaterialTheme.typography.headlineSmall) }
-        if (!args["repostId"].isNullOrBlank()) item {
+        if (args["id"].isNullOrBlank() && !args["repostId"].isNullOrBlank()) item {
             Text("正在转发一条动态", style = MaterialTheme.typography.bodySmall)
         }
         item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题（可选）") }, singleLine = true) }
@@ -1229,7 +1229,7 @@ private fun DynamicEditor(
                 if (topicId.isNotBlank()) TextButton(onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }
             }
         }
-        item {
+        if (args["id"].isNullOrBlank()) item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (vote == null) {
                     AssistChip(
@@ -1254,7 +1254,7 @@ private fun DynamicEditor(
             Button(
                 onClick = {
                     vm.perform("publishDynamic", values = mapOf(
-                        "text" to text.trim(), "title" to title.trim(), "topicId" to topicId,
+                        "text" to text, "title" to title, "topicId" to topicId,
                         "topicName" to topicName,
                         "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
                     ))

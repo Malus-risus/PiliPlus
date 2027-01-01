@@ -2,6 +2,7 @@ package com.example.piliplus.feature.browse
 
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelProvider
+import com.example.piliplus.core.network.ApiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -36,6 +37,41 @@ class BrowseViewModelTest {
         val vm = ViewModelProvider(store, BrowseViewModel.Factory(source, route, args, mid))
             .get(route + args + mid + System.identityHashCode(source), BrowseViewModel::class.java)
         return vm
+    }
+
+    @Test fun repostEditorUsesOnlyTheAuthorsTextAndChecksTheOriginalReplySubject() = runTest(dispatcher) {
+        val raw = kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"id_str":"52","orig":{"id_str":"51","modules":{"module_dynamic":{"desc":{"text":"被转发正文"}}}},
+             "basic":{"comment_id_str":"123","comment_type":17},
+             "modules":{"module_author":{"mid":42,"icon_badge":{"text":"仅自己可见"}},
+              "module_dynamic":{"desc":{"text":" 我的转发 "},"major":{"opus":{"title":"标题"}},"topic":{"id":7,"name":"话题"}}}}
+        """) as JsonObject
+        val post = BrowseParsers.dynamic(raw)
+        assertTrue(post.content.contains("被转发正文"))
+        for (code in listOf(12061, 12002, 0)) {
+            val model = vm(object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest): BrowsePage {
+                    if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
+                    assertEquals("reply", request.route)
+                    assertEquals(mapOf("oid" to "123", "type" to "17"), request.arguments)
+                    if (code != 0) throw ApiException(code, "评论已关闭")
+                    return BrowsePage(emptyList())
+                }
+            }, route = "dynamicDetail")
+            advanceUntilIdle()
+            model.editDynamic(model.state.value.items.single())
+            advanceUntilIdle()
+            val (route, args) = checkNotNull(model.navigation.value)
+            assertEquals("dynamicEditor", route)
+            assertEquals("52", args["id"])
+            assertEquals("51", args["repostId"])
+            assertEquals(" 我的转发 ", args["text"])
+            assertEquals("标题", args["title"])
+            assertEquals("7", args["topicId"])
+            assertEquals("话题", args["topicName"])
+            assertEquals("1", args["private"])
+            assertEquals(if (code == 0) null else "1", args["closeComments"])
+        }
     }
 
     @Test fun voteCannotRefreshOverSubmissionAndRetriesOnlyFailedRequests() = runTest(dispatcher) {

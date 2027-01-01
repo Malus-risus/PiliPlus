@@ -26,6 +26,28 @@ internal fun BrowseItem.ownedDynamic(mid: Long?): Boolean =
 internal fun BrowseItem.canDeleteDynamic(route: String, mid: Long?): Boolean =
     (route == "dynamic" || route == "memberDynamics") && ownedDynamic(mid)
 
+internal fun BrowseItem.dynamicEditArgs(commentsClosed: Boolean): Map<String, String> = buildMap {
+    val modules = raw.obj("modules")
+    val dynamic = modules.obj("module_dynamic")
+    val opus = dynamic.obj("major").obj("opus")
+    val desc = dynamic.obj("desc")
+    val summary = opus.obj("summary")
+    val nodes = desc.list("rich_text_nodes").ifEmpty { summary.list("rich_text_nodes") }
+    put("id", id)
+    // The display string includes the quoted post, which is not part of the editable text.
+    put("text", if (nodes.isNotEmpty() && nodes.all { "orig_text" in it }) nodes.joinToString("") { it.str("orig_text") }
+        else desc.str("text", summary.str("text")))
+    put("title", opus.str("title"))
+    raw.textAt("orig", "id_str").takeIf { it.isNotBlank() }?.let { put("repostId", it) }
+    val topic = dynamic.obj("topic")
+    if (topic.number("id") > 0 && topic.str("name").isNotEmpty()) {
+        put("topicId", topic.str("id"))
+        put("topicName", topic.str("name"))
+    }
+    if (modules.textAt("module_author", "icon_badge", "text").isNotEmpty()) put("private", "1")
+    if (commentsClosed) put("closeComments", "1")
+}
+
 internal val BrowseItem.myVotes: List<String>
     get() = (raw["my_votes"] as? JsonArray).orEmpty().mapNotNull {
         (it as? JsonPrimitive)?.content?.toIntOrNull()?.toString()
@@ -452,10 +474,10 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     }
 
     private suspend fun publishDynamic(action: BrowseAction, share: ReplyDraft? = null): JsonObject {
-        val text = pick(action, "text", "rawText").trim()
+        val text = pick(action, "text", "rawText")
         require(share != null || text.isNotBlank()) { "动态内容不能为空" }
         val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
-        val title = pick(action, "title").trim()
+        val title = pick(action, "title")
         val topicId = pick(action, "topicId", "topic_id").trim()
         val topicName = pick(action, "topicName", "topic_name")
         val voteId = pick(action, "voteId", "vote_id").trim()
@@ -577,9 +599,9 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val dynReq = buildJsonObject {
             put("content", content)
-            if (privatePost || closeComments) put("option", option)
+            if (share == null || privatePost || closeComments) put("option", option)
             put("scene", JsonPrimitive(scene))
-            if (share != null) put("attach_card", JsonNull)
+            put("attach_card", JsonNull)
             put("upload_id", uploadId)
             put("meta", meta)
             topic?.let { put("topic", it) }
