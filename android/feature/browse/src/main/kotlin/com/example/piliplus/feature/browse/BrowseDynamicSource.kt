@@ -640,7 +640,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     ): JsonObject = buildJsonObject {
         val content = buildJsonObject {
             put("contents", JsonArray(contents))
-            if (title.isNotBlank()) put("title", title)
+            if (title.isNotEmpty()) put("title", title)
         }
         val option = buildJsonObject {
             if (privatePost) put("private_pub", JsonPrimitive(1))

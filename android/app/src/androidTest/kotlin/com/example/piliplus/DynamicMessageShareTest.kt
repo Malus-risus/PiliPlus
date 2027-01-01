@@ -119,13 +119,13 @@ class DynamicMessageShareTest {
         compose.onNodeWithText("甲\n乙").assertIsDisplayed()
         compose.onNodeWithText("确认").performClick()
         compose.onNodeWithText("创建投票").assertDoesNotExist()
-        click("添加话题")
+        click("选择话题")
         compose.runOnIdle {
             assertEquals("topicSearch" to mapOf("returnTo" to "dynamicEditor"), destination)
             destination = null
             selected.value = mapOf("topicId" to "7", "topicName" to "话题")
         }
-        compose.onNodeWithText("#话题").assertIsDisplayed()
+        compose.onNodeWithText("话题").assertIsDisplayed()
         click("发布")
         compose.runOnIdle {
             assertNull(destination)

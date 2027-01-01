@@ -13,6 +13,7 @@ import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -39,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -47,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -96,6 +99,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -107,6 +111,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -1217,6 +1222,8 @@ private fun DynamicOption(labels: List<String>, selected: Int, enabled: Boolean,
     }
 }
 
+private const val DYNAMIC_TITLE_LIMIT = 20
+
 private val dynamicBodySaver = listSaver<ReplyDraft, Any>(
     save = { listOf(it.value.text, it.value.selection.start, it.value.selection.end) + it.blocks },
     restore = {
@@ -1238,7 +1245,10 @@ private fun DynamicEditor(
         return
     }
     var body by rememberSaveable(vm, stateSaver = dynamicBodySaver) { mutableStateOf(original) }
-    var title by rememberSaveable(args["id"]) { mutableStateOf(args["title"].orEmpty()) }
+    var title by rememberSaveable(vm, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(args["title"].orEmpty()))
+    }
+    var focusPending by rememberSaveable(vm) { mutableStateOf(true) }
     var topicId by rememberSaveable(args["topicId"]) { mutableStateOf(args["topicId"].orEmpty()) }
     var topicName by rememberSaveable(args["topicName"]) { mutableStateOf(args["topicName"].orEmpty()) }
     val vote = state.attachedVote
@@ -1267,10 +1277,57 @@ private fun DynamicEditor(
         if (args["id"].isNullOrBlank() && !args["repostId"].isNullOrBlank()) item {
             Text("正在转发一条动态", style = MaterialTheme.typography.bodySmall)
         }
-        item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = !state.busy,
-            label = { Text("标题（可选）") }, singleLine = true) }
         item {
-            ReplyInput(body, "说点什么吧", remember { FocusRequester() }, !state.busy, Modifier, Int.MAX_VALUE) { body = it }
+            val hasTopic = topicId.isNotBlank()
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                TextButton(
+                    onClick = { navigate("topicSearch", mapOf("returnTo" to "dynamicEditor")) },
+                    modifier = Modifier.weight(1f, fill = false),
+                    enabled = !state.busy,
+                    border = if (hasTopic) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = .2f)),
+                    contentPadding = PaddingValues(horizontal = if (hasTopic) 0.dp else 12.dp, vertical = 12.dp),
+                ) {
+                    Icon(Icons.Outlined.Tag, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(if (hasTopic) topicName else "选择话题")
+                }
+                if (hasTopic) IconButton(enabled = !state.busy, onClick = { topicId = ""; topicName = "" }) {
+                    Icon(Icons.Outlined.Close, "移除话题", Modifier.size(16.dp))
+                }
+            }
+        }
+        item {
+            val colors = MaterialTheme.colorScheme
+            val style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold, color = colors.onSurface)
+            BasicTextField(
+                value = title,
+                onValueChange = { next ->
+                    val limited = next.text.limitInputCharacters(DYNAMIC_TITLE_LIMIT)
+                    // At the limit, inserting before the last character must not discard the suffix.
+                    when {
+                        next.text == title.text || limited == next.text -> title = next
+                        !title.selection.collapsed || title.text.limitInputCharacters(DYNAMIC_TITLE_LIMIT - 1) == title.text ->
+                            title = next.copy(text = limited)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(), enabled = !state.busy, singleLine = true,
+                textStyle = style, cursorBrush = SolidColor(colors.primary),
+                decorationBox = { input ->
+                    Box {
+                        if (title.text.isEmpty()) Text("标题，选填20字", style = style, color = colors.outline.copy(alpha = .7f))
+                        input()
+                    }
+                },
+            )
+        }
+        item {
+            val focus = remember { FocusRequester() }
+            if (focusPending) LaunchedEffect(focus) {
+                kotlinx.coroutines.delay(300)
+                focusPending = false
+                focus.requestFocus()
+            }
+            ReplyInput(body, "说点什么吧", focus, !state.busy, Modifier, Int.MAX_VALUE) { body = it }
         }
         if (images.isNotEmpty()) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1285,16 +1342,6 @@ private fun DynamicEditor(
                         }
                     }
                 }
-            }
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                AssistChip(
-                    onClick = { navigate("topicSearch", mapOf("returnTo" to "dynamicEditor")) },
-                    enabled = !state.busy,
-                    label = { Text(if (topicName.isBlank()) "添加话题" else "#" + topicName) },
-                )
-                if (topicId.isNotBlank()) TextButton(enabled = !state.busy, onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }
             }
         }
         if (args["id"].isNullOrBlank()) item {
@@ -1323,7 +1370,7 @@ private fun DynamicEditor(
             Button(
                 onClick = {
                     vm.publishDynamic(body, retained, mapOf(
-                        "title" to title, "topicId" to topicId,
+                        "title" to title.text, "topicId" to topicId,
                         "topicName" to topicName,
                         "private" to if (privatePost) "1" else "0",
                         "closeComments" to if (comments == 1) "1" else "0",

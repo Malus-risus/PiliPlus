@@ -383,6 +383,7 @@ class BrowseDynamicSourceTest {
         assertEquals("web", sent.url.queryParameter("platform"))
         assertEquals("main-csrf", sent.url.queryParameter("csrf"))
         val dyn = json(sent)["dyn_req"]!!.jsonObject
+        assertEquals("标题", dyn.obj("content").str("title"))
         assertEquals(1, (dyn["scene"] as JsonPrimitive).intOrNull)
         val contents = (dyn["content"]!!.jsonObject["contents"] as JsonArray).map { it.jsonObject }
         assertEquals("正文", (contents[0]["raw_text"] as JsonPrimitive).content)
@@ -395,12 +396,13 @@ class BrowseDynamicSourceTest {
 
         val edit = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
         val saved = edit.source.perform(BrowseAction("publishDynamic", "dynamicEditor", mapOf("id" to "123"),
-            values = mapOf("text" to "修改"), currentMid = 42L))
+            values = mapOf("text" to "修改", "title" to "  "), currentMid = 42L))
         assertEquals("back" to mapOf("editedDynamicId" to "123"), saved.navigation)
         assertEquals(2, edit.requests.size)
         assertEquals("/x/web-interface/nav", edit.requests.first().url.encodedPath)
         val editSent = edit.requests.last()
         assertEquals(BiliEndpoints.editDyn, editSent.url.encodedPath)
+        assertEquals("  ", json(editSent).obj("dyn_req").obj("content").str("title"))
         assertEquals("123", json(editSent)["dyn_id_str"]!!.let { (it as JsonPrimitive).content })
         assertTrue(editSent.url.queryParameter("w_rid") != null)
         assertEquals("123", (json(editSent)["dyn_id_str"] as JsonPrimitive).content)
