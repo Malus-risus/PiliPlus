@@ -2,10 +2,12 @@ package com.example.piliplus.feature.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,8 +44,9 @@ internal data class FavoriteDraft(
     val mid: Long, val rid: Long, val type: Int, val added: Set<Long>, val removed: Set<Long>,
     val owner: String?,
 ) : java.io.Serializable {
-    fun matches(state: VideoActionsState) = owner == state.folderOwner && mid > 0 &&
-        mid == state.accountMid && state.resource == (rid to type)
+    fun targets(state: VideoActionsState) = owner == state.folderOwner && mid > 0 && state.resource == (rid to type)
+
+    fun matches(state: VideoActionsState) = targets(state) && mid == state.accountMid
 
     fun restore(state: VideoActionsState, raw: String): VideoActionsState {
         if (!matches(state)) return state
@@ -71,6 +74,7 @@ internal data class VideoActionsState(
     val aid: Long = 0,
     val copyright: Int = 1,
     val accountMid: Long = 0,
+    val navError: String? = null,
     val folderOwner: String? = null,
     val liked: Boolean = false,
     val paidCoins: Int = 0,
@@ -138,20 +142,21 @@ internal class VideoActionsViewModel(
         episodeId: Long? = null, auOwned: Boolean = false) {
         val old = state.value
         if (!ownsMain()) return
-        if (bvid == old.bvid && aid == old.aid && au == old.au && episodeId == old.episodeId &&
-            (au == null || old.loading || old.auStat != null)) return
+        val same = bvid == old.bvid && aid == old.aid && au == old.au && episodeId == old.episodeId
+        if (same && (old.loading || old.navError == null && (au == null || old.auStat != null))) return
         if (old.au != null && old.auStat != null) {
             // Cancelling a write cannot tell us whether it reached the server. Recheck before the next action.
             songs[old.au.oid] = if (old.busy) null else AuActions(old.auStat, old.liked, old.paidCoins, old.favorited)
         }
         loadJob?.cancel(); actionJob?.cancel()
         listener = audio
-        mutableState.value = VideoActionsState(bvid = bvid, aid = aid, copyright = copyright, au = au, episodeId = episodeId,
-            folderOwner = folderOwner)
+        mutableState.value = if (same && old.navError != null) old.copy(loading = true, navError = null)
+            else VideoActionsState(bvid = bvid, aid = aid, copyright = copyright, au = au, episodeId = episodeId,
+                folderOwner = folderOwner)
         loadJob = viewModelScope.launch {
             try {
                 val account = repository.nav()
-                if (!ownsMain()) return@launch
+                if (!isActive || !ownsMain()) return@launch
                 val mid = account.number("mid")
                 mutableState.update { it.copy(accountMid = mid, balance = account["money"]?.let { _ -> account.decimal("money") }) }
                 if (mid > 0 && au != null) {
@@ -179,7 +184,10 @@ internal class VideoActionsViewModel(
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) {
-                if (au != null && state.value.loggedIn && ownsMain()) notice(failure.message ?: "播放列表加载失败")
+                if (!isActive || !ownsMain()) return@launch
+                if (!state.value.loggedIn && (failure as? ApiException)?.code != -101) {
+                    mutableState.update { it.copy(navError = failure.message ?: "加载失败") }
+                } else if (au != null && state.value.loggedIn) notice(failure.message ?: "播放列表加载失败")
             }
             finally { if (isActive) mutableState.update { it.copy(loading = false) } }
         }
@@ -267,12 +275,12 @@ internal class VideoActionsViewModel(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
-            if (!ownsMain()) return@action
+            if (!currentCoroutineContext().isActive || !ownsMain()) return@action
             if (quick) throw failure
             mutableState.update { it.copy(loadingFolders = false, folderError = failure.message ?: "加载失败") }
             return@action
         }
-        if (!ownsMain()) return@action
+        if (!currentCoroutineContext().isActive || !ownsMain()) return@action
         if (quick) {
             // An AU playlist can outlive MAIN. Its cached star cannot decide a new account's write.
             val wasFavorite = if (current.au == null) current.favorited else folders.any(FavoriteChoice::selected)
@@ -309,7 +317,28 @@ internal class VideoActionsViewModel(
         val favorited = current.selectedFolderIds.isNotEmpty()
         mutableState.update { it.copy(folders = null, favorited = favorited, notice = if (favorited) "收藏成功" else "取消收藏成功") }
     }
-    fun applyCreatedFolder(raw: String, draft: FavoriteDraft) = mutableState.update { draft.restore(it, raw) }
+    fun retryFavorites() {
+        val current = state.value
+        if (current.navError != null) {
+            bind(current.bvid, current.aid, current.copyright, current.au, listener, current.episodeId)
+        } else if (current.folderError != null) showFavorites()
+    }
+
+    // Consume a return only after restoring it or establishing that it belongs elsewhere.
+    fun applyCreatedFolder(raw: String, draft: FavoriteDraft): Boolean {
+        val current = state.value
+        if (!ownsMain() || current.loading || current.busy) return false
+        if (!draft.targets(current)) return true
+        if (current.navError != null) return false
+        if (!draft.matches(current)) return true
+        if (current.folderError != null) return false
+        if (current.folders == null) {
+            showFavorites()
+            return false
+        }
+        mutableState.update { draft.restore(it, raw) }
+        return true
+    }
 
     fun setMessage(message: String) = mutableState.update { it.copy(message = message) }
 

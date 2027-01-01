@@ -155,26 +155,18 @@ internal fun VideoActionsDialogs(
     onCoinWithLike: (Boolean) -> Unit,
 ) {
     var draft by rememberSaveable { mutableStateOf<FavoriteDraft?>(null) }
-    var reopened by remember(model, folderResult) { mutableStateOf(false) }
     LaunchedEffect(model, folderResult, state.loading, state.busy, state.accountMid, state.resource,
-        state.folders != null, state.folderError) {
-        if (folderResult == null || state.loading || state.busy || !model.ownsMain()) return@LaunchedEffect
+        state.folders != null, state.folderError, state.navError) {
+        if (folderResult == null || !model.ownsMain()) return@LaunchedEffect
         val pending = draft
-        if (pending != null && pending.matches(state)) {
-            if (state.folderError != null) {
-                reopened = true
-                return@LaunchedEffect
-            }
-            if (state.folders == null && !reopened) {
-                // The route survived process recreation but its picker ViewModel did not.
-                reopened = true
-                model.showFavorites()
-                return@LaunchedEffect
-            }
-            if (state.folders != null) model.applyCreatedFolder(folderResult, pending)
-        }
+        if (pending != null && !model.applyCreatedFolder(folderResult, pending)) return@LaunchedEffect
         draft = null
         onFolderResultConsumed()
+    }
+    fun dismissFavorites() {
+        draft = null
+        model.dismissFavorites()
+        if (folderResult != null) onFolderResultConsumed()
     }
     if (state.coinDialog) AlertDialog(
         onDismissRequest = model::dismissCoins,
@@ -197,16 +189,21 @@ internal fun VideoActionsDialogs(
         },
         dismissButton = { TextButton(onClick = model::dismissCoins) { Text("取消") } },
     )
-    state.folders?.let { folders ->
+    val pending = draft
+    val reopening = folderResult != null && pending != null && state.folders == null &&
+        pending.targets(state) && (state.loading || state.navError != null || pending.matches(state))
+    val folderError = state.folderError ?: state.navError
+    if (state.folders != null || reopening) {
+        val folders = state.folders.orEmpty()
         val view = LocalView.current
         ModalBottomSheet(
-            onDismissRequest = model::dismissFavorites, dragHandle = null, sheetGesturesEnabled = false,
+            onDismissRequest = ::dismissFavorites, dragHandle = null, sheetGesturesEnabled = false,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
         ) {
-            FavoriteSheetLayout(onDismiss = model::dismissFavorites) {
+            FavoriteSheetLayout(onDismiss = ::dismissFavorites) {
                 Row(Modifier.height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = model::dismissFavorites) { Icon(Icons.Outlined.Close, "关闭") }
+                    IconButton(onClick = ::dismissFavorites) { Icon(Icons.Outlined.Close, "关闭") }
                     Text("添加到收藏夹", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (onCreateFavoriteFolder != null) {
                         TextButton(onClick = {
@@ -219,12 +216,12 @@ internal fun VideoActionsDialogs(
                         }
                     }
                 }
-                if (state.loadingFolders || state.folderError != null) {
+                if (reopening || state.loadingFolders || folderError != null) {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        if (state.loadingFolders) CircularProgressIndicator()
+                        if (folderError == null) CircularProgressIndicator()
                         else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(state.folderError.orEmpty())
-                            TextButton(onClick = { model.showFavorites() }) { Text("重试") }
+                            Text(folderError.orEmpty())
+                            TextButton(onClick = model::retryFavorites) { Text("重试") }
                         }
                     }
                 } else LazyColumn(Modifier.weight(1f)) {
@@ -262,14 +259,14 @@ internal fun VideoActionsDialogs(
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                     horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(25.dp, Alignment.End),
                 ) {
-                    FilledTonalButton(onClick = model::dismissFavorites, colors = ButtonDefaults.filledTonalButtonColors(
+                    FilledTonalButton(onClick = ::dismissFavorites, colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.inverseOnSurface, contentColor = MaterialTheme.colorScheme.outline,
                     )) { Text("取消") }
                     FilledTonalButton(onClick = {
                         if (!model.ownsMain()) return@FilledTonalButton
                         if (feedbackEnabled) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
                         model.confirmFavorites()
-                    }, enabled = !state.busy && state.folderError == null) { Text("完成") }
+                    }, enabled = !state.busy && folderError == null && folderResult == null) { Text("完成") }
                 }
             }
         }

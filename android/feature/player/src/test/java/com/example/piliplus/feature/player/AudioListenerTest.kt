@@ -145,17 +145,22 @@ class AudioListenerTest {
         beforeLikeReply: () -> Unit = {},
         active: AtomicBoolean = AtomicBoolean(true),
         failFirstFolderLookup: Boolean = false,
+        failFirstNav: Boolean = false,
         test: suspend (VideoActionsViewModel, AudioListenerRepository, List<Pair<String, Long>>) -> Unit,
     ) = runBlocking {
         val failLookup = AtomicBoolean(failFirstFolderLookup)
+        val failNav = AtomicBoolean(failFirstNav)
         val calls = CopyOnWriteArrayList<Pair<String, Long>>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200).message("OK")
-            if (request.url.encodedPath == BiliEndpoints.userInfo) {
-                return@addInterceptor response.body("""{"code":0,"data":{"mid":42,"money":5}}""".toResponseBody()).build()
-            }
             val method = request.url.pathSegments.last()
+            if (request.url.encodedPath == BiliEndpoints.userInfo) {
+                if (failFirstNav) calls += method to 0L
+                val data = if (failNav.getAndSet(false)) """{"code":-500,"message":"账号查询失败"}"""
+                    else """{"code":0,"data":{"mid":42,"money":5}}"""
+                return@addInterceptor response.body(data.toResponseBody()).build()
+            }
             if (request.url.encodedPath == BiliEndpoints.favFolder) {
                 check(request.url.queryParameter("up_mid") == "42" && request.url.queryParameter("type") == "12")
                 calls += method to checkNotNull(request.url.queryParameter("rid")).toLong()
@@ -324,6 +329,42 @@ class AudioListenerTest {
             assertEquals(restored, model.state.value)
             val lookup = BiliEndpoints.favFolder.substringAfterLast('/') to 300L
             val reads = listOf("Playlist" to 300L, lookup, lookup)
+            assertEquals(reads, calls)
+
+            model.confirmFavorites()
+            val confirmed = model.state.first { !it.busy }
+            assertNull(confirmed.folders)
+            assertTrue(confirmed.favorited)
+            assertEquals(reads + (BiliEndpoints.favVideo.substringAfterLast('/') to 300L), calls)
+        }
+    }
+
+    @Test fun restoredPickerRetriesNavAndConfirmsOnceWithoutAuStats() {
+        val page = listenerProto(4 to song(300, stat = null))
+        val item = auPage(ListenerMessage(page)).items.single()
+        withAuActions({ page }, failFirstNav = true) { model, listener, calls ->
+            val draft = FavoriteDraft(42, 300, 12, setOf(8L), setOf(7L), "b")
+            val result = """{"id":9,"title":"新夹"}"""
+            val nav = BiliEndpoints.userInfo.substringAfterLast('/') to 0L
+            model.bind("", item.oid, 1, item, listener)
+            assertEquals("账号查询失败", model.state.first { !it.loading }.navError)
+            assertFalse(model.applyCreatedFolder(result, draft))
+            assertEquals(listOf(nav), calls)
+
+            model.retryFavorites()
+            val ready = model.state.first { !it.loading }
+            assertNull(ready.navError)
+            assertNull(ready.auStat)
+            assertTrue(draft.matches(ready))
+            assertNull(ready.folders)
+            assertFalse(model.applyCreatedFolder(result, draft))
+            assertEquals(setOf(7L), model.state.first { !it.busy }.originalFolderIds)
+            assertTrue(model.applyCreatedFolder(result, draft))
+            val restored = model.state.value
+            assertEquals(setOf(8L, 9L), restored.selectedFolderIds)
+            assertEquals(listOf(7L, 9L, 8L), restored.folders.orEmpty().map { it.id })
+            assertEquals(1L, restored.folders!![1].mediaCount)
+            val reads = listOf(nav, nav, "Playlist" to 300L, BiliEndpoints.favFolder.substringAfterLast('/') to 300L)
             assertEquals(reads, calls)
 
             model.confirmFavorites()
