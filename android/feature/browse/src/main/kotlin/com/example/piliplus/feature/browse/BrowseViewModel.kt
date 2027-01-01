@@ -125,8 +125,9 @@ open class BrowseViewModel(
 
     internal fun insertPublishedDynamics(author: Long, items: List<BrowseItem>): Boolean {
         if (route != "dynamic" || currentMid != author || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
+        val inserted = items.map { it.copy(rowId = ++nextRowId) }
         mutableState.update { old ->
-            old.copy(items = items + old.items, error = null)
+            old.copy(items = inserted + old.items, error = null)
         }
         return true
     }
@@ -315,8 +316,8 @@ open class BrowseViewModel(
     }
 
     internal fun loadTopicFold(item: BrowseItem) {
-        if (route == "topic" && item.isTopicFold && state.value.items.lastOrNull() === item) {
-            appendPage(mapOf("fold" to item.id))
+        if (route == "topic" && item.isTopicFold && state.value.items.any { it === item }) {
+            appendPage(mapOf("fold" to requireNotNull(item.rowId).toString()))
         }
     }
 
@@ -341,24 +342,26 @@ open class BrowseViewModel(
                 val result = source.load(request)
                 if (generation != requestGeneration) return@launch
                 failedCursor = null
+                // Equal posts and fold labels can occur on multiple pages. Keep identity out of navigation arguments.
+                val keyed = route == "topic" || route == "dynamic" || result.retainDuplicates &&
+                    (folder || route == "history" || route == "later" ||
+                        route == "message" || route == "blacklist" || route == "following")
+                val incoming = result.items.map { item ->
+                    val row = snapshotBrowseItem(item)
+                    if (keyed) row.copy(rowId = ++nextRowId) else row
+                }
                 if (topicFold) {
-                    // Expanding the tail does not advance the feed cursor or change its sort.
-                    val rows = result.items.map(::snapshotBrowseItem)
+                    // Pagination may already have put more cards after the tapped fold.
+                    val target = cursor.getValue("fold").toLong()
                     mutableState.update { old ->
-                        val tail = old.items.lastOrNull()
-                        val replace = rows.isNotEmpty() && tail?.isTopicFold == true && tail.id == cursor["fold"]
-                        old.copy(loadingMore = false, items = if (replace) old.items.dropLast(1) + rows else old.items)
+                        val index = old.items.indexOfFirst { it.rowId == target && it.isTopicFold }
+                        val items = if (index < 0 || incoming.isEmpty()) old.items
+                            else old.items.take(index) + incoming + old.items.drop(index + 1)
+                        old.copy(loadingMore = false, items = items)
                     }
                     return@launch
                 }
                 if (!folded && result.advancePage) nextPage = result.nextPage ?: (page + 1)
-                val incoming = result.items.map { item ->
-                    val row = snapshotBrowseItem(item)
-                    // Byte-identical rows still have distinct actions. Keep identity out of navigation arguments.
-                    if (result.retainDuplicates && (folder || route == "history" || route == "later" ||
-                            route == "message" || route == "blacklist" || route == "following"))
-                        row.copy(rowId = ++nextRowId) else row
-                }
                 mutableState.update { old ->
                     val saved = !append && result.endless && result.items.isNotEmpty() &&
                         preferences.saveLastRecommend && old.items.isNotEmpty()

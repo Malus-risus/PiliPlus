@@ -69,7 +69,7 @@ class DynamicPublicationsTest {
         assertEquals(TEXT, item.content)
         val feed = BrowseViewModel(BrowseDataSource.Unavailable, "dynamic", emptyMap(), AUTHOR, loadImmediately = false)
         model.insertInto(feed)
-        assertEquals(listOf(item), feed.state.value.items)
+        assertEquals(item, feed.state.value.items.single().copy(rowId = null))
         assertTrue(model.pending.value.isEmpty())
         assertDetailRequest(fixture.requests.single(), anonymous = false)
         assertTrue(model.results.value.isEmpty())

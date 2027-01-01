@@ -239,7 +239,7 @@ class BrowseViewModelTest {
         assertNull(model.state.value.error)
     }
 
-    @Test fun topicFoldRetriesOnlyTheCurrentTailAndCannotReplaceANewerSort() = runTest(dispatcher) {
+    @Test fun topicFoldRetriesOnlyTheCurrentRowAndCannotReplaceANewerSort() = runTest(dispatcher) {
         val fold = BrowseItem("tail", "展开", kind = BrowseKind.Text,
             raw = JsonObject(mapOf("fold_card_item" to JsonObject(emptyMap()))))
         var reads = 0
@@ -264,7 +264,8 @@ class BrowseViewModelTest {
             model.loadTopicFold(tail)
             model.loadTopicFold(tail)
             advanceUntilIdle()
-            assertEquals(fold, model.state.value.items.last())
+            assertSame(tail, model.state.value.items.last())
+            assertEquals(fold, tail.copy(rowId = null))
             assertFalse(model.state.value.loadingMore)
             assertNull(model.state.value.error)
         }
@@ -283,6 +284,40 @@ class BrowseViewModelTest {
         advanceUntilIdle()
         assertEquals(4, reads)
         assertEquals(listOf("排序2", "展开"), model.state.value.items.map { it.title })
+    }
+
+    @Test fun expandingOneOfTwoEqualFoldsPreservesAppendedRowsAndTheNextCursor() = runTest(dispatcher) {
+        val fold = BrowseItem("fold", "展开", kind = BrowseKind.Text,
+            raw = JsonObject(mapOf("fold_card_item" to JsonObject(emptyMap()))))
+        val post = BrowseItem("post", "同一动态")
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if ("fold" in request.cursor) return BrowsePage(listOf(post, post))
+                if (request.page == 3) {
+                    assertEquals("2", request.cursor["offset"])
+                    return BrowsePage(emptyList())
+                }
+                return BrowsePage(listOf(post, fold), mapOf("offset" to request.page.toString()),
+                    hasMore = true, retainDuplicates = true)
+            }
+        }, mapOf("id" to "7"), "topic")
+        advanceUntilIdle()
+        val first = model.state.value.items.last()
+        model.loadMore()
+        advanceUntilIdle()
+        val later = model.state.value.items.takeLast(2)
+        model.loadTopicFold(first)
+        advanceUntilIdle()
+        val expanded = model.state.value
+        assertEquals(listOf("post", "post", "post", "post", "fold"), expanded.items.map { it.id })
+        assertEquals(later, expanded.items.takeLast(2))
+        assertEquals(5, expanded.items.map { requireNotNull(it.rowId) }.distinct().size)
+        assertEquals(2, expanded.page)
+        model.loadTopicFold(first)
+        assertFalse(model.state.value.loadingMore)
+        model.loadMore()
+        advanceUntilIdle()
+        assertFalse(model.state.value.hasMore)
     }
 
     @Test fun repostEditorUsesOnlyTheAuthorsTextAndChecksTheOriginalReplySubject() = runTest(dispatcher) {
@@ -1244,7 +1279,7 @@ class BrowseViewModelTest {
         assertTrue(page.insertPublishedDynamics(42L, listOf(posted)))
         page.perform("deleteDynamic", selected)
         advanceUntilIdle()
-        assertEquals(listOf(posted) + rows.take(2), page.state.value.items)
+        assertEquals(listOf(posted) + rows.take(2), page.state.value.items.map { it.copy(rowId = null) })
         page.loadMore()
         advanceUntilIdle()
         assertEquals(listOf("1", "1", "2", "3"), page.state.value.items.map { it.id })
@@ -1269,7 +1304,7 @@ class BrowseViewModelTest {
         assertEquals("加载失败", page.state.value.error)
         val posted = listOf(BrowseItem("new", "新动态"))
         assertTrue(page.insertPublishedDynamics(42L, posted))
-        assertEquals(posted, page.state.value.items)
+        assertEquals(posted, page.state.value.items.map { it.copy(rowId = null) })
         assertNull(page.state.value.error)
         assertFalse(page.state.value.hasMore)
         assertTrue(page.state.value.cursor.isEmpty())
@@ -1296,11 +1331,14 @@ class BrowseViewModelTest {
         model.filters(mapOf("type" to "all"))
         runCurrent()
         assertFalse(model.insertPublishedDynamics(43L, posted))
+        val previous = model.state.value.items
         assertTrue(model.insertPublishedDynamics(42L, posted))
+        assertEquals(previous, model.state.value.items.drop(1))
         assertEquals(listOf("新标题", "旧标题", "之前的动态"), model.state.value.items.map { it.title })
         model.loadMore()
         advanceUntilIdle()
         assertEquals(listOf("新标题", "旧标题", "之前的动态", "旧标题"), model.state.value.items.map { it.title })
+        assertEquals(4, model.state.value.items.map { requireNotNull(it.rowId) }.distinct().size)
     }
 
     @Test fun folderWritesDoNotRaceRefreshAndItemsWithTheSameIdKeepDistinctTypes() = runTest(dispatcher) {

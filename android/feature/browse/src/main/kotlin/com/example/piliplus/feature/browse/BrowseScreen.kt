@@ -252,15 +252,17 @@ fun BrowseScreen(
     if (normalized == "dynamic" && publications != null) {
         val published by publications.pending.collectAsStateWithLifecycle()
         LaunchedEffect(vm, publications, published, state.loading, state.filters["type"]) {
-            if (published.isNotEmpty()) publications.insertInto(vm)
+            if (published.isNotEmpty()) {
+                publications.insertInto(vm)
+                if (publications.pending.value.isEmpty() && !listState.canScrollBackward) listState.requestScrollToItem(0)
+            }
         }
     }
     val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
     val topicDetail = normalized == "topic"
     val dynamicList = topicDetail || normalized == "dynamic"
     val topicHeader = state.topicTop?.takeIf { it.error == null }?.items?.singleOrNull()
-    if (dynamicList) LoadMoreAtLastRow(state, vm, listState,
-        lastKey = state.items.lastOrNull()?.let { browseRowKey(state.items.lastIndex, it) })
+    if (dynamicList) LoadMoreAtLastRow(state, vm, listState)
     fun reloadDynamicList(sort: String? = null) {
         val sortIndex = if (topicHeader == null) 0 else 1
         if (listState.firstVisibleItemIndex >= sortIndex) listState.requestScrollToItem(sortIndex)
@@ -580,7 +582,7 @@ fun BrowseScreen(
                                     }
                                 } else if (topicDetail && item.isTopicFold) {
                                     Row(Modifier.fillMaxWidth().padding(top = 12.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
-                                        .clickable(enabled = !state.loading && !state.loadingMore && rows.lastOrNull() === item,
+                                        .clickable(enabled = !state.loading && !state.loadingMore,
                                             role = Role.Button) { vm.loadTopicFold(item) }
                                         .padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center,
                                         verticalAlignment = Alignment.CenterVertically) {
@@ -999,7 +1001,7 @@ private fun BrowseControls(
     }
 }
 
-private fun browseRowKey(index: Int, item: BrowseItem) = "$index:${item.kind}:${item.id}"
+private fun browseRowKey(index: Int, item: BrowseItem): Any = item.rowId ?: "$index:${item.kind}:${item.id}"
 
 @Composable
 private fun TopicSortRow(selected: String, options: List<Pair<String, String>>, onSelect: (String) -> Unit) {

@@ -104,12 +104,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 internal fun LoadMoreAtLastRow(
     state: BrowseState, vm: BrowseViewModel, listState: LazyListState,
-    lastKey: Any? = state.items.lastOrNull()?.rowId, loadMore: () -> Unit = vm::loadMore,
+    loadMore: () -> Unit = vm::loadMore,
 ) {
-    if (lastKey == null || !state.hasMore || state.loading) return
+    val lastKey = state.items.lastOrNull()?.rowId ?: return
+    if (!state.hasMore || state.loading) return
     val onLastRow by rememberUpdatedState(loadMore)
     // A cached row can leave and re-enter the viewport without leaving composition.
-    LaunchedEffect(vm, listState, lastKey, state.items.size) {
+    LaunchedEffect(vm, listState, lastKey) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.key == lastKey } }
             .collect { visible -> if (visible) onLastRow() }
     }
