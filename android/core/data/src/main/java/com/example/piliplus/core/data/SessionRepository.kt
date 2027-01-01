@@ -248,6 +248,8 @@ class SessionRepository(
     val currentAccount: StateFlow<Account?> = _currentAccount.asStateFlow()
     private val _roleAccounts = MutableStateFlow<Map<AccountRole, Account?>>(AccountRole.entries.associateWith { null })
     val roleAccounts: StateFlow<Map<AccountRole, Account?>> = _roleAccounts.asStateFlow()
+    private val _dynamicPageKey = MutableStateFlow(java.util.UUID.randomUUID().toString())
+    val dynamicPageKey = _dynamicPageKey.asStateFlow()
     private val _mainLoginRevision = MutableStateFlow(0L)
     val mainLoginRevision = _mainLoginRevision.asStateFlow()
     @Volatile
@@ -324,17 +326,18 @@ class SessionRepository(
         bindAccount(state.accounts.firstOrNull { it.id == effectiveRoleIdLocked(role) })
     }
 
-    fun ownsPage(roleKey: String, historyRoleKey: String? = null): Boolean = synchronized(lock) {
+    fun ownsPage(roleKey: String, historyRoleKey: String? = null, dynamicKey: String? = null): Boolean = synchronized(lock) {
         val roles = _roleAccounts.value
         val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
         (main?.roleKey ?: guestMainKey) == roleKey &&
-            (historyRoleKey == null || (roles[AccountRole.HEARTBEAT]?.roleKey ?: roleKey) == historyRoleKey)
+            (historyRoleKey == null || (roles[AccountRole.HEARTBEAT]?.roleKey ?: roleKey) == historyRoleKey) &&
+            (dynamicKey == null || dynamicKey == _dynamicPageKey.value)
     }
 
     /** Check the page owner and bind the endpoint's credentials in the same role snapshot. */
-    fun requestsWhileMain(roleKey: String, historyRoleKey: String? = null): NetworkSession = requestSession { url ->
+    fun requestsWhileMain(roleKey: String, historyRoleKey: String? = null, dynamicKey: String? = null): NetworkSession = requestSession { url ->
         synchronized(lock) {
-            if (!ownsPage(roleKey, historyRoleKey)) throw IOException("账号已切换")
+            if (!ownsPage(roleKey, historyRoleKey, dynamicKey)) throw IOException("账号已切换")
             bind(url)
         }
     }
@@ -1095,6 +1098,12 @@ class SessionRepository(
         }
         if (previous[AccountRole.MAIN]?.needsLogin == false && next[AccountRole.MAIN]?.needsLogin != false) {
             guestMainKey = java.util.UUID.randomUUID().toString()
+        }
+        // A return to incognito has no account roleKey, but must still retire the previous page.
+        if (previous[AccountRole.MAIN]?.roleKey != next[AccountRole.MAIN]?.roleKey ||
+            previous[AccountRole.HEARTBEAT]?.roleKey != next[AccountRole.HEARTBEAT]?.roleKey ||
+            previous[AccountRole.RECOMMEND]?.roleKey != next[AccountRole.RECOMMEND]?.roleKey) {
+            _dynamicPageKey.value = java.util.UUID.randomUUID().toString()
         }
         _roleAccounts.value = next
         // Flutter reruns main login after explicit JSON import, but not a manual watch-only switch.

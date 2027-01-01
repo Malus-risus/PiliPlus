@@ -95,9 +95,10 @@ class AppGraph(
 
     val repository = BiliRepository(api, bindReplyHistory = history::bindReplyHistory, operationScope = operationScope,
         heartbeatApi = { historyReportApi(api, it) })
-    internal fun apiWhileMain(roleKey: String, historyRoleKey: String? = null) =
-        BiliApiClient(sessions.requestsWhileMain(roleKey, historyRoleKey), api.httpClient)
-    internal fun replyRepository(roleKey: String) = BiliRepository(apiWhileMain(roleKey), bindReplyHistory = history::bindReplyHistory)
+    internal fun apiWhileMain(roleKey: String, historyRoleKey: String? = null, dynamicKey: String? = null) =
+        BiliApiClient(sessions.requestsWhileMain(roleKey, historyRoleKey, dynamicKey), api.httpClient)
+    internal fun replyRepository(roleKey: String, dynamicKey: String? = null) =
+        BiliRepository(apiWhileMain(roleKey, dynamicKey = dynamicKey), bindReplyHistory = history::bindReplyHistory)
 
     internal fun observeHistoryPause() {
         val startup = sessions.mainLoginRevision.value

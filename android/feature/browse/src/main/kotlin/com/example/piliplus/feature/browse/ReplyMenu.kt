@@ -141,9 +141,10 @@ internal class ReplyReportState {
         val sessions = api.session as? SessionRepository ?: return false
         val role = AccountRole.MAIN
         val owner = sessions.accountFor(role)?.takeUnless { it.needsLogin } ?: return false
-        if (sessionKey != null && sessionKey != owner.roleKey) return false
+        val dynamicKey = sessionKey?.takeUnless { it == owner.roleKey }
+        if (!sessions.ownsPage(owner.roleKey, dynamicKey = dynamicKey)) return false
         val bound = api.boundTo(BiliEndpoints.replyReport)
-        val ownsMain = { sessions.isCurrent(bound.session, role) && sessions.accountFor(role)?.roleKey == owner.roleKey }
+        val ownsMain = { sessions.isCurrent(bound.session, role) && sessions.ownsPage(owner.roleKey, dynamicKey = dynamicKey) }
         if (!ownsMain()) return false
         form = Form(item, bound, ownsMain)
         return true
@@ -242,7 +243,7 @@ internal fun ReplyMenu(
     item: BrowseItem, mid: Long?, upMid: Long, main: Boolean, chain: List<BrowseItem>, origin: Map<String, String>, api: BiliApiClient,
     settings: SettingsRepository, preferences: AppPreferences, navigate: (String, Map<String, String>) -> Unit,
     dismiss: () -> Unit, remove: () -> Unit, deleted: () -> Unit, pinned: (Boolean) -> Unit, notice: (String) -> Unit,
-    report: ReplyReportState, feedback: RootFeedbackState?, sessionKey: String?,
+    report: ReplyReportState, reportApi: BiliApiClient, feedback: RootFeedbackState?, sessionKey: String?,
 ) {
     val vm: ReplyMenuViewModel = viewModel(key = "reply-menu-$sessionKey-${item.id}") { ReplyMenuViewModel(api, settings, sessionKey) }
     val context = LocalContext.current
@@ -281,7 +282,7 @@ internal fun ReplyMenu(
             }, leadingContent = { Icon(Icons.Outlined.ErrorOutline, null, tint = MaterialTheme.colorScheme.error) })
             if (permission.report) ListItem({ Text("举报", color = MaterialTheme.colorScheme.error) },
                 Modifier.clickable {
-                    if (report.open(item, api, sessionKey)) {
+                    if (report.open(item, reportApi, sessionKey)) {
                         showMenu = false
                         dismiss()
                     }
@@ -324,7 +325,7 @@ internal fun ReplyMenu(
             { before, selected -> vm.addFilter(before, selected, notice, dismiss) }, notice)
     }
     if (form != null) {
-        val sessions = api.session as? SessionRepository
+        val sessions = reportApi.session as? SessionRepository
         val roles = sessions?.roleAccounts?.collectAsStateWithLifecycle()?.value
         fun closeReport() {
             if (report.form !== form) return

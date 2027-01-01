@@ -854,20 +854,21 @@ fun BrowseScreen(
             }
         }
     }
+    val pageApi = (source as? BiliBrowseDataSource)?.replyApi ?: api
     if (searchSettings != null) (vm.replyReport.item ?: menuItem)?.let { item ->
         val main = mainReplies && item.id == item.arguments["root"]
         val chain = if (thread && item.id != threadRoot?.id) state.parentChain(item) else emptyList()
         ReplyMenu(item, currentMid, state.replyUpperMid.takeIf { it > 0 } ?: args["upMid"]?.toLongOrNull() ?: 0L,
-            main, chain, replyOrigin, api, searchSettings, vm.replySettings, navigate,
+            main, chain, replyOrigin, pageApi, searchSettings, vm.replySettings, navigate,
             dismiss = { menuItem = null },
             remove = { vm.removeReply(item) },
             deleted = { vm.perform("deleteReply", item) },
             pinned = { vm.pinReply(item, it) },
             notice = vm::replyNotice,
-            report = vm.replyReport, feedback = searchFeedback, sessionKey = sessionKey)
+            report = vm.replyReport, reportApi = api, feedback = searchFeedback, sessionKey = sessionKey)
     }
     dynamicCover?.let { cover ->
-        BrowseCoverDialog(cover, false, api, addLater = { vm.perform("addLater", cover) }, onDismiss = { dynamicCover = null })
+        BrowseCoverDialog(cover, false, pageApi, addLater = { vm.perform("addLater", cover) }, onDismiss = { dynamicCover = null })
     }
     dynamicMenu?.let { item ->
         DynamicAuthorMenu(
@@ -896,8 +897,7 @@ fun BrowseScreen(
         dismissButton = { TextButton(onClick = { vm.confirmThread(false) }) { Text("取消") } },
     )
     if (replies) vm.editor.collectAsStateWithLifecycle().value?.let { editor ->
-        val editorApi = (source as? BiliBrowseDataSource)?.replyApi ?: api
-        ReplyEditor(editor, state, vm, editorApi, searchSettings, args, navigate, videoPositionMs, videoFrame)
+        ReplyEditor(editor, state, vm, pageApi, searchSettings, args, navigate, videoPositionMs, videoFrame)
     }
     prompt?.let {
         ActionDialog(it, vm.capabilities, state.busy, onDismiss = { prompt = null }) { values ->

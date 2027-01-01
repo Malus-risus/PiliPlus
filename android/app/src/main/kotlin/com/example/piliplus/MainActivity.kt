@@ -67,8 +67,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.common.util.UnstableApi
@@ -83,6 +88,7 @@ import androidx.savedstate.serialization.decodeFromSavedState
 import androidx.savedstate.serialization.encodeToSavedState
 import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.ThemeMode
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -423,10 +429,17 @@ internal fun PiliPlusApp(
                             if (stack.lastOrNull() != route || stack.size < 2) return
                             pop(stack, result)
                         }
-                        val active = tab == selectedTab && stack.lastOrNull() == route
-                        CompositionLocalProvider(LocalBrowsePageActive provides active) {
+                        fun active() = tab == tabs[rootPager.selectedIndex.coerceIn(tabs.indices)] && stack.lastOrNull() == route
+                        val dynamic = if (BrowseRoutes.normalize(route.name) in dynamicPages) {
+                            viewModel<DynamicPageOwner> { DynamicPageOwner(graph.sessions) }
+                        } else null
+                        CompositionLocalProvider(
+                            LocalBrowsePageActive provides active(),
+                            LocalViewModelStoreOwner provides (dynamic ?: checkNotNull(LocalViewModelStoreOwner.current)),
+                        ) {
                             AppDestination(
                                 route, graph, preferences, { name, args ->
+                                    if (dynamic != null && !active()) return@AppDestination
                                     if (route.name == "vote" && stack.lastOrNull() != route) return@AppDestination
                                     if (name == "back" && (route.pickingDynamicTopic || route.name == "dynamicEditor" ||
                                             route.name == "favoriteFolder" && "deletedFolderId" in args)) returnResult(args)
@@ -437,6 +450,7 @@ internal fun PiliPlusApp(
                                 onHome = { while (stack.size > 1) stack.removeAt(stack.lastIndex) },
                                 account = account,
                                 roles = roles,
+                                dynamicKey = dynamic?.key,
                                 publications = publications,
                                 dynamicFilters = dynamicFilters,
                                 folderOwner = folderOwner,
@@ -598,11 +612,33 @@ private fun homeBrowsePreferences(preferences: AppPreferences, tabs: List<Browse
     )
 }
 
+private val dynamicPages = setOf("dynamic", "dynamicDetail", "memberSearch", "memberDynamics", "topic", "whisperDetail")
+
+// The navigation entry outlives its composition while a child page covers it.
+private class DynamicPageOwner(sessions: SessionRepository) : ViewModel(), ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
+    var key by mutableStateOf(sessions.dynamicPageKey.value)
+        private set
+
+    init {
+        viewModelScope.launch {
+            sessions.dynamicPageKey.collect { next ->
+                if (key != next) {
+                    viewModelStore.clear()
+                    key = next
+                }
+            }
+        }
+    }
+
+    override fun onCleared() = viewModelStore.clear()
+}
+
 @Composable
 internal fun rememberReplySource(graph: AppGraph, roleKey: String, dynamicKey: String? = null): BiliBrowseDataSource {
     val context = LocalContext.current.applicationContext
     return remember(graph, roleKey, dynamicKey) {
-        val repository = graph.replyRepository(roleKey)
+        val repository = graph.replyRepository(roleKey, dynamicKey)
         BiliBrowseDataSource(repository,
             replyGrpc = com.example.piliplus.core.data.ReplyGrpc(repository.api, graph.settings::deviceBuvid),
             replyContext = context,
@@ -632,6 +668,7 @@ private fun AppDestination(
     onHome: () -> Unit,
     account: Account?,
     roles: Map<AccountRole, Account?>,
+    dynamicKey: String?,
     publications: DynamicPublications,
     dynamicFilters: DynamicFeedFilters,
     folderOwner: String,
@@ -644,9 +681,7 @@ private fun AppDestination(
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
     if (route.expiredForMain(main?.roleKey, graph.sessions.guestMainKey)) return
     val historyKey = historyAccount?.roleKey ?: replyRoleKey
-    // Topic and space search use RECOMMEND, while detail and replies use HEARTBEAT.
-    val recommendKey = roles[AccountRole.RECOMMEND]?.roleKey
-    val dynamicKey = "$replyRoleKey:$historyKey:$recommendKey"
+    if (dynamicKey != null && !graph.sessions.ownsPage(replyRoleKey, dynamicKey = dynamicKey)) return
     fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
     val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
     fun openWeb(url: String) {
@@ -664,9 +699,7 @@ private fun AppDestination(
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
         "later", "laterSearch", "favorite", "favoriteFolder", "favSearch", "vote",
         "member", "dynamicEditor", "topicSearch" -> isCurrentMain()
-        "dynamic", "dynamicDetail", "memberSearch", "memberDynamics", "topic", "whisperDetail" ->
-            graph.sessions.ownsPage(replyRoleKey, historyKey) &&
-                graph.sessions.accountFor(AccountRole.RECOMMEND)?.roleKey == recommendKey
+        in dynamicPages -> graph.sessions.ownsPage(replyRoleKey, dynamicKey = checkNotNull(dynamicKey))
         else -> true
     }
     fun navigateFromBrowse(page: String, target: String, values: Map<String, String>) {
@@ -986,8 +1019,8 @@ private fun AppDestination(
             if (mid == null) PageNotice("空间搜索", "缺少有效的用户编号", onBack)
             else key(dynamicKey) {
                 MemberSearchScreen(
-                    repository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) },
-                    mid = mid, uname = args["uname"].orEmpty(), currentMid = main?.mid, sessionKey = dynamicKey,
+                    repository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey, dynamicKey) },
+                    mid = mid, uname = args["uname"].orEmpty(), currentMid = main?.mid, sessionKey = checkNotNull(dynamicKey),
                     smallCardWidth = graph.launchNavigation.dynamicCardWidth,
                     dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
                     dynamicFilters = dynamicFilters, feedback = feedback,
@@ -1107,7 +1140,7 @@ private fun AppDestination(
                 val sessionKey = when (name) {
                     "reply", "replyDetail", "favorite", "favoriteFolder", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
-                    "dynamic", "memberDynamics", "topic", "dynamicDetail", "whisperDetail" -> dynamicKey
+                    in dynamicPages -> dynamicKey
                     "member", "following", "fans", "followGroups", "dynamicEditor", "topicSearch" -> replyRoleKey
                     else -> null
                 }
@@ -1115,9 +1148,10 @@ private fun AppDestination(
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
                         "favorite", "vote", "dynamicEditor" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
-                        "topic", "topicSearch", "whisperDetail",
-                        "favoriteFolder", "dynamic", "dynamicDetail", "memberDynamics", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
-                            graph.apiWhileMain(replyRoleKey)
+                        // Like articles, the report form needs the live session. The source owns page requests.
+                        "dynamicDetail" -> graph.api
+                        in dynamicPages, "topicSearch", "favoriteFolder", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
+                            graph.apiWhileMain(replyRoleKey, dynamicKey = dynamicKey)
                         }
                         else -> graph.api
                     }
@@ -1127,7 +1161,7 @@ private fun AppDestination(
                         sessionKey = sessionKey,
                         dynamicFilters = dynamicFilters,
                         dataSource = when (name) {
-                            "reply", "replyDetail", "dynamicDetail" -> rememberReplySource(graph, replyRoleKey, sessionKey)
+                            "reply", "replyDetail", "dynamicDetail" -> rememberReplySource(graph, replyRoleKey, dynamicKey)
                             "member", "following", "fans", "followGroups" -> remember(graph, replyRoleKey) {
                                 BiliBrowseDataSource(graph.replyRepository(replyRoleKey),
                                     blacklistSettings = graph.settings, isCurrentMain = ::isCurrentMain)

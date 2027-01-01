@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -59,10 +60,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 import kotlinx.serialization.modules.subclass
+import okhttp3.Call
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -78,6 +81,81 @@ import org.junit.Test
 class ReplyReportNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private lateinit var feedback: RootFeedbackState
+
+    @Test fun retainedDynamicEntriesReleaseRepliesAndReportsWhenTheirRolesChange() = runBlocking {
+        val replies = CopyOnWriteArrayList<Call>()
+        val details = CopyOnWriteArrayList<String?>()
+        val release = CountDownLatch(1)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = Response.Builder().request(request).code(200).message("OK")
+            val body = when (val path = request.url.encodedPath) {
+                BiliEndpoints.dynamicDetail -> {
+                    details.add(checkNotNull(request.tag(NetworkSession::class.java)).accessKey)
+                    """{"code":0,"data":{"item":{"id_str":"52","basic":{"comment_type":1,"comment_id_str":"123"},
+                        "modules":{"module_author":{"mid":300,"name":"作者"},"module_dynamic":{"desc":{"text":"动态正文"}}}}}}"""
+                }
+                MAIN_LIST -> {
+                    replies.add(chain.call())
+                    val index = replies.size
+                    if (index == 1 && !release.await(60, TimeUnit.SECONDS)) throw IOException("Reply timeout")
+                    val row = grpcProto(2 to RPID, 3 to 123, 4 to 1, 5 to 200,
+                        12 to grpcProto(1 to "$COMMENT$index"), 13 to grpcProto(1 to 200, 2 to AUTHOR))
+                    val page = grpcFrame(grpcProto(1 to grpcProto(4 to 1), 2 to row, 3 to grpcProto(1 to 300, 16 to 1)))
+                    return@addInterceptor response.protocol(Protocol.HTTP_2).header("grpc-status", "0")
+                        .body(page.toResponseBody()).build()
+                }
+                BiliEndpoints.userInfo -> """{"code":0,"data":{"isLogin":true,"mid":100,"uname":"主账号"}}"""
+                BiliEndpoints.userStatOwner -> """{"code":0,"data":{"dynamic_count":0}}"""
+                else -> throw IOException("Unexpected request: $path")
+            }
+            response.protocol(Protocol.HTTP_1_1).body(body.toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            graph.settings.setAll(mapOf("navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
+                "mineTabs" to JsonArray(emptyList()), "disableLikeMsg" to JsonPrimitive(true)))
+            importMain(graph, "original")
+            val sessions = graph.sessions
+            sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+            sessions.selectTemporarily(null, AccountRole.RECOMMEND)
+            fun entry() = AppRoute("dynamicDetail", mapOf("id" to "52", "viewComment" to "true"))
+            val incoming = mutableStateOf<AppRoute?>(entry())
+            try {
+                compose.setContent {
+                    val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
+                    PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
+                }
+                compose.waitUntil(10_000) { replies.size == 1 }
+                compose.runOnIdle { incoming.value = entry() }
+                awaitText(COMMENT + 2)
+                compose.waitForIdle()
+                assertEquals(false, replies.first().isCanceled())
+                sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+                compose.waitUntil(10_000) { replies.first().isCanceled() }
+                release.countDown()
+                awaitText(COMMENT + 3)
+                assertEquals(listOf(null, null, "fixture-report-original"), details.toList())
+                assertEquals(List(3) { "identify_v1 fixture-report-original" },
+                    replies.map { it.request().header("authorization") })
+                pressBack()
+                awaitText(COMMENT + 4)
+                openReport(COMMENT + 4)
+                sessions.selectTemporarily("100", AccountRole.RECOMMEND)
+                awaitText(COMMENT + 5)
+                assertReportClosed()
+                openReport(COMMENT + 5)
+                importMain(graph, "renewed")
+                awaitText(COMMENT + 6)
+                assertReportClosed()
+                assertEquals("identify_v1 fixture-report-renewed", replies.last().request().header("authorization"))
+                assertEquals(6, replies.size)
+                compose.onNodeWithText(COMMENT + 1, useUnmergedTree = true).assertDoesNotExist()
+            } finally {
+                release.countDown()
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
 
     @Test fun webReportReturnsToTheFormAndExplicitCancelClearsIt() = runBlocking {
         withReplyList { _, calls ->
@@ -326,8 +404,8 @@ class ReplyReportNavigationTest {
             "type":[0],"cookies":{"SESSDATA":"fixture-cookie-$generation","bili_jct":"fixture-csrf-$generation"}}}""")
     }
 
-    private fun openReport() {
-        compose.onNodeWithText(COMMENT, useUnmergedTree = true)
+    private fun openReport(comment: String = COMMENT) {
+        compose.onNodeWithText(comment, useUnmergedTree = true)
             .assertIsDisplayed().performTouchInput { longClick() }
         compose.onNodeWithText("举报").performClick()
         awaitText("请选择举报的理由：")

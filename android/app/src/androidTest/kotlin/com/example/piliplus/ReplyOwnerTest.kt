@@ -53,6 +53,49 @@ class ReplyOwnerTest {
         }
     }
 
+    @Test fun dynamicPageBindsEachEndpointOnlyWhileAllThreeRolesStillMatch() = runBlocking {
+        withIsolatedAppGraph(OkHttpClient.Builder().addInterceptor { error("Unexpected request") }.build()) { graph ->
+            val sessions = graph.sessions
+            val detail = "https://api.bilibili.com" + BiliEndpoints.dynamicDetail
+            val topic = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/topic"
+            val replies = "https://app.bilibili.com/bilibili.main.community.reply.v1.Reply/MainList"
+            fun page() = graph.replyRepository(
+                sessions.accountFor(AccountRole.MAIN)?.roleKey ?: sessions.guestMainKey,
+                sessions.dynamicPageKey.value,
+            ).api.session
+            fun rejected(old: NetworkSession) {
+                for (url in listOf(detail, topic, replies)) {
+                    assertEquals("账号已切换", runCatching { old.bind(url) }.exceptionOrNull()?.message)
+                }
+            }
+            val guest = page()
+            sessions.importAccounts(account(100, "main", 0))
+            rejected(guest)
+            sessions.importAccounts(account(200, "watch", 1))
+            sessions.importAccounts(account(300, "recommend", 2))
+            val original = page()
+            sessions.selectTemporarily("100", AccountRole.VIDEO)
+            assertEquals("fixture-watch", original.bind(detail).accessKey)
+            assertEquals("fixture-recommend", original.bind(topic).accessKey)
+            assertEquals("fixture-main", original.bind(replies).accessKey)
+            sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+            rejected(original)
+            val incognito = page()
+            assertEquals(null, incognito.bind(detail).accessKey)
+            assertEquals("fixture-main", incognito.bind(replies).accessKey)
+            sessions.selectTemporarily("200", AccountRole.HEARTBEAT)
+            sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+            rejected(incognito)
+            val beforeSwitch = page()
+            sessions.selectTemporarily(null, AccountRole.RECOMMEND)
+            rejected(beforeSwitch)
+            val beforeLogin = page()
+            sessions.importAccounts(account(100, "new", 0))
+            rejected(beforeLogin)
+            assertEquals("fixture-new", page().bind(replies).accessKey)
+        }
+    }
+
     @Test fun oldDynamicDraftCannotBindAfterMainSwitchOrSameMidReplacement() = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { error("旧草稿不应发出请求") }.build()
         withIsolatedAppGraph(client) { graph ->
