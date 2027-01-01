@@ -35,7 +35,7 @@ class LocalHistoryRepository(
     private val legacy = database.legacyImportDao()
     private val snapshotWrites = Mutex()
     private val searchGate = SearchHistoryOperationGate()
-    internal var legacySearchPending = false
+    internal var pendingImports = emptySet<String>()
     private var progressClearedThrough = 0L
     @Volatile private var profileGeneration = 0L
     @Volatile private var snapshotClearedThrough = 0L
@@ -138,7 +138,7 @@ class LocalHistoryRepository(
                 searchGate.reset(operation.ticket) {
                     database.withTransaction {
                         dao.clearSearch()
-                        completeSearchImport()
+                        completeImport("historyword")
                     }
                 }
             },
@@ -181,12 +181,18 @@ class LocalHistoryRepository(
     suspend fun delete(bvid: String, cid: Long) = dao.delete(playbackAccountId(), bvid, cid)
     suspend fun clear() = dao.clear(playbackAccountId())
 
-    private fun deletedSearchKey(term: String) =
-        "historyword.deleted:" + MessageDigest.getInstance("SHA-256").digest(term.encodeToByteArray()).toHexString()
+    private fun deletedKey(source: String, key: String) =
+        "$source.deleted:" + MessageDigest.getInstance("SHA-256").digest(key.encodeToByteArray()).toHexString()
 
-    private suspend fun completeSearchImport() {
-        legacy.complete(LegacyImport("historyword"))
-        legacy.clearDeletedSearches()
+    private suspend fun rememberDeletion(source: String, key: String) {
+        if (source in pendingImports && !legacy.completed(source)) {
+            legacy.complete(LegacyImport(deletedKey(source, key)))
+        }
+    }
+
+    private suspend fun completeImport(source: String) {
+        legacy.complete(LegacyImport(source))
+        legacy.clearDeletedKeys(source)
     }
 
     internal suspend fun importLegacySearches(
@@ -199,13 +205,13 @@ class LocalHistoryRepository(
                     val existing = dao.listSearches()
                     val existingTerms = existing.mapTo(mutableSetOf()) { it.term }
                     // Older Room used a term key with INSERT IGNORE: a retried import must not duplicate existing rows.
-                    val deleted = legacy.deletedSearches().toHashSet()
-                    val missing = terms.filterNot { it in existingTerms || (deleted.isNotEmpty() && deletedSearchKey(it) in deleted) }
+                    val deleted = legacy.deletedKeys("historyword").toHashSet()
+                    val missing = terms.filterNot { it in existingTerms || (deleted.isNotEmpty() && deletedKey("historyword", it) in deleted) }
                     if (missing.isNotEmpty()) {
                         dao.importSearches(legacySearchRecords(missing, existing.lastOrNull()?.searchedAt ?: System.currentTimeMillis()))
                     }
                 }
-                completeSearchImport()
+                completeImport("historyword")
             }
             true
         }
@@ -238,10 +244,7 @@ class LocalHistoryRepository(
     ): Boolean = writeSearch(operation) {
         database.withTransaction {
             if (dao.deleteSearch(term) == 0) return@withTransaction false
-            // Remember only explicit removals while a failed Hive import can still replay this term.
-            if (legacySearchPending && !legacy.completed("historyword")) {
-                legacy.complete(LegacyImport(deletedSearchKey(term)))
-            }
+            rememberDeletion("historyword", term)
             true
         }
     }
@@ -253,7 +256,7 @@ class LocalHistoryRepository(
         database.withTransaction {
             dao.clearSearch()
             if (terms.isNotEmpty()) dao.importSearches(searchRecords(terms, System.currentTimeMillis()))
-            completeSearchImport()
+            completeImport("historyword")
         }
         true
     }
@@ -271,8 +274,10 @@ class LocalHistoryRepository(
     internal suspend fun importLegacyReplies(records: List<SavedReply>, source: String = "reply") {
         database.withTransaction {
             if (!legacy.completed(source)) {
-                if (records.isNotEmpty()) local.importReplies(records)
-                legacy.complete(LegacyImport(source))
+                val deleted = legacy.deletedKeys(source).toHashSet()
+                val remaining = if (deleted.isEmpty()) records else records.filterNot { deletedKey(source, it.storageKey) in deleted }
+                if (remaining.isNotEmpty()) local.importReplies(remaining)
+                completeImport(source)
             }
         }
     }
@@ -280,8 +285,7 @@ class LocalHistoryRepository(
     internal suspend fun hasLegacyImport(source: String): Boolean = legacy.completed(source)
 
     internal suspend fun rememberLegacyImport(source: String) {
-        if (source == "historyword") database.withTransaction { completeSearchImport() }
-        else legacy.complete(LegacyImport(source))
+        database.withTransaction { completeImport(source) }
     }
 
     var replyHistoryEnabled: Boolean = false
@@ -308,7 +312,8 @@ class LocalHistoryRepository(
         withContext(NonCancellable) {
             database.withTransaction {
                 local.clearSavedReplies()
-                legacy.complete(LegacyImport("reply"), LegacyImport(PRESERVED_REPLIES_SOURCE))
+                completeImport("reply")
+                completeImport(PRESERVED_REPLIES_SOURCE)
             }
             repliesClearedThrough = maxOf(repliesClearedThrough, cutoff)
         }
@@ -353,7 +358,14 @@ class LocalHistoryRepository(
     suspend fun deleteSavedReply(replyId: Long, operation: HistoryOperation) {
         if (!replyHistoryEnabled) return
         snapshotWrites.withLock {
-            if (canWriteReplies(operation)) local.deleteSavedReply(replyId.toString())
+            if (!canWriteReplies(operation)) return
+            val key = replyId.toString()
+            database.withTransaction {
+                local.deleteSavedReply(key)
+                // A server deletion can precede the first successful import of this ID from either source.
+                rememberDeletion("reply", key)
+                rememberDeletion(PRESERVED_REPLIES_SOURCE, key)
+            }
         }
     }
 

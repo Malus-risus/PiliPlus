@@ -124,11 +124,11 @@ interface LegacyImportDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun complete(vararg imports: LegacyImport)
 
-    @Query("SELECT source FROM legacy_imports WHERE source GLOB 'historyword.deleted:*'")
-    suspend fun deletedSearches(): List<String>
+    @Query("SELECT source FROM legacy_imports WHERE source GLOB (:box || '.deleted:*')")
+    suspend fun deletedKeys(box: String): List<String>
 
-    @Query("DELETE FROM legacy_imports WHERE source GLOB 'historyword.deleted:*'")
-    suspend fun clearDeletedSearches()
+    @Query("DELETE FROM legacy_imports WHERE source GLOB (:box || '.deleted:*')")
+    suspend fun clearDeletedKeys(box: String)
 }
 
 @Database(entities = [WatchHistory::class, SearchHistory::class, ReplyDraft::class, SavedReply::class, LocalCacheEntry::class, LegacyImport::class], version = 4, exportSchema = true)

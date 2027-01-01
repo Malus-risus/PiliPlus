@@ -315,7 +315,7 @@ class LegacyHistoryResetTest {
         val old = frame("cacheList", byteArrayOf(9) + int(2) + int(3) + "new".encodeToByteArray() + int(3) + "old".encodeToByteArray())
         checkSearchRetry(old = old, beforeRetry = emptyList(), afterRetry = listOf("old")) { history, db, _ ->
             assertFalse(history.deleteSearch("old"))
-            assertTrue(db.legacyImportDao().deletedSearches().isEmpty())
+            assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
             val sql = db.openHelper.writableDatabase
             sql.execSQL(
                 """CREATE TRIGGER reject_search_deletion AFTER INSERT ON legacy_imports
@@ -330,9 +330,9 @@ class LegacyHistoryResetTest {
             }
             sql.execSQL("DROP TRIGGER reject_search_deletion")
             assertEquals(listOf("new"), history.searches.first().map { it.term })
-            assertTrue(db.legacyImportDao().deletedSearches().isEmpty())
+            assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
             assertTrue(history.deleteSearch("new"))
-            assertEquals(1, db.legacyImportDao().deletedSearches().size)
+            assertEquals(1, db.legacyImportDao().deletedKeys("historyword").size)
         }
     }
 
@@ -365,7 +365,95 @@ class LegacyHistoryResetTest {
                 assertTrue(migrator.migrate().isEmpty())
                 assertEquals(afterRetry, history.searches.first().map { it.term })
                 assertTrue(db.legacyImportDao().completed("historyword"))
-                assertTrue(db.legacyImportDao().deletedSearches().isEmpty())
+                assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
+            }
+        } finally {
+            app.deleteDatabase("$fixture.db")
+            app.deleteSharedPreferences("$fixture-compose-danmaku-rules")
+        }
+    }
+
+    @Test fun deletingAnArchivedReplyLocallyPreventsReplayAfterHiveRepair() = runBlocking {
+        checkReplyRetry("reply") { it.deleteSavedReply(42, it.acceptOperation()) }
+    }
+
+    @Test fun successfulServerDeletionPreventsReplayAfterReplyArchiveRepair() = runBlocking {
+        checkReplyRetry("reply.json") { checkNotNull(it.bindReplyHistory()).deleted(42) }
+    }
+
+    @Test fun serverDeletionBeforeEitherImportSurvivesSeparateRepairs() = runBlocking {
+        checkReplyRetry("reply", "reply.json") { checkNotNull(it.bindReplyHistory()).deleted(42) }
+    }
+
+    private suspend fun checkReplyRetry(vararg failed: String, delete: suspend (LocalHistoryRepository) -> Unit) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val fixture = "reply-retry-${UUID.randomUUID()}"
+        val files = temporary.newFolder(fixture)
+        val context = historyContext(app, files)
+        val hive = files.resolve("hive").apply { check(mkdir()) }.resolve("reply.hive")
+        val archive = files.resolve("legacy-data-archive").apply { check(mkdir()) }.resolve("reply.json")
+        val hiveReply = frame("42", byteArrayOf(5) + int(4) + byteArrayOf(16, 42, 80, 1))
+        val jsonReply = """{"id":"42","ctime":"1"}"""
+        val pending = failed.toMutableSet()
+        hive.writeBytes(if ("reply" in pending) hiveReply.copyOf(hiveReply.size - 1) else hiveReply)
+        archive.writeText(if ("reply.json" in pending) "[" else "[$jsonReply]")
+
+        val imported = mutableListOf<String>()
+        suspend fun checkDeletion(db: PiliDatabase) {
+            assertEquals(imported, db.localDataDao().savedReplies().map { it.storageKey })
+            val legacy = db.legacyImportDao()
+            for (box in listOf("reply", "reply.json")) {
+                assertEquals(box, box !in pending, legacy.completed(box))
+                assertEquals(box, if (box in pending) 1 else 0, legacy.deletedKeys(box).size)
+            }
+        }
+
+        try {
+            withHistory(context) { history, migrator, db ->
+                assertEquals(pending.size, migrator.migrate().size)
+                val before = if (pending.size == 2) emptyList() else listOf("42")
+                assertEquals(before, db.localDataDao().savedReplies().map { it.storageKey })
+                val sql = db.openHelper.writableDatabase
+                sql.execSQL(
+                    """CREATE TRIGGER reject_reply_deletion AFTER INSERT ON legacy_imports
+                       WHEN NEW.source GLOB '${failed.last()}.deleted:*'
+                       BEGIN SELECT RAISE(ABORT, 'reply deletion blocked'); END""",
+                )
+                try {
+                    delete(history)
+                    fail("Expected the receipt to abort the reply deletion")
+                } catch (failure: SQLiteConstraintException) {
+                    assertTrue(failure.message.orEmpty().contains("reply deletion blocked"))
+                }
+                sql.execSQL("DROP TRIGGER reject_reply_deletion")
+                assertEquals(before, db.localDataDao().savedReplies().map { it.storageKey })
+                for (box in failed) assertTrue(db.legacyImportDao().deletedKeys(box).isEmpty())
+                delete(history)
+                checkDeletion(db)
+            }
+            for (box in failed) {
+                if (box == "reply") {
+                    hive.writeBytes(hiveReply + frame("43", byteArrayOf(5) + int(4) + byteArrayOf(16, 43, 80, 2)))
+                    imported.add("43")
+                } else {
+                    archive.writeText("""[$jsonReply,{"id":"44","ctime":"3"}]""")
+                    imported.add(0, "44")
+                }
+                pending.remove(box)
+                withHistory(context) { _, migrator, db ->
+                    assertEquals(pending.size, migrator.migrate().size)
+                    checkDeletion(db)
+                }
+            }
+            withHistory(context) { history, migrator, db ->
+                assertTrue(migrator.migrate().isEmpty())
+                checkDeletion(db)
+                history.importSavedReplies(Json.parseToJsonElement("[$jsonReply]").jsonArray)
+            }
+            imported.add("42")
+            withHistory(context) { _, migrator, db ->
+                assertTrue(migrator.migrate().isEmpty())
+                checkDeletion(db)
             }
         } finally {
             app.deleteDatabase("$fixture.db")

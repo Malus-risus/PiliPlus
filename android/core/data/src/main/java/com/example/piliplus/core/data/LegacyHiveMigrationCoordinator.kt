@@ -87,7 +87,7 @@ class LegacyHiveMigrationCoordinator(
                 else -> error("Unknown migration target")
             }
         }
-        history.legacySearchPending = issues.any { it.box == "historyword" }
+        history.pendingImports = issues.mapTo(mutableSetOf()) { it.box }
         if (history.replyHistoryEnabled) {
             try {
                 if (!history.hasLegacyImport(PRESERVED_REPLIES_SOURCE)) {
@@ -96,6 +96,7 @@ class LegacyHiveMigrationCoordinator(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                history.pendingImports += PRESERVED_REPLIES_SOURCE
                 return@withContext issues + LegacyHiveIssue(0, "Unable to migrate saved reply archive", "reply")
             }
         }
@@ -230,7 +231,7 @@ internal suspend fun migrateLegacyHive(
             val data = LegacyHiveImporter.importDirectory(directory, names = names)
             // A damaged suffix can contain a newer value or a tombstone, including logout.
             if (data.issues.isNotEmpty()) {
-                issues += data.issues
+                issues += data.issues.map { if (it.box.isEmpty()) it.copy(box = name) else it }
                 continue
             }
             check(name in data.boxes)
