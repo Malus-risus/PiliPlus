@@ -491,7 +491,7 @@ fun VideoScreen(
             controller?.repeatMode = Player.REPEAT_MODE_OFF
         }
     }
-    LaunchedEffect(controller, ui.source, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
+    LaunchedEffect(controller, ui.source, ui.seasonAccounts, ui.loading, selectedCid, quality, audioQuality, preferredCodecs, reload) {
         val media = ui.source ?: return@LaunchedEffect
         if (ui.loading || ui.error != null || PlaybackTransport.ownerToken != ownershipToken || selectedCid > 0 && media.cid != selectedCid ||
             activeEpisodeId != null && media.episodeId != activeEpisodeId ||
