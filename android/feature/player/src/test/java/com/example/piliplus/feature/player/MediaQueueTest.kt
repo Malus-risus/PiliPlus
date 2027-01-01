@@ -288,6 +288,19 @@ class MediaQueueTest {
         assertEquals(false, reverse["with_current"])
     }
 
+    @Test fun playlistLinkContinuesWithoutAnOidAndCanLoadPreviousEntries() {
+        val playlist = requireNotNull(MediaQueue.from(mapOf(
+            "sourceType" to "playlist", "mediaId" to "123", "isContinuePlaying" to "true",
+        )))
+        assertEquals(true, playlist.query()["with_current"])
+        assertFalse("oid" in playlist.query())
+        val loaded = playlist.merge(page, false)
+        assertFalse(loaded.start)
+        assertEquals(2L, loaded.query(previous = true)["oid"])
+        assertEquals(false, loaded.query(previous = true)["with_current"])
+        assertEquals(false, loaded.reversed().query()["with_current"])
+    }
+
     @Test fun partsPrecedeNextPlayableEntryAndUnsupportedRowsRemainVisible() {
         val parts = listOf(VideoPlaylistItem("BV2", 20, "一"), VideoPlaylistItem("BV2", 21, "二"))
         val queue = initial.merge(page, false)

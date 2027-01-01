@@ -129,8 +129,8 @@ object DeepLinkParser {
             "readlist" -> parts.lastOrNull()?.withoutPrefix("rl")?.numeric()?.let { DeepLinkTarget("/articleList", mapOf("id" to it)) }
             "note", "note-app" -> query["cvid"]?.numeric()?.let { article(it, query) }
             "medialist" -> favorite(parts.lastOrNull())
-            "playlist" -> query["bvid"]?.let { videoIdentifier(it, query) }?.let { target ->
-                parts.lastOrNull()?.withoutPrefix("pl")?.numeric()?.let { mediaId ->
+            "playlist" -> (query["bvid"] ?: parts.firstOrNull(bv::matches))?.let { videoIdentifier(it, query) }?.let { target ->
+                parts.lastOrNull { !bv.matches(it) }?.withoutPrefix("pl")?.numeric()?.let { mediaId ->
                     target.copy(arguments = target.arguments + mapOf(
                         "mediaId" to mediaId, "sourceType" to "playlist", "favTitle" to "播放列表",
                         "desc" to "true", "isContinuePlaying" to "true",

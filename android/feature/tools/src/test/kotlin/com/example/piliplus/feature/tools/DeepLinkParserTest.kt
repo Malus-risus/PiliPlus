@@ -43,6 +43,16 @@ class DeepLinkParserTest {
         assertEquals("2", link.arguments["p"])
         assertEquals("1250", link.arguments["startMs"])
     }
+    @Test fun playlistLinksKeepTheQueueWithEitherVideoLocation() {
+        val base = "https://m.bilibili.com/playlist/pl123"
+        val expected = DeepLinkTarget("/videoV", mapOf(
+            "bvid" to "BV17x411w7KC", "mediaId" to "123", "sourceType" to "playlist",
+            "favTitle" to "播放列表", "desc" to "true", "isContinuePlaying" to "true",
+        ))
+        assertEquals(expected, DeepLinkParser.parse("$base?bvid=BV17x411w7KC"))
+        assertEquals(expected, DeepLinkParser.parseSharedText("播放列表 $base/BV17x411w7KC"))
+        assertEquals(expected, DeepLinkParser.parse("$base/BV1xx411c7mD?bvid=BV17x411w7KC"))
+    }
     @Test fun rawIdsOpenVideo() {
         assertEquals("170001", DeepLinkParser.parse("AV170001")!!.arguments["aid"])
         assertEquals("BV17x411w7KC", DeepLinkParser.parse("bv17x411w7KC")!!.arguments["bvid"])

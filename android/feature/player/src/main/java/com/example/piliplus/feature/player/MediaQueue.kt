@@ -27,7 +27,7 @@ internal fun mediaEntries(data: JsonObject) = data.objects("media_list").mapNotN
 internal data class MediaQueue(
     val type: Int, val id: Long, val title: String, val count: Int?, val anchor: Long?,
     val descending: Boolean, val ownedFolder: Boolean = false, val entries: List<MediaEntry> = emptyList(),
-    val loading: Boolean = false, val end: Boolean = false, val start: Boolean = anchor == null,
+    val loading: Boolean = false, val end: Boolean = false, val start: Boolean = true,
     val notice: String? = null, val pending: VideoPlaylistItem? = null,
 ) {
     val allowRemoval: Boolean get() = type == 2 || ownedFolder
@@ -45,7 +45,7 @@ internal data class MediaQueue(
             put("desc", descending)
             put("sort_field", 1)
             put("tid", 0)
-            put("with_current", cursor == null && anchor != null)
+            put("with_current", cursor == null && !start)
         }
     }
 
@@ -67,10 +67,12 @@ internal data class MediaQueue(
                 else -> return null
             }
             val id = args["mediaId"]?.toLongOrNull()?.takeIf { it > 0 } ?: return null
-            val anchor = args["oid"]?.toLongOrNull()?.takeIf { it > 0 && args["isContinuePlaying"] == "true" }
+            // Playlist links request continuation without supplying an oid.
+            val continuing = args["isContinuePlaying"] == "true"
+            val anchor = args["oid"]?.toLongOrNull()?.takeIf { it > 0 && continuing }
             return MediaQueue(type, id, args["favTitle"].orEmpty().ifBlank { "稍后再看" },
                 args["count"]?.toIntOrNull()?.takeIf { it > 0 }, anchor, args["desc"].toBoolean(),
-                ownedFolder = args["sourceType"] == "fav" && args["isOwner"] == "true")
+                ownedFolder = args["sourceType"] == "fav" && args["isOwner"] == "true", start = !continuing)
         }
     }
 }
