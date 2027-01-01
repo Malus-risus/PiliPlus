@@ -87,6 +87,7 @@ class LegacyHiveMigrationCoordinator(
                 else -> error("Unknown migration target")
             }
         }
+        history.legacySearchPending = issues.any { it.box == "historyword" }
         if (history.replyHistoryEnabled) {
             try {
                 if (!history.hasLegacyImport(PRESERVED_REPLIES_SOURCE)) {

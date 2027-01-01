@@ -311,8 +311,36 @@ class LegacyHistoryResetTest {
         }
     }
 
+    @Test fun deletingOneSearchDuringHiveFailureKeepsOtherTermsEligibleForRetry() = runBlocking {
+        val old = frame("cacheList", byteArrayOf(9) + int(2) + int(3) + "new".encodeToByteArray() + int(3) + "old".encodeToByteArray())
+        checkSearchRetry(old = old, beforeRetry = emptyList(), afterRetry = listOf("old")) { history, db, _ ->
+            assertFalse(history.deleteSearch("old"))
+            assertTrue(db.legacyImportDao().deletedSearches().isEmpty())
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL(
+                """CREATE TRIGGER reject_search_deletion AFTER INSERT ON legacy_imports
+                   WHEN NEW.source GLOB 'historyword.deleted:*'
+                   BEGIN SELECT RAISE(ABORT, 'search deletion blocked'); END""",
+            )
+            try {
+                history.deleteSearch("new")
+                fail("Expected the receipt to abort the deletion")
+            } catch (failure: SQLiteConstraintException) {
+                assertTrue(failure.message.orEmpty().contains("search deletion blocked"))
+            }
+            sql.execSQL("DROP TRIGGER reject_search_deletion")
+            assertEquals(listOf("new"), history.searches.first().map { it.term })
+            assertTrue(db.legacyImportDao().deletedSearches().isEmpty())
+            assertTrue(history.deleteSearch("new"))
+            assertEquals(1, db.legacyImportDao().deletedSearches().size)
+        }
+    }
+
     private suspend fun checkSearchRetry(
         replacement: List<String>? = null,
+        old: ByteArray = oldSearchFrame(),
+        beforeRetry: List<String> = replacement ?: listOf("new"),
+        afterRetry: List<String> = replacement ?: listOf("new", "old"),
         edit: suspend (LocalHistoryRepository, PiliDatabase, LocalHistoryRepository.HistoryOperation) -> Unit,
     ) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
@@ -320,7 +348,6 @@ class LegacyHistoryResetTest {
         val files = temporary.newFolder(fixture)
         val context = historyContext(app, files)
         val search = files.resolve("hive").apply { check(mkdir()) }.resolve("historyword.hive")
-        val old = oldSearchFrame()
         search.writeBytes(old.copyOf(old.size - 1))
         try {
             withHistory(context) { history, migrator, db ->
@@ -331,13 +358,14 @@ class LegacyHistoryResetTest {
                 assertFalse(db.legacyImportDao().completed("historyword"))
                 edit(history, db, beforeAdd)
                 assertEquals(replacement != null, db.legacyImportDao().completed("historyword"))
-                assertEquals(replacement ?: listOf("new"), history.searches.first().map { it.term })
+                assertEquals(beforeRetry, history.searches.first().map { it.term })
             }
             search.writeBytes(old)
             withHistory(context) { history, migrator, db ->
                 assertTrue(migrator.migrate().isEmpty())
-                assertEquals(replacement ?: listOf("new", "old"), history.searches.first().map { it.term })
+                assertEquals(afterRetry, history.searches.first().map { it.term })
                 assertTrue(db.legacyImportDao().completed("historyword"))
+                assertTrue(db.legacyImportDao().deletedSearches().isEmpty())
             }
         } finally {
             app.deleteDatabase("$fixture.db")

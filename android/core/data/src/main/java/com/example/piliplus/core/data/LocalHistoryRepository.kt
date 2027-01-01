@@ -8,6 +8,7 @@ import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.ReplyHistoryWrite
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -34,6 +35,7 @@ class LocalHistoryRepository(
     private val legacy = database.legacyImportDao()
     private val snapshotWrites = Mutex()
     private val searchGate = SearchHistoryOperationGate()
+    internal var legacySearchPending = false
     private var progressClearedThrough = 0L
     @Volatile private var profileGeneration = 0L
     @Volatile private var snapshotClearedThrough = 0L
@@ -136,7 +138,7 @@ class LocalHistoryRepository(
                 searchGate.reset(operation.ticket) {
                     database.withTransaction {
                         dao.clearSearch()
-                        legacy.complete(LegacyImport("historyword"))
+                        completeSearchImport()
                     }
                 }
             },
@@ -179,6 +181,14 @@ class LocalHistoryRepository(
     suspend fun delete(bvid: String, cid: Long) = dao.delete(playbackAccountId(), bvid, cid)
     suspend fun clear() = dao.clear(playbackAccountId())
 
+    private fun deletedSearchKey(term: String) =
+        "historyword.deleted:" + MessageDigest.getInstance("SHA-256").digest(term.encodeToByteArray()).toHexString()
+
+    private suspend fun completeSearchImport() {
+        legacy.complete(LegacyImport("historyword"))
+        legacy.clearDeletedSearches()
+    }
+
     internal suspend fun importLegacySearches(
         terms: List<String>,
         operation: HistoryOperation = acceptOperation(),
@@ -189,12 +199,13 @@ class LocalHistoryRepository(
                     val existing = dao.listSearches()
                     val existingTerms = existing.mapTo(mutableSetOf()) { it.term }
                     // Older Room used a term key with INSERT IGNORE: a retried import must not duplicate existing rows.
-                    val missing = terms.filterNot(existingTerms::contains)
+                    val deleted = legacy.deletedSearches().toHashSet()
+                    val missing = terms.filterNot { it in existingTerms || (deleted.isNotEmpty() && deletedSearchKey(it) in deleted) }
                     if (missing.isNotEmpty()) {
                         dao.importSearches(legacySearchRecords(missing, existing.lastOrNull()?.searchedAt ?: System.currentTimeMillis()))
                     }
                 }
-                legacy.complete(LegacyImport("historyword"))
+                completeSearchImport()
             }
             true
         }
@@ -224,7 +235,16 @@ class LocalHistoryRepository(
     suspend fun deleteSearch(
         term: String,
         operation: HistoryOperation = acceptOperation(),
-    ): Boolean = writeSearch(operation) { dao.deleteSearch(term) > 0 }
+    ): Boolean = writeSearch(operation) {
+        database.withTransaction {
+            if (dao.deleteSearch(term) == 0) return@withTransaction false
+            // Remember only explicit removals while a failed Hive import can still replay this term.
+            if (legacySearchPending && !legacy.completed("historyword")) {
+                legacy.complete(LegacyImport(deletedSearchKey(term)))
+            }
+            true
+        }
+    }
 
     suspend fun replaceSearches(
         terms: List<String>,
@@ -233,7 +253,7 @@ class LocalHistoryRepository(
         database.withTransaction {
             dao.clearSearch()
             if (terms.isNotEmpty()) dao.importSearches(searchRecords(terms, System.currentTimeMillis()))
-            legacy.complete(LegacyImport("historyword"))
+            completeSearchImport()
         }
         true
     }
@@ -259,7 +279,10 @@ class LocalHistoryRepository(
 
     internal suspend fun hasLegacyImport(source: String): Boolean = legacy.completed(source)
 
-    internal suspend fun rememberLegacyImport(source: String) = legacy.complete(LegacyImport(source))
+    internal suspend fun rememberLegacyImport(source: String) {
+        if (source == "historyword") database.withTransaction { completeSearchImport() }
+        else legacy.complete(LegacyImport(source))
+    }
 
     var replyHistoryEnabled: Boolean = false
         private set
