@@ -25,7 +25,8 @@ internal fun musicReplyUri(musicId: String, type: Int, oid: Long, id: Long, root
 
 /** Pure JVM parser. Opening links and resolving short-link redirects belong to the Android UI. */
 object DeepLinkParser {
-    private val bv = Regex("(?i)^bv1[0-9a-z]{9}$")
+    private val bv = Regex("(?i)bv1[0-9a-z]{9}")
+    private val playlistId = Regex("(?i)/pl([0-9]+)")
     private val av = Regex("(?i)^av([0-9]+)$")
     private val au = Regex("(?i)^au([0-9]+)$")
     private val digits = Regex("^[0-9]+$")
@@ -129,8 +130,8 @@ object DeepLinkParser {
             "readlist" -> parts.lastOrNull()?.withoutPrefix("rl")?.numeric()?.let { DeepLinkTarget("/articleList", mapOf("id" to it)) }
             "note", "note-app" -> query["cvid"]?.numeric()?.let { article(it, query) }
             "medialist" -> favorite(parts.lastOrNull())
-            "playlist" -> (query["bvid"] ?: parts.firstOrNull(bv::matches))?.let { videoIdentifier(it, query) }?.let { target ->
-                parts.lastOrNull { !bv.matches(it) }?.withoutPrefix("pl")?.numeric()?.let { mediaId ->
+            "playlist" -> (query["bvid"] ?: bv.find(uri.path)?.value)?.let { videoIdentifier(it, emptyMap()) }?.let { target ->
+                playlistId.find(uri.path)?.groupValues?.get(1)?.numeric()?.let { mediaId ->
                     target.copy(arguments = target.arguments + mapOf(
                         "mediaId" to mediaId, "sourceType" to "playlist", "favTitle" to "播放列表",
                         "desc" to "true", "isContinuePlaying" to "true",

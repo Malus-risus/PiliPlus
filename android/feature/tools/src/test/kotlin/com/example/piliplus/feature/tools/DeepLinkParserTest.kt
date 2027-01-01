@@ -52,6 +52,9 @@ class DeepLinkParserTest {
         assertEquals(expected, DeepLinkParser.parse("$base?bvid=BV17x411w7KC"))
         assertEquals(expected, DeepLinkParser.parseSharedText("播放列表 $base/BV17x411w7KC"))
         assertEquals(expected, DeepLinkParser.parse("$base/BV1xx411c7mD?bvid=BV17x411w7KC"))
+        assertEquals(expected, DeepLinkParser.parse("$base/pl456/video-BV17x411w7KC.html?p=2&cid=9&t=3"))
+        assertEquals(DeepLinkTarget("/videoV", mapOf("bvid" to "BV17x411w7KC")),
+            DeepLinkParser.parse("https://m.bilibili.com/playlist/123/BV17x411w7KC"))
     }
     @Test fun rawIdsOpenVideo() {
         assertEquals("170001", DeepLinkParser.parse("AV170001")!!.arguments["aid"])

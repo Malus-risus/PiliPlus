@@ -154,6 +154,15 @@ class RouteIntentTest {
         assertEquals("BV17x411w7KC", route.arguments["bvid"])
         assertEquals("2", route.arguments["p"])
         assertEquals("1250", route.arguments["startMs"])
+
+        val playlist = "https://m.bilibili.com/playlist/PL123/BV17x411w7KC/456?p=2&t=1.25"
+        val view = requireRoute(Intent(Intent.ACTION_VIEW, Uri.parse(playlist)))
+        val share = requireRoute(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "播放列表 $playlist"))
+        assertEquals("video", view.name)
+        assertEquals(view.name, share.name)
+        assertEquals(view.arguments, share.arguments)
+        assertEquals(mapOf("bvid" to "BV17x411w7KC", "mediaId" to "123", "sourceType" to "playlist",
+            "favTitle" to "播放列表", "desc" to "true", "isContinuePlaying" to "true"), view.arguments)
     }
 
     @Test
