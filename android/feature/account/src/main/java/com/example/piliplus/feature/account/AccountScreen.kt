@@ -311,7 +311,7 @@ private fun AccountActionContent(
                 title = { Text("选择要登出的账号uid") },
                 text = {
                     Column(Modifier.verticalScroll(rememberScrollState())) {
-                        accounts.forEach { account ->
+                        state.logoutAccounts.forEach { account ->
                             Row(
                                 Modifier.fillMaxWidth().toggleable(
                                     value = account.id in state.logoutSelection,

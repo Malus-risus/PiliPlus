@@ -2,6 +2,7 @@ package com.example.piliplus.feature.account
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.piliplus.core.data.Account
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LoginSession
@@ -42,12 +43,12 @@ data class AccountRoleDraft(
 data class AccountActionState(
     val action: AccountDialogAction? = null,
     val roleDraft: AccountRoleDraft? = null,
+    val logoutAccounts: List<Account> = emptyList(),
     val logoutTargets: Map<String, String> = emptyMap(),
     val logoutConfirmation: Boolean = false,
     val loading: Boolean = false,
     val remoteLoading: Boolean = false,
     val error: String? = null,
-    val notice: String? = null,
 ) {
     val logoutSelection: Set<String> get() = logoutTargets.keys
 }
@@ -104,6 +105,8 @@ class AccountViewModel(
                 roles = roles,
                 quick = roles.values.distinct().size == 1,
             ) else null,
+            // A same-UID login must not replace an option in an already open logout dialog.
+            logoutAccounts = if (action == AccountDialogAction.LOGOUT) sessions.accounts.value else emptyList(),
         )
     }
 
@@ -154,7 +157,7 @@ class AccountViewModel(
         val current = _actions.value
         if (current.action != AccountDialogAction.LOGOUT || current.loading || current.logoutConfirmation) return
         val selected = if (accountId in current.logoutSelection) current.logoutTargets - accountId else {
-            val account = sessions.accounts.value.firstOrNull { it.id == accountId } ?: return
+            val account = current.logoutAccounts.firstOrNull { it.id == accountId } ?: return
             current.logoutTargets + (accountId to account.sessionKey)
         }
         _actions.value = current.copy(logoutTargets = selected, error = null)

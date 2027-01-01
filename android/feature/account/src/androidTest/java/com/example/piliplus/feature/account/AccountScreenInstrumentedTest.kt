@@ -212,6 +212,29 @@ class AccountScreenInstrumentedTest {
     }
 
     @Test
+    fun logoutDialogCannotSelectASameUidLoginImportedAfterOpening() {
+        val sessions = fixture.sessions
+        val backup = sessions.exportAccounts()
+        compose.setContent { ScreenContent() }
+        for (button in listOf("仅登出", "确认")) {
+            openLogout()
+            val original = sessions.accounts.value.first { it.id == "100" }
+            runBlocking { withTimeout(AccountTestFixture.TIMEOUT_MS) { sessions.importAccounts(backup) } }
+            val replacement = sessions.accounts.value.first { it.id == "100" }
+            assertTrue(original.sessionKey != replacement.sessionKey)
+            logoutOption("100").performClick()
+            compose.onNodeWithText("确定").performClick()
+            compose.onNodeWithText(button).performClick()
+            compose.waitUntil(timeoutMillis = AccountTestFixture.TIMEOUT_MS) { notices.isNotEmpty() }
+            assertEquals(listOf("所选账号已被移除，请重新选择"), notices.toList())
+            notices.clear()
+            compose.onNodeWithText("提示").assertDoesNotExist()
+            assertEquals(replacement, sessions.accounts.value.first { it.id == "100" })
+            assertEquals(0, fixture.server.requestCount)
+        }
+    }
+
+    @Test
     fun cancellingLogoutConfirmationAndReopeningDiscardsSelectedAccounts() {
         val beforePreferences = fixture.preferences()
         compose.setContent { ScreenContent() }
