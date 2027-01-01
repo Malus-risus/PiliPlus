@@ -39,6 +39,58 @@ class BrowseViewModelTest {
         return vm
     }
 
+    @Test fun topicFeedKeepsServerSortAndCanParticipateBeforeOrAfterAnIndependentHeader() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        var tops = 0
+        val options = listOf("7" to "热门", "2" to "最新")
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                if (++tops == 1) {
+                    delay(500)
+                    error("头部失败")
+                }
+                return BrowseSection(id, items = listOf(BrowseItem("7", "更新后的话题")))
+            }
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return BrowsePage(listOf(BrowseItem(request.page.toString(), "正文")),
+                    cursor = mapOf("offset" to "next"), hasMore = request.page == 1,
+                    topicSortBy = if (request.filters["sort_by"] == "2") 2 else 7, topicSortOptions = options)
+            }
+        }
+        val args = mapOf("id" to "7", "name" to "原话题")
+        val page = vm(source, args, "topic")
+        runCurrent()
+        assertEquals("正文", page.state.value.items.single().title)
+        assertTrue(page.state.value.sections.single().loading)
+        assertEquals(options, page.state.value.topicSortOptions)
+        assertEquals("7", page.state.value.filters["sort_by"])
+        advanceUntilIdle()
+        assertNull(page.state.value.error)
+        assertEquals("头部失败", page.state.value.sections.single().error)
+        page.participateInTopic()
+        assertEquals("dynamicEditor" to mapOf("topicId" to "7", "topicName" to "原话题"), page.navigation.value)
+        page.clearNavigation()
+        page.loadMore()
+        advanceUntilIdle()
+        assertEquals("7", requests.last().parameters["sort_by"])
+        assertEquals("next", requests.last().cursor["offset"])
+        assertEquals(1, tops)
+        page.filters(mapOf("sort_by" to "2"))
+        advanceUntilIdle()
+        assertEquals("2", requests.last().parameters["sort_by"])
+        assertEquals(1, requests.last().page)
+        assertTrue(requests.last().cursor.isEmpty())
+        page.participateInTopic()
+        assertEquals("更新后的话题", page.navigation.value?.second?.get("topicName"))
+        val guest = vm(source, args, "topic", mid = null)
+        advanceUntilIdle()
+        guest.participateInTopic()
+        assertNull(guest.navigation.value)
+        assertEquals("账号未登录", guest.state.value.notice)
+    }
+
     @Test fun repostEditorUsesOnlyTheAuthorsTextAndChecksTheOriginalReplySubject() = runTest(dispatcher) {
         val raw = kotlinx.serialization.json.Json.parseToJsonElement("""
             {"id_str":"52","orig":{"id_str":"51","modules":{"module_dynamic":{"desc":{"text":"被转发正文"}}}},

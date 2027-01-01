@@ -70,6 +70,8 @@ data class BrowsePage(
     val removedReplies: List<BrowseItem> = emptyList(),
     val replyUpperMid: Long = 0,
     val historyTabs: List<Pair<String, String>> = emptyList(),
+    val topicSortBy: Int = 0,
+    val topicSortOptions: List<Pair<String, String>> = emptyList(),
 )
 
 data class BrowseState(
@@ -103,7 +105,9 @@ data class BrowseState(
     val historyPauseTarget: Boolean? = null,
     val historyTabs: List<Pair<String, String>> = emptyList(),
     val attachedVote: Pair<String, String>? = null,
+    val topicSortOptions: List<Pair<String, String>> = emptyList(),
 ) {
+    internal val topicHeader get() = sections.firstOrNull { it.id == "topicTop" }?.items?.singleOrNull()
     internal val featuredReplies: Boolean get() = replyTitle == "精选评论"
     internal val threadReady: Boolean get() = replyTree != null
     internal val threadRoot: BrowseItem?

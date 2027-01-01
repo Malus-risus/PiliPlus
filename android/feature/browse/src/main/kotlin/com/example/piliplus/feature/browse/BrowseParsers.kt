@@ -466,7 +466,8 @@ internal object BrowseParsers {
             cover = secureImage(firstText(topic.str("cover"), topic.str("icon"))),
             kind = BrowseKind.Topic,
             destination = "topic",
-            arguments = mapOf("id" to firstText(topic.str("id"), topic.str("topic_id"))),
+            arguments = mapOf("id" to firstText(topic.str("id"), topic.str("topic_id")),
+                "name" to firstText(topic.str("name"), topic.str("topic_name"))),
             raw = item,
         )
     }

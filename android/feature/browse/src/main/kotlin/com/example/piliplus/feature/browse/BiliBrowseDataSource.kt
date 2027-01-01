@@ -234,10 +234,12 @@ class BiliBrowseDataSource(
             if (!isCinema(request) && preferences.showPgcTimeline) add("pgcTimeline")
         }
         "liveHome" -> if (hasLiveArea(request)) listOf("liveTop") else emptyList()
+        "topic" -> listOf("topicTop")
         else -> emptyList()
     }
 
     override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection = when (id) {
+        "topicTop" -> BrowseSection(id, items = listOfNotNull(dynamicSource.loadTopicTop(request.arguments.topicId())))
         "pgcFollow" -> {
             val mid = requireNotNull(request.currentMid) { "账号未登录" }
             require(mid > 0) { "账号未登录" }

@@ -55,9 +55,11 @@ class BrowseDynamicSourceTest {
                 .body(body.toByteArray(Charsets.UTF_8).toResponseBody("application/json".toMediaType())).build()
         }.build()
         val saved = mutableListOf<String>()
-        val source = BrowseDynamicSource(BiliRepository(BiliApiClient(
+        private val repository = BiliRepository(BiliApiClient(
             session = router, client = client, clock = { 1702204169L },
-        ), bindReplyHistory = { ReplyHistoryWrite(added = { saved += it.str("rpid") }) }))
+        ), bindReplyHistory = { ReplyHistoryWrite(added = { saved += it.str("rpid") }) })
+        val source = BrowseDynamicSource(repository)
+        val browse = BiliBrowseDataSource(repository)
     }
 
     private fun request(
@@ -159,9 +161,13 @@ class BrowseDynamicSourceTest {
     @Test fun topicLoadsTopHeaderAndCursorPageWithSortFilter() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"top_details":{"topic_item":{"id":7,"name":"测试话题","description":"说明"}}}}""",
-            """{"code":0,"data":{"topic_card_list":{"has_more":true,"offset":"topic-next","items":[{"dynamic_card_item":$DYNAMIC}]}}}""",
+            """{"code":0,"data":{"topic_card_list":{"has_more":true,"offset":"topic-next","items":[{"dynamic_card_item":$DYNAMIC}],
+                "topic_sort_by_conf":{"show_sort_by":7,"all_sort_by":[{"sort_by":7,"sort_name":"热门"},
+                    {"sort_by":2,"sort_name":"最新"},{"sort_by":-1,"sort_name":"无效"}]}}}}""",
         )
-        val page = fixture.source.load("topic", request("topic", mapOf("id" to "7"), mapOf("sort_by" to "1")))
+        val request = request("topic", mapOf("id" to "7"), mapOf("sort_by" to "1"))
+        val header = fixture.browse.loadSection(fixture.browse.sectionIds(request).single(), request)
+        val page = fixture.browse.load(request)
         assertEquals(2, fixture.requests.size)
         assertEquals(BiliEndpoints.topicTop, fixture.requests.first().url.newBuilder().query(null).build().toString())
         assertEquals("7", fixture.requests.first().url.queryParameter("topic_id"))
@@ -170,7 +176,10 @@ class BrowseDynamicSourceTest {
         assertEquals(BiliEndpoints.topicFeed, feed.url.encodedPath)
         assertEquals("1", feed.url.queryParameter("sort_by"))
         assertEquals("20", feed.url.queryParameter("page_size"))
-        assertEquals("7", page.header!!.id)
+        assertEquals("7", header.items.single().id)
+        assertEquals("测试话题", header.items.single().title)
+        assertEquals(7, page.topicSortBy)
+        assertEquals(listOf("7" to "热门", "2" to "最新"), page.topicSortOptions)
         assertEquals("topic-next", page.cursor["offset"])
         assertTrue(page.hasMore)
     }
@@ -181,6 +190,7 @@ class BrowseDynamicSourceTest {
         assertEquals(BiliEndpoints.dynTopicRcmd, recommended.requests.single().url.encodedPath)
         assertEquals("25", recommended.requests.single().url.queryParameter("page_size"))
         assertEquals("topic", first.items.single().destination)
+        assertEquals(mapOf("id" to "7", "name" to "话题"), first.items.single().arguments)
 
         val searched = Fixture(
             """{"code":0,"data":{"topic_items":[{"id":8,"name":"结果"}],"page_info":{"has_more":true}}}""",

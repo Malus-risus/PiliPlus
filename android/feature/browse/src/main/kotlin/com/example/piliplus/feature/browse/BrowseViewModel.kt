@@ -371,9 +371,13 @@ open class BrowseViewModel(
                         rootText = if (append) old.rootText else result.rootText,
                         removedReplies = if (route != "replyDetail") emptyList() else
                             (if (append) old.removedReplies else emptyList()) + result.removedReplies.map(::snapshotBrowseItem),
-                        filters = result.replySort?.let { sort ->
-                            old.filters + ((if (route == "replyDetail") "threadSort" else "sort") to sort.toString())
-                        } ?: old.filters,
+                        topicSortOptions = result.topicSortOptions.toList(),
+                        filters = when {
+                            route == "topic" -> old.filters + ("sort_by" to result.topicSortBy.toString())
+                            result.replySort != null -> old.filters +
+                                ((if (route == "replyDetail") "threadSort" else "sort") to result.replySort.toString())
+                            else -> old.filters
+                        },
                         hasMore = if (folded) old.hasMore else !reachedCount && result.hasMore &&
                             (result.endless || result.retainDuplicates || !noProgress),
                         sections = mergeSections(
@@ -554,6 +558,21 @@ open class BrowseViewModel(
     }
 
     private fun Exception.commentsClosed() = this is ApiException && (code == 12061 || code == 12002)
+
+    internal fun participateInTopic() {
+        if (route != "topic") return
+        if (currentMid == null || currentMid <= 0) {
+            mutableState.update { it.copy(notice = "账号未登录") }
+            return
+        }
+        val id = arguments.topicId()
+        if ((id.toLongOrNull() ?: 0) <= 0) {
+            mutableState.update { it.copy(notice = "话题标识格式错误") }
+            return
+        }
+        val name = state.value.topicHeader?.takeIf { it.id == id }?.title ?: arguments["name"].orEmpty()
+        mutableNavigation.value = "dynamicEditor" to mapOf("topicId" to id, "topicName" to name)
+    }
 
     internal fun editDynamic(item: BrowseItem) {
         val page = state.value

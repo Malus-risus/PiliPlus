@@ -254,6 +254,7 @@ fun BrowseScreen(
         }
     }
     val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
+    val topicDetail = normalized == "topic"
     val detail = normalized == "replyDetail"
     val mainReplies = normalized == "reply"
     val replies = detail || mainReplies
@@ -413,7 +414,13 @@ fun BrowseScreen(
             },
             snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
-                if (mainReplies && "sendReply" in vm.capabilities) {
+                if (topicDetail) {
+                    ExtendedFloatingActionButton(
+                        onClick = vm::participateInTopic,
+                        icon = { Icon(Icons.Outlined.Tag, null, Modifier.size(20.dp)) },
+                        text = { Text("参与话题") },
+                    )
+                } else if (mainReplies && "sendReply" in vm.capabilities) {
                     val slide by animateFloatAsState(if (listState.lastScrolledForward) 1f else 0f,
                         tween(100), label = "reply")
                     FloatingActionButton(onClick = { vm.openReplyEditor(null) },
@@ -432,7 +439,7 @@ fun BrowseScreen(
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
-                    if (normalized != "whisper" && normalized != "vote") BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
+                    if (normalized != "whisper" && normalized != "vote" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
                         showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic,
                         listState.takeIf { pickingTopic }) { prompt = it }
                     if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -454,7 +461,7 @@ fun BrowseScreen(
                                 InboxFeeds(state.feedUnread, vm, navigate)
                             }
                             if (hasReplyPreamble) item(key = "reply-preamble") { replyPreamble?.invoke() }
-                            state.header?.let { header ->
+                            (if (topicDetail) state.topicHeader else state.header)?.let { header ->
                                 if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
                                         stickyHeader(key = "header") {
@@ -464,6 +471,15 @@ fun BrowseScreen(
                                 } else {
                                     item(key = "header") {
                                         BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                                    }
+                                }
+                            }
+                            if (topicDetail && state.topicSortOptions.isNotEmpty()) {
+                                stickyHeader(key = "topic-sort") {
+                                    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                                        FilterRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) {
+                                            vm.filters(mapOf("sort_by" to it))
+                                        }
                                     }
                                 }
                             }
@@ -613,7 +629,7 @@ fun BrowseScreen(
                                 }
                             } else if (state.hasMore && !state.loading && state.error == null) {
                                 item(key = "more") {
-                                    if (pickingTopic && state.items.isNotEmpty()) {
+                                    if ((pickingTopic || topicDetail) && state.items.isNotEmpty()) {
                                         LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
                                     } else OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
                                 }
@@ -624,7 +640,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                        if (weekly || normalized == "whisper" || topicDetail || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -945,7 +961,7 @@ private fun BrowseControls(
             "following" to "关注", "fans" to "粉丝", "followGroups" to "分组",
         )
         "message", "whisperDetail" -> listOf("message" to "消息", "whisper" to "私信")
-        "dynamic", "topic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
+        "dynamic", "topicSearch" -> listOf("dynamic" to "动态", "topicSearch" to "发现话题", "dynamicEditor" to "发布")
         else -> emptyList()
     }
     if (showRouteLinks && links.isNotEmpty()) LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -982,7 +998,6 @@ private fun BrowseControls(
         "message" -> FilterRow(state.filters["type"] ?: "reply", listOf(
             "reply" to "回复我的", "at" to "@我", "like" to "收到的赞", "sys" to "系统通知",
         )) { if (it == "sys") navigate("/sysMsg", emptyMap()) else vm.filters(mapOf("type" to it)) }
-        "topic" -> FilterRow(state.filters["sort_by"] ?: "0", listOf("0" to "推荐", "1" to "最新")) { vm.filters(mapOf("sort_by" to it)) }
     }
     if (showTopBar || showRefreshControl || route == "followGroups") Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showTopBar) {

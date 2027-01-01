@@ -149,6 +149,9 @@ internal fun BrowseItem.canVote(nowSeconds: Long) =
     kind == BrowseKind.Vote && myVotes.isEmpty() && raw.number("end_time") > nowSeconds &&
         raw.number("choice_cnt", 1) > 0
 
+internal fun Map<String, String>.topicId() =
+    firstText(get("id").orEmpty(), get("topicId").orEmpty(), get("topic_id").orEmpty()).trim()
+
 internal class BrowseDynamicSource(private val repository: BiliRepository) {
     val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
     val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote")
@@ -225,13 +228,11 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     }
 
     private suspend fun loadTopic(request: BrowseRequest): BrowsePage {
-        val args = request.arguments
-        val topicId = firstText(args["id"].orEmpty(), args["topicId"].orEmpty(), args["topic_id"].orEmpty()).trim()
+        val topicId = request.arguments.topicId()
         require(topicId.isNotBlank()) { "话题标识缺失" }
         val sortBy = request.parameters["sort_by"]?.trim().orEmpty().ifBlank { "0" }
             .toIntOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException("无效的排序方式")
         val offset = request.cursor["offset"].orEmpty().trim()
-        val header = if (request.page == 1 && offset.isBlank()) loadTopicTop(topicId) else null
         val parameters = buildMap<String, Any?> {
             put("topic_id", topicId)
             put("sort_by", sortBy)
@@ -242,15 +243,25 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val data = repository.api.get(BiliEndpoints.topicFeed, parameters)
         val list = when (val value = data["topic_card_list"]) {
-            null, JsonNull -> return BrowsePage(emptyList(), header = header)
+            null, JsonNull -> return BrowsePage(emptyList())
             is JsonObject -> value
             else -> throw ApiException(-32700, "浏览响应 topic_card_list 格式错误", data)
         }
         val items = BrowseParsers.objects(list, "items").mapNotNull(::topicFeedItem)
-        return BrowsePaging.page(list, items, request.page, previousCursor = request.cursor).copy(header = header)
+        val sort = list.obj("topic_sort_by_conf")
+        val options = sort.list("all_sort_by").mapNotNull { option ->
+            val value = option.str("sort_by").toIntOrNull()?.takeIf { it >= 0 } ?: return@mapNotNull null
+            val label = option.str("sort_name").takeIf(String::isNotBlank) ?: return@mapNotNull null
+            value.toString() to label
+        }
+        return BrowsePaging.page(list, items, request.page, previousCursor = request.cursor).copy(
+            topicSortBy = sort.str("show_sort_by").toIntOrNull()?.takeIf { it >= 0 } ?: 0,
+            topicSortOptions = options,
+        )
     }
 
-    private suspend fun loadTopicTop(topicId: String): BrowseItem? {
+    suspend fun loadTopicTop(topicId: String): BrowseItem? {
+        require(topicId.isNotBlank()) { "话题标识缺失" }
         val data = repository.api.get(BiliEndpoints.topicTop, mapOf("topic_id" to topicId, "source" to "Web"))
         val details = when (val value = data["top_details"]) {
             null, JsonNull -> return null
@@ -258,7 +269,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             else -> throw ApiException(-32700, "浏览响应 top_details 格式错误", data)
         }
         val topic = details["topic_item"] as? JsonObject ?: return null
-        return BrowseParsers.topic(topic)
+        return BrowseParsers.topic(topic).copy(destination = null)
     }
 
     private fun topicFeedItem(entry: JsonObject): BrowseItem? {
