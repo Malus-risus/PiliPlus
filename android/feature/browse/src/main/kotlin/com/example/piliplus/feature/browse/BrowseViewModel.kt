@@ -452,7 +452,8 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (route == "topic" || folder || route == "favorite" || route == "blacklist" || route == "later" ||
+                val dynamicList = route == "dynamic" || route == "topic"
+                if (append && (dynamicList || folder || route == "favorite" || route == "blacklist" || route == "later" ||
                         route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
@@ -463,15 +464,15 @@ open class BrowseViewModel(
                     resumeThreadOnRetry = append && state.value.fetchingThread
                     val disabled = !append && replies && failure.commentsClosed()
                     // CommonListController replaces the list with an error only on a failed refresh.
-                    val replaceList = !append && (systemNotices || route in setOf(
-                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome", "topic",
+                    val replaceList = !append && (dynamicList || systemNotices || route in setOf(
+                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
                     ))
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
                             rootText = if (disabled) failure.message else it.rootText,
                             items = if (replaceList || folder) emptyList() else it.items,
-                            hasMore = !folder && route != "liveHome" && route != "topic" && it.hasMore,
+                            hasMore = !folder && route != "liveHome" && !dynamicList && it.hasMore,
                             sections = if (route == "liveHome") it.sections.filterNot { section -> section.id == "liveTags" } else it.sections,
                             liveSelectionVersion = it.liveSelectionVersion + if (liveSelection) 1 else 0,
                             header = if (replaceList) null else it.header,

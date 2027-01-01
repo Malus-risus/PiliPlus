@@ -1146,6 +1146,31 @@ class BrowseViewModelTest {
         assertEquals(listOf("1", "1", "2", "3"), page.state.value.items.map { it.id })
     }
 
+    @Test fun publicationAfterFailedFeedRefreshDoesNotRestoreOldRowsOrTheirCursor() = runTest(dispatcher) {
+        var reads = 0
+        val page = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (++reads > 1) error("加载失败")
+                return BrowsePage(listOf(BrowseItem("old", "旧动态")), mapOf("offset" to "next"), true)
+            }
+        }, route = "dynamic")
+        runCurrent()
+        page.loadMore()
+        runCurrent()
+        assertNull(page.state.value.error)
+        assertEquals("old", page.state.value.items.single().id)
+        assertEquals("next", page.state.value.cursor["offset"])
+        page.refresh()
+        runCurrent()
+        assertEquals("加载失败", page.state.value.error)
+        val posted = listOf(BrowseItem("new", "新动态"))
+        assertTrue(page.insertPublishedDynamics(42L, posted))
+        assertEquals(posted, page.state.value.items)
+        assertNull(page.state.value.error)
+        assertFalse(page.state.value.hasMore)
+        assertTrue(page.state.value.cursor.isEmpty())
+    }
+
     @Test fun publishedDynamicsWaitForTheAllTabAndKeepRepeatedRowsThroughPaging() = runTest(dispatcher) {
         val cursor = mapOf("offset" to "next")
         val older = BrowseItem("2", "旧标题")

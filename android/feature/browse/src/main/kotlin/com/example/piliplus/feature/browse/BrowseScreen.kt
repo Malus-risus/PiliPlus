@@ -257,10 +257,11 @@ fun BrowseScreen(
     }
     val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
     val topicDetail = normalized == "topic"
+    val dynamicList = topicDetail || normalized == "dynamic"
     val topicHeader = state.topicTop?.takeIf { it.error == null }?.items?.singleOrNull()
-    if (topicDetail) LoadMoreAtLastRow(state, vm, listState,
+    if (dynamicList) LoadMoreAtLastRow(state, vm, listState,
         lastKey = state.items.lastOrNull()?.let { browseRowKey(state.items.lastIndex, it) })
-    fun reloadTopic(sort: String? = null) {
+    fun reloadDynamicList(sort: String? = null) {
         val sortIndex = if (topicHeader == null) 0 else 1
         if (listState.firstVisibleItemIndex >= sortIndex) listState.requestScrollToItem(sortIndex)
         if (sort == null) vm.refresh(clear = true) else vm.filters(mapOf("sort_by" to sort))
@@ -443,9 +444,9 @@ fun BrowseScreen(
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
                     if (normalized != "whisper" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
-                        showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic,
+                        showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic && !dynamicList,
                         listState.takeIf { pickingTopic }) { prompt = it }
-                    if (!homeFeed && !replies && !topicDetail && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!homeFeed && !replies && !dynamicList && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
                         BrowseFeedList(normalized, state, vm, navigate, listState,
                             Modifier.weight(1f).nestedScroll(scrollConnection),
@@ -457,8 +458,8 @@ fun BrowseScreen(
                         val list: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
                             modifier = listModifier.nestedScroll(scrollConnection),
                             state = listState,
-                            contentPadding = PaddingValues(if (replies || topicDetail || normalized == "whisper") 0.dp else 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (replies || topicDetail) 0.dp else 10.dp),
+                            contentPadding = PaddingValues(if (replies || dynamicList || normalized == "whisper") 0.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (replies || dynamicList) 0.dp else 10.dp),
                         ) {
                             if (normalized == "whisper") item(key = "inbox-feeds") {
                                 InboxFeeds(state.feedUnread, vm, navigate)
@@ -480,7 +481,7 @@ fun BrowseScreen(
                             if (topicDetail && state.topicSortOptions.isNotEmpty()) {
                                 // Anchoring the old first key would scroll a late header out of view.
                                 stickyHeader(key = if (topicHeader == null) "topic-sort-first" else "topic-sort") {
-                                    TopicSortRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) { reloadTopic(it) }
+                                    TopicSortRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) { reloadDynamicList(it) }
                                 }
                             }
                             if (threadRoot != null) {
@@ -506,9 +507,9 @@ fun BrowseScreen(
                             if (replies && state.loading && state.items.isEmpty()) {
                                 items(if (detail) 8 else if (videoReplies) 5 else if (articleReplies) 12 else 10) { VideoReplySkeleton() }
                             }
-                            if (topicDetail && state.items.isEmpty()) {
+                            if (dynamicList && state.items.isEmpty()) {
                                 if (state.loading) items(10) { BrowseFeedSkeleton(false, Modifier, "dynamic") }
-                                else item(key = "topic-error") { BrowseFeedError(state.error) { reloadTopic() } }
+                                else item(key = "dynamic-error") { BrowseFeedError(state.error) { reloadDynamicList() } }
                             } else state.error?.let { error ->
                                 item(key = "error") {
                                     OutlinedCard(Modifier.fillMaxWidth()) {
@@ -519,7 +520,7 @@ fun BrowseScreen(
                                     }
                                 }
                             }
-                            if (!topicDetail && state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
+                            if (!dynamicList && state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
                                 item(key = "empty") {
                                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(if (replies) "还没有评论" else "暂无内容", style = MaterialTheme.typography.titleMedium)
@@ -594,7 +595,7 @@ fun BrowseScreen(
                                     ) { prompt = it }
                                 }
                             }
-                            if (topicDetail) return@LazyColumn
+                            if (dynamicList) return@LazyColumn
                             if (replies) {
                                 if (!state.loading && state.error == null && state.foldToken != null) {
                                     item(key = "folded-replies") {
@@ -634,7 +635,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || topicDetail || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                        if (weekly || normalized == "whisper" || dynamicList || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
