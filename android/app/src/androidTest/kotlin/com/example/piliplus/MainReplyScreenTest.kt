@@ -255,8 +255,14 @@ class MainReplyScreenTest {
     }
 
     @Test fun resumingRestoresTheReplyKeyboardOnlyWhenItsPanelIsSelected() {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            check(chain.request().url.encodedPath == BiliEndpoints.dynMention)
+            val body = """{"code":0,"data":{"groups":[{"group_name":"关注","items":[{"uid":"42","name":"名字"}]}]}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
         show(mapOf("oid" to "123", "type" to "1"), videoReplies = true,
-            frame = { error("No capture requested") }) { BrowsePage(emptyList()) }
+            frame = { error("No capture requested") }, api = BiliApiClient(client = client)) { BrowsePage(emptyList()) }
         compose.onNodeWithContentDescription("发表评论").performTouchInput { click() }
         awaitKeyboard(true)
         val input = compose.onNode(hasSetTextAction())
@@ -280,6 +286,18 @@ class MainReplyScreenTest {
         awaitKeyboard(true)
         compose.onNode(hasSetTextAction() and isFocused()).assertTextEquals("恢复输入")
         compose.onNodeWithText("发送").assertIsEnabled()
+
+        compose.openEditorPanel(compose.onNodeWithContentDescription("更多"))
+        for (choose in listOf(false, true)) {
+            compose.tapEditorTarget(compose.onNodeWithContentDescription("@"), withIme = false)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("名字").fetchSemanticsNodes().size == 1 }
+            if (choose) compose.tapEditorTarget(compose.onNodeWithText("名字"), withIme = false)
+            else InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(5_000) { compose.onAllNodesWithText("名字").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText("视频截图").assertIsDisplayed()
+            awaitKeyboard(false)
+            input.assertIsNotFocused().assertTextEquals(if (choose) "恢复输入@名字 " else "恢复输入")
+        }
     }
 
     @Test fun framePreviewKeepsDraftAndOnlyTextEnablesSend() {

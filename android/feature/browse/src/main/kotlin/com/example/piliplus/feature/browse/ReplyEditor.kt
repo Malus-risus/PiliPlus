@@ -79,7 +79,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
-private enum class ReplyPanel { Keyboard, Emote, More, Mention, Search }
+private enum class ReplyPanel { Keyboard, Emote, More, Search }
 internal const val REPLY_IMAGE_PLACEHOLDER = "\uFFFC"
 private val replyEmoteSize = 22.dp
 private val replyEmotePadding = 2.dp
@@ -149,7 +149,7 @@ internal fun ReplyEditor(
             vm.replyNotice(result.data?.let { UCrop.getError(it) }?.message ?: "裁剪失败")
         }
     }
-    var typedAt by remember { mutableStateOf(false) }
+    var mentionFromTyping by remember { mutableStateOf<Boolean?>(null) }
     val mentionScroll = rememberLazyListState()
     fun toggle(target: ReplyPanel) {
         panel = if (panel == target) ReplyPanel.Keyboard else target
@@ -165,7 +165,8 @@ internal fun ReplyEditor(
         val panelFocus = remember(panel) {
             if (panel == ReplyPanel.More || panel == ReplyPanel.Emote) FocusRequester() else null
         }
-        PublishKeyboardEffect(focus, panelFocus, showKeyboard = panel == ReplyPanel.Keyboard, pickerOpen = panel == ReplyPanel.Mention)
+        val mentionOpen = mentionFromTyping != null
+        PublishKeyboardEffect(focus, panelFocus, showKeyboard = panel == ReplyPanel.Keyboard && !mentionOpen, pickerOpen = mentionOpen)
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
             vm.closeReplyEditor()
         }.safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
@@ -175,14 +176,13 @@ internal fun ReplyEditor(
                 Column {
                     val hint = state.rootText?.takeIf { "可发" in it || "可见" in it } ?: "输入回复内容"
                     ReplyInput(draft, hint, focus, !state.busy, onFocused = {
-                        if (panel == ReplyPanel.More || panel == ReplyPanel.Emote) panel = ReplyPanel.Keyboard
+                        if (!mentionOpen && panelFocus != null) panel = ReplyPanel.Keyboard
                     }) { next ->
                         vm.changeReply(next)
                         val cursor = next.value.selection.end
                         if (next.value.text.length == draft.value.text.length + 1 &&
                             next.value.text.getOrNull(cursor - 1) == '@') {
-                            typedAt = true
-                            panel = ReplyPanel.Mention
+                            mentionFromTyping = true
                         }
                     }
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = .1f))
@@ -196,10 +196,7 @@ internal fun ReplyEditor(
                             }
                             if (item == null) ReplyPictureButton(draft.pictures,
                                 { vm.changeReply(draft.copy(pictures = it)) }, vm::replyNotice)
-                            ToolbarButton("@", Icons.Default.AlternateEmail) {
-                                typedAt = false
-                                panel = ReplyPanel.Mention
-                            }
+                            ToolbarButton("@", Icons.Default.AlternateEmail) { mentionFromTyping = false }
                             ToolbarButton("公式", Icons.Default.Functions, draft.blocks.any { it.formula }) {
                                 vm.changeReply(draft.toggleFormulas(vm::replyNotice))
                             }
@@ -247,17 +244,16 @@ internal fun ReplyEditor(
                 }
             }
         }
-        if (panel == ReplyPanel.Mention) {
+        mentionFromTyping?.let { typedAt ->
             val top = item?.let {
                 val mid = it.raw.number("mid", it.raw.obj("member").number("mid"))
                 if (mid > 0L) ReplyMention(it.title, mid, it.cover) else null
             } ?: args["uploaderMid"]?.toLongOrNull()?.let {
                 ReplyMention(args["uploaderName"].orEmpty(), it, args["uploaderFace"].orEmpty())
             }
-            ReplyMentionPicker(api, editorOwner, top, mentionScroll, { panel = ReplyPanel.Keyboard }) { users ->
+            ReplyMentionPicker(api, editorOwner, top, mentionScroll, { mentionFromTyping = null }) { users ->
                 vm.changeReply(draft.insertMentions(users, typedAt))
-                typedAt = false
-                panel = ReplyPanel.Keyboard
+                mentionFromTyping = null
             }
         }
         if (panel == ReplyPanel.Search && settings != null && oid != null) {
