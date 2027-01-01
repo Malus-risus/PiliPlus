@@ -48,6 +48,12 @@ open class BrowseViewModel(
     internal val replyReport = ReplyReportState()
     private val mutableEditor = MutableStateFlow<ReplyDraft?>(null)
     internal val editor = mutableEditor.asStateFlow()
+    internal val originalPictures = try {
+        if (route == "dynamicEditor" && !arguments["id"].isNullOrBlank()) editPictures(arguments["editPics"])
+        else emptyList()
+    } catch (_: IllegalArgumentException) {
+        null
+    }
     val state: StateFlow<BrowseState> = mutableState.asStateFlow()
     val capabilities: Set<String> get() = source.capabilities
     val preferences: BrowsePreferences get() = source.preferences
@@ -550,6 +556,8 @@ open class BrowseViewModel(
                 if (generation == version && state.value.items.any { it === item }) {
                     mutableNavigation.value = "dynamicEditor" to item.dynamicEditArgs(closed)
                 }
+            } catch (failure: IllegalArgumentException) {
+                mutableState.update { it.copy(notice = failure.message) }
             } finally {
                 mutableState.update { it.copy(busy = false) }
             }
@@ -730,6 +738,13 @@ open class BrowseViewModel(
 
     internal fun removeVote() {
         mutableState.update { if (it.busy) it else it.copy(attachedVote = null) }
+    }
+
+    internal fun publishDynamic(values: Map<String, String>, retained: List<Int>) {
+        val pictures = originalPictures ?: return
+        val fields = if (pictures.isEmpty()) values else values +
+            ("editPics" to JsonArray(pictures.filterIndexed { index, _ -> index in retained }).toString())
+        perform("publishDynamic", values = fields)
     }
 
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {

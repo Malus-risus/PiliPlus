@@ -427,6 +427,47 @@ class BrowseDynamicSourceTest {
         }
     }
 
+    @Test fun opusEditKeepsRemotePicturesInOrderUntilExplicitRemovalAndRepostStillWins() = runBlocking {
+        val item = BrowseParsers.dynamic(Json.parseToJsonElement("""
+            {"id_str":"52","modules":{"module_dynamic":{"major":{"opus":{"summary":{"text":"配文"},"pics":[
+              {"url":"https://example.org/p","width":80,"height":"40","size":1.25,"src":"unused"},
+              {"url":"https://example.org/p","width":20,"height":10}
+            ]}}}}}
+        """).jsonObject)
+        val args = item.dynamicEditArgs(false)
+        val original = editPictures(args["editPics"])
+        assertEquals(Json.parseToJsonElement("""[
+            {"img_src":"https://example.org/p","img_width":80,"img_height":40,"img_size":1.25},
+            {"img_src":"https://example.org/p","img_width":20,"img_height":10,"img_size":null}
+        ]"""), JsonArray(original))
+        suspend fun send(values: Map<String, String>, repost: Boolean = false): JsonObject {
+            val fixture = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
+            fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor",
+                if (repost) args + ("repostId" to "51") else args, values = values, currentMid = 42L))
+            assertEquals(listOf("/x/web-interface/nav", BiliEndpoints.editDyn), fixture.requests.map { it.url.encodedPath })
+            return json(fixture.requests.last()).obj("dyn_req")
+        }
+        val unchanged = send(emptyMap())
+        assertEquals(2L, unchanged.number("scene"))
+        assertEquals(original, unchanged.list("pics"))
+        val partial = send(mapOf("editPics" to JsonArray(original.drop(1)).toString()), repost = true)
+        assertEquals(4L, partial.number("scene"))
+        assertEquals(original.drop(1), partial.list("pics"))
+        val cleared = send(mapOf("editPics" to "[]"))
+        assertEquals(1L, cleared.number("scene"))
+        assertFalse("pics" in cleared)
+    }
+
+    @Test fun invalidEditPictureCannotSilentlyTurnAnEditIntoPlainText() = runBlocking {
+        val fixture = Fixture()
+        for (bad in listOf("[null]", "{}", """[{"img_src":"file:///image.png"}]""")) {
+            val action = BrowseAction("publishDynamic", "dynamicEditor",
+                mapOf("id" to "52", "text" to "正文", "editPics" to bad), currentMid = 42L)
+            assertTrue(runCatching { fixture.source.perform(action) }.exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(fixture.requests.isEmpty())
+    }
+
     private fun folder(attr: Int = 2) = BrowseItem(
         "321", "收藏夹名称", kind = BrowseKind.Text,
         raw = Json.parseToJsonElement("""{"id":321,"attr":$attr,"mid":99}""").jsonObject,

@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -38,6 +39,18 @@ internal fun BrowseItem.dynamicEditArgs(commentsClosed: Boolean): Map<String, St
     put("text", if (nodes.isNotEmpty() && nodes.all { "orig_text" in it }) nodes.joinToString("") { it.str("orig_text") }
         else desc.str("text", summary.str("text")))
     put("title", opus.str("title"))
+    opus.at("pics")?.let { pics ->
+        require(pics is JsonArray) { "动态图片数据无效" }
+        if (pics.isNotEmpty()) put("editPics", JsonArray(pics.map { picture ->
+            require(picture is JsonObject && replyImage(picture.str("url")) != null) { "动态图片地址无效" }
+            buildJsonObject {
+                put("img_src", picture.str("url"))
+                put("img_width", picture.str("width").toIntOrNull())
+                put("img_height", picture.str("height").toIntOrNull())
+                put("img_size", picture.at("size") as? JsonPrimitive ?: JsonNull)
+            }
+        }).toString())
+    }
     raw.textAt("orig", "id_str").takeIf { it.isNotBlank() }?.let { put("repostId", it) }
     val topic = dynamic.obj("topic")
     if (topic.number("id") > 0 && topic.str("name").isNotEmpty()) {
@@ -46,6 +59,21 @@ internal fun BrowseItem.dynamicEditArgs(commentsClosed: Boolean): Map<String, St
     }
     if (modules.textAt("module_author", "icon_badge", "text").isNotEmpty()) put("private", "1")
     if (commentsClosed) put("closeComments", "1")
+}
+
+internal fun editPictures(encoded: String?): List<JsonObject> {
+    if (encoded.isNullOrEmpty()) return emptyList()
+    val pictures = Json.parseToJsonElement(encoded)
+    require(pictures is JsonArray)
+    return pictures.map { picture ->
+        require(picture is JsonObject && replyImage(picture.str("img_src")) != null)
+        require(picture.keys.all { it in setOf("img_src", "img_width", "img_height", "img_size") })
+        for (key in listOf("img_width", "img_height", "img_size")) {
+            val number = picture.at(key) ?: continue
+            require(number is JsonPrimitive && !number.isString && number.content.toDoubleOrNull()?.isFinite() == true)
+        }
+        picture
+    }
 }
 
 internal val BrowseItem.myVotes: List<String>
@@ -485,17 +513,15 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val privatePost = parseFlag(pick(action, "private", "privatePost", "private_pub"), "无效的可见范围")
         val closeComments = parseFlag(pick(action, "closeComments", "close_comment"), "无效的评论设置")
         val editId = pick(action, "id", "dynId", "dyn_id").trim().takeIf(String::isNotBlank)
+        val pictures = if (editId == null) emptyList() else editPictures(pick(action, "editPics"))
         val repostId = pick(action, "repostId", "repost_id", "dynIdStr").trim().takeIf(String::isNotBlank)
         val rid = pick(action, "rid", "ridStr").trim().takeIf(String::isNotBlank)
         val dynType = pick(action, "dynType", "dyn_type")
-        val scene = if (editId != null) {
-            if (repostId != null) 4 else 1
-        } else if (rid != null) {
-            5
-        } else if (repostId != null) {
-            4
-        } else {
-            1
+        val scene = when {
+            editId == null && rid != null -> 5
+            repostId != null -> 4
+            pictures.isNotEmpty() -> 2
+            else -> 1
         }
         val uploadId = "${if (editId == null && rid != null) 0 else mid}_" +
             "${System.currentTimeMillis() / 1000}_${ThreadLocalRandom.current().nextInt(1000, 10000)}"
@@ -503,7 +529,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             text = text, title = title, topicId = topicId, topicName = topicName, voteId = voteId,
             voteTitle = voteTitle, privatePost = privatePost, closeComments = closeComments, scene = scene, uploadId = uploadId,
             dynId = editId, repostId = repostId, rid = rid, dynType = dynType, edit = editId != null,
-            share = share,
+            share = share, pictures = pictures,
         )
         if (share != null) {
             val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
@@ -554,6 +580,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         text: String, title: String, topicId: String, topicName: String, voteId: String,
         voteTitle: String, privatePost: Boolean, closeComments: Boolean, scene: Int, uploadId: String,
         dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean, share: ReplyDraft?,
+        pictures: List<JsonObject>,
     ): JsonObject = buildJsonObject {
         val contents = if (share != null) shareContents(share) else buildList<JsonObject> {
             add(buildJsonObject {
@@ -601,6 +628,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             put("content", content)
             if (share == null || privatePost || closeComments) put("option", option)
             put("scene", JsonPrimitive(scene))
+            if (pictures.isNotEmpty()) put("pics", JsonArray(pictures))
             put("attach_card", JsonNull)
             put("upload_id", uploadId)
             put("meta", meta)

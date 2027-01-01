@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListState
@@ -1200,6 +1202,15 @@ private fun DynamicEditor(
     var addingVote by rememberSaveable(vote) { mutableStateOf(false) }
     var privatePost by rememberSaveable { mutableStateOf(args["private"] == "1") }
     var closeComments by rememberSaveable { mutableStateOf(args["closeComments"] == "1") }
+    val pictures = vm.originalPictures
+    if (pictures == null) {
+        Text("动态图片数据无效", modifier, color = MaterialTheme.colorScheme.error)
+        return
+    }
+    var retained by rememberSaveable(vm) { mutableStateOf(pictures.indices.toList()) }
+    val images = remember(retained, pictures) { retained.map { secureImage(pictures[it].str("img_src")) } }
+    var preview by remember { mutableStateOf<Int?>(null) }
+    preview?.let { BrowseImagePreview(images, it) { preview = null } }
     if (addingVote && vote == null) {
         ActionDialog(
             ActionPrompt("createVote", "创建投票", fields = listOf("title" to "投票标题", "options" to "选项（每行一个）")),
@@ -1220,6 +1231,21 @@ private fun DynamicEditor(
         }
         item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题（可选）") }, singleLine = true) }
         item { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("分享你的想法") }, minLines = 6, maxLines = 15) }
+        if (images.isNotEmpty()) item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(images) { index, url ->
+                    val original = retained[index]
+                    val remove = { retained = retained - original }
+                    Box {
+                        AsyncImage(url, "图片 ${index + 1}", Modifier.height(100.dp).widthIn(min = 48.dp)
+                            .combinedClickable(onClick = { preview = index }, onLongClick = if (state.busy) null else remove))
+                        IconButton(remove, Modifier.align(Alignment.TopEnd), enabled = !state.busy) {
+                            Icon(Icons.Outlined.Close, "移除图片 ${index + 1}")
+                        }
+                    }
+                }
+            }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
@@ -1253,11 +1279,11 @@ private fun DynamicEditor(
         item {
             Button(
                 onClick = {
-                    vm.perform("publishDynamic", values = mapOf(
+                    vm.publishDynamic(mapOf(
                         "text" to text, "title" to title, "topicId" to topicId,
                         "topicName" to topicName,
                         "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
-                    ))
+                    ), retained)
                 },
                 enabled = text.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,
                 modifier = Modifier.fillMaxWidth(),
