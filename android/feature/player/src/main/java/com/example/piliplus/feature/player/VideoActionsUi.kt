@@ -150,7 +150,7 @@ internal fun VideoActionsDialogs(
     coinWithLike: Boolean,
     feedbackEnabled: Boolean,
     onCreateFavoriteFolder: (() -> Unit)?,
-    folderResult: String?,
+    folderResult: Map<String, String>?,
     onFolderResultConsumed: () -> Unit,
     onCoinWithLike: (Boolean) -> Unit,
 ) {
@@ -159,7 +159,7 @@ internal fun VideoActionsDialogs(
         state.folders != null, state.folderError, state.navError) {
         if (folderResult == null || !model.ownsMain()) return@LaunchedEffect
         val pending = draft
-        if (pending != null && !model.applyCreatedFolder(folderResult, pending)) return@LaunchedEffect
+        if (pending != null && !model.applyCreatedFolder(folderResult["folder"], pending)) return@LaunchedEffect
         draft = null
         onFolderResultConsumed()
     }

@@ -72,7 +72,7 @@ fun AudioScreen(
     ownsMain: () -> Boolean = { true },
     folderOwner: String? = accountId,
     onCreateFavoriteFolder: (() -> Unit)? = null,
-    folderResult: String? = null,
+    folderResult: Map<String, String>? = null,
     onFolderResultConsumed: () -> Unit = {},
     shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
 ) {

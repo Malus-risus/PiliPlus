@@ -48,12 +48,12 @@ internal data class FavoriteDraft(
 
     fun matches(state: VideoActionsState) = targets(state) && mid == state.accountMid
 
-    fun restore(state: VideoActionsState, raw: String): VideoActionsState {
+    fun restore(state: VideoActionsState, raw: String?): VideoActionsState {
         if (!matches(state)) return state
         var restored = state
         for (id in added - state.selectedFolderIds) restored = restored.toggleFavoriteFolder(id)
         for (id in removed.intersect(state.selectedFolderIds)) restored = restored.toggleFavoriteFolder(id)
-        return restored.withCreatedFolder(raw)
+        return if (raw == null) restored else restored.withCreatedFolder(raw)
     }
 }
 
@@ -325,7 +325,7 @@ internal class VideoActionsViewModel(
     }
 
     // Consume a return only after restoring it or establishing that it belongs elsewhere.
-    fun applyCreatedFolder(raw: String, draft: FavoriteDraft): Boolean {
+    fun applyCreatedFolder(raw: String?, draft: FavoriteDraft): Boolean {
         val current = state.value
         if (!ownsMain() || current.loading || current.busy) return false
         if (!draft.targets(current)) return true

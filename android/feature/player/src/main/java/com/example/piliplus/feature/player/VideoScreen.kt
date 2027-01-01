@@ -114,7 +114,7 @@ fun VideoScreen(
     onNotice: (String) -> Unit = {},
     accountId: String? = null,
     onCreateFavoriteFolder: (() -> Unit)? = null,
-    folderResult: String? = null,
+    folderResult: Map<String, String>? = null,
     onFolderResultConsumed: () -> Unit = {},
     seasonAccounts: SeasonAccounts = SeasonAccounts(accountId, accountId),
     folderOwner: String? = seasonAccounts.mainKey,

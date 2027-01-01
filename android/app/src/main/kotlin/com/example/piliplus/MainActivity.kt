@@ -317,9 +317,32 @@ internal fun PiliPlusApp(
             else rootPager.snapToPage(index)
         }
     }
+    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
+    val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
+    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
+    val mainKey = main?.roleKey ?: graph.sessions.guestMainKey
+    // Keep an in-progress picker across process recreation, but retire it on every live MAIN change.
+    val folderOwner = "${main?.id}:${rememberSaveable(mainKey) { mainKey }}"
+    var folderResults by rememberSaveable(folderOwner) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
+    fun pop(stack: MutableList<NavKey>, result: Map<String, String> = emptyMap()) {
+        val route = stack.last() as? AppRoute
+        val caller = stack[stack.lastIndex - 1] as? AppRoute
+        if (caller != null) {
+            // An empty return restores the media picker without inventing a new folder.
+            val picker = route?.name == "createFav" && route.mainOwnerKey == folderOwner &&
+                caller.name in setOf("video", "audio")
+            val browse = result.isNotEmpty() && (caller.name == "favorite" ||
+                route?.name == "createFav" && caller.name == "favoriteFolder")
+            if (picker || browse) {
+                if (!graph.sessions.ownsPage(mainKey)) return
+                folderResults = folderResults + ("$folderOwner:${caller.instanceId}" to result)
+            }
+        }
+        stack.removeAt(stack.lastIndex)
+    }
     val back: () -> Unit = {
         if (backStack.size > 1) {
-            backStack.removeAt(backStack.lastIndex)
+            pop(backStack)
         } else when (rootBackAction(navigation.rootIds, selectedTab.id, preferences.directExitOnBack)) {
             RootBackAction.FIRST_TAB -> {
                 select(tabs.first())
@@ -330,12 +353,6 @@ internal fun PiliPlusApp(
             )
         }
     }
-    val account by graph.sessions.currentAccount.collectAsStateWithLifecycle()
-    val roles by graph.sessions.roleAccounts.collectAsStateWithLifecycle()
-    val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
-    val mainKey = main?.roleKey ?: graph.sessions.guestMainKey
-    // Keep an in-progress picker across process recreation, but retire it on every live MAIN change.
-    val folderOwner = "${main?.id}:${rememberSaveable(mainKey) { mainKey }}"
     LaunchedEffect(main?.roleKey) {
         stacks.forEach { stack -> stack.removeAll { it is AppRoute && it.expiredForMain(main?.roleKey) } }
     }
@@ -372,7 +389,6 @@ internal fun PiliPlusApp(
             graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }?.roleKey == mainKey
         }
     }
-    var folderResults by rememberSaveable(folderOwner) { mutableStateOf(emptyMap<String, Map<String, String>>()) }
     // Each configured root keeps its own decorated stack while another root is displayed.
     val entries = RootTab.entries.map { tab ->
         key(tab.id) {
@@ -388,13 +404,7 @@ internal fun PiliPlusApp(
                         val resultKey = "$folderOwner:${route.instanceId}"
                         fun returnFolder(result: Map<String, String>) {
                             if (stack.lastOrNull() != route || stack.size < 2) return
-                            if (result.isNotEmpty() && !graph.sessions.ownsPage(mainKey)) return
-                            val caller = stack[stack.lastIndex - 1] as? AppRoute
-                            if (caller != null && result.isNotEmpty() && (caller.name == "favorite" ||
-                                route.name == "createFav" && caller.name in setOf("favoriteFolder", "video", "audio"))) {
-                                folderResults = folderResults + ("$folderOwner:${caller.instanceId}" to result)
-                            }
-                            stack.removeAt(stack.lastIndex)
+                            pop(stack, result)
                         }
                         val active = tab == selectedTab && stack.lastOrNull() == route
                         CompositionLocalProvider(LocalReplyReportPageActive provides active) {
@@ -792,7 +802,7 @@ private fun AppDestination(
                 },
                 courseImage = { url, modifier, avatar -> MineImage(url, images, modifier, avatar) },
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                folderResult = folderResult?.get("folder"),
+                folderResult = folderResult,
                 onFolderResultConsumed = onFolderResultConsumed,
                 onVideo = { navigate("video", mapOf("bvid" to it)) },
                 onUploader = { navigate("member", mapOf("mid" to it.toString())) },
@@ -866,7 +876,7 @@ private fun AppDestination(
                     ownsMain = ::isCurrentMain,
                     folderOwner = folderOwner,
                     onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                    folderResult = folderResult?.get("folder"),
+                    folderResult = folderResult,
                     onFolderResultConsumed = onFolderResultConsumed,
                 )
             } else if (bvid.isBlank()) PageNotice("音频", "此链接缺少受支持的视频编号", onBack)
@@ -880,7 +890,7 @@ private fun AppDestination(
                 ownsMain = ::isCurrentMain,
                 folderOwner = folderOwner,
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
-                folderResult = folderResult?.get("folder"),
+                folderResult = folderResult,
                 onFolderResultConsumed = onFolderResultConsumed,
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
             )
@@ -926,7 +936,7 @@ private fun AppDestination(
                 repository = remember(graph, replyRoleKey) { BiliRepository(mainApi(replyRoleKey)) },
                 owner = folderOwner,
                 mediaId = (args["mediaId"] ?: args["id"])?.toLongOrNull()?.takeIf { it > 0 },
-                onBack = onBack,
+                onBack = { onFolderSaved(null) },
                 onSaved = { if (isCurrentMain()) onFolderSaved(it) },
                 onNotice = { if (isCurrentMain()) feedback.showNotice(it) },
             )

@@ -303,6 +303,33 @@ class AudioListenerTest {
         }
     }
 
+    @Test fun unsavedFolderReturnReopensAuPickerWithOnlyDraftChanges() {
+        val page = listenerProto(4 to song(300, stat = null))
+        val item = auPage(ListenerMessage(page)).items.single()
+        withAuActions({ page }) { model, listener, calls ->
+            val draft = FavoriteDraft(42, 300, 12, setOf(8L), setOf(7L), "b")
+            model.bind("", item.oid, 1, item, listener)
+            val ready = model.state.first { !it.loading }
+            assertNull(ready.folders)
+            assertTrue(model.applyCreatedFolder(null, draft.copy(mid = 43)))
+            assertTrue(model.applyCreatedFolder(null, draft.copy(owner = "previous")))
+            assertEquals(ready, model.state.value)
+
+            assertFalse(model.applyCreatedFolder(null, draft))
+            assertEquals(setOf(7L), model.state.first { !it.busy }.selectedFolderIds)
+            assertTrue(model.applyCreatedFolder(null, draft))
+            val restored = model.state.value
+            assertEquals(listOf(7L, 8L), restored.folders.orEmpty().map { it.id })
+            assertEquals(setOf(8L), restored.selectedFolderIds)
+            assertTrue(model.applyCreatedFolder(null, draft))
+            assertEquals(restored, model.state.value)
+
+            model.dismissFavorites()
+            assertNull(model.state.first { !it.busy }.folders)
+            assertEquals(listOf("Playlist" to 300L, BiliEndpoints.favFolder.substringAfterLast('/') to 300L), calls)
+        }
+    }
+
     @Test fun restoredPickerRetriesFolderLookupAndConfirmsOnceWithoutAuStats() {
         val page = listenerProto(4 to song(300, stat = null))
         val item = auPage(ListenerMessage(page)).items.single()
