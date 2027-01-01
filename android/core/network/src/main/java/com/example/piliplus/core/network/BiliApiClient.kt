@@ -332,8 +332,12 @@ private object SessionCookieInterceptor : Interceptor {
     }
 }
 
-/** Remains cancellable until the entire response body is read, including slow media metadata. */
-private suspend fun Call.awaitBytes(): TransportResponse = suspendCancellableCoroutine { continuation ->
+private suspend fun Call.awaitBytes(): TransportResponse = awaitResponse {
+    TransportResponse(it.code, it.isSuccessful, it.body.bytes(), it.request)
+}
+
+/** Keep cancellation connected until the body and any protocol trailers have been read. */
+suspend fun <T> Call.awaitResponse(read: (Response) -> T): T = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { cancel() }
     enqueue(object : Callback {
         override fun onFailure(call: Call, error: IOException) {
@@ -342,7 +346,10 @@ private suspend fun Call.awaitBytes(): TransportResponse = suspendCancellableCor
 
         override fun onResponse(call: Call, response: Response) {
             try {
-                val result = response.use { TransportResponse(it.code, it.isSuccessful, it.body.bytes(), it.request) }
+                val result = response.use {
+                    if (!continuation.isActive) return
+                    read(it)
+                }
                 continuation.resumeWith(Result.success(result))
             } catch (error: Exception) {
                 if (!continuation.isCancelled) continuation.resumeWithException(error)

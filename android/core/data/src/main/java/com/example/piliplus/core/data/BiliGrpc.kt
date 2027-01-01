@@ -4,6 +4,7 @@ import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.NetworkSession
+import com.example.piliplus.core.network.awaitResponse
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
 import java.nio.ByteBuffer
@@ -115,7 +116,7 @@ class BiliGrpc(private val api: BiliApiClient, private val buvid: suspend () -> 
                 5 to "master", 6 to device, 7 to "android"))
             .apply { if (key != null) header("authorization", "identify_v1 $key") }
             .post(grpcFrame(data).toRequestBody("application/grpc".toMediaType())).build()
-        client.newCall(request).execute().use { response ->
+        client.newCall(request).awaitResponse { response ->
             check(response.isSuccessful) { "HTTP ${response.code}" }
             val source = response.body.source()
             require(!source.request(MAX_REPLY + 1L)) { "gRPC 响应过大" }

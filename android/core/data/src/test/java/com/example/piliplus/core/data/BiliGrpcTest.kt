@@ -3,16 +3,44 @@ package com.example.piliplus.core.data
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BiliGrpcTest {
+    @Test fun cancellingReplyLoadCancelsTheInFlightCallBeforeItReturns() = runBlocking {
+        val started = CompletableDeferred<Call>()
+        val release = CountDownLatch(1)
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            started.complete(chain.call())
+            release.await(10, TimeUnit.SECONDS)
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_2).code(200).message("OK")
+                .header("grpc-status", "0").body(grpcFrame(byteArrayOf()).toResponseBody()).build()
+        }.build()
+        val grpc = BiliGrpc(BiliApiClient(client = client)) { "test-device" }
+        val job = async { grpc.request("bilibili.main.community.reply.v1.Reply", "MainList", byteArrayOf()) }
+        try {
+            val call = withTimeout(5_000) { started.await() }
+            withTimeout(2_000) { job.cancelAndJoin() }
+            assertTrue(call.isCanceled())
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun sharingAndDanmakuDoNotOpenOtherMethodsOrServices() {
         val client = OkHttpClient.Builder().addInterceptor { error("Unexpected request") }.build()
         val grpc = BiliGrpc(BiliApiClient(client = client)) { error("Unexpected device lookup") }
