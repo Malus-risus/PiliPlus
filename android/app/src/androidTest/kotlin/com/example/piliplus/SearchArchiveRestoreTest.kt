@@ -47,6 +47,7 @@ import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.ReplyDraft
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.feature.browse.BrowseDataSource
 import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
@@ -374,6 +375,114 @@ class SearchArchiveRestoreTest {
         }
     }
 
+    @Test fun combinedZipSkipsAnAccountDeletedDuringSettingsRestore() = runBlocking {
+        restoreZipAfterMainChange(replace = false)
+    }
+
+    @Test fun combinedZipKeepsNewCredentialsForTheSameUidDuringSettingsRestore() = runBlocking {
+        restoreZipAfterMainChange(replace = true)
+    }
+
+    @Test fun archiveWarningConfirmationStartsAFreshImportAfterReset() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph { graph ->
+                graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"before"},"type":[0]}}""")
+                val feedback = importCombinedZip(graph, MineProfile(200, "Archived 200", ""),
+                    beforeWarningConfirmation = { runBlocking { graph.sessions.resetAccounts() } })
+                assertEquals("导入成功", feedback)
+                assertEquals("SESSDATA=archived-100",
+                    graph.sessions.sessionFor(AccountRole.MAIN).cookieHeader("https://api.bilibili.com/"))
+            }
+            storage.withGraph { graph ->
+                assertEquals("100", graph.sessions.accountFor(AccountRole.MAIN)?.id)
+                assertEquals("200", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+            }
+        }
+    }
+
+    private suspend fun restoreZipAfterMainChange(replace: Boolean) {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
+        val archiveStarted = AtomicBoolean(false)
+        val settingsEntered = CountDownLatch(1)
+        val releaseSettings = CountDownLatch(1)
+        val url = "https://api.bilibili.com/"
+        val restored = MineProfile(200, "Archived 200", "")
+
+        suspend fun assertRestored(graph: AppGraph) {
+            val sessions = graph.sessions
+            val exported = Json.parseToJsonElement(sessions.exportAccounts()).jsonObject
+            val expectedIds = if (replace) setOf("100", "200") else setOf("200")
+            assertEquals(expectedIds, exported.keys)
+            assertEquals(expectedIds, sessions.accounts.value.map { it.id }.toSet())
+            fun assertAccount(id: String, role: AccountRole, cookie: String) {
+                val account = exported.getValue(id).jsonObject
+                assertEquals(JsonPrimitive(cookie), account.getValue("cookies").jsonObject.getValue("SESSDATA"))
+                assertEquals(JsonPrimitive(role.ordinal), account.getValue("type").jsonArray.single())
+                assertEquals(id, sessions.accountFor(role)?.id)
+                val binding = sessions.sessionFor(role)
+                assertTrue(sessions.isCurrent(binding, role))
+                assertEquals("SESSDATA=$cookie", binding.cookieHeader(url))
+            }
+            if (replace) {
+                assertAccount("100", AccountRole.MAIN, "new-100")
+                assertEquals(sessions.accountFor(AccountRole.MAIN)?.sessionKey, sessions.currentAccount.value?.sessionKey)
+            } else {
+                assertNull(sessions.currentAccount.value)
+                assertNull(sessions.accountFor(AccountRole.MAIN))
+                assertNull(sessions.sessionForAccount("100").cookieHeader(url))
+            }
+            assertAccount("200", AccountRole.HEARTBEAT, "archived-200")
+            assertEquals(if (replace) Json.encodeToString(MineProfile(100, "New 100", "")) else null,
+                graph.database.localDataDao().cache("100", "userInfoCache:100", 0)?.json)
+            assertEquals(Json.encodeToString(restored), graph.database.localDataDao().cache("200", "userInfoCache:200", 0)?.json)
+        }
+
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph(beforeSettingsCommit = { if (archiveStarted.get()) {
+                settingsEntered.countDown()
+                check(releaseSettings.await(10, TimeUnit.SECONDS))
+            } }) { graph ->
+                val sessions = graph.sessions
+                sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"before-100"},"type":[0]}}""")
+                val original = sessions.sessionFor(AccountRole.MAIN)
+                assertTrue(sessions.isCurrent(original, AccountRole.MAIN))
+                lateinit var afterChange: NetworkSession
+                archiveStarted.set(true)
+                val feedback = importCombinedZip(
+                    graph, restored,
+                    settingsJson = """{"setting":{"themeMode":1},"video":{}}""",
+                    afterContinue = {
+                        try {
+                            assertTrue(settingsEntered.await(10, TimeUnit.SECONDS))
+                            runBlocking {
+                                if (replace) {
+                                    // Supply buvid so login doesn't need the blocked settings store.
+                                    val identity = Json.parseToJsonElement(
+                                        """{"cookies":{"SESSDATA":"new-100"},"buvid":"fixture-100"}""",
+                                    ).jsonObject
+                                    sessions.saveVerifiedLogin(sessions.newLoginSession(), 100, identity)
+                                    graph.mine.cache(graph.bindMainProfile(100), MineProfile(100, "New 100", ""))
+                                } else sessions.removeAccounts(setOf("100"))
+                            }
+                            afterChange = sessions.sessionFor(AccountRole.MAIN)
+                        } finally {
+                            releaseSettings.countDown()
+                        }
+                    },
+                )
+
+                assertEquals("导入成功，但account.json：账号信息已更改，已跳过这些账号\nlocal_data.json：账号信息已更改，已跳过这些账号的资料", feedback)
+                assertFalse(sessions.isCurrent(original, AccountRole.MAIN))
+                assertNull(original.cookieHeader(url))
+                assertEquals(replace, sessions.isCurrent(afterChange, AccountRole.MAIN))
+                assertEquals(if (replace) "SESSDATA=new-100" else null, afterChange.cookieHeader(url))
+                assertRestored(graph)
+            }
+            storage.withGraph { graph -> assertRestored(graph) }
+        }
+    }
+
     private suspend fun restoreCombinedZip(failProfileWrite: Boolean) {
         val client = OkHttpClient.Builder().addInterceptor { error("Unexpected archive network request") }.build()
         val retired = MineProfile(100, "Retired 100", "")
@@ -464,6 +573,7 @@ class SearchArchiveRestoreTest {
         restored: MineProfile,
         settingsJson: String? = null,
         afterContinue: (() -> Unit)? = null,
+        beforeWarningConfirmation: (() -> Unit)? = null,
     ): String {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val zip = File(instrumentation.targetContext.cacheDir, "combined-archive-${UUID.randomUUID()}.zip")
@@ -489,7 +599,7 @@ class SearchArchiveRestoreTest {
                 }""".trimIndent(),
             )
             settingsJson?.let { archiveFiles["setting.json"] = it }
-            writeArchive(zip, archiveFiles)
+            writeArchive(zip, archiveFiles, formatVersion = if (beforeWarningConfirmation == null) 65536 else 65537)
             val picker = picker(zip, Intent.ACTION_OPEN_DOCUMENT)
             val notices = CopyOnWriteArrayList<String>()
             fun waitForStage(stage: String, timeoutMillis: Long, condition: () -> Boolean) {
@@ -523,6 +633,14 @@ class SearchArchiveRestoreTest {
             afterContinue?.invoke()
             waitForStage("import confirmation to close", 10_000) {
                 compose.onAllNodes(confirmation).fetchSemanticsNodes(atLeastOneRootRequired = false).isEmpty()
+            }
+            if (beforeWarningConfirmation != null) {
+                waitForStage("archive format warning", 10_000) {
+                    compose.onAllNodes(inDialog and hasText("注意")).fetchSemanticsNodes().size == 1 &&
+                        compose.onAllNodes(continueImport).fetchSemanticsNodes().size == 1
+                }
+                beforeWarningConfirmation()
+                compose.onNode(continueImport).performClick()
             }
             fun resultNotice() = notices.firstOrNull { it.startsWith("导入成功") || it.startsWith("导入失败") }
             waitForStage("About import result after confirmation closed", 15_000) { resultNotice() != null }
@@ -677,9 +795,9 @@ class SearchArchiveRestoreTest {
         "local_data.json" to "{",
     ))
 
-    private fun writeArchive(file: File, files: Map<String, String>) {
+    private fun writeArchive(file: File, files: Map<String, String>, formatVersion: Int = 65536) {
         ZipOutputStream(file.outputStream()).use { zip ->
-            val meta = """{"type":"data_archive","formatVersion":65536,"appName":"PiliPlus"}"""
+            val meta = """{"type":"data_archive","formatVersion":$formatVersion,"appName":"PiliPlus"}"""
             (mapOf("meta.json" to meta) + files).forEach { (name, body) ->
                 zip.putNextEntry(ZipEntry(name))
                 zip.write(body.toByteArray(Charsets.UTF_8))

@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
+import com.example.piliplus.core.data.AccountRoleImportSnapshot
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
@@ -82,8 +83,8 @@ internal class SettingsDataArchive(
     suspend fun importArchive(
         contents: SettingsArchiveContents,
         operation: LocalHistoryRepository.HistoryOperation,
+        accountRoleSnapshot: AccountRoleImportSnapshot,
     ): String {
-        val accountRoleSnapshot = sessions.accountRoleImportSnapshot()
         return withContext(Dispatchers.IO) {
             val errors = mutableListOf<String>()
             suspend fun restore(name: String, action: suspend () -> Unit) {
@@ -109,7 +110,9 @@ internal class SettingsDataArchive(
                     check(history.replaceSearches(terms, operation)) { "搜索记录已更改，已取消导入" }
                 }
             }
-            restore("local_data.json") { restoreSnapshot(contents.json("local_data.json") as JsonObject, operation) }
+            restore("local_data.json") {
+                restoreSnapshot(contents.json("local_data.json") as JsonObject, operation, accountRoleSnapshot)
+            }
             restore(SettingsArchiveCodec.FONT_FILE) {
                 require(settings.preferences.value.string("appFont").contains('/')) { "无法获取字体名" }
                 writeFile(File(context.filesDir, SettingsArchiveCodec.FONT_FILE), contents.files.getValue(SettingsArchiveCodec.FONT_FILE))
@@ -146,11 +149,23 @@ internal class SettingsDataArchive(
         return JsonObject(tables)
     }
 
-    private suspend fun restoreSnapshot(data: JsonObject, operation: LocalHistoryRepository.HistoryOperation) {
+    private suspend fun restoreSnapshot(
+        data: JsonObject,
+        operation: LocalHistoryRepository.HistoryOperation,
+        accounts: AccountRoleImportSnapshot,
+    ) {
         SettingsArchiveCodec.validateNativeTables(data)
+        var changedProfile = false
         val skippedProfile = checkNotNull(history.replaceArchiveSnapshot(operation) { database ->
             val sql = database.openHelper.writableDatabase
             var skipped = false
+            fun canRestore(id: String, key: String): Boolean {
+                if (key == "userInfoCache:$id" && !sessions.canRestoreProfile(id, accounts)) {
+                    changedProfile = true
+                    return false
+                }
+                return history.canArchiveCacheEntry(id, key)
+            }
             SettingsArchiveCodec.tableColumns.forEach { (table, columns) ->
                 if (table == "search_history") return@forEach
                 if (table == "local_cache") {
@@ -158,13 +173,13 @@ internal class SettingsDataArchive(
                     val local = database.localDataDao()
                     local.clearNetworkCache()
                     local.profileCacheAccountIds().forEach { id ->
-                        if (history.canArchiveCacheEntry(id, "userInfoCache:$id")) local.deleteProfiles(setOf(id))
+                        if (canRestore(id, "userInfoCache:$id")) local.deleteProfiles(setOf(id))
                     }
                 } else sql.execSQL("DELETE FROM \"$table\"")
                 val rows = data.getValue(table) as JsonArray
                 for (element in rows) {
                     val row = element as JsonObject
-                    if (table == "local_cache" && !history.canArchiveCacheEntry(
+                    if (table == "local_cache" && !canRestore(
                             (row.getValue("accountId") as JsonPrimitive).content,
                             (row.getValue("key") as JsonPrimitive).content,
                         )) {
@@ -180,6 +195,7 @@ internal class SettingsDataArchive(
             }
             skipped
         }) { "本地数据已因清除操作而取消导入" }
+        check(!changedProfile) { "账号信息已更改，已跳过这些账号的资料" }
         check(!skippedProfile) { "部分账号资料缓存仍待清理，未导入这些资料。清理后可重新导入。" }
     }
 

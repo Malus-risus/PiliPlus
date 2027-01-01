@@ -74,12 +74,15 @@ data class Account(
     val roleKey: String = sessionKey,
 )
 
-/** Binds an explicit account import to the role choices and reset generation at its start. */
+/** Binds an explicit import to the accounts and role choices at confirmation. */
 data class AccountRoleImportSnapshot internal constructor(
     internal val temporaryRevisions: Map<AccountRole, Long>,
     internal val persistedRevisions: Map<AccountRole, Long>,
+    internal val accountRevisions: Map<String, Any>,
     internal val resetGeneration: Any,
-)
+) {
+    internal val importRevision = Any()
+}
 
 @Serializable
 internal data class StoredAccount(
@@ -202,6 +205,8 @@ class SessionRepository(
         val tokens: Map<String, TokenSnapshot>,
     )
     private val accountTokens = mutableMapOf<String, AccountToken>()
+    // Keep revisions after deletion so a UID added and removed during a slow read stays absent.
+    private val accountRevisions = mutableMapOf<String, Any>()
     private var resetGeneration = Any()
     private var visibleMainId: String? = null
     private val temporaryRoles = mutableMapOf<AccountRole, String?>()
@@ -525,6 +530,7 @@ class SessionRepository(
                     AccountRole.entries.forEach { role -> persistedRoleRevisions[role] = 0L }
                     state = StoredSessions()
                     accountTokens.clear()
+                    accountRevisions.clear()
                     temporaryRoles.clear()
                     visibleMainId = null
                     publish()
@@ -563,6 +569,7 @@ class SessionRepository(
         check(storageLoaded) { "账号存储读取失败，请先重新登录或导入有效账号备份" }
         if (state.accounts.none { it.id in targets } && state.roles.values.none { it in targets }) return false
         state.accounts.filter { it.id in targets }.forEach { account ->
+            accountRevisions[account.id] = Any()
             accountTokens.getOrPut(account.id) { AccountToken() }.apply {
                 deleted = true
                 deletionRevision++
@@ -591,6 +598,7 @@ class SessionRepository(
         changeRoles {
             state = withoutDeletedRoles(next, accountTokens)
             accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
+            targets.forEach { accountRevisions[it] = Any() }
             if (visibleMainId in targets) visibleMainId = null
             publish()
         }
@@ -703,74 +711,59 @@ class SessionRepository(
         }.toString()
     }
 
-    /** Capture role choices before a multi-store archive starts restoring. */
     fun accountRoleImportSnapshot(): AccountRoleImportSnapshot = synchronized(lock) {
-        AccountRoleImportSnapshot(temporaryRoleRevisions.toMap(), persistedRoleRevisions.toMap(), resetGeneration)
+        AccountRoleImportSnapshot(temporaryRoleRevisions.toMap(), persistedRoleRevisions.toMap(), accountRevisions.toMap(), resetGeneration)
     }
 
-    suspend fun importAccounts(text: String) = importAccountBackup(
-        text, accountRoleImportSnapshot(), expectedResetGeneration = null, capturePersistentRoleSnapshotAtCommit = true,
-    )
-
-    suspend fun importAccounts(text: String, snapshot: AccountRoleImportSnapshot) {
-        importAccountBackup(
-            text, snapshot, expectedResetGeneration = snapshot.resetGeneration, capturePersistentRoleSnapshotAtCommit = false,
-        )
+    fun canRestoreProfile(id: String, snapshot: AccountRoleImportSnapshot): Boolean = synchronized(lock) {
+        val revision = accountRevisions[id]
+        snapshot.resetGeneration === resetGeneration &&
+            (revision === snapshot.accountRevisions[id] || revision === snapshot.importRevision)
     }
 
-    private suspend fun importAccountBackup(
-        text: String,
-        snapshot: AccountRoleImportSnapshot,
-        expectedResetGeneration: Any?,
-        capturePersistentRoleSnapshotAtCommit: Boolean,
-    ) {
+    /** Join earlier account writes, then release the lock before reading a potentially slow file. */
+    suspend fun beginAccountImport(): AccountRoleImportSnapshot {
+        val temporary = synchronized(lock) { temporaryRoleRevisions.toMap() }
+        return mutex.withLock { accountRoleImportSnapshot().copy(temporaryRevisions = temporary) }
+    }
+
+    suspend fun importAccounts(text: String, snapshot: AccountRoleImportSnapshot? = null) {
+        val temporary = snapshot?.temporaryRevisions ?: synchronized(lock) { temporaryRoleRevisions.toMap() }
         checkAccountSize(text)
-        importAccounts(json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject,
-            expectedResetGeneration = expectedResetGeneration, temporaryRoleSnapshot = snapshot,
-            capturePersistentRoleSnapshotAtCommit = capturePersistentRoleSnapshotAtCommit, refreshMainLogin = true)
+        initialized.await()
+        val imported = parseAccountBackup(json.parseToJsonElement(text.removePrefix("\uFEFF")).jsonObject)
+        mutex.withLock {
+            // Removal can invalidate a binding before it queues its disk write.
+            val (before, now) = synchronized(lock) {
+                commitSnapshotLocked(snapshot?.resetGeneration) to accountRoleImportSnapshot()
+            }
+            val eligible = if (snapshot == null) imported else imported.mapNotNull { (account, roles) ->
+                if (snapshot.accountRevisions[account.id] !== now.accountRevisions[account.id]) return@mapNotNull null
+                account to roles.filter { snapshot.persistedRevisions[it] == now.persistedRevisions[it] }
+            }
+            val skipped = eligible.size != imported.size
+            if (eligible.isNotEmpty() || !skipped) commitLocked(
+                before,
+                recoverUnreadStorage = eligible.isNotEmpty(),
+                renewedAccountIds = eligible.mapTo(mutableSetOf()) { it.first.id },
+                publishMainSelection = eligible.any { AccountRole.MAIN in it.second },
+                roleImportSnapshot = snapshot ?: now.copy(temporaryRevisions = temporary),
+            ) { current -> current.mergeImportedAccounts(eligible) }
+            check(!skipped) { "账号信息已更改，已跳过这些账号" }
+        }
     }
 
     /** A verified login replaces credentials without assigning any roles. */
     suspend fun saveVerifiedLogin(attempt: LoginSession, mid: Long, identity: JsonObject) {
         val account = buildJsonObject { put(mid.toString(), JsonObject(identity - "type")) }
         checkAccountSize(account.toString())
-        importAccounts(account, expectedResetGeneration = attempt.resetGeneration)
-    }
-
-    private suspend fun importAccounts(
-        accounts: JsonObject, expectedResetGeneration: Any?, temporaryRoleSnapshot: AccountRoleImportSnapshot? = null,
-        capturePersistentRoleSnapshotAtCommit: Boolean = false,
-        refreshMainLogin: Boolean = expectedResetGeneration == null,
-    ) {
         initialized.await()
-        val imported = parseAccountBackup(accounts)
-        var resolvedRoleSnapshot: AccountRoleImportSnapshot? = null
-        val roleSnapshotProvider: (() -> AccountRoleImportSnapshot?)? = temporaryRoleSnapshot?.let { requestSnapshot ->
-            {
-                resolvedRoleSnapshot ?: synchronized(lock) {
-                    if (!capturePersistentRoleSnapshotAtCommit) requestSnapshot else requestSnapshot.copy(
-                        persistedRevisions = persistedRoleRevisions.toMap(), resetGeneration = resetGeneration,
-                    )
-                }.also { resolvedRoleSnapshot = it }
-            }
-        }
+        val imported = parseAccountBackup(account)
         update(
-            recoverUnreadStorage = imported.isNotEmpty(),
-            renewedAccountIds = imported.mapTo(mutableSetOf()) { it.first.id },
-            publishMainSelection = imported.any { AccountRole.MAIN in it.second },
-            refreshMainLogin = refreshMainLogin,
-            clearTemporaryRolesAfterImport = if (temporaryRoleSnapshot == null) emptySet() else setOf(AccountRole.HEARTBEAT),
-            accountRoleImportSnapshotProvider = roleSnapshotProvider,
-            expectedResetGeneration = expectedResetGeneration,
-        ) { current ->
-            val eligible = roleSnapshotProvider?.invoke()?.let { snapshot ->
-                val revisions = synchronized(lock) { persistedRoleRevisions.toMap() }
-                imported.map { (account, roles) ->
-                    account to roles.filter { role -> snapshot.persistedRevisions.getValue(role) == revisions.getValue(role) }
-                }
-            } ?: imported
-            current.mergeImportedAccounts(eligible)
-        }
+            recoverUnreadStorage = true,
+            renewedAccountIds = setOf(imported.single().first.id),
+            expectedResetGeneration = attempt.resetGeneration,
+        ) { it.mergeImportedAccounts(imported) }
     }
 
     internal suspend fun hasHandledLegacyAccounts(): Boolean = store.data.first()[legacyAccountsHandledKey] == true
@@ -808,7 +801,12 @@ class SessionRepository(
                     changeRoles {
                         // An ordinary deletion can invalidate existing roles while the commit runs.
                         val firstImport = state.accounts.isEmpty()
-                        next.accounts.forEach { accountTokens.getOrPut(it.id) { AccountToken() } }
+                        next.accounts.forEach { account ->
+                            accountTokens.getOrPut(account.id) {
+                                accountRevisions[account.id] = Any()
+                                AccountToken()
+                            }
+                        }
                         state = withoutDeletedRoles(next, accountTokens)
                         if (firstImport) visibleMainId = state.roles[AccountRole.MAIN]
                         publish()
@@ -939,37 +937,49 @@ class SessionRepository(
         }
     }
 
+    private fun commitSnapshotLocked(expectedResetGeneration: Any?): CommitSnapshot {
+        check(expectedResetGeneration == null || expectedResetGeneration === resetGeneration) {
+            "账号数据已重置，请重新登录"
+        }
+        return CommitSnapshot(state, storageLoaded, accountTokens.mapValues { (_, token) ->
+            TokenSnapshot(token, token.deletionRevision)
+        })
+    }
+
     private suspend fun update(
         recoverUnreadStorage: Boolean = false,
         renewedAccountIds: Set<String> = emptySet(),
         publishMainSelection: Boolean = false,
-        refreshMainLogin: Boolean = false,
         clearTemporaryRoles: Set<AccountRole> = emptySet(),
-        clearTemporaryRolesAfterImport: Set<AccountRole> = emptySet(),
-        accountRoleImportSnapshotProvider: (() -> AccountRoleImportSnapshot?)? = null,
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
         expectedResetGeneration: Any? = null,
         transform: suspend (StoredSessions) -> StoredSessions,
     ): List<Account> = mutex.withLock {
-        currentCoroutineContext().ensureActive()
-        val roleImportSnapshot = accountRoleImportSnapshotProvider?.invoke()
         val snapshot = synchronized(lock) {
-            check(expectedResetGeneration == null || expectedResetGeneration === resetGeneration) {
-                "账号数据已重置，请重新登录"
-            }
             if (expectedToken != null &&
                 (expectedAccountId == null || !isActiveLocked(expectedAccountId, expectedToken))) {
-                null
-            } else {
-                CommitSnapshot(
-                    state, storageLoaded,
-                    accountTokens.mapValues { (_, token) ->
-                        TokenSnapshot(token, token.deletionRevision)
-                    },
-                )
+                return@withLock _accounts.value
             }
-        } ?: return@withLock _accounts.value
+            commitSnapshotLocked(expectedResetGeneration)
+        }
+        commitLocked(snapshot, recoverUnreadStorage, renewedAccountIds, publishMainSelection,
+            clearTemporaryRoles = clearTemporaryRoles, changedAccountId = expectedAccountId, transform = transform)
+    }
+
+    private suspend fun commitLocked(
+        snapshot: CommitSnapshot,
+        recoverUnreadStorage: Boolean = false,
+        renewedAccountIds: Set<String> = emptySet(),
+        publishMainSelection: Boolean = false,
+        clearTemporaryRoles: Set<AccountRole> = emptySet(),
+        roleImportSnapshot: AccountRoleImportSnapshot? = null,
+        changedAccountId: String? = null,
+        transform: suspend (StoredSessions) -> StoredSessions,
+    ): List<Account> {
+        currentCoroutineContext().ensureActive()
+        val refreshMainLogin = roleImportSnapshot != null
+        val clearTemporaryRolesAfterImport = if (refreshMainLogin) setOf(AccountRole.HEARTBEAT) else emptySet()
         require(snapshot.loaded || recoverUnreadStorage) {
             "账号存储读取失败，请先重新登录或导入有效账号备份"
         }
@@ -1006,11 +1016,11 @@ class SessionRepository(
                     publish(refreshMainLogin)
                 }
             }
-            return@withLock _accounts.value
+            return _accounts.value
         }
         currentCoroutineContext().ensureActive()
         // Finish a started commit even if its screen goes away.
-        withContext(ioDispatcher + NonCancellable) {
+        return withContext(ioDispatcher + NonCancellable) {
             val persisted = synchronized(lock) {
                 withoutDeletedRoles(next, resolveTokensLocked(next, snapshot.tokens, proposedTokens))
             }
@@ -1035,6 +1045,10 @@ class SessionRepository(
                 clearImportedOverrides.forEach(temporaryRoles::remove)
                 accountTokens.clear()
                 accountTokens.putAll(committedTokens)
+                renewedAccountIds.forEach { id ->
+                    if (committedTokens[id]?.deleted == false) accountRevisions[id] = roleImportSnapshot?.importRevision ?: Any()
+                }
+                if (changedAccountId != null) accountRevisions[changedAccountId] = Any()
                 storageLoaded = true
                 if (publishMainSelection && !mainInvalidated) {
                     visibleMainId = state.roles[AccountRole.MAIN]

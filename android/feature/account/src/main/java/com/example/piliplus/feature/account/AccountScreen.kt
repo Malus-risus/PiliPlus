@@ -67,7 +67,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.Account
-import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.BiliRepository
@@ -149,17 +148,7 @@ fun AccountScreen(
         }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { JsonBackup.readText(it) }
-                        ?: error("无法读取所选文件")
-                }
-            }.onSuccess { model.importAccounts(it) }.onFailure {
-                if (it is CancellationException) throw it
-                fileMessage = it.message ?: "账号导入失败"
-            }
-        }
+        if (uri != null) model.importAccounts { context.contentResolver.openInputStream(uri) }
     }
     DisposableEffect(model) { onDispose { model.cancelPolling() } }
 

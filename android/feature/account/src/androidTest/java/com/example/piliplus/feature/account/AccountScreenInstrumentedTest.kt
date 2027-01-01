@@ -30,6 +30,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.piliplus.core.data.AccountRole
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -53,6 +55,42 @@ class AccountScreenInstrumentedTest {
 
     @Before fun setUp() = fixture.start()
     @After fun tearDown() = fixture.close()
+
+    @Test fun slowAccountFileCannotUndoDeletionOrANewerTemporaryGuest() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val sessions = fixture.sessions
+        sessions.select("200", AccountRole.HEARTBEAT)
+        val binding = sessions.sessionFor(AccountRole.MAIN)
+        val pending = checkNotNull(fixture.model.importAccounts {
+            entered.countDown()
+            check(release.await(10, TimeUnit.SECONDS))
+            """{
+                "100":{"cookies":{"SESSDATA":"old-main"},"type":[0]},
+                "200":{"cookies":{"SESSDATA":"new-watch"},"type":[1]}
+            }""".byteInputStream()
+        })
+        try {
+            assertTrue(entered.await(10, TimeUnit.SECONDS))
+            withTimeout(10_000) {
+                sessions.removeAccounts(setOf("100"))
+                sessions.selectTemporarily(null, AccountRole.HEARTBEAT)
+            }
+        } finally {
+            release.countDown()
+        }
+        withTimeout(AccountTestFixture.TIMEOUT_MS) { pending.join() }
+        assertFalse(fixture.model.state.value.loading)
+        assertEquals("账号信息已更改，已跳过这些账号", fixture.model.state.value.error)
+        assertNull(binding.cookieHeader("https://api.bilibili.com/"))
+        assertNull(sessions.accountFor(AccountRole.MAIN))
+        assertNull(sessions.accountFor(AccountRole.HEARTBEAT))
+        assertEquals(listOf("200"), sessions.accounts.value.map { it.id })
+        assertEquals("SESSDATA=new-watch", sessions.sessionForAccount("200").cookieHeader("https://api.bilibili.com/"))
+        val persisted = fixture.persistedRoles()
+        assertNull(persisted[AccountRole.MAIN])
+        assertEquals("200", persisted[AccountRole.HEARTBEAT])
+    }
 
     @Test
     fun roleDialogEditsAllRolesAndDuplicateConfirmationCommitsOnlyOnce() {

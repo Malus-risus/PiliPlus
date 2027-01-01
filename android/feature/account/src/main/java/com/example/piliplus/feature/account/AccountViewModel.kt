@@ -3,12 +3,15 @@ package com.example.piliplus.feature.account
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LoginSession
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import java.io.InputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -16,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -230,12 +234,18 @@ class AccountViewModel(
         }.also { mutation = it }
     }
 
-    fun importAccounts(text: String): Job? {
+    fun importAccounts(open: () -> InputStream?): Job? {
         if (_actions.value.loading || mutation?.isActive == true || _state.value.loading) return null
         _state.value = LoginUiState(loading = true)
-        return viewModelScope.launch {
-            try { sessions.importAccounts(text); _state.value = LoginUiState(message = "已导入账号") }
-            catch (cancelled: CancellationException) { throw cancelled }
+        return viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val snapshot = sessions.beginAccountImport()
+                val text = withContext(Dispatchers.IO) {
+                    open()?.use { JsonBackup.readText(it) } ?: error("无法读取所选文件")
+                }
+                sessions.importAccounts(text, snapshot)
+                _state.value = LoginUiState(message = "已导入账号")
+            } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) { _state.value = LoginUiState(error = error.message ?: "账号导入失败") }
             finally { _state.value = _state.value.copy(loading = false) }
         }.also { mutation = it }

@@ -41,8 +41,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
 import okhttp3.OkHttpClient
@@ -625,6 +628,82 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun slowImportCannotRestoreAnAccountCreatedAndRemovedDuringTheRead() = runBlocking {
+        for (retry in listOf(false, true)) withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(backup(100, "main", 0))
+                val main = sessions.sessionFor(AccountRole.MAIN)
+                val snapshot = sessions.beginAccountImport()
+                sessions.importAccounts(backup(200, "temporary", 3))
+                sessions.removeAccounts(setOf("200"))
+
+                val text = backup(200, "video", 3)
+                val failure = runCatching { sessions.importAccounts(text, snapshot) }
+                assertTrue(failure.exceptionOrNull() is IllegalStateException)
+                assertTrue(sessions.isCurrent(main, AccountRole.MAIN))
+                sessions.assertImportedAccounts("main")
+                if (retry) {
+                    sessions.importAccounts(text, sessions.beginAccountImport())
+                    sessions.assertImportedAccounts("main", "video")
+                }
+            }
+            fixture.open { sessions, _, _ ->
+                sessions.assertImportedAccounts("main", if (retry) "video" else null)
+            }
+        }
+    }
+
+    @Test fun slowImportSkipsRenewedCredentialsButAppliesAnIndependentAccount() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(backup(100, "original", 0))
+                val snapshot = sessions.beginAccountImport()
+                val login = sessions.newLoginSession().apply { importCookieHeader("SESSDATA=renewed") }
+                sessions.completeLogin(login, buildJsonObject { put("mid", 100) })
+                val renewed = sessions.sessionFor(AccountRole.MAIN)
+                val failure = runCatching { sessions.importAccounts(mixedBackup, snapshot) }
+                assertTrue(failure.exceptionOrNull() is IllegalStateException)
+                assertTrue(sessions.isCurrent(renewed, AccountRole.MAIN))
+                sessions.assertImportedAccounts("renewed", "video")
+            }
+            fixture.open { sessions, _, _ -> sessions.assertImportedAccounts("renewed", "video") }
+        }
+    }
+
+    @Test fun resetRejectsTheEntireOldImportEvenAfterRestoringTheSameUid() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(backup(100, "original", 0))
+                val snapshot = sessions.beginAccountImport()
+                sessions.resetAccounts()
+                sessions.importAccounts(backup(100, "restored", 0), sessions.beginAccountImport())
+                val restored = sessions.sessionFor(AccountRole.MAIN)
+                val failure = runCatching { sessions.importAccounts(mixedBackup, snapshot) }
+                assertTrue(failure.exceptionOrNull() is IllegalStateException)
+                assertTrue(sessions.isCurrent(restored, AccountRole.MAIN))
+                sessions.assertImportedAccounts("restored")
+            }
+            fixture.open { sessions, _, _ -> sessions.assertImportedAccounts("restored") }
+        }
+    }
+
+    @Test fun failedResetLeavesThePendingImportValid() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, store ->
+                sessions.importAccounts(backup(100, "original", 0))
+                val original = sessions.sessionFor(AccountRole.MAIN)
+                val snapshot = sessions.beginAccountImport()
+                store.failNextWrite = true
+                assertTrue(runCatching { sessions.resetAccounts() }.exceptionOrNull() is IOException)
+                assertTrue(sessions.isCurrent(original, AccountRole.MAIN))
+                sessions.importAccounts(backup(100, "imported", 0), snapshot)
+                assertFalse(sessions.isCurrent(original, AccountRole.MAIN))
+                sessions.assertImportedAccounts("imported")
+            }
+            fixture.open { sessions, _, _ -> sessions.assertImportedAccounts("imported") }
+        }
+    }
+
     @Test fun preResetResponsesAndDeletionCannotMutateAnExplicitRestoreOfTheSameUid() = runBlocking {
         withFixture { fixture ->
             fixture.open { sessions, _, store ->
@@ -731,6 +810,25 @@ class LegacyAccountResetTest {
         }
     }
 
+    private fun SessionRepository.assertImportedAccounts(main: String, video: String? = null) {
+        val exported = Json.parseToJsonElement(exportAccounts()).jsonObject
+        fun assertBinding(id: String, role: AccountRole, value: String) {
+            assertEquals(id, accountFor(role)?.id)
+            assertEquals("SESSDATA=$value", sessionFor(role).cookieHeader(URL))
+            val account = exported.getValue(id).jsonObject
+            assertEquals(JsonPrimitive(value), account.getValue("cookies").jsonObject["SESSDATA"])
+            assertEquals(listOf(JsonPrimitive(role.ordinal)), account.getValue("type").jsonArray)
+        }
+        assertEquals(if (video == null) setOf("100") else setOf("100", "200"), exported.keys)
+        assertBinding("100", AccountRole.MAIN, main)
+        if (video == null) {
+            assertNull(accountFor(AccountRole.VIDEO))
+            assertNull(sessionFor(AccountRole.VIDEO).cookieHeader(URL))
+        } else {
+            assertBinding("200", AccountRole.VIDEO, video)
+        }
+    }
+
     private suspend fun withFixture(assertions: suspend (Fixture) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val name = "legacy-account-reset-" + UUID.randomUUID()
@@ -834,6 +932,11 @@ class LegacyAccountResetTest {
 
     private companion object {
         const val URL = "https://api.bilibili.com/"
+
+        val mixedBackup = """{
+            "100":{"cookies":{"SESSDATA":"stale"},"type":[0]},
+            "200":{"cookies":{"SESSDATA":"video"},"type":[3]}
+        }""".trimIndent()
 
         fun backup(id: Int, value: String, role: Int) =
             """{"$id":{"cookies":{"SESSDATA":"$value"},"type":[$role]}}"""

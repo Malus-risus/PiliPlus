@@ -95,6 +95,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.piliplus.core.data.AccountRoleImportSnapshot
 import com.example.piliplus.core.data.JsonBackup
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.SessionRepository
@@ -734,22 +735,22 @@ private class AboutViewModel(
 
     fun importPreparedClipboard() {
         val pending = mutableUiState.value.pendingClipboard ?: return
-        runOperation("导入失败", importError = true) { importJson(pending.kind, pending.text) }
+        importJson(pending.kind, importError = true) { pending.text }
     }
 
-    fun importInput(kind: AboutBackup, text: String) = runOperation("导入失败", importError = true) {
+    fun importInput(kind: AboutBackup, text: String) = importJson(kind, importError = true) {
         validateJson(text)
-        importJson(kind, text)
+        text
     }
 
-    fun importFile(kind: AboutBackup, uri: Uri) = runOperation("导入失败") {
+    fun importFile(kind: AboutBackup, uri: Uri) = importJson(kind, importError = false) {
         val text = withContext(Dispatchers.IO) {
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IOException("无法打开所选文件")
             input.use { JsonBackup.readText(it) }
         }
         validateJson(text)
-        importJson(kind, text)
+        text
     }
 
     fun resetSettings() = runOperation("重置失败") {
@@ -781,11 +782,12 @@ private class AboutViewModel(
 
     fun prepareArchiveImport(uri: Uri) {
         val operation = history.acceptOperation()
+        val accounts = sessions.accountRoleImportSnapshot()
         runOperation("导入失败") {
             val contents = archive.read(uri)
             val version = mutableUiState.value.version
             val warning = SettingsArchiveCodec.warning(contents, version.substringAfterLast('+').toLongOrNull() ?: 0, version.substringBeforeLast('+'))
-            if (warning == null) applyArchive(contents, operation)
+            if (warning == null) applyArchive(contents, operation, accounts)
             else {
                 pendingArchive = contents
                 mutableUiState.update { it.copy(archiveWarning = warning) }
@@ -801,14 +803,19 @@ private class AboutViewModel(
     fun confirmArchiveImport() {
         val contents = pendingArchive ?: return
         val operation = history.acceptOperation()
+        val accounts = sessions.accountRoleImportSnapshot()
         dismissArchiveImport()
-        runOperation("导入失败") { applyArchive(contents, operation) }
+        runOperation("导入失败") { applyArchive(contents, operation, accounts) }
     }
 
-    private suspend fun applyArchive(contents: SettingsArchiveContents, operation: LocalHistoryRepository.HistoryOperation) {
+    private suspend fun applyArchive(
+        contents: SettingsArchiveContents,
+        operation: LocalHistoryRepository.HistoryOperation,
+        accounts: AccountRoleImportSnapshot,
+    ) {
         awaitReady(AboutBackup.SETTINGS, requireReadable = false)
         awaitReady(AboutBackup.ACCOUNTS, requireReadable = false)
-        showMessage(archive.importArchive(contents, operation))
+        showMessage(archive.importArchive(contents, operation, accounts))
     }
 
     fun clearNetworkCache() = runOperation("清除失败", clearingCache = true) {
@@ -853,18 +860,20 @@ private class AboutViewModel(
         prettyJson.encodeToString(JsonElement.serializer(), element)
     }
 
-    private suspend fun importJson(kind: AboutBackup, text: String) {
-        awaitReady(kind, requireReadable = false)
-        val normalized = text.removePrefix("\uFEFF")
-        when (kind) {
-            AboutBackup.ACCOUNTS -> sessions.importAccounts(normalized)
-            AboutBackup.SETTINGS -> settings.importJson(normalized)
+    private fun importJson(kind: AboutBackup, importError: Boolean, read: suspend () -> String) =
+        runOperation("导入失败", importError = importError, start = CoroutineStart.UNDISPATCHED) {
+            val accounts = if (kind == AboutBackup.ACCOUNTS) sessions.beginAccountImport() else null
+            val normalized = read().removePrefix("\uFEFF")
+            awaitReady(kind, requireReadable = false)
+            when (kind) {
+                AboutBackup.ACCOUNTS -> sessions.importAccounts(normalized, checkNotNull(accounts))
+                AboutBackup.SETTINGS -> settings.importJson(normalized)
+            }
+            mutableUiState.update {
+                it.copy(importSuccessId = it.importSuccessId + 1, pendingClipboard = null, importError = null)
+            }
+            showMessage("导入成功")
         }
-        mutableUiState.update {
-            it.copy(importSuccessId = it.importSuccessId + 1, pendingClipboard = null, importError = null)
-        }
-        showMessage("导入成功")
-    }
 
     private fun runOperation(
         failureMessage: String,
