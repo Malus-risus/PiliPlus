@@ -13,6 +13,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -105,6 +106,33 @@ class AccountScreenInstrumentedTest {
         val persisted = fixture.persistedRoles()
         assertNull(persisted[AccountRole.MAIN])
         assertEquals("200", persisted[AccountRole.HEARTBEAT])
+    }
+
+    @Test
+    fun quickRoleOptionsShowExpiryOnlyForDatedAccountsAndKeepSelectionInDetail() {
+        val now = System.currentTimeMillis() / 1000
+        val day = 86_400L
+        val backup = """{
+            "200":{"cookies":{"SESSDATA":"synthetic-past"},"expires_in":${now - 3 * day - day / 2}},
+            "300":{"cookies":{"SESSDATA":"synthetic-today"},"expires_in":${now - day / 2}},
+            "400":{"cookies":{"SESSDATA":"synthetic-future"},"expires_in":${now + 30_000 * day + day / 2}}
+        }"""
+        runBlocking { withTimeout(AccountTestFixture.TIMEOUT_MS) { fixture.sessions.importAccounts(backup) } }
+        compose.setContent { ScreenContent() }
+        openRoles()
+
+        fun quickOption(mid: String) =
+            compose.onNode(hasText(mid) and hasClickAction()).performScrollTo().assertIsDisplayed()
+
+        quickOption("0").assertTextEquals("0")
+        quickOption("100").assertTextEquals("100").assertIsSelected()
+        quickOption("200").assertTextEquals("200", "3 天前到期")
+        quickOption("300").assertTextEquals("300", "0 天后到期")
+        quickOption("400").assertTextEquals("400", "30000 天后到期").performClick().assertIsSelected()
+
+        compose.onNodeWithText("详细").performClick()
+        compose.onAllNodesWithText("到期", substring = true).assertCountEquals(0)
+        AccountRole.entries.forEach { roleOption("400", it).assertTextEquals("400").assertIsSelected() }
     }
 
     @Test

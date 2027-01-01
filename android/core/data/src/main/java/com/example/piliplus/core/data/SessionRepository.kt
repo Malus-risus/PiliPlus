@@ -75,6 +75,7 @@ data class Account(
     val sessionKey: String = id,
     // A role assignment also ends when switching away and back without replacing credentials.
     val roleKey: String = sessionKey,
+    val expiresIn: Long? = null,
 )
 
 /** Binds an explicit import to the accounts and role choices at confirmation. */
@@ -949,6 +950,7 @@ class SessionRepository(
                 AccountRole.entries.filterTo(mutableSetOf()) { state.roles[it] == account.id },
                 account.needsLogin,
                 accountTokens.getValue(account.id).sessionKey,
+                expiresIn = account.expiresIn,
             )
         }
         _accounts.value = publicAccounts

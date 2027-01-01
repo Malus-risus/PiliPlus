@@ -60,6 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -282,7 +283,12 @@ private fun AccountActionContent(
                         if (draft.quick) {
                             Column(Modifier.selectableGroup()) {
                                 AccountRadioOption("0", null, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) }
-                                accounts.forEach { account -> AccountRadioOption(account.mid.toString(), account.id, draft.roles[AccountRole.MAIN], !state.loading) { model.selectRoleDraft(it) } }
+                                accounts.forEach { account ->
+                                    AccountRadioOption(
+                                        account.mid.toString(), account.id, draft.roles[AccountRole.MAIN],
+                                        !state.loading, expiresIn = account.expiresIn,
+                                    ) { model.selectRoleDraft(it) }
+                                }
                             }
                         } else AccountRole.entries.forEach { role ->
                             Text(role.title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.outline)
@@ -355,6 +361,7 @@ private fun AccountRadioOption(
     selected: String?,
     enabled: Boolean,
     modifier: Modifier = Modifier.fillMaxWidth(),
+    expiresIn: Long? = null,
     onSelect: (String?) -> Unit,
 ) {
     Row(
@@ -362,7 +369,18 @@ private fun AccountRadioOption(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RadioButton(selected = selected == accountId, onClick = null, enabled = enabled)
-        Text(label)
+        Column {
+            Text(label)
+            if (expiresIn != null) {
+                val days = (expiresIn - System.currentTimeMillis() / 1000) / 86_400
+                Text(
+                    if (days < 0) "${-days} 天前到期" else "$days 天后到期",
+                    fontSize = 12.sp,
+                    lineHeight = 14.4.sp,
+                    color = MaterialTheme.colorScheme.outline,
+                )
+            }
+        }
     }
 }
 
