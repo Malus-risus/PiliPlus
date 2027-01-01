@@ -555,23 +555,7 @@ class RootFeedbackHostTest {
 
     private fun tapThroughWindowManager(node: SemanticsNodeInteraction, ownerView: View) {
         val point = screenCenter(node, ownerView)
-        val now = SystemClock.uptimeMillis()
-        val down = MotionEvent.obtain(
-            now, now, MotionEvent.ACTION_DOWN, point.x.toFloat(), point.y.toFloat(), 0,
-        )
-        val up = MotionEvent.obtain(
-            now, now + 10, MotionEvent.ACTION_UP, point.x.toFloat(), point.y.toFloat(), 0,
-        )
-        down.source = InputDevice.SOURCE_TOUCHSCREEN
-        up.source = InputDevice.SOURCE_TOUCHSCREEN
-        try {
-            val instrumentation = InstrumentationRegistry.getInstrumentation()
-            instrumentation.sendPointerSync(down)
-            instrumentation.sendPointerSync(up)
-        } finally {
-            down.recycle()
-            up.recycle()
-        }
+        sendScreenTap(point.x.toFloat(), point.y.toFloat())
         compose.waitForIdle()
     }
 
@@ -651,6 +635,22 @@ class RootFeedbackHostTest {
 
     private companion object {
         val DialogColor = Color(0xFF20A020)
+    }
+}
+
+internal fun sendScreenTap(x: Float, y: Float) {
+    val now = SystemClock.uptimeMillis()
+    val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+    val up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, x, y, 0)
+    down.source = InputDevice.SOURCE_TOUCHSCREEN
+    up.source = InputDevice.SOURCE_TOUCHSCREEN
+    try {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.sendPointerSync(down)
+        instrumentation.sendPointerSync(up)
+    } finally {
+        down.recycle()
+        up.recycle()
     }
 }
 

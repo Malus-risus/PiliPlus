@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import android.util.Log
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import androidx.activity.ComponentActivity
@@ -67,13 +68,17 @@ class ReplyCompositionInputTest {
                 "type":[0],"cookies":{"SESSDATA":"fixture-composition-cookie","bili_jct":"fixture-composition-csrf"}}}""")
             try {
                 var connection: InputConnection? = null
+                var generation = 0
                 compose.setContent {
                     PiliPlusTheme {
                         InterceptPlatformTextInput(interceptor = { request, _ ->
                             // Drive the editor's real connection from one IME. A second writer can finish composition.
                             val ime = request.createInputConnection(EditorInfo())
+                            val id = ++generation
+                            Log.i("EditorTouch", "input connection opened=$id")
                             connection = ime
                             try { awaitCancellation() } finally {
+                                Log.i("EditorTouch", "input connection closed=$id current=${connection === ime}")
                                 if (connection === ime) connection = null
                                 ime.closeConnection()
                             }
@@ -90,9 +95,18 @@ class ReplyCompositionInputTest {
                     assertEquals(text, config[SemanticsProperties.EditableText].text)
                     assertEquals(TextRange(caret), config[SemanticsProperties.TextSelectionRange])
                 }
-                fun awaitConnection(prefix: String) = compose.waitUntil("input connection at caret ${prefix.length}", 5_000) {
-                    compose.runOnUiThread {
-                        connection?.getTextBeforeCursor(prefix.length + 1, 0)?.toString() == prefix
+                fun awaitConnection(prefix: String) {
+                    var lastLength: Int? = null
+                    try {
+                        compose.waitUntil("input connection at caret ${prefix.length}", 5_000) {
+                            compose.runOnUiThread {
+                                val before = connection?.getTextBeforeCursor(prefix.length + 1, 0)
+                                lastLength = before?.length
+                                before?.toString() == prefix
+                            }
+                        }
+                    } finally {
+                        Log.i("EditorTouch", "connection generation=$generation expected=${prefix.length} observed=$lastLength")
                     }
                 }
 

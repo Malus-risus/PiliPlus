@@ -7,12 +7,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.performTouchInput
 
 // Compose can be idle while Android is still resizing the editor or its picker window.
 @OptIn(ExperimentalTestApi::class)
@@ -26,7 +24,8 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             val focused = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
             val keyboard = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                 ?.let { window -> Rect().also(window::getBoundsInScreen) }
-            val current = if (focused != null && !node.boundsInRoot.isEmpty && (keyboard != null) == withIme) {
+            val covered = keyboard?.contains(center.x.toInt(), center.y.toInt()) == true
+            val current = if (focused != null && !node.boundsInRoot.isEmpty && (keyboard != null) == withIme && !covered) {
                 Triple(focused.id, center, keyboard)
             } else null
             val stable = current != null && previous == current
@@ -34,7 +33,11 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             stable
         }
         Log.i("EditorTouch", "window, target and IME=$previous")
-        target.assertIsDisplayed().performTouchInput { click() }
+        target.assertIsDisplayed()
+        // Dispatch through the same Android window and touch mode as a physical tap.
+        val center = checkNotNull(previous).second
+        sendScreenTap(center.x, center.y)
+        waitForIdle()
     }
 
 internal fun ComposeTestRule.openEditorPanel(button: SemanticsNodeInteraction) {
