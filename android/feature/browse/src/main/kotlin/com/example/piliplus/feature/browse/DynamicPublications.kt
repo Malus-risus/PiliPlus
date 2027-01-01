@@ -50,7 +50,7 @@ class DynamicPublications(
     private val checks = MutableStateFlow<List<DynamicCheck>>(emptyList())
     internal val results = checks.asStateFlow()
 
-    internal fun created(author: Long, id: String, text: String) {
+    internal fun created(author: Long, id: String, text: String, checkVisibility: Boolean = true) {
         if (mid != author || !isCurrent()) return
         val client = try {
             repository.api.boundTo(BiliEndpoints.createDynamic)
@@ -72,7 +72,7 @@ class DynamicPublications(
                 // A later feed refresh can pick up a post whose details are not yet available.
             }
         }
-        if (!preferences.value.bool("enableCreateDynAntifraud")) return
+        if (!checkVisibility || !preferences.value.bool("enableCreateDynAntifraud")) return
         viewModelScope.launch {
             delay(5_000)
             if (!isCurrent()) return@launch

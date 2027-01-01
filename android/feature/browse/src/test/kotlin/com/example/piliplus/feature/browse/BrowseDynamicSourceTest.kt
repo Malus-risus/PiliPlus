@@ -405,7 +405,8 @@ class BrowseDynamicSourceTest {
                 "voteId" to "77", "voteTitle" to "投票", "private" to "1", "closeComments" to "1"), currentMid = 42L))
         assertEquals("发布成功", result.message)
         assertFalse(result.refresh)
-        assertEquals(null, result.navigation)
+        assertEquals("back" to emptyMap<String, String>(), result.navigation)
+        assertEquals("123", result.createdDynamicId)
         val sent = create.requests.single()
         assertEquals(BiliEndpoints.createDynamic, sent.url.encodedPath)
         assertEquals("web", sent.url.queryParameter("platform"))
@@ -422,10 +423,11 @@ class BrowseDynamicSourceTest {
         assertEquals(1, (dyn["option"]!!.jsonObject["close_comment"] as JsonPrimitive).intOrNull)
         assertEquals(7, (dyn["topic"]!!.jsonObject["id"] as JsonPrimitive).intOrNull)
 
-        val edit = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
+        val edit = Fixture(WBI_KEYS, """{"code":0,"data":{"dyn_id":"123"}}""")
         val saved = edit.source.perform(BrowseAction("publishDynamic", "dynamicEditor", mapOf("id" to "123"),
             values = mapOf("text" to "修改", "title" to "  "), currentMid = 42L))
         assertEquals("back" to mapOf("editedDynamicId" to "123"), saved.navigation)
+        assertEquals(null, saved.createdDynamicId)
         assertEquals(2, edit.requests.size)
         assertEquals("/x/web-interface/nav", edit.requests.first().url.encodedPath)
         val editSent = edit.requests.last()
@@ -438,6 +440,14 @@ class BrowseDynamicSourceTest {
         assertEquals("main-csrf", editSent.url.queryParameter("csrf"))
         assertTrue(editSent.url.queryParameter("wts") != null)
         assertEquals("create.dynamic.web", (json(editSent)["dyn_req"]!!.jsonObject["meta"]!!.jsonObject["app_meta"]!!.jsonObject["from"] as JsonPrimitive).content)
+    }
+
+    @Test fun successfulCreationWithoutAnIdStillClosesTheEditor() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":null}""")
+        val result = fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor", emptyMap(),
+            values = mapOf("text" to "新动态"), currentMid = 42L))
+        assertEquals("back" to emptyMap<String, String>(), result.navigation)
+        assertEquals(null, result.createdDynamicId)
     }
 
     @Test fun repostEditSeparatesIdsAndSendsBothRetainedAndExplicitlyClearedPermissions() = runBlocking {

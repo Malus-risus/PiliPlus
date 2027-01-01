@@ -175,10 +175,13 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         "likeDynamic" -> likeDynamic(action)
         "deleteDynamic" -> deleteDynamic(action)
         "publishDynamic" -> {
-            publishDynamic(action)
-            val edited = action.arguments["id"]?.takeIf { action.route == "dynamicEditor" && it.isNotBlank() }
+            val data = publishDynamic(action)
+            val edited = action.editId()
             BrowseActionResult("发布成功", refresh = false,
-                navigation = edited?.let { "back" to mapOf("editedDynamicId" to it) })
+                navigation = if (action.route == "dynamicEditor") {
+                    "back" to (edited?.let { mapOf("editedDynamicId" to it) } ?: emptyMap())
+                } else null,
+                createdDynamicId = data.str("dyn_id").takeIf { edited == null && it.isNotBlank() })
         }
         "vote" -> vote(action)
         "createVote" -> createVote(action)
@@ -584,6 +587,8 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         Result.failure(failure)
     }
 
+    private fun BrowseAction.editId() = pick(this, "id", "dynId", "dyn_id").trim().takeIf(String::isNotBlank)
+
     private suspend fun publishDynamic(action: BrowseAction, share: ReplyDraft? = null): JsonObject {
         val text = pick(action, "text", "rawText")
         require(share != null || text.isNotBlank()) { "动态内容不能为空" }
@@ -597,7 +602,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val closeComments = parseFlag(pick(action, "closeComments", "close_comment"), "无效的评论设置")
         val chooseComments = parseFlag(pick(action, "chooseComments"), "无效的评论设置")
         require(!closeComments || !chooseComments) { "无效的评论设置" }
-        val editId = pick(action, "id", "dynId", "dyn_id").trim().takeIf(String::isNotBlank)
+        val editId = action.editId()
         val pictures = if (editId == null) emptyList() else editPictures(pick(action, "editPics"))
         val repostId = pick(action, "repostId", "repost_id", "dynIdStr").trim().takeIf(String::isNotBlank)
         val rid = pick(action, "rid", "ridStr").trim().takeIf(String::isNotBlank)

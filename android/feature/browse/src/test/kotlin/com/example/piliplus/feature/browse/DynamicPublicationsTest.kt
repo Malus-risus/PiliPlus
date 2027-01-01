@@ -100,6 +100,32 @@ class DynamicPublicationsTest {
         assertTrue(model.results.value.isEmpty())
     }
 
+    @Test fun editorInsertsBothPostsButOnlyChecksThePublicOne() = runTest(dispatcher) {
+        val fixture = Fixture()
+        val model = publications(fixture, preferences = checksEnabled)
+        for (privatePost in listOf(true, false)) {
+            val editor = BrowseViewModel(BiliBrowseDataSource(fixture.repository), "dynamicEditor",
+                mapOf("text" to TEXT), AUTHOR)
+            editor.publishDynamic(checkNotNull(editor.originalBody), emptyList(),
+                mapOf("private" to if (privatePost) "1" else "0"), model)
+            editor.viewModelScope.coroutineContext.job.children.toList().joinAll()
+            assertEquals("back" to emptyMap<String, String>(), editor.navigation.value)
+            finishPublications(model)
+            assertEquals(ID, model.pending.value.single().id)
+            model.inserted(model.pending.value)
+            val reads = fixture.requests.filter { it.url.encodedPath == BiliEndpoints.dynamicDetail }
+            assertDetailRequest(reads.single { !it.isAnonymous() }, anonymous = false)
+            if (privatePost) {
+                assertEquals(1, reads.size)
+                assertTrue(model.results.value.isEmpty())
+            } else {
+                assertDetailRequest(reads.single { it.isAnonymous() }, anonymous = true)
+                assertEquals(DynamicCheck(ID, TEXT, visible = false), model.results.value.single())
+            }
+            fixture.requests.clear()
+        }
+    }
+
     @Test fun differentViewModelAccountSkipsBothRequests() = runTest(dispatcher) {
         assertPublicationSkipped(Fixture(), mid = OTHER_ACCOUNT)
     }
@@ -195,7 +221,11 @@ class DynamicPublicationsTest {
             val request = chain.request()
             requests.add(request)
             onRequest(request)
-            val body = if (request.isAnonymous()) """{"code":-404,"message":"not found"}""" else DETAIL
+            val body = when {
+                request.url.encodedPath == BiliEndpoints.createDynamic -> """{"code":0,"data":{"dyn_id":"$ID"}}"""
+                request.isAnonymous() -> """{"code":-404,"message":"not found"}"""
+                else -> DETAIL
+            }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
         }.build()

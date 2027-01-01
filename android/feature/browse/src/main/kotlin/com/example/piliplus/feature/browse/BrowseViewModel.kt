@@ -803,7 +803,9 @@ open class BrowseViewModel(
         mutableState.update { if (it.busy) it else it.copy(attachedVote = null) }
     }
 
-    internal fun publishDynamic(body: ReplyDraft, retained: List<Int>, values: Map<String, String>) {
+    internal fun publishDynamic(
+        body: ReplyDraft, retained: List<Int>, values: Map<String, String>, publications: DynamicPublications? = null,
+    ) {
         val pictures = originalPictures ?: return
         val fields = buildMap {
             putAll(values)
@@ -813,13 +815,14 @@ open class BrowseViewModel(
             }
         }
         val vote = state.value.attachedVote
-        perform("publishDynamic", values = fields, dynamicContents = body.dynamicContents(
-            vote?.first.orEmpty(), vote?.second.orEmpty()))
+        perform("publishDynamic", values = fields, publications = publications,
+            dynamicContents = body.dynamicContents(vote?.first.orEmpty(), vote?.second.orEmpty()))
     }
 
     fun perform(
         name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap(),
         dynamicContents: List<JsonObject> = emptyList(),
+        publications: DynamicPublications? = null,
     ) {
         if (name == "clearHistory") return clearHistory(listOf(this))
         if (mutableState.value.busy) return
@@ -923,6 +926,10 @@ open class BrowseViewModel(
                     } else old.copy(busy = false, notice = result.message)
                 }
                 result.navigation?.let { mutableNavigation.value = it.first to it.second.toMap() }
+                if (result.createdDynamicId != null && currentMid != null) {
+                    publications?.created(currentMid, result.createdDynamicId, fields["text"].orEmpty(),
+                        checkVisibility = fields["private"] == "0")
+                }
                 if (result.refresh && route != "dynamicEditor") {
                     if (route == "reply" || route == "replyDetail") {
                         updateThread(action, result.reply?.let(::snapshotBrowseItem))

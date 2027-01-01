@@ -61,4 +61,5 @@ data class BrowseActionResult(
     val reply: BrowseItem? = null,
     val voteResult: BrowsePage? = null,
     val createdVote: Pair<String, String>? = null,
+    val createdDynamicId: String? = null,
 )

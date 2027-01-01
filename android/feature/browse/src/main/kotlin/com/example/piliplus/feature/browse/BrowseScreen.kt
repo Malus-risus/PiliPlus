@@ -309,7 +309,7 @@ fun BrowseScreen(
             hasSortHeader = thread || mainReplies, main = mainReplies, parentTarget = parentTarget,
             preambleItems = if (hasReplyPreamble) 1 else 0) { parentTarget = null }
     } else null
-    val navigation by vm.navigation.collectAsStateWithLifecycle()
+    val navigation = key(vm) { vm.navigation.collectAsStateWithLifecycle().value }
     val snackbar = remember { SnackbarHostState() }
     var prompt by remember(vm) { mutableStateOf<ActionPrompt?>(null) }
     fun requestAction(action: ActionPrompt) {
@@ -357,7 +357,7 @@ fun BrowseScreen(
             vm.clearNotice()
         }
     }
-    LaunchedEffect(navigation) {
+    LaunchedEffect(vm, navigation) {
         navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
     }
     LaunchedEffect(vm, listState, allActions) {
@@ -435,7 +435,7 @@ fun BrowseScreen(
             if (normalized == "message" && args["type"] == "sys") {
                 SystemNoticeList(state, vm, listState, navigate, Modifier.padding(padding).consumeWindowInsets(padding))
             } else if (normalized == "dynamicEditor") {
-                DynamicEditor(args, state, vm, navigate, pickerResult, onPickerResultConsumed,
+                DynamicEditor(args, state, vm, navigate, publications, pickerResult, onPickerResultConsumed,
                     showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
@@ -1261,6 +1261,7 @@ private val dynamicBodySaver = listSaver<ReplyDraft, Any>(
 private fun DynamicEditor(
     args: Map<String, String>, state: BrowseState, vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
+    publications: DynamicPublications?,
     topicResult: Map<String, String>?, onTopicConsumed: () -> Unit, showTopBar: Boolean, modifier: Modifier,
 ) {
     val original = vm.originalBody
@@ -1400,7 +1401,7 @@ private fun DynamicEditor(
                         "private" to if (privatePost) "1" else "0",
                         "closeComments" to if (comments == 1) "1" else "0",
                         "chooseComments" to if (comments == 2) "1" else "0",
-                    ))
+                    ), publications)
                 },
                 enabled = body.message.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,
                 modifier = Modifier.fillMaxWidth(),
