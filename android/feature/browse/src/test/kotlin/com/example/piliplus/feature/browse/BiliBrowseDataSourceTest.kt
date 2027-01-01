@@ -254,12 +254,37 @@ class BiliBrowseDataSourceTest {
         }
     }
 
+    @Test fun signedTopicHeaderUsesRecommendationButCannotCancelAnotherAccountsFavorite() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"top_details":{"topic_item":{"id":7,"name":"话题","is_fav":true,"is_like":true}}}}""",
+            """{"code":0}""", recommendLoggedIn = true,
+        )
+        val request = request("topic").copy(arguments = mapOf("id" to "7"), currentMid = 42L)
+        val header = fixture.source.loadSection("topicTop", request).items.single()
+        val read = fixture.requests.single()
+        assertQuery(read, mapOf("topic_id" to "7", "source" to "Web"), "sign")
+        assertEquals("recommend-access-key", read.url.queryParameter("access_key"))
+        assertEquals("9001", read.header("x-bili-mid"))
+        assertEquals(null, read.header("Cookie"))
+        assertFalse("is_like" in header.raw || "is_fav" in header.raw)
+        fixture.source.perform(BrowseAction("favoriteTopic", "topic", request.arguments, header, currentMid = 42L))
+        val write = fixture.requests.last()
+        assertEquals("/x/topic/fav/sub/add", write.url.encodedPath)
+        assertEquals("42", write.header("x-bili-mid"))
+        val form = write.body as FormBody
+        assertEquals("main-csrf", form.value((0 until form.size).first { form.name(it) == "csrf" }))
+    }
+
     @Test fun unimplementedRoutesFailWithoutNetworkRequestsOrAdvertisedMutations() = runBlocking {
         val fixture = Fixture()
         val failure = runCatching { fixture.source.load(request("search")) }.exceptionOrNull()
         assertTrue(failure is UnsupportedOperationException)
         assertTrue(fixture.requests.isEmpty())
-        assertEquals(setOf("addLater", "likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote", "follow", "unfollow", "block", "unblock", "createGroup", "createFolder", "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater", "removeHistory", "removeViewedHistory", "clearHistory", "sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession", "deleteSystemNotice"), fixture.source.capabilities)
+        assertEquals(setOf("addLater", "likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote",
+            "likeTopic", "favoriteTopic", "follow", "unfollow", "block", "unblock", "createGroup", "createFolder",
+            "toggleFolderFavorite", "cleanFolder", "deleteFolder", "removeFavorite", "removeLater", "clearLater",
+            "removeHistory", "removeViewedHistory", "clearHistory", "sendReply", "likeReply", "deleteReply",
+            "sendMessage", "deleteSession", "deleteSystemNotice"), fixture.source.capabilities)
         assertTrue(runCatching { fixture.source.perform(BrowseAction("delete", "search", emptyMap())) }
             .exceptionOrNull() is UnsupportedOperationException)
     }
@@ -742,6 +767,7 @@ class BiliBrowseDataSourceTest {
             output.toByteArray()
         }
         val RECOMMEND_PATHS = setOf(
+            "/x/topic/web/details/top", "/x/polymer/web-dynamic/v1/feed/topic",
             "/x/web-interface/popular/series/list", "/x/web-interface/popular/series/one",
             "/x/web-interface/popular/precious", "/x/web-interface/popular",
             "/x/web-interface/wbi/index/top/feed/rcmd", "/x/v2/feed/index", "/x/web-interface/ranking/v2",

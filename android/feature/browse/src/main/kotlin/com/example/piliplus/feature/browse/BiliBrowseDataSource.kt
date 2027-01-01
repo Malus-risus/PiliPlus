@@ -37,7 +37,7 @@ class BiliBrowseDataSource(
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
-    private val dynamicSource = BrowseDynamicSource(repository, dynamicFilters)
+    private val dynamicSource = BrowseDynamicSource(repository, dynamicFilters, reader)
     private val memberSource = BrowseMemberSource(repository, blacklistSettings, isCurrentMain)
     private val librarySource = BrowseLibrarySource(repository, clockSeconds)
     private val historySource = if (historyRepository === repository) librarySource else BrowseLibrarySource(historyRepository, clockSeconds)
@@ -240,7 +240,7 @@ class BiliBrowseDataSource(
     }
 
     override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection = when (id) {
-        "topicTop" -> BrowseSection(id, items = listOfNotNull(dynamicSource.loadTopicTop(request.arguments.topicId())))
+        "topicTop" -> BrowseSection(id, items = listOfNotNull(dynamicSource.loadTopicTop(request)))
         "followeeVotes" -> {
             require(request.route == "vote" && (request.currentMid ?: 0L) > 0)
             val voteId = requireNotNull(request.arguments["id"]?.toLongOrNull()?.takeIf { it > 0 })

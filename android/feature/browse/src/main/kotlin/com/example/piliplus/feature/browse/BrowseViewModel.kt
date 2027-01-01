@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -68,6 +69,7 @@ open class BrowseViewModel(
     private var nextPage = 1
     private var nextRowId = 0L
     private val sectionJobs = mutableMapOf<String, Job>()
+    private val topicWrites = mutableMapOf<String, Job>()
     private val sectionGenerations = mutableMapOf<String, Int>()
     private var generation = 0
     private var dynamicCommentsClosed = false
@@ -531,12 +533,17 @@ open class BrowseViewModel(
         }
         sectionJobs[id] = viewModelScope.launch {
             try {
+                // A refresh can replace the feed immediately, but the header must read after its pending writes.
+                if (id == "topicTop") topicWrites.values.toList().joinAll()
                 val result = source.loadSection(id, request)
                 if (generation != requestGeneration || sectionGenerations[id] != sectionGeneration) return@launch
                 mutableState.update { state ->
                     val old = state.sections.firstOrNull { it.id == id }
-                    val items = if (append) old?.items.orEmpty() + result.items.map(::snapshotBrowseItem)
-                        else result.items.map(::snapshotBrowseItem)
+                    val items = if (id == "topicTop") result.items.map { item ->
+                        val previous = old?.items?.singleOrNull()?.takeIf { it.id == item.id }
+                        if (previous == null || "is_like" in item.raw || "is_fav" in item.raw) item
+                        else item.copy(raw = JsonObject(item.raw + previous.raw.filterKeys { it == "is_like" || it == "is_fav" }))
+                    } else if (append) old?.items.orEmpty() + result.items else result.items
                     state.copy(sections = mergeSections(
                         if (id == "liveTop") state.sections.filterNot { it.id in setOf("liveFollow", "liveAreas") }
                         else state.sections,
@@ -590,6 +597,35 @@ open class BrowseViewModel(
     }
 
     private fun Exception.commentsClosed() = this is ApiException && (code == 12061 || code == 12002)
+
+    private fun toggleTopic(name: String, item: BrowseItem?) {
+        val section = state.value.topicTop ?: return
+        if (route != "topic" || item == null || section.loading || section.error != null ||
+            section.items.singleOrNull() !== item || item.id != arguments.topicId()) return
+        if (currentMid == null || currentMid <= 0) return replyNotice("账号未登录")
+        val field = if (name == "likeTopic") "like" else "fav"
+        if (topicWrites[field]?.isActive == true) return
+        topicWrites[field] = viewModelScope.launch {
+            try {
+                source.perform(BrowseAction(name, route, arguments, item, currentMid = currentMid))
+                ensureActive()
+                mutableState.update { old ->
+                    val top = old.topicTop ?: return@update old
+                    val current = top.items.singleOrNull()?.takeIf { it.id == item.id } ?: return@update old
+                    val selected = item.raw.flag("is_$field") != true
+                    val count = current.raw.number(field) + if (selected) 1 else -1
+                    val updated = current.copy(raw = JsonObject(current.raw + mapOf(
+                        "is_$field" to JsonPrimitive(selected), field to JsonPrimitive(count.coerceAtLeast(0L)))))
+                    old.copy(sections = old.sections.map { if (it === top) top.copy(items = listOf(updated)) else it })
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                ensureActive()
+                replyNotice(failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试")
+            }
+        }
+    }
 
     internal fun participateInTopic() {
         if (route != "topic") return
@@ -840,6 +876,7 @@ open class BrowseViewModel(
         publications: DynamicPublications? = null,
     ) {
         if (name == "clearHistory") return clearHistory(listOf(this))
+        if (name == "likeTopic" || name == "favoriteTopic") return toggleTopic(name, item)
         if (mutableState.value.busy) return
         if (name == "vote") {
             val page = state.value

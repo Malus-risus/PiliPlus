@@ -82,7 +82,8 @@ class BrowseDynamicSourceTest {
     @Test fun routesAndCapabilitiesAreExactlyTheImplementedDynamicSurface() {
         val fixture = Fixture()
         assertEquals(setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor"), fixture.source.routes)
-        assertEquals(setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote"), fixture.source.capabilities)
+        assertEquals(setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote",
+            "likeTopic", "favoriteTopic"), fixture.source.capabilities)
     }
 
     @Test fun dynamicFeedUsesCursorTypeAndSkipsFilteredLoadNextRounds() = runBlocking {
@@ -220,7 +221,8 @@ class BrowseDynamicSourceTest {
 
     @Test fun topicLoadsTopHeaderAndCursorPageWithSortFilter() = runBlocking {
         val fixture = Fixture(
-            """{"code":0,"data":{"top_details":{"topic_item":{"id":7,"name":"测试话题","description":"说明"}}}}""",
+            """{"code":0,"data":{"top_details":{"topic_item":{"id":7,"name":"测试话题","description":"<说明> &amp;",
+                "view":12000,"discuss":7,"fav":2,"like":3,"is_like":true},"topic_creator":{"uid":123,"name":"发起人","face":"//example.invalid/avatar"}}}}""",
             """{"code":0,"data":{"topic_card_list":{"has_more":true,"offset":"topic-next","items":[{"dynamic_card_item":$DYNAMIC}],
                 "topic_sort_by_conf":{"show_sort_by":7,"all_sort_by":[{"sort_by":7,"sort_name":"热门"},
                     {"sort_by":2,"sort_name":"最新"},{"sort_by":-1,"sort_name":"无效"}]}}}}""",
@@ -239,10 +241,43 @@ class BrowseDynamicSourceTest {
         assertEquals("20", feed.url.queryParameter("page_size"))
         assertEquals("7", header.items.single().id)
         assertEquals("测试话题", header.items.single().title)
+        assertEquals("<说明> &amp;", header.items.single().subtitle)
+        assertEquals("123", header.items.single().raw.textAt("topic_creator", "uid"))
+        assertEquals(true, header.items.single().raw.flag("is_like"))
+        assertEquals(false, header.items.single().raw.flag("is_fav"))
+        assertEquals(12000L, header.items.single().raw.number("view"))
         assertEquals(7, page.topicSortBy)
         assertEquals(listOf("7" to "热门", "2" to "最新"), page.topicSortOptions)
         assertEquals("topic-next", page.cursor["offset"])
         assertTrue(page.hasMore)
+    }
+
+    @Test fun topicMutationsUseTheDisplayedStateAndRejectStaleOrMismatchedOwners() = runBlocking {
+        val args = mapOf("id" to "7")
+        val wrong = Fixture("""{"code":0,"data":{"top_details":{"topic_item":{"id":8,"name":"其他话题"}}}}""")
+        assertTrue(wrong.browse.loadSection("topicTop", request("topic", args)).items.isEmpty())
+        for (active in listOf(false, true)) {
+            val fixture = Fixture("""{"code":0}""", """{"code":0}""", """{"code":-1,"message":"失败"}""")
+            val item = BrowseItem("7", "话题", kind = BrowseKind.Topic,
+                raw = JsonObject(mapOf("is_like" to JsonPrimitive(active), "is_fav" to JsonPrimitive(active))))
+            val action = BrowseAction("likeTopic", "topic", args, item, currentMid = 42L)
+            for (invalid in listOf(action.copy(currentMid = null), action.copy(currentMid = 43L),
+                action.copy(route = "dynamic"), action.copy(arguments = mapOf("id" to "8")))) {
+                assertTrue(runCatching { fixture.browse.perform(invalid) }.isFailure)
+            }
+            assertTrue(fixture.requests.isEmpty())
+            assertFalse(fixture.browse.perform(action).refresh)
+            val like = fixture.requests.single()
+            assertEquals(BiliEndpoints.likeTopic, like.url.encodedPath)
+            val base = mapOf("topic_id" to "7", "csrf" to "main-csrf")
+            assertEquals(base + mapOf("up_mid" to "42", "business" to "topic",
+                "action" to if (active) "cancel_like" else "like"), form(like))
+            fixture.browse.perform(action.copy(name = "favoriteTopic"))
+            val fav = fixture.requests.last()
+            assertEquals(if (active) BiliEndpoints.delFavTopic else BiliEndpoints.addFavTopic, fav.url.encodedPath)
+            assertEquals(base, form(fav))
+            assertTrue(runCatching { fixture.browse.perform(action) }.exceptionOrNull() is ApiException)
+        }
     }
 
     @Test fun topicRefreshSendsAnEmptyOffsetAndContinuationUsesTheServerValue() = runBlocking {

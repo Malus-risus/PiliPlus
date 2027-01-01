@@ -216,9 +216,11 @@ class DynamicFeedFilters(private val preferences: StateFlow<AppPreferences>) : V
 internal class BrowseDynamicSource(
     private val repository: BiliRepository,
     private val filters: DynamicFeedFilters? = null,
+    private val reader: BrowseHttpReader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 },
 ) {
     val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
-    val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote")
+    val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote",
+        "likeTopic", "favoriteTopic")
 
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
         require(request.page > 0)
@@ -235,6 +237,7 @@ internal class BrowseDynamicSource(
 
     suspend fun perform(action: BrowseAction): BrowseActionResult = when (action.name) {
         "likeDynamic" -> likeDynamic(action)
+        "likeTopic", "favoriteTopic" -> toggleTopic(action)
         "deleteDynamic" -> deleteDynamic(action)
         "publishDynamic" -> {
             val data = publishDynamic(action)
@@ -339,16 +342,59 @@ internal class BrowseDynamicSource(
         )
     }
 
-    suspend fun loadTopicTop(topicId: String): BrowseItem? {
-        require(topicId.isNotBlank()) { "话题标识缺失" }
-        val data = repository.api.get(BiliEndpoints.topicTop, mapOf("topic_id" to topicId, "source" to "Web"))
+    suspend fun loadTopicTop(request: BrowseRequest): BrowseItem? {
+        val topicId = request.arguments.topicId()
+        require((topicId.toLongOrNull() ?: 0) > 0) { "话题标识格式错误" }
+        var ownFlags = false
+        val envelope = reader.get(BiliEndpoints.topicTop, appSigned = true,
+            parameters = { _, _ -> mapOf("topic_id" to topicId, "source" to "Web") },
+            headers = { bound, url ->
+                val account = browseAccountMetadata(bound, url)
+                ownFlags = account.loggedIn && account.mid == request.currentMid
+                BiliBrowseDataSource.headers(account)
+            })
+        BiliBrowseDataSource.checkCode(envelope)
+        val data = envelope.obj("data")
         val details = when (val value = data["top_details"]) {
             null, JsonNull -> return null
             is JsonObject -> value
             else -> throw ApiException(-32700, "浏览响应 top_details 格式错误", data)
         }
         val topic = details["topic_item"] as? JsonObject ?: return null
-        return BrowseParsers.topic(topic).copy(destination = null)
+        if (topic.str("id") != topicId || topic.str("name").isBlank()) return null
+        // The recommendation role may differ from MAIN. Never cancel a MAIN action based on another user's flags.
+        val stats = if (ownFlags) topic + mapOf(
+            "is_like" to JsonPrimitive(topic.flag("is_like") == true),
+            "is_fav" to JsonPrimitive(topic.flag("is_fav") == true),
+        ) else topic - "is_like" - "is_fav"
+        return BrowseItem(topicId, topic.str("name"), topic.str("description"), kind = BrowseKind.Topic,
+            raw = JsonObject(stats + ("topic_creator" to details.obj("topic_creator"))))
+    }
+
+    private suspend fun toggleTopic(action: BrowseAction): BrowseActionResult {
+        val mid = requireNotNull(action.currentMid?.takeIf { it > 0 }) { "账号未登录" }
+        val item = requireNotNull(action.item)
+        require(action.route == "topic" && item.kind == BrowseKind.Topic &&
+            item.id == action.arguments.topicId() && (item.id.toLongOrNull() ?: 0) > 0) { "话题标识格式错误" }
+        val like = action.name == "likeTopic"
+        val path = when {
+            like -> BiliEndpoints.likeTopic
+            item.raw.flag("is_fav") == true -> BiliEndpoints.delFavTopic
+            else -> BiliEndpoints.addFavTopic
+        }
+        val response = reader.post(path, parameters = { bound, url ->
+            buildMap {
+                put("topic_id", item.id)
+                put("csrf", dynamicCsrf(bound, url, mid))
+                if (like) {
+                    put("action", if (item.raw.flag("is_like") == true) "cancel_like" else "like")
+                    put("up_mid", mid)
+                    put("business", "topic")
+                }
+            }
+        }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })
+        BiliBrowseDataSource.checkCode(response)
+        return BrowseActionResult("", refresh = false)
     }
 
     private fun topicFeedItem(entry: JsonObject): BrowseItem {
@@ -611,7 +657,6 @@ internal class BrowseDynamicSource(
 
     private suspend fun commentOnShare(mid: Long, target: ShareComment, draft: ReplyDraft): JsonObject {
         require(target.oid > 0) { target.missingIdMessage }
-        val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
         val response = reader.post(BiliEndpoints.replyAdd, parameters = { bound, url ->
             val csrf = dynamicCsrf(bound, url, mid)
             buildMap {
@@ -691,7 +736,6 @@ internal class BrowseDynamicSource(
             sharing = share != null, pictures = pictures,
         )
         if (share != null) {
-            val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
             val response = reader.post(BiliEndpoints.createDynamic, json = body, parameters = { bound, url ->
                 createParameters(dynamicCsrf(bound, url, mid))
             }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })

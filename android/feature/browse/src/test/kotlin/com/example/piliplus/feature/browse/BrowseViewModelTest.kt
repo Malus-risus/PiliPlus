@@ -98,6 +98,84 @@ class BrowseViewModelTest {
         assertEquals("账号未登录", guest.state.value.notice)
     }
 
+    @Test fun topicWritesAreIndependentAndRefreshReadsAfterBothWithoutBlockingTheFeed() = runTest(dispatcher) {
+        val actions = mutableListOf<String>()
+        var reads = 0
+        var feeds = 0
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("1", "列表${++feeds}")))
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                val n = ++reads
+                val stats = if (n == 1) mapOf("like" to JsonPrimitive(2), "fav" to JsonPrimitive(1),
+                    "is_fav" to JsonPrimitive(true)) else mapOf("like" to JsonPrimitive(8), "fav" to JsonPrimitive(0))
+                return BrowseSection(id, items = listOf(BrowseItem("7", "话题$n", kind = BrowseKind.Topic,
+                    raw = JsonObject(stats))))
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                assertEquals(42L, action.currentMid)
+                actions += action.name
+                delay(if (action.name == "likeTopic") 100L else 200L)
+                if (actions.size > 2) error("未成功")
+                return BrowseActionResult("", refresh = false)
+            }
+        }
+        val args = mapOf("id" to "7")
+        val model = vm(source, args, "topic")
+        fun header() = model.state.value.topicTop!!.items.single()
+        advanceUntilIdle()
+        val first = header()
+        model.perform("likeTopic", first)
+        model.perform("likeTopic", first)
+        model.perform("favoriteTopic", first)
+        model.refresh()
+        runCurrent()
+        assertEquals(listOf("likeTopic", "favoriteTopic"), actions)
+        assertEquals(1, reads)
+        assertEquals("列表2", model.state.value.items.single().title)
+        assertEquals(2L, header().raw.number("like"))
+        advanceTimeBy(101)
+        assertEquals(3L, header().raw.number("like"))
+        assertEquals(1L, header().raw.number("fav"))
+        assertEquals(1, reads)
+        advanceUntilIdle()
+        assertEquals("话题2", header().title)
+        assertEquals(8L, header().raw.number("like"))
+        assertEquals(true, header().raw.flag("is_like"))
+        assertEquals(false, header().raw.flag("is_fav"))
+        model.perform("likeTopic", first)
+        advanceUntilIdle()
+        assertEquals(2, actions.size)
+        val before = header()
+        model.perform("likeTopic", before)
+        advanceUntilIdle()
+        assertEquals("未成功", model.state.value.notice)
+        assertEquals(before, header())
+        val guest = vm(source, args, "topic", mid = null)
+        advanceUntilIdle()
+        guest.perform("favoriteTopic", guest.state.value.topicTop!!.items.single())
+        advanceUntilIdle()
+        assertEquals("账号未登录", guest.state.value.notice)
+        assertEquals(3, actions.size)
+    }
+
+    @Test fun staleTopicTopCannotReplaceTheCurrentHeaderOrDecideItsActions() = runTest(dispatcher) {
+        var reads = 0
+        val model = vm(object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                val version = ++reads
+                if (version == 1) withContext(NonCancellable) { delay(500) }
+                return BrowseSection(id, items = listOf(BrowseItem("7", "话题$version", kind = BrowseKind.Topic)))
+            }
+        }, mapOf("id" to "7"), "topic")
+        runCurrent()
+        model.filters(mapOf("sort_by" to "1"))
+        advanceUntilIdle()
+        assertEquals("话题2", model.state.value.topicTop!!.items.single().title)
+    }
+
     @Test fun topicAppendRetriesInPlaceButRefreshFailureRetiresRowsAndKeepsSort() = runTest(dispatcher) {
         val requests = mutableListOf<BrowseRequest>()
         val sort = listOf("3" to "热门")
