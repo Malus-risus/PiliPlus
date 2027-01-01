@@ -31,6 +31,7 @@ import com.example.piliplus.core.network.BiliRepository
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +46,8 @@ class DynamicPublications(
     private val repository: BiliRepository, private val preferences: StateFlow<AppPreferences>, private val mid: Long?,
     internal val isCurrent: () -> Boolean,
 ) : ViewModel() {
-    private val newItems = MutableStateFlow<List<BrowseItem>>(emptyList())
-    internal val pending = newItems.asStateFlow()
+    // Like Get.find(tag: 'all'), deliver only to an existing tab, even when it is off screen.
+    private val newItems = MutableSharedFlow<BrowseItem>()
     private val checks = MutableStateFlow<List<DynamicCheck>>(emptyList())
     internal val results = checks.asStateFlow()
 
@@ -65,7 +66,7 @@ class DynamicPublications(
             try {
                 val item = repository.dynamicDetail(id)["item"] as? JsonObject ?: return@launch
                 val row = BrowseParsers.dynamic(item)
-                if (isCurrent()) newItems.update { listOf(row) + it }
+                if (isCurrent() && row.id == id && row.ownedDynamic(author)) newItems.emit(row)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -87,11 +88,10 @@ class DynamicPublications(
         }
     }
 
-    internal fun insertInto(feed: BrowseViewModel) {
-        // Both delivery and the delayed detail callbacks run on Main. Read the queue at delivery time.
-        val items = newItems.value
-        if (mid != null && items.isNotEmpty() && isCurrent() && feed.insertPublishedDynamics(mid, items)) {
-            newItems.value = emptyList()
+    internal fun deliverTo(feed: BrowseViewModel) {
+        if (mid == null) return
+        feed.viewModelScope.launch {
+            newItems.collect { if (isCurrent()) feed.insertPublishedDynamic(mid, it) }
         }
     }
 

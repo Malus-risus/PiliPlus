@@ -247,8 +247,8 @@ fun BrowseScreen(
         BrowseRankScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
         return
     }
-    val factory = remember(normalized, args, currentMid, source) {
-        BrowseViewModel.Factory(source, normalized, args, currentMid)
+    val factory = remember(normalized, args, currentMid, source, publications) {
+        BrowseViewModel.Factory(source, normalized, args, currentMid, publications)
     }
     val vm: BrowseViewModel = viewModel(
         key = normalized + ":" + args.toSortedMap().toString() + ":" + currentMid +
@@ -268,13 +268,9 @@ fun BrowseScreen(
     val topicScroll = remember(listState, grid) { TopicScroll(listState, grid) }
     val scrollable: ScrollableState = grid ?: listState
     if (normalized == "dynamic" && publications != null) {
-        val published by publications.pending.collectAsStateWithLifecycle()
-        LaunchedEffect(vm, publications, published, state.loading, state.filters["type"]) {
-            if (published.isNotEmpty()) {
-                publications.insertInto(vm)
-                if (publications.pending.value.isEmpty() && !scrollable.canScrollBackward) {
-                    grid?.requestScrollToItem(0) ?: listState.requestScrollToItem(0)
-                }
+        LaunchedEffect(vm, state.items.firstOrNull()?.rowId) {
+            if (!topicScroll.collapsed && (grid?.firstVisibleItemScrollOffset ?: listState.firstVisibleItemScrollOffset) == 0) {
+                grid?.requestScrollToItem(0) ?: listState.requestScrollToItem(0)
             }
         }
     }

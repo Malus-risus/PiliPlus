@@ -1304,7 +1304,7 @@ class BrowseViewModelTest {
         runCurrent()
         val selected = page.state.value.items.last()
         val posted = post.copy(title = "新动态")
-        assertTrue(page.insertPublishedDynamics(42L, listOf(posted)))
+        page.insertPublishedDynamic(42L, posted)
         page.perform("deleteDynamic", selected)
         advanceUntilIdle()
         assertEquals(listOf(posted) + rows.take(2), page.state.value.items.map { it.copy(rowId = null) })
@@ -1317,7 +1317,12 @@ class BrowseViewModelTest {
         var reads = 0
         val page = vm(object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest): BrowsePage {
-                if (++reads > 1) error("加载失败")
+                if (++reads == 4) {
+                    assertEquals(1, request.page)
+                    assertTrue(request.cursor.isEmpty())
+                    return BrowsePage(listOf(BrowseItem("after", "重新加载")))
+                }
+                if (reads > 1) error("加载失败")
                 return BrowsePage(listOf(BrowseItem("old", "旧动态")), mapOf("offset" to "next"), true)
             }
         }, route = "dynamic")
@@ -1328,17 +1333,22 @@ class BrowseViewModelTest {
         assertEquals("old", page.state.value.items.single().id)
         assertEquals("next", page.state.value.cursor["offset"])
         page.refresh()
+        page.insertPublishedDynamic(42L, BrowseItem("during", "刷新中"))
+        assertEquals(listOf("during", "old"), page.state.value.items.map { it.id })
         runCurrent()
         assertEquals("加载失败", page.state.value.error)
-        val posted = listOf(BrowseItem("new", "新动态"))
-        assertTrue(page.insertPublishedDynamics(42L, posted))
-        assertEquals(posted, page.state.value.items.map { it.copy(rowId = null) })
+        val posted = BrowseItem("new", "新动态")
+        page.insertPublishedDynamic(42L, posted)
+        assertEquals(posted, page.state.value.items.single().copy(rowId = null))
         assertNull(page.state.value.error)
-        assertFalse(page.state.value.hasMore)
+        assertTrue(page.state.value.hasMore)
         assertTrue(page.state.value.cursor.isEmpty())
+        page.loadMore()
+        runCurrent()
+        assertEquals(listOf("new", "after"), page.state.value.items.map { it.id })
     }
 
-    @Test fun publishedDynamicsWaitForTheAllTabAndKeepRepeatedRowsThroughPaging() = runTest(dispatcher) {
+    @Test fun publishedDynamicsOnlyEnterTheAllTabAndKeepRepeatedRowsThroughPaging() = runTest(dispatcher) {
         val cursor = mapOf("offset" to "next")
         val older = BrowseItem("2", "旧标题")
         val source = object : BrowseDataSource {
@@ -1350,17 +1360,20 @@ class BrowseViewModelTest {
             }
         }
         val model = vm(source, route = "dynamic")
-        val posted = listOf(BrowseItem("2", "新标题"))
-        assertFalse(model.insertPublishedDynamics(42L, posted))
+        val posted = BrowseItem("2", "新标题")
+        model.insertPublishedDynamic(42L, posted)
+        assertEquals("新标题", model.state.value.items.single().title)
         runCurrent()
         model.filters(mapOf("type" to "video"))
         runCurrent()
-        assertFalse(model.insertPublishedDynamics(42L, posted))
+        model.insertPublishedDynamic(42L, posted)
+        assertEquals(2, model.state.value.items.size)
         model.filters(mapOf("type" to "all"))
         runCurrent()
-        assertFalse(model.insertPublishedDynamics(43L, posted))
+        model.insertPublishedDynamic(43L, posted)
+        assertEquals(2, model.state.value.items.size)
         val previous = model.state.value.items
-        assertTrue(model.insertPublishedDynamics(42L, posted))
+        model.insertPublishedDynamic(42L, posted)
         assertEquals(previous, model.state.value.items.drop(1))
         assertEquals(listOf("新标题", "旧标题", "之前的动态"), model.state.value.items.map { it.title })
         model.loadMore()

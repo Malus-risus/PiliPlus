@@ -142,13 +142,13 @@ open class BrowseViewModel(
             notice = "已临时屏蔽${item.title}($mid)，重启恢复")
     }
 
-    internal fun insertPublishedDynamics(author: Long, items: List<BrowseItem>): Boolean {
-        if (route != "dynamic" || currentMid != author || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
-        val inserted = items.map { it.copy(rowId = ++nextRowId) }
+    internal fun insertPublishedDynamic(author: Long, item: BrowseItem) {
+        if (route != "dynamic" || currentMid != author || (state.value.filters["type"] ?: "all") != "all") return
+        val inserted = item.copy(rowId = ++nextRowId)
         mutableState.update { old ->
-            old.copy(items = inserted + old.items, error = null)
+            // A refresh already in flight still owns its eventual replacement list or error.
+            old.copy(items = listOf(inserted) + old.items, error = null, hasMore = old.hasMore || old.error != null)
         }
-        return true
     }
 
     fun clearSearch() {
@@ -1136,11 +1136,14 @@ open class BrowseViewModel(
         private val route: String,
         private val args: Map<String, String>,
         private val currentMid: Long?,
+        private val publications: DynamicPublications? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             require(modelClass.isAssignableFrom(BrowseViewModel::class.java))
-            return BrowseViewModel(source, route, args, currentMid) as T
+            val model = BrowseViewModel(source, route, args, currentMid)
+            if (route == "dynamic" && (args["type"] ?: "all") == "all") publications?.deliverTo(model)
+            return model as T
         }
     }
 }

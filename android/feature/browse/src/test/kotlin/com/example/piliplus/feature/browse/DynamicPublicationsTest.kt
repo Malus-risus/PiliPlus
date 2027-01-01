@@ -50,55 +50,78 @@ class DynamicPublicationsTest {
     @Before fun mainDispatcher() { Dispatchers.setMain(dispatcher) }
     @After fun cleanUp() { store.clear(); Dispatchers.resetMain() }
 
-    @Test fun matchingAuthorQueuesInsertionAfter450msWithoutAnAnonymousCheckByDefault() = runTest(dispatcher) {
+    private fun feed(model: DynamicPublications, type: String = "all", source: BrowseDataSource = object : BrowseDataSource {
+        override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+    }) = ViewModelProvider(store, BrowseViewModel.Factory(source, "dynamic", mapOf("type" to type), AUTHOR, model))[
+        type, BrowseViewModel::class.java]
+
+    @Test fun matchingAuthorInsertsAfter450msWithoutAnAnonymousCheckByDefault() = runTest(dispatcher) {
         val fixture = Fixture()
         val model = publications(fixture)
+        val feed = feed(model)
         val start = currentTime
 
         model.created(AUTHOR, ID, TEXT)
         advanceTimeBy(449)
         runCurrent()
         assertTrue(fixture.requests.isEmpty())
-        assertTrue(model.pending.value.isEmpty())
+        assertTrue(feed.state.value.items.isEmpty())
 
         finishPublications(model)
 
         assertEquals(450L, currentTime - start)
-        val item = model.pending.value.single()
+        val item = feed.state.value.items.single()
         assertEquals(ID, item.id)
         assertEquals(TEXT, item.content)
-        val feed = BrowseViewModel(BrowseDataSource.Unavailable, "dynamic", emptyMap(), AUTHOR, loadImmediately = false)
-        model.insertInto(feed)
-        assertEquals(item, feed.state.value.items.single().copy(rowId = null))
-        assertTrue(model.pending.value.isEmpty())
+        assertTrue(item.rowId != null)
         assertDetailRequest(fixture.requests.single(), anonymous = false)
         assertTrue(model.results.value.isEmpty())
     }
 
-    @Test fun deliveryRechecksTheRoleAndConsumesAllEqualPostsOnceAfterRefresh() = runTest(dispatcher) {
+    @Test fun onlyAnExistingAllTabReceivesEachPostOnceIncludingEqualPosts() = runTest(dispatcher) {
         val fixture = Fixture()
         val model = publications(fixture)
-        val feed = BrowseViewModel(object : BrowseDataSource {
-            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("old", "原动态")))
-        }, "dynamic", emptyMap(), AUTHOR)
+        val video = feed(model, "video")
         model.created(AUTHOR, ID, TEXT)
         finishPublications(model)
-        val first = model.pending.value.single()
-        feed.refresh()
-        model.insertInto(feed)
-        assertEquals(listOf(first), model.pending.value)
+        val all = feed(model)
+        runCurrent()
+        assertTrue(all.state.value.items.isEmpty())
+        repeat(2) {
+            model.created(AUTHOR, ID, TEXT)
+            finishPublications(model)
+        }
+        assertEquals(listOf(ID, ID), all.state.value.items.map { it.id })
+        assertEquals(2, all.state.value.items.map { it.rowId }.distinct().size)
+        assertTrue(video.state.value.items.isEmpty())
+    }
+
+    @Test fun detailDuringRefreshIsVisibleUntilTheRefreshReplacesIt() = runTest(dispatcher) {
+        val model = publications(Fixture())
+        val response = kotlinx.coroutines.CompletableDeferred<BrowsePage>()
+        val all = feed(model, source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = response.await()
+        })
         model.created(AUTHOR, ID, TEXT)
         finishPublications(model)
-        assertEquals(listOf(first, first), model.pending.value)
-        fixture.current = false
-        model.insertInto(feed)
-        assertEquals("old", feed.state.value.items.single().id)
-        assertEquals(2, model.pending.value.size)
-        fixture.current = true
-        model.insertInto(feed)
-        model.insertInto(feed)
-        assertEquals(listOf(ID, ID, "old"), feed.state.value.items.map { it.id })
-        assertTrue(model.pending.value.isEmpty())
+        assertTrue(all.state.value.loading)
+        assertEquals(ID, all.state.value.items.single().id)
+        response.complete(BrowsePage(listOf(BrowseItem(ID, "服务端"))))
+        runCurrent()
+        assertEquals("服务端", all.state.value.items.single().title)
+    }
+
+    @Test fun wrongPostOrAuthorCannotEnterTheMainFeed() = runTest(dispatcher) {
+        val fixture = Fixture()
+        val model = publications(fixture)
+        val all = feed(model)
+        for (detail in listOf(DETAIL.replace(ID, "101"), DETAIL.replace(AUTHOR.toString(), OTHER_ACCOUNT.toString()))) {
+            fixture.detail = detail
+            model.created(AUTHOR, ID, TEXT)
+            finishPublications(model)
+            assertTrue(all.state.value.items.isEmpty())
+        }
+        assertEquals(2, fixture.requests.size)
     }
 
     @Test fun enabledCheckQueriesAnonymouslyAfterFiveSecondsAndDismissConsumesTheResult() = runTest(dispatcher) {
@@ -131,6 +154,7 @@ class DynamicPublicationsTest {
     @Test fun editorInsertsBothPostsButOnlyChecksThePublicOne() = runTest(dispatcher) {
         val fixture = Fixture()
         val model = publications(fixture, preferences = checksEnabled)
+        val feed = feed(model)
         for (privatePost in listOf(true, false)) {
             val editor = BrowseViewModel(BiliBrowseDataSource(fixture.repository), "dynamicEditor",
                 mapOf("text" to TEXT), AUTHOR)
@@ -139,11 +163,7 @@ class DynamicPublicationsTest {
             editor.viewModelScope.coroutineContext.job.children.toList().joinAll()
             assertEquals("back" to emptyMap<String, String>(), editor.navigation.value)
             finishPublications(model)
-            assertEquals(ID, model.pending.value.single().id)
-            val feed = BrowseViewModel(BrowseDataSource.Unavailable, "dynamic", emptyMap(), AUTHOR, loadImmediately = false)
-            model.insertInto(feed)
-            assertEquals(ID, feed.state.value.items.single().id)
-            assertTrue(model.pending.value.isEmpty())
+            assertEquals(if (privatePost) listOf(ID) else listOf(ID, ID), feed.state.value.items.map { it.id })
             val reads = fixture.requests.filter { it.url.encodedPath == BiliEndpoints.dynamicDetail }
             assertDetailRequest(reads.single { !it.isAnonymous() }, anonymous = false)
             if (privatePost) {
@@ -168,12 +188,13 @@ class DynamicPublicationsTest {
     @Test fun replacedMainBeforeDetailSkipsBothDelayedRequestsEvenWithSameMid() = runTest(dispatcher) {
         val fixture = Fixture()
         val model = publications(fixture, preferences = checksEnabled)
+        val feed = feed(model)
         model.created(AUTHOR, ID, TEXT)
         advanceTimeBy(449)
         fixture.current = false
         finishPublications(model)
         assertTrue(fixture.requests.isEmpty())
-        assertTrue(model.pending.value.isEmpty())
+        assertTrue(feed.state.value.items.isEmpty())
         assertTrue(model.results.value.isEmpty())
     }
 
@@ -185,6 +206,7 @@ class DynamicPublicationsTest {
             switched.countDown()
         }
         val model = publications(fixture, preferences = checksEnabled)
+        val feed = feed(model)
         model.created(AUTHOR, ID, TEXT)
         advanceTimeBy(450)
         runCurrent()
@@ -192,7 +214,7 @@ class DynamicPublicationsTest {
         assertTrue(switched.await(5, TimeUnit.SECONDS))
         finishPublications(model)
         assertDetailRequest(fixture.requests.single(), anonymous = false)
-        assertTrue(model.pending.value.isEmpty())
+        assertTrue(feed.state.value.items.isEmpty())
         assertTrue(model.results.value.isEmpty())
     }
 
@@ -208,11 +230,12 @@ class DynamicPublicationsTest {
 
     private suspend fun TestScope.assertPublicationSkipped(fixture: Fixture, mid: Long) {
         val model = publications(fixture, mid, preferences = checksEnabled)
+        val feed = feed(model)
         model.created(AUTHOR, ID, TEXT)
         finishPublications(model)
 
         assertTrue(fixture.requests.isEmpty())
-        assertTrue(model.pending.value.isEmpty())
+        assertTrue(feed.state.value.items.isEmpty())
         assertTrue(model.results.value.isEmpty())
     }
 
@@ -237,6 +260,7 @@ class DynamicPublicationsTest {
     private class Fixture(cookieMid: Long = AUTHOR, heartbeatMid: Long = cookieMid) {
         val requests = ConcurrentLinkedQueue<Request>()
         @Volatile var current = true
+        var detail = DETAIL
         var onRequest: (Request) -> Unit = {}
         private class AccountSession(private val mid: Long, override val csrf: String) : NetworkSession by AnonymousSession {
             override fun bind(url: String): NetworkSession = this
@@ -255,7 +279,7 @@ class DynamicPublicationsTest {
             val body = when {
                 request.url.encodedPath == BiliEndpoints.createDynamic -> """{"code":0,"data":{"dyn_id":"$ID"}}"""
                 request.isAnonymous() -> """{"code":-404,"message":"not found"}"""
-                else -> DETAIL
+                else -> detail
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body(body.toResponseBody("application/json".toMediaType())).build()
