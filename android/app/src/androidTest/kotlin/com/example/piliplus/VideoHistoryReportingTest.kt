@@ -67,7 +67,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class VideoHistoryReportingTest {
     @get:Rule val compose = createComposeRule()
-    private val reports = CopyOnWriteArrayList<Request>()
+    private data class Report(val request: Request, val accessKey: String?, val boundCookie: String?)
+    private val reports = CopyOnWriteArrayList<Report>()
     private val seasonReaders = CopyOnWriteArrayList<String>()
     private var expireFirstReport: CountDownLatch? = null
 
@@ -331,6 +332,12 @@ class VideoHistoryReportingTest {
                 { settings.resetAll() },
             )
             assertTrue(sessions.accounts.value.isEmpty())
+            reports.forEach { (request) ->
+                val retired = checkNotNull(request.tag(NetworkSession::class.java))
+                assertNull(retired.accessKey)
+                assertNull(retired.cookieHeader(request.url.toString()))
+                assertNull(retired.csrfFor(request.url.toString()))
+            }
             assertNull(OfflinePlaybackProgress.read(isolated, 42))
             assertTrue(watchRows().first().isEmpty())
         } finally {
@@ -478,7 +485,7 @@ class VideoHistoryReportingTest {
         }
         if (phase == "write") {
             // Only the intercepted server request crosses processes. Each graph has a fresh Room database.
-            val form = reports.single().body as FormBody
+            val form = reports.single().request.body as FormBody
             receipt.writeText(form.value((0 until form.size).single { form.name(it) == "played_time" }))
         }
         reportRestartPhase("video_history", phase)
@@ -551,13 +558,12 @@ class VideoHistoryReportingTest {
     ) {
         compose.waitUntil("heartbeat sequence ${expected.toList()}", 10_000) { reports.size >= expected.size }
         assertEquals(expected.size, reports.size)
-        val actual = reports.mapIndexed { index, request ->
+        val actual = reports.mapIndexed { index, (request, accessKey, boundCookie) ->
             assertEquals("POST", request.method)
             assertEquals("https://api.bilibili.com/x/click-interface/web/heartbeat", request.url.toString())
-            val session = checkNotNull(request.tag(NetworkSession::class.java))
-            assertEquals(owners[index], session.accessKey)
-            assertEquals("SESSDATA=cookie-${owners[index]}", session.cookieHeader(request.url.toString())
-                ?.split("; ")?.single { it.startsWith("SESSDATA=") })
+            assertEquals(owners[index], accessKey)
+            assertEquals(listOf("SESSDATA=cookie-${owners[index]}", "bili_jct=csrf-${owners[index]}"),
+                boundCookie?.split("; ")?.sorted())
             val form = request.body as FormBody
             assertEquals(if (pugv == null) 5 else 7, form.size)
             (0 until form.size).associate { form.name(it) to form.value(it) }
@@ -659,7 +665,9 @@ class VideoHistoryReportingTest {
         val request = chain.request()
         val data = when (request.url.encodedPath) {
             BiliEndpoints.heartBeat -> {
-                reports += request
+                // This fixture intercepts before network cookie injection. The live binding expires on reset.
+                val bound = checkNotNull(request.tag(NetworkSession::class.java))
+                reports += Report(request, bound.accessKey, bound.cookieHeader(request.url.toString()))
                 "{}"
             }
             BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"$BVID","cid":42,"title":"视频上报",
@@ -680,7 +688,7 @@ class VideoHistoryReportingTest {
         }
         val gate = expireFirstReport
         val body = when {
-            gate != null && reports.firstOrNull() === request -> {
+            gate != null && reports.firstOrNull()?.request === request -> {
                 check(gate.await(45, TimeUnit.SECONDS))
                 """{"code":-101,"message":"登录已失效"}"""
             }
