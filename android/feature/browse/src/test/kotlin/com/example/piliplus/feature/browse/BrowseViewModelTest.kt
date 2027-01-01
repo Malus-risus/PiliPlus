@@ -300,6 +300,42 @@ class BrowseViewModelTest {
         assertEquals("https://example.org/2", editPictures(action.values["editPics"]).single().str("img_src"))
     }
 
+    @Test fun clearedEditorIgnoresLateEditResultsButReopeningTheSamePostCanStillReturn() = runTest(dispatcher) {
+        val args = mapOf("id" to "52", "text" to "正文")
+        val back = "back" to mapOf("editedDynamicId" to "52")
+        val delivered = mutableListOf<String>()
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("publishDynamic")
+            override suspend fun load(request: BrowseRequest) = error("无需加载")
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                withContext(NonCancellable) { delay(100) }
+                val text = action.values.getValue("text")
+                delivered += text
+                if (text == "旧失败") error("发布失败")
+                return BrowseActionResult("发布成功", refresh = false, navigation = back)
+            }
+        }
+        fun submit(text: String) = vm(source, args, "dynamicEditor").also {
+            it.publishDynamic(ReplyDraft().insert(text), emptyList(), emptyMap())
+        }
+        val first = submit("旧成功")
+        runCurrent()
+        store.clear()
+        val second = submit("旧失败")
+        runCurrent()
+        store.clear()
+        val current = submit("新编辑")
+        advanceUntilIdle()
+
+        assertEquals(listOf("旧成功", "旧失败", "新编辑"), delivered)
+        for (old in listOf(first, second)) {
+            assertNull(old.navigation.value)
+            assertNull(old.state.value.notice)
+        }
+        assertEquals(back, current.navigation.value)
+        assertEquals("发布成功", current.state.value.notice)
+    }
+
     @Test fun voteCannotRefreshOverSubmissionAndRetriesOnlyFailedRequests() = runTest(dispatcher) {
         val header = BrowseItem("55", "投票", kind = BrowseKind.Vote, raw = JsonObject(mapOf(
             "end_time" to JsonPrimitive(4_102_444_800L), "choice_cnt" to JsonPrimitive(1),

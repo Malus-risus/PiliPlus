@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -873,6 +874,7 @@ open class BrowseViewModel(
         viewModelScope.launch {
             try {
                 val result = source.perform(action)
+                ensureActive()
                 result.createdVote?.let { vote ->
                     mutableState.update { it.copy(busy = false, pendingVote = vote, notice = result.message) }
                     return@launch
@@ -932,6 +934,7 @@ open class BrowseViewModel(
                 mutableState.update { it.copy(busy = false) }
                 throw cancelled
             } catch (failure: Exception) {
+                ensureActive()
                 mutableState.update {
                     if (removalGeneration != null && removalGeneration != generation) it.copy(busy = false)
                     else it.copy(busy = false, notice = failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试")

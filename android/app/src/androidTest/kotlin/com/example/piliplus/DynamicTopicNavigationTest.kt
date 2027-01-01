@@ -28,7 +28,6 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -67,7 +66,7 @@ class DynamicTopicNavigationTest {
     private val incoming = mutableStateOf<AppRoute?>(null)
 
     private fun withEditor(
-        args: Map<String, String>, publish: (() -> String)? = null, block: suspend (AppGraph) -> Unit,
+        args: Map<String, String>, publish: ((String) -> String)? = null, block: suspend (AppGraph) -> Unit,
     ) = runBlocking {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -76,7 +75,12 @@ class DynamicTopicNavigationTest {
                     queries.add(request.url.queryParameter("keywords"))
                     """{"code":0,"data":{"topic_items":[{"id":7,"name":"选中的话题"}],"page_info":{"has_more":false}}}"""
                 }
-                request.url.encodedPath == BiliEndpoints.createDynamic && publish != null -> publish()
+                request.url.encodedPath == BiliEndpoints.userInfo && publish != null ->
+                    """{"code":0,"data":{"isLogin":true,"mid":42,"wbi_img":{
+                        "img_url":"https://example.invalid/00000000000000000000000000000000.png",
+                        "sub_url":"https://example.invalid/11111111111111111111111111111111.png"}}}"""
+                publish != null && request.url.encodedPath in listOf(BiliEndpoints.createDynamic, BiliEndpoints.editDyn) ->
+                    publish(request.url.encodedPath)
                 else -> """{"code":-1,"message":"未配置的请求"}"""
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
@@ -143,13 +147,20 @@ class DynamicTopicNavigationTest {
     private fun account(version: String) = """{"42":{"type":[0],"cookies":{
         "DedeUserID":"42","SESSDATA":"fixture-$version","bili_jct":"fixture-$version"}}}"""
 
-    @Test fun sameUidReplacementRetiresThePickerAndLatePublicationCannotPopTheNextDraft() {
+    @Test fun sameUidReplacementRetiresThePickerAndLatePublicationCannotPopTheNextDraft() =
+        replacePublisher(emptyMap(), BiliEndpoints.createDynamic)
+
+    @Test fun lateEditCannotPopANewSessionEditingTheSamePost() =
+        replacePublisher(mapOf("id" to "52"), BiliEndpoints.editDyn)
+
+    private fun replacePublisher(args: Map<String, String>, endpoint: String) {
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         val answered = CountDownLatch(1)
-        val posts = AtomicInteger()
-        withEditor(mapOf("id" to "52", "text" to "原编辑"), publish = {
-            if (posts.incrementAndGet() == 1) {
+        val posts = CopyOnWriteArrayList<String>()
+        withEditor(mapOf("id" to "52", "text" to "原编辑"), publish = { path ->
+            posts.add(path)
+            if (posts.size == 1) {
                 started.countDown()
                 if (!release.await(30, TimeUnit.SECONDS)) throw IOException("等待旧请求超时")
                 answered.countDown()
@@ -164,7 +175,7 @@ class DynamicTopicNavigationTest {
             }
             fun openDraft(text: String) {
                 awaitRoot()
-                compose.runOnIdle { incoming.value = AppRoute("dynamicEditor", mapOf("text" to text)) }
+                compose.runOnIdle { incoming.value = AppRoute("dynamicEditor", args + ("text" to text)) }
                 awaitText(text)
             }
             awaitText("原编辑")
@@ -198,7 +209,7 @@ class DynamicTopicNavigationTest {
             compose.onNodeWithText("发布").performClick()
             awaitRoot()
             compose.onNodeWithText("发布动态").assertDoesNotExist()
-            assertEquals(2, posts.get())
+            assertEquals(listOf(endpoint, endpoint), posts.toList())
         }
     }
 }
