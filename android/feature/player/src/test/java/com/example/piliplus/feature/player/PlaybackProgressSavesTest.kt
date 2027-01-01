@@ -127,8 +127,15 @@ class PlaybackProgressSavesTest {
         paused.complete(1_564)
         next.await()
         assertEquals(1_564L, read.await())
+        val reloaded = PlaybackHistory(store, null, history)
+        assertEquals(1_564L, reloaded.pausedMs)
+        reloaded.save(position(1_520), playing = false)?.await()
         assertEquals(listOf(1_564L), original.writes)
         assertEquals(listOf(500L), replacement.writes)
+        reloaded.resumeSampling()
+        assertEquals(null, reloaded.pausedMs)
+        reloaded.save(position(700), playing = false)?.await()
+        assertEquals(listOf(500L, 700L), replacement.writes)
     }
 
     @Test fun seekBeforePauseAcknowledgementKeepsTheOriginalSampleAndUnblocksTheNextSave() = runTest {

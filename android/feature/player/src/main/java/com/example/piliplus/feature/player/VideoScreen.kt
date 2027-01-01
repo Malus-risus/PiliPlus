@@ -513,16 +513,18 @@ fun VideoScreen(
             model.playbackIntent.onConfigurationRequested(configuration)
             val previous = source ?: model.configuredSource
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, previous.downloadId)
-            val previousPosition = previous?.takeIf { previousMatches && it.downloadId == media.downloadId }?.globalPositionMs(player.currentMediaItemIndex, player.currentPosition)
             if (previousMatches) player.recordProgress(saveLocal = true)?.await()
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             val (baseItem, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
+            val previousPosition = previous?.takeIf {
+                previousMatches && it.downloadId == media.downloadId && isPlaybackMedia(player.currentMediaItem?.mediaId, it.downloadId)
+            }?.globalPositionMs(player.currentMediaItemIndex, player.currentPosition)
             val history = PlaybackHistory(progressStore, repository.takeIf { model.reportPlayback }, player.continuingHistory(previousPosition))
             val item = history.tag(baseItem)
             PlaybackTransport.headers = headers; PlaybackTransport.offlineOnly = false; PlaybackTransport.history = history
             PlaybackTransport.stopAtMs = 0
-            val resume = model.resolveStartPosition(previousPosition, media)
+            val resume = model.resolveStartPosition(history.pausedMs ?: previousPosition, media)
             val multipleParts = media.video.isEmpty() && media.progressive.size > 1
             val seekPosition = media.seekPosition(resume)
             val shouldPlay = model.playbackIntent.shouldPlay(configuration, player.currentMediaItem?.mediaId.takeIf { ownsCurrentMedia }, player.playWhenReady)

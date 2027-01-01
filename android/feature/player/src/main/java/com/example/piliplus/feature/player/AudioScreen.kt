@@ -219,9 +219,12 @@ fun AudioScreen(
             val track = requireNotNull(selectAudioTrack(media.audio, audioQuality)) { "该视频没有独立音频轨道" }
             val previous = source ?: model.configuredSource
             val previousMatches = ownsCurrentMedia && previous != null && isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(previous))
-            val previousPosition = player.currentPosition.takeIf { previousMatches && previous != null && previous.cid == media.cid && previous.bvid == media.bvid }
             if (previousMatches) player.recordProgress(saveLocal = true)?.await()
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
+            val previousPosition = player.currentPosition.takeIf {
+                previousMatches && previous != null && previous.cid == media.cid && previous.bvid == media.bvid &&
+                    isPlaybackMedia(player.currentMediaItem?.mediaId, mediaId(previous))
+            }
             PlaybackTransport.headers = model.audioHeaders(media, track.url)
             PlaybackTransport.offlineOnly = false
             val history = if (oid == null) PlaybackHistory(progressStore, null, player.continuingHistory(previousPosition)) else null
@@ -239,7 +242,7 @@ fun AudioScreen(
             val shouldPlay = model.playbackIntent.shouldPlay(configuration, player.currentMediaItem?.mediaId.takeIf { ownsCurrentMedia }, player.playWhenReady)
             check(player.isCommandAvailable(Player.COMMAND_SET_MEDIA_ITEM)) { "播放器不支持设置播放流" }
             player.setPlaybackSpeed(speed); player.repeatMode = Player.REPEAT_MODE_OFF
-            player.setMediaItem(history?.tag(item) ?: item, model.resolveStartPosition(previousPosition, media))
+            player.setMediaItem(history?.tag(item) ?: item, model.resolveStartPosition(history?.pausedMs ?: previousPosition, media))
             player.playWhenReady = shouldPlay; player.prepare()
             source = media; ownsCurrentMedia = true
             model.onMediaConfigured(media, configuration, shouldPlay)
