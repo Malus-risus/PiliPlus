@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -34,6 +35,8 @@ class DynamicMessageShareTest {
     private var message: JsonObject? = null
     private val session = mutableStateOf("first")
     private val actions = mutableListOf<BrowseAction>()
+    private val list = LazyListState()
+    private var destination: Pair<String, Map<String, String>>? = null
 
     @Test fun guestCanOpenMessageShareWithTheExactDynamicCard() {
         showDynamic(blocked = false)
@@ -70,6 +73,26 @@ class DynamicMessageShareTest {
         openMore()
         compose.onNodeWithText("编辑动态").assertIsDisplayed()
         compose.onNodeWithText("删除").assertDoesNotExist()
+        compose.onNodeWithText("编辑动态").performClick()
+        compose.runOnIdle {
+            assertEquals("dynamicEditor", destination?.first)
+            assertEquals("9007199254740993", destination?.second?.get("id"))
+        }
+    }
+
+    @Test fun memberRemovalKeepsTheNextPostAtTheScrolledPosition() {
+        showDynamic(false, "memberDynamics", 9007199254740995L, surroundPost = true)
+        compose.waitUntil(10_000) { compose.runOnUiThread { list.layoutInfo.totalItemsCount >= 25 } }
+        compose.runOnIdle { list.requestScrollToItem(12) }
+        openMore()
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("确定").performClick()
+        compose.onNodeWithText("示例作者").assertDoesNotExist()
+        compose.onNodeWithText("动态 13").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("9007199254740993", actions.single().item?.id)
+            assertEquals(12, list.firstVisibleItemIndex)
+        }
     }
 
     @Test fun aDifferentMemberCannotDeleteThePost() {
@@ -110,7 +133,7 @@ class DynamicMessageShareTest {
         compose.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
     }
 
-    private fun showDynamic(blocked: Boolean, route: String = "dynamic", mid: Long? = null) {
+    private fun showDynamic(blocked: Boolean, route: String = "dynamic", mid: Long? = null, surroundPost: Boolean = false) {
         val raw = Json.parseToJsonElement("""
             {"id_str":"9007199254740993","basic":{"comment_type":17,"rid_str":"42"},
              "modules":{"module_author":{"name":"示例作者","mid":9007199254740995,
@@ -118,9 +141,12 @@ class DynamicMessageShareTest {
                         "module_dynamic":{"desc":{"text":"动态正文"},
                                            "major":{"blocked":${if (blocked) "{}" else "null"}}}}}
         """).jsonObject
-        val page = BrowsePage(listOf(BrowseItem(
+        val post = BrowseItem(
             "9007199254740993", "示例作者", content = "动态正文", kind = BrowseKind.Dynamic, raw = raw,
-        )))
+        )
+        val page = BrowsePage(if (surroundPost) List(25) {
+            if (it == 12) post else BrowseItem(it.toString(), "动态 $it", kind = BrowseKind.Dynamic)
+        } else listOf(post))
         val source = object : BrowseDataSource {
             override val capabilities = setOf("deleteDynamic")
             override suspend fun load(request: BrowseRequest) = page
@@ -133,7 +159,7 @@ class DynamicMessageShareTest {
         compose.setContent {
             MaterialTheme {
                 BrowseScreen(
-                    route, emptyMap(), { _, _ -> }, api,
+                    route, emptyMap(), { name, args -> destination = name to args }, api, listState = list,
                     currentMid = mid, sessionKey = session.value, dataSource = source, showRouteLinks = false, showTopBar = false,
                     shareToMessage = { content, dismiss ->
                         SideEffect { message = content }

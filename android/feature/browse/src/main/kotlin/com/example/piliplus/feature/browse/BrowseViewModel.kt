@@ -709,9 +709,10 @@ open class BrowseViewModel(
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         val unblock = route == "blacklist" && name == "unblock"
         val deleteDynamic = name == "deleteDynamic"
-        if (deleteDynamic && (item == null || !item.canDeleteDynamic(route, currentMid))) return
+        if (deleteDynamic && (item == null || !item.canDeleteDynamic(route, currentMid) ||
+                state.value.loading || state.value.items.none { it === item })) return
         val removeRow = route == "history" && name == "removeHistory"
-        if ((unblock || removeRow || deleteDynamic) && (state.value.loading || item == null || item !in state.value.items)) return
+        if ((unblock || removeRow) && (state.value.loading || item == null || item !in state.value.items)) return
         val viewed = if (name == "removeViewedHistory") {
             if (route != "history" || state.value.loading) return
             state.value.items.filter { it.raw.number("progress") == -1L }.ifEmpty {
@@ -756,7 +757,12 @@ open class BrowseViewModel(
                     setReplyDraft(null)
                 }
                 if (viewed.isNotEmpty()) discardItems(viewed.toSet())
-                if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow || deleteDynamic)) {
+                if (deleteDynamic && item != null) {
+                    // The feed removes the tapped row. Member pages also remove other copies of the same post.
+                    mutableState.update { old ->
+                        old.copy(items = old.items.filterNot { if (route == "memberDynamics") it.id == item.id else it === item })
+                    }
+                } else if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow)) {
                     discardItems(setOf(item))
                 }
                 if (removeRow || viewed.isNotEmpty()) {
