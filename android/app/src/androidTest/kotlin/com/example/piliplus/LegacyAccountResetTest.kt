@@ -615,12 +615,13 @@ class LegacyAccountResetTest {
                         .body("""{"code":0,"data":{}}""".toResponseBody()).build()
                 }.build()
                 val model = AccountViewModel(sessions, BiliRepository(BiliApiClient(session = sessions, client = client)))
+                val notices = mutableListOf<String>()
                 val logout = withContext(Dispatchers.Main) {
                     model.openAction(AccountDialogAction.LOGOUT)
                     model.toggleLogoutAccount("100")
                     model.toggleLogoutAccount("200")
                     model.confirmLogoutSelection()
-                    requireNotNull(model.logoutSelected(remote = true))
+                    requireNotNull(model.logoutSelected(remote = true, onNotice = { notices.add(it) }))
                 }
                 try {
                     withTimeout(10_000) { started.await() }
@@ -630,12 +631,17 @@ class LegacyAccountResetTest {
                 }
                 withTimeout(10_000) { logout.join() }
                 assertEquals(listOf("200"), sessions.accounts.value.map { it.id })
-                assertEquals(setOf("200"), model.actions.value.logoutSelection)
-                assertEquals("账号 200 退出登录失败", model.actions.value.error)
-                assertTrue(model.actions.value.logoutConfirmation)
+                assertTrue(model.actions.value.logoutSelection.isEmpty())
+                assertEquals(listOf("账号 200 退出登录失败"), notices)
+                assertFalse(model.actions.value.logoutConfirmation)
                 assertFalse(model.actions.value.loading)
                 assertEquals(2, calls.get())
-                val retry = withContext(Dispatchers.Main) { requireNotNull(model.logoutSelected(remote = true)) }
+                val retry = withContext(Dispatchers.Main) {
+                    model.openAction(AccountDialogAction.LOGOUT)
+                    model.toggleLogoutAccount("200")
+                    model.confirmLogoutSelection()
+                    requireNotNull(model.logoutSelected(remote = true))
+                }
                 withTimeout(10_000) { retry.join() }
                 assertEquals(3, calls.get())
                 assertTrue(sessions.accounts.value.isEmpty())

@@ -234,7 +234,7 @@ class AccountScreenInstrumentedTest {
     }
 
     @Test
-    fun partialRemoteLogoutUpdatesTheDialogToFailedAccountsAndRetryDismissesIt() {
+    fun partialRemoteLogoutClosesConfirmationAndRequiresReselectionToRetry() {
         fixture.remoteFailures = setOf("200")
         compose.setContent { ScreenContent() }
         openLogout()
@@ -245,14 +245,17 @@ class AccountScreenInstrumentedTest {
         compose.waitUntil(timeoutMillis = AccountTestFixture.TIMEOUT_MS) {
             fixture.sessions.accounts.value.map { it.id } == listOf("200") && !fixture.model.actions.value.loading
         }
-        compose.onAllNodesWithText("提示").assertCountEquals(1)
-        compose.onNodeWithText("确认要退出以下账号登录吗\n\n200").assertIsDisplayed()
+        compose.onNodeWithText("提示").assertDoesNotExist()
+        compose.onNodeWithText("确认要退出以下账号登录吗\n\n200").assertDoesNotExist()
         compose.onNodeWithText("确认要退出以下账号登录吗\n\n100\n200").assertDoesNotExist()
-        compose.onNodeWithText("账号 200 退出登录失败").assertIsDisplayed()
-        assertEquals(setOf("200"), fixture.model.actions.value.logoutSelection)
+        assertTrue(fixture.model.actions.value.logoutSelection.isEmpty())
         assertEquals(listOf("账号 200 退出登录失败"), notices.toList())
         assertEquals(listOf(true, false), remoteLoading.toList())
         fixture.remoteFailures = emptySet()
+        openLogout()
+        logoutOption("200").assertIsOff().performClick()
+        compose.onNodeWithText("确定").performClick()
+        compose.onNodeWithText("确认要退出以下账号登录吗\n\n200").assertIsDisplayed()
         compose.onNodeWithText("确认").performClick()
         compose.waitUntil(timeoutMillis = AccountTestFixture.TIMEOUT_MS) {
             fixture.sessions.accounts.value.isEmpty() && fixture.model.actions.value.action == null

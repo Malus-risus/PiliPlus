@@ -127,7 +127,7 @@ class AccountViewModelInstrumentedTest {
     }
 
     @Test
-    fun partialRemoteLogoutRetainsOnlyFailedTargetsAndRemovesSucceededAccounts() {
+    fun partialRemoteLogoutClosesConfirmationAndReportsFailedAccounts() {
         fixture.remoteFailures = setOf("200")
         val notices = CopyOnWriteArrayList<String>()
         val loading = CopyOnWriteArrayList<Boolean>()
@@ -137,10 +137,10 @@ class AccountViewModelInstrumentedTest {
         }
         await(job)
         assertEquals(listOf("200"), fixture.sessions.accounts.value.map { it.id })
-        assertEquals(AccountDialogAction.LOGOUT, fixture.model.actions.value.action)
-        assertTrue(fixture.model.actions.value.logoutConfirmation)
-        assertEquals(setOf("200"), fixture.model.actions.value.logoutSelection)
-        assertEquals("账号 200 退出登录失败", fixture.model.actions.value.error)
+        assertNull(fixture.model.actions.value.action)
+        assertFalse(fixture.model.actions.value.logoutConfirmation)
+        assertTrue(fixture.model.actions.value.logoutSelection.isEmpty())
+        assertNull(fixture.model.actions.value.error)
         assertEquals(listOf("账号 200 退出登录失败"), notices.toList())
         assertEquals(listOf(true, false), loading.toList())
         assertFalse(fixture.model.actions.value.loading)
@@ -163,7 +163,7 @@ class AccountViewModelInstrumentedTest {
             }
             awaitGate(gate)
             compose.runOnIdle {
-                assertEquals(setOf("200"), fixture.model.actions.value.logoutSelection)
+                assertEquals(setOf("100", "200"), fixture.model.actions.value.logoutSelection)
                 assertTrue(fixture.model.actions.value.loading)
                 assertNull(fixture.model.logoutSelected(remote = true))
                 fixture.model.dismissAction()
@@ -175,7 +175,8 @@ class AccountViewModelInstrumentedTest {
             gate.release.complete(Unit)
             await(job)
             assertEquals(listOf("200"), fixture.sessions.accounts.value.map { it.id })
-            assertEquals(setOf("200"), fixture.model.actions.value.logoutSelection)
+            assertNull(fixture.model.actions.value.action)
+            assertTrue(fixture.model.actions.value.logoutSelection.isEmpty())
             assertFalse(fixture.model.actions.value.loading)
             assertEquals(beforeWrites + 1, fixture.store.updateCalls.get())
         } finally {
@@ -211,9 +212,12 @@ class AccountViewModelInstrumentedTest {
         })
         fixture.takeRequest()
         fixture.takeRequest()
-        assertEquals(setOf("200"), fixture.model.actions.value.logoutSelection)
+        assertNull(fixture.model.actions.value.action)
         fixture.remoteFailures = emptySet()
-        await(compose.runOnIdle { fixture.model.logoutSelected(remote = true) })
+        await(compose.runOnIdle {
+            selectLogout("200")
+            fixture.model.logoutSelected(remote = true)
+        })
         assertEquals("200", cookieFields(fixture.takeRequest())["DedeUserID"])
         assertEquals(3, fixture.server.requestCount)
         assertTrue(fixture.sessions.accounts.value.isEmpty())

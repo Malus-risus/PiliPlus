@@ -211,8 +211,6 @@ class AccountViewModel(
                         onRemoteLoading(false)
                     }
                 }
-                val pending = current.logoutTargets - succeededBindings.keys
-                if (pending.isNotEmpty()) _actions.value = current.copy(logoutTargets = pending, loading = true, error = null)
                 val removed = if (succeededBindings.isEmpty()) emptySet() else {
                     _state.value = _state.value.copy(message = null, error = null)
                     sessions.removeBoundAccounts(succeededBindings.values)
@@ -223,18 +221,17 @@ class AccountViewModel(
                     removed.isEmpty() -> "所选账号均退出登录失败"
                     else -> "账号 ${failed.joinToString(",")} 退出登录失败"
                 }
-                // A refreshed account can be retried explicitly. A replacement login needs a new selection.
+                // Flutter dismisses on any successful removal. Never retry a replacement login.
                 val remaining = sessions.accounts.value.associateBy { it.id }
-                val retry = current.logoutTargets.filter { (id, key) -> id in failed && remaining[id]?.sessionKey == key }
-                _actions.value = if (retry.isEmpty()) AccountActionState()
-                    else current.copy(logoutTargets = retry, loading = true, error = notice)
+                val retry = current.logoutTargets.filter { (id, key) -> remaining[id]?.sessionKey == key }
+                _actions.value = if (removed.isNotEmpty() || retry.isEmpty()) AccountActionState()
+                    else current.copy(logoutTargets = retry, loading = true, error = null)
                 notice?.let(onNotice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val message = error.message ?: "退出账号失败，本机账号已保留"
-                val pending = _actions.value.takeIf { it.logoutSelection.size in 1 until selected.size }
-                _actions.value = (pending ?: AccountActionState()).copy(error = message)
+                _actions.value = AccountActionState(error = message)
                 onNotice(message)
             } finally {
                 _actions.value = _actions.value.copy(loading = false, remoteLoading = false)
