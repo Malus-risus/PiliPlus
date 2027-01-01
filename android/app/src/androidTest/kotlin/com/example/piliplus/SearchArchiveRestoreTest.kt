@@ -1,6 +1,8 @@
 package com.example.piliplus
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
@@ -24,6 +26,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -32,6 +35,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.printToString
 import androidx.core.app.ActivityOptionsCompat
@@ -62,10 +66,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -381,6 +390,90 @@ class SearchArchiveRestoreTest {
 
     @Test fun combinedZipKeepsNewCredentialsForTheSameUidDuringSettingsRestore() = runBlocking {
         restoreZipAfterMainChange(replace = true)
+    }
+
+    @Test fun pastedAccountConfirmedBeforeResetIsImportedThenCleared() = runBlocking {
+        confirmQueuedAccountImport(paste = true)
+    }
+
+    @Test fun typedAccountIsAvailableToTheNextQueuedRoleSelection() = runBlocking {
+        confirmQueuedAccountImport(paste = false)
+    }
+
+    private suspend fun confirmQueuedAccountImport(paste: Boolean) = coroutineScope {
+        val client = OkHttpClient.Builder().addInterceptor { error("Unexpected account network request") }.build()
+        val clipboard = checkNotNull(InstrumentationRegistry.getInstrumentation().targetContext
+            .getSystemService(ClipboardManager::class.java))
+        val text = """{"200":{"cookies":{"SESSDATA":"imported"},"type":[1]}}"""
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val notices = CopyOnWriteArrayList<String>()
+        fun checkResult(graph: AppGraph) {
+            val sessions = graph.sessions
+            val exported = Json.parseToJsonElement(sessions.exportAccounts()).jsonObject
+            if (paste) {
+                assertTrue(exported.isEmpty())
+                assertTrue(sessions.accounts.value.isEmpty())
+            } else {
+                assertEquals("100", sessions.accountFor(AccountRole.MAIN)?.id)
+                assertEquals("200", sessions.accountFor(AccountRole.VIDEO)?.id)
+                assertEquals("200", sessions.accountFor(AccountRole.HEARTBEAT)?.id)
+                assertEquals(setOf(JsonPrimitive(1), JsonPrimitive(3)),
+                    exported.getValue("200").jsonObject.getValue("type").jsonArray.toSet())
+            }
+        }
+        withIsolatedAppGraphStorage(client) { storage ->
+            storage.withGraph(beforeSettingsCommit = null, beforeAccountsCommit = {
+                entered.countDown()
+                check(release.await(15, TimeUnit.SECONDS))
+            }) { graph ->
+                val mounted = mutableStateOf(true)
+                try {
+                    compose.setContent {
+                        if (mounted.value) PiliPlusTheme {
+                            AboutScreen(graph.settings, graph.sessions, graph.history, onBack = {}, onNotice = { notices += it })
+                        }
+                    }
+                    val login = hasText("导入/导出登录信息")
+                    compose.onNode(hasScrollToIndexAction()).performScrollToNode(login)
+                    compose.onNode(login).performClick()
+                    val dialog = hasAnyAncestor(isDialog())
+                    if (paste) {
+                        compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", text)) }
+                        compose.onNode(dialog and hasText("从剪贴板导入")).performClick()
+                    } else {
+                        compose.onNode(dialog and hasText("输入")).performClick()
+                        compose.onNode(dialog and hasSetTextAction()).performTextReplacement(text)
+                    }
+                    val confirm = dialog and hasText("确定") and isEnabled()
+                    compose.waitUntil("account confirmation", 10_000) {
+                        compose.onAllNodes(confirm).fetchSemanticsNodes().size == 1
+                    }
+                    val first = async(start = CoroutineStart.UNDISPATCHED) {
+                        graph.sessions.importAccounts("""{"100":{"cookies":{"SESSDATA":"main"},"type":[0]}}""")
+                    }
+                    withContext(Dispatchers.IO) { assertTrue(entered.await(10, TimeUnit.SECONDS)) }
+                    compose.onNode(confirm).performClick()
+                    val next = async(start = CoroutineStart.UNDISPATCHED) {
+                        if (paste) graph.sessions.resetAccounts() else graph.sessions.select("200", AccountRole.VIDEO)
+                    }
+                    assertFalse(next.isCompleted)
+                    release.countDown()
+                    first.await()
+                    next.await()
+                    compose.waitUntil("confirmed account import", 10_000) { "导入成功" in notices }
+                    checkResult(graph)
+                } finally {
+                    release.countDown()
+                    compose.runOnUiThread {
+                        mounted.value = false
+                        if (paste) clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
+                    compose.waitForIdle()
+                }
+            }
+            storage.withGraph { checkResult(it) }
+        }
     }
 
     @Test fun archiveWarningConfirmationStartsAFreshImportAfterReset() = runBlocking {

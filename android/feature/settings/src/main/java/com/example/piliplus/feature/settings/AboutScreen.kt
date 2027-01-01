@@ -735,22 +735,27 @@ private class AboutViewModel(
 
     fun importPreparedClipboard() {
         val pending = mutableUiState.value.pendingClipboard ?: return
-        importJson(pending.kind, importError = true) { pending.text }
+        runOperation("导入失败", importError = true, start = CoroutineStart.UNDISPATCHED) {
+            importJson(pending.kind, pending.text)
+        }
     }
 
-    fun importInput(kind: AboutBackup, text: String) = importJson(kind, importError = true) {
-        validateJson(text)
-        text
-    }
+    fun importInput(kind: AboutBackup, text: String) =
+        runOperation("导入失败", importError = true, start = CoroutineStart.UNDISPATCHED) {
+            // Account validation and queuing must start in the same confirmation callback.
+            if (kind == AboutBackup.SETTINGS) validateJson(text)
+            importJson(kind, text)
+        }
 
-    fun importFile(kind: AboutBackup, uri: Uri) = importJson(kind, importError = false) {
+    fun importFile(kind: AboutBackup, uri: Uri) = runOperation("导入失败", start = CoroutineStart.UNDISPATCHED) {
+        val accounts = if (kind == AboutBackup.ACCOUNTS) sessions.beginAccountImport() else null
         val text = withContext(Dispatchers.IO) {
             val input = context.contentResolver.openInputStream(uri)
                 ?: throw IOException("无法打开所选文件")
             input.use { JsonBackup.readText(it) }
         }
         validateJson(text)
-        text
+        importJson(kind, text, accounts)
     }
 
     fun resetSettings() = runOperation("重置失败") {
@@ -860,20 +865,20 @@ private class AboutViewModel(
         prettyJson.encodeToString(JsonElement.serializer(), element)
     }
 
-    private fun importJson(kind: AboutBackup, importError: Boolean, read: suspend () -> String) =
-        runOperation("导入失败", importError = importError, start = CoroutineStart.UNDISPATCHED) {
-            val accounts = if (kind == AboutBackup.ACCOUNTS) sessions.beginAccountImport() else null
-            val normalized = read().removePrefix("\uFEFF")
-            awaitReady(kind, requireReadable = false)
-            when (kind) {
-                AboutBackup.ACCOUNTS -> sessions.importAccounts(normalized, checkNotNull(accounts))
-                AboutBackup.SETTINGS -> settings.importJson(normalized)
+    private suspend fun importJson(kind: AboutBackup, text: String, accounts: AccountRoleImportSnapshot? = null) {
+        val normalized = text.removePrefix("\uFEFF")
+        when (kind) {
+            AboutBackup.ACCOUNTS -> sessions.importAccounts(normalized, accounts)
+            AboutBackup.SETTINGS -> {
+                awaitReady(kind, requireReadable = false)
+                settings.importJson(normalized)
             }
-            mutableUiState.update {
-                it.copy(importSuccessId = it.importSuccessId + 1, pendingClipboard = null, importError = null)
-            }
-            showMessage("导入成功")
         }
+        mutableUiState.update {
+            it.copy(importSuccessId = it.importSuccessId + 1, pendingClipboard = null, importError = null)
+        }
+        showMessage("导入成功")
+    }
 
     private fun runOperation(
         failureMessage: String,
