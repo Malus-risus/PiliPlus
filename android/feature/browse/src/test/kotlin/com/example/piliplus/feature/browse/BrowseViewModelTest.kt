@@ -50,13 +50,14 @@ class BrowseViewModelTest {
         assertTrue(post.content.contains("被转发正文"))
         for (code in listOf(12061, 12002, -1, 0)) {
             var reads = 0
+            var replyCode = code
             val model = vm(object : BrowseDataSource {
                 override suspend fun load(request: BrowseRequest): BrowsePage {
                     if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
                     assertEquals("reply", request.route)
                     assertEquals(mapOf("oid" to "123", "type" to "17"), request.arguments)
                     reads++
-                    if (code != 0) throw ApiException(code, "评论已关闭")
+                    if (replyCode != 0) throw ApiException(replyCode, "评论已关闭")
                     return BrowsePage(emptyList())
                 }
             }, route = "dynamicDetail")
@@ -74,7 +75,23 @@ class BrowseViewModelTest {
             assertEquals("7", args["topicId"])
             assertEquals("话题", args["topicName"])
             assertEquals("1", args["private"])
-            assertEquals(if (code == 12061 || code == 12002) "1" else null, args["closeComments"])
+            val closed = code == 12061 || code == 12002
+            assertEquals(if (closed) "1" else null, args["closeComments"])
+
+            // Flutter's edit callback reloads only the post. A manual refresh also reloads replies.
+            replyCode = if (closed) 0 else 12061
+            model.clearNavigation()
+            model.refreshEditedDynamic("52")
+            advanceUntilIdle()
+            model.editDynamic(model.state.value.items.single())
+            assertEquals(args, model.navigation.value?.second)
+            assertEquals(1, reads)
+            model.clearNavigation()
+            model.refresh()
+            advanceUntilIdle()
+            model.editDynamic(model.state.value.items.single())
+            assertEquals(if (closed) null else "1", checkNotNull(model.navigation.value).second["closeComments"])
+            assertEquals(2, reads)
         }
     }
 
