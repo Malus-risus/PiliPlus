@@ -36,9 +36,6 @@ internal data class FavoriteChoice(
 )
 internal fun favoriteFolderIsFull(attr: Long, count: Long): Boolean =
     count >= (if (attr and 2L == 0L) 50_000 else 1_000)
-internal data class FavoriteChanges(val added: List<Long>, val removed: List<Long>)
-internal fun favoriteChanges(original: Set<Long>, selected: Set<Long>): FavoriteChanges =
-    FavoriteChanges((selected - original).sorted(), (original - selected).sorted())
 
 internal data class FavoriteDraft(
     val mid: Long, val rid: Long, val type: Int, val added: Set<Long>, val removed: Set<Long>,
@@ -87,7 +84,6 @@ internal data class VideoActionsState(
     val busy: Boolean = false,
     val coinDialog: Boolean = false,
     val folders: List<FavoriteChoice>? = null,
-    val originalFolderIds: Set<Long> = emptySet(),
     val selectedFolderIds: Set<Long> = emptySet(),
     val message: String = "",
     val danmakuMode: Int = 1,
@@ -103,8 +99,17 @@ internal data class VideoActionsState(
     val hasTriple: Boolean get() = liked && paidCoins > 0 && favorited
     val loggedIn: Boolean get() = accountMid > 0
     val resource get() = favoriteResource(episodeId, aid, au?.oid)
-    fun favoriteDraft() = FavoriteDraft(accountMid, resource.first, resource.second,
-        selectedFolderIds - originalFolderIds, originalFolderIds - selectedFolderIds, folderOwner)
+    fun favoriteDraft(): FavoriteDraft {
+        val added = linkedSetOf<Long>()
+        val removed = linkedSetOf<Long>()
+        for (folder in folders.orEmpty()) {
+            val selected = folder.id in selectedFolderIds
+            if (selected && !folder.selected) added += folder.id
+            if (!selected && folder.selected) removed += folder.id
+        }
+        val (rid, type) = resource
+        return FavoriteDraft(accountMid, rid, type, added, removed, folderOwner)
+    }
     fun favoriteCount(count: Long, audio: Boolean = false): String {
         val initial = if (initiallyFavorited && !audio) count.coerceAtLeast(1) else count
         return mediaCount(initial + (if (favorited) 1 else 0) - (if (initiallyFavorited) 1 else 0))
@@ -293,9 +298,8 @@ internal class VideoActionsViewModel(
             }
             if (ownsMain()) mutableState.update { it.copy(favorited = !wasFavorite, notice = if (wasFavorite) "取消收藏成功" else "收藏成功") }
         } else {
-            val original = folders.filter(FavoriteChoice::selected).map(FavoriteChoice::id).toSet()
             mutableState.update { it.copy(folders = folders, loadingFolders = false,
-                originalFolderIds = original, selectedFolderIds = original) }
+                selectedFolderIds = folders.filter(FavoriteChoice::selected).mapTo(mutableSetOf(), FavoriteChoice::id)) }
         }
     }
 
@@ -310,9 +314,8 @@ internal class VideoActionsViewModel(
     fun confirmFavorites() = action(requireAuStat = false) {
         val current = state.value
         if (current.folders == null || current.folderError != null) return@action
-        val changes = favoriteChanges(current.originalFolderIds, current.selectedFolderIds)
-        val (rid, type) = current.resource
-        repository.favorite(rid, changes.added, changes.removed, type)
+        val draft = current.favoriteDraft()
+        repository.favorite(draft.rid, draft.added.toList(), draft.removed.toList(), draft.type)
         if (!ownsMain()) return@action
         val favorited = current.selectedFolderIds.isNotEmpty()
         mutableState.update { it.copy(folders = null, favorited = favorited, notice = if (favorited) "收藏成功" else "取消收藏成功") }

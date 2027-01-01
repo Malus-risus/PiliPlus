@@ -177,7 +177,7 @@ class AudioListenerTest {
                 val resource = field("resources")
                 calls += method to resource.substringBefore(':').toLong()
                 check(request.method == "POST" && resource == "300:12")
-                check(field("add_media_ids") == "8,9" && field("del_media_ids") == "7")
+                check(field("add_media_ids") == "9,8" && field("del_media_ids") == "7")
                 return@addInterceptor response.body("""{"code":0}""".toResponseBody()).build()
             }
             val body = listenerReply(Buffer().also { request.body!!.writeTo(it) }.readByteArray())
@@ -347,7 +347,7 @@ class AudioListenerTest {
             model.showFavorites()
             val reopened = model.state.first { !it.busy }
             assertNull(reopened.folderError)
-            assertEquals(setOf(7L), reopened.originalFolderIds)
+            assertEquals(listOf(7L), reopened.folders.orEmpty().filter { it.selected }.map { it.id })
             model.applyCreatedFolder(result, draft)
             val restored = model.state.value
             assertEquals(setOf(8L, 9L), restored.selectedFolderIds)
@@ -385,7 +385,7 @@ class AudioListenerTest {
             assertTrue(draft.matches(ready))
             assertNull(ready.folders)
             assertFalse(model.applyCreatedFolder(result, draft))
-            assertEquals(setOf(7L), model.state.first { !it.busy }.originalFolderIds)
+            assertEquals(listOf(7L), model.state.first { !it.busy }.folders.orEmpty().filter { it.selected }.map { it.id })
             assertTrue(model.applyCreatedFolder(result, draft))
             val restored = model.state.value
             assertEquals(setOf(8L, 9L), restored.selectedFolderIds)

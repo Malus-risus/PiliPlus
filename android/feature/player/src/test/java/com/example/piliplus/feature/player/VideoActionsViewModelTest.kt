@@ -66,7 +66,7 @@ class VideoActionsViewModelTest {
                 val consumed = model.applyCreatedFolder(result, draft)
                 if (outcome == "same") {
                     assertFalse(consumed)
-                    assertEquals(setOf(7L), idle().originalFolderIds)
+                    assertEquals(listOf(7L), idle().folders.orEmpty().filter { it.selected }.map { it.id })
                     assertTrue(model.applyCreatedFolder(result, draft))
                     assertEquals(setOf(8L, 9L), model.state.value.selectedFolderIds)
                     assertEquals(1, requests.count { it == BiliEndpoints.favFolder })

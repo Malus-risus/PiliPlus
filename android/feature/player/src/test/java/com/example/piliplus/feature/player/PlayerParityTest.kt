@@ -87,13 +87,14 @@ class PlayerParityTest {
     @Test fun createdFavoriteDoesNotOverwritePendingSelectionOrOriginalIds() {
         val initial = VideoActionsState(
             folders = listOf(FavoriteChoice(1, "默认", true), FavoriteChoice(2, "其他", false)),
-            originalFolderIds = setOf(1), selectedFolderIds = setOf(2),
+            selectedFolderIds = setOf(2),
         )
         val result = """{"id":3,"title":"新收藏夹"}"""
         val updated = initial.withCreatedFolder(result)
         assertEquals(listOf(1L, 3L, 2L), updated.folders?.map(FavoriteChoice::id))
         assertEquals(setOf(2L, 3L), updated.selectedFolderIds)
-        assertEquals(FavoriteChanges(listOf(2, 3), listOf(1)), favoriteChanges(updated.originalFolderIds, updated.selectedFolderIds))
+        assertEquals(listOf(3L, 2L), updated.favoriteDraft().added.toList())
+        assertEquals(setOf(1L), updated.favoriteDraft().removed)
         assertEquals(updated, updated.withCreatedFolder(result))
         val reloaded = initial.copy(folders = listOf(FavoriteChoice(3, "新收藏夹", false)))
         val restored = reloaded.withCreatedFolder(result)
@@ -105,7 +106,7 @@ class PlayerParityTest {
     @Test fun pickerDraftRestoresOnlyForTheSameAccountAndMedia() {
         val current = VideoActionsState(accountMid = 42, folderOwner = "a", aid = 10, episodeId = 77,
             folders = listOf(FavoriteChoice(1, "默认", true, mediaCount = 2), FavoriteChoice(2, "其他", false)),
-            originalFolderIds = setOf(1), selectedFolderIds = setOf(1))
+            selectedFolderIds = setOf(1))
         val draft = current.toggleFavoriteFolder(1).toggleFavoriteFolder(2).favoriteDraft()
         val raw = """{"id":3,"title":"新收藏夹"}"""
         val restored = draft.restore(current, raw)
@@ -136,7 +137,11 @@ class PlayerParityTest {
         assertTrue(availableCoinCounts(2, 1, 10.0).isEmpty())
         assertEquals(listOf(1), availableCoinCounts(1, 0, 1.9))
         assertTrue(availableCoinCounts(1, 0, 0.9).isEmpty())
-        assertEquals(FavoriteChanges(listOf(3), listOf(1)), favoriteChanges(setOf(1, 2), setOf(2, 3)))
-        assertEquals(FavoriteChanges(emptyList(), emptyList()), favoriteChanges(setOf(1), setOf(1)))
+        val state = VideoActionsState(folders = listOf(FavoriteChoice(1, "甲", true),
+            FavoriteChoice(2, "乙", true), FavoriteChoice(3, "丙", false)), selectedFolderIds = setOf(2, 3))
+        assertEquals(setOf(3L), state.favoriteDraft().added)
+        assertEquals(setOf(1L), state.favoriteDraft().removed)
+        val unchanged = state.copy(selectedFolderIds = setOf(1, 2)).favoriteDraft()
+        assertTrue(unchanged.added.isEmpty() && unchanged.removed.isEmpty())
     }
 }
