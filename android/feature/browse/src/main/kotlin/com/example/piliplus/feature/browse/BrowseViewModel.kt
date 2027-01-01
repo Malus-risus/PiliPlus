@@ -566,6 +566,31 @@ open class BrowseViewModel(
         }
     }
 
+    internal fun refreshEditedDynamic(id: String) {
+        val post = state.value.items.singleOrNull() ?: return
+        if (route != "dynamicDetail" || post.id != id || !post.ownedDynamic(currentMid)) return
+        val version = generation
+        viewModelScope.launch {
+            delay(500)
+            if (version != generation || state.value.items.singleOrNull() !== post) return@launch
+            val updated = try {
+                source.load(BrowseRequest(route, mapOf("id" to id), emptyMap(), 1, emptyMap(), currentMid))
+                    .items.singleOrNull()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Flutter keeps the previous detail visible when the post-edit read fails.
+                return@launch
+            }
+            if (updated == null || updated.id != id || !updated.ownedDynamic(currentMid)) return@launch
+            mutableState.update { page ->
+                if (version == generation && page.items.singleOrNull() === post)
+                    page.copy(items = listOf(snapshotBrowseItem(updated)))
+                else page
+            }
+        }
+    }
+
     internal fun openReplyEditor(item: BrowseItem?) {
         if (state.value.inputDisabled) {
             mutableState.update { it.copy(notice = it.rootText) }

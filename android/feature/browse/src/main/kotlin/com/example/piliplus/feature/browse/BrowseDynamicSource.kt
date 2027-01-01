@@ -171,7 +171,9 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         "deleteDynamic" -> deleteDynamic(action)
         "publishDynamic" -> {
             publishDynamic(action)
-            BrowseActionResult("发布成功", refresh = false)
+            val edited = action.arguments["id"]?.takeIf { action.route == "dynamicEditor" && it.isNotBlank() }
+            BrowseActionResult("发布成功", refresh = false,
+                navigation = edited?.let { "back" to mapOf("editedDynamicId" to it) })
         }
         "vote" -> vote(action)
         "createVote" -> createVote(action)

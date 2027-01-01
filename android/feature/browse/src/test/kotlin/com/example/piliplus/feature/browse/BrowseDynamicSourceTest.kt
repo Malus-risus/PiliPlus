@@ -377,6 +377,7 @@ class BrowseDynamicSourceTest {
                 "voteId" to "77", "voteTitle" to "投票", "private" to "1", "closeComments" to "1"), currentMid = 42L))
         assertEquals("发布成功", result.message)
         assertFalse(result.refresh)
+        assertEquals(null, result.navigation)
         val sent = create.requests.single()
         assertEquals(BiliEndpoints.createDynamic, sent.url.encodedPath)
         assertEquals("web", sent.url.queryParameter("platform"))
@@ -393,8 +394,9 @@ class BrowseDynamicSourceTest {
         assertEquals(7, (dyn["topic"]!!.jsonObject["id"] as JsonPrimitive).intOrNull)
 
         val edit = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
-        edit.source.perform(BrowseAction("publishDynamic", "dynamicEditor", mapOf("id" to "123"),
+        val saved = edit.source.perform(BrowseAction("publishDynamic", "dynamicEditor", mapOf("id" to "123"),
             values = mapOf("text" to "修改"), currentMid = 42L))
+        assertEquals("back" to mapOf("editedDynamicId" to "123"), saved.navigation)
         assertEquals(2, edit.requests.size)
         assertEquals("/x/web-interface/nav", edit.requests.first().url.encodedPath)
         val editSent = edit.requests.last()

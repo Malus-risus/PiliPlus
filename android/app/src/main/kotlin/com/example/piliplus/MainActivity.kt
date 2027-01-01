@@ -230,7 +230,10 @@ internal fun routeFromIntent(intent: Intent?): AppRoute? {
     val uri = intent.data
     if (uri?.scheme == "piliplus") {
         val arguments = uri.queryParameterNames.associateWith { uri.getQueryParameter(it).orEmpty() }
-        return routeFromTarget(uri.host.orEmpty(), arguments)
+        val route = routeFromTarget(uri.host.orEmpty(), arguments)
+        // Typed editor payloads belong to the account-bound detail page.
+        if (route.name == "dynamicEditor" && ("editNodes" in route.arguments || "editPics" in route.arguments)) return null
+        return route
     }
     if (intent.action == "com.example.piliplus.SHORTCUT" && uri?.host in setOf("search", "download")) {
         return AppRoute(uri?.host.orEmpty())
@@ -331,12 +334,15 @@ internal fun PiliPlusApp(
             // An empty return restores the media picker without inventing a new folder.
             val picker = route?.name == "createFav" && route.mainOwnerKey == folderOwner &&
                 caller.name in setOf("video", "audio")
-            val browse = result.isNotEmpty() && (caller.name == "favorite" ||
+            val browse = result.isNotEmpty() && route?.name != "dynamicEditor" && (caller.name == "favorite" ||
                 route?.name == "createFav" && caller.name == "favoriteFolder")
             val topic = route?.pickingDynamicTopic == true && route.mainOwnerKey == mainKey &&
                 caller.name == "dynamicEditor" && caller.mainOwnerKey == mainKey &&
                 result.keys == setOf("topicId", "topicName")
-            if (picker || browse || topic) {
+            val edited = route?.name == "dynamicEditor" && route.mainOwnerKey == mainKey &&
+                caller.name == "dynamicDetail" && result.keys == setOf("editedDynamicId") &&
+                result["editedDynamicId"] == route.arguments["id"]
+            if (picker || browse || topic || edited) {
                 if (!graph.sessions.ownsPage(mainKey)) return
                 pickerResults = pickerResults + ("$folderOwner:${caller.instanceId}" to result)
             }
@@ -415,7 +421,7 @@ internal fun PiliPlusApp(
                         CompositionLocalProvider(LocalReplyReportPageActive provides active) {
                             AppDestination(
                                 route, graph, preferences, { name, args ->
-                                    if (name == "back" && (route.pickingDynamicTopic ||
+                                    if (name == "back" && (route.pickingDynamicTopic || route.name == "dynamicEditor" ||
                                             route.name == "favoriteFolder" && "deletedFolderId" in args)) returnResult(args)
                                     else navigate(name, args)
                                 }, back,

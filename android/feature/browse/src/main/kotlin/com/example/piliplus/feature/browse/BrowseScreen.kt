@@ -261,6 +261,13 @@ fun BrowseScreen(
     var dynamicMenu by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var messageContent by remember(vm) { mutableStateOf<JsonObject?>(null) }
     val dynamicDetail = normalized == "dynamicDetail"
+    if (dynamicDetail && pickerResult != null) LaunchedEffect(vm, pickerResult, state.loading) {
+        val edited = pickerResult["editedDynamicId"]
+        if (edited != null && !state.loading) {
+            vm.refreshEditedDynamic(edited)
+            onPickerResultConsumed()
+        }
+    }
     val weekly = normalized == "popularWeekly"
     val detailAuthor = if (dynamicDetail) state.items.firstOrNull { it.kind == BrowseKind.Dynamic } else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
@@ -337,7 +344,7 @@ fun BrowseScreen(
     }
     LaunchedEffect(vm, state.notice) {
         state.notice?.let {
-            if ((replies || dynamicDetail || normalized == "dynamic" || normalized == "whisperDetail" ||
+            if ((replies || dynamicDetail || normalized == "dynamicEditor" || normalized == "dynamic" || normalized == "whisperDetail" ||
                     normalized == "message" || normalized == "whisper" || normalized == "vote") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
@@ -1260,7 +1267,8 @@ private fun DynamicEditor(
         if (args["id"].isNullOrBlank() && !args["repostId"].isNullOrBlank()) item {
             Text("正在转发一条动态", style = MaterialTheme.typography.bodySmall)
         }
-        item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题（可选）") }, singleLine = true) }
+        item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), enabled = !state.busy,
+            label = { Text("标题（可选）") }, singleLine = true) }
         item {
             ReplyInput(body, "说点什么吧", remember { FocusRequester() }, !state.busy, Modifier, Int.MAX_VALUE) { body = it }
         }
@@ -1283,9 +1291,10 @@ private fun DynamicEditor(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 AssistChip(
                     onClick = { navigate("topicSearch", mapOf("returnTo" to "dynamicEditor")) },
+                    enabled = !state.busy,
                     label = { Text(if (topicName.isBlank()) "添加话题" else "#" + topicName) },
                 )
-                if (topicId.isNotBlank()) TextButton(onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }
+                if (topicId.isNotBlank()) TextButton(enabled = !state.busy, onClick = { topicId = ""; topicName = "" }) { Text("移除话题") }
             }
         }
         if (args["id"].isNullOrBlank()) item {

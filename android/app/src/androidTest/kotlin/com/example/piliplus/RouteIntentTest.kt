@@ -27,6 +27,15 @@ class RouteIntentTest {
         assertEquals(mapOf("type" to "at"), routeFromTarget("message?type=at").arguments)
     }
 
+    @Test fun customLinksCannotSupplyRichNodesOrPicturesForAnEdit() {
+        for (field in listOf("editNodes", "editPics")) {
+            val uri = Uri.parse("piliplus://dynamicEditor?id=52&$field=%5B%5D")
+            assertNull(routeFromIntent(Intent(Intent.ACTION_VIEW, uri)))
+        }
+        val route = routeFromIntent(Intent(Intent.ACTION_VIEW, Uri.parse("piliplus://dynamicEditor?text=hello")))
+        assertEquals("hello", route?.arguments?.get("text"))
+    }
+
     @Test fun anEditorCannotBeReassignedOrRemoveAnotherDestination() {
         val space = routeFromTarget("member", mapOf("mid" to "42"))
         val web = routeFromTarget("webview")

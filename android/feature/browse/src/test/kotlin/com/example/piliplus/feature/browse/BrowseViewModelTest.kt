@@ -78,6 +78,51 @@ class BrowseViewModelTest {
         }
     }
 
+    @Test fun savedEditRefreshesOnlyTheOwningDetailAndDoesNotSupersedeManualRefresh() = runTest(dispatcher) {
+        var reads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                reads++
+                if (reads == 2) assertEquals(mapOf("id" to "52"), request.arguments)
+                if (reads == 4) error("刷新失败")
+                val version = reads
+                if (reads == 5) delay(500)
+                val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
+                    {"id_str":"52","modules":{"module_author":{"mid":42},"module_dynamic":{"desc":{"text":"版本$version"}}}}
+                """) as JsonObject)
+                return BrowsePage(listOf(post))
+            }
+        }
+        val detail = vm(source, mapOf("rid" to "4"), "dynamicDetail")
+        advanceUntilIdle()
+        detail.refreshEditedDynamic("51")
+        advanceUntilIdle()
+        assertEquals(1, reads)
+        detail.refreshEditedDynamic("52")
+        advanceTimeBy(499)
+        assertEquals("版本1", detail.state.value.items.single().content)
+        advanceUntilIdle()
+        assertEquals("版本2", detail.state.value.items.single().content)
+        detail.refreshEditedDynamic("52")
+        detail.refresh()
+        advanceUntilIdle()
+        assertEquals(3, reads)
+        detail.refreshEditedDynamic("52")
+        advanceUntilIdle()
+        assertEquals("版本3", detail.state.value.items.single().content)
+        assertNull(detail.state.value.error)
+        detail.refreshEditedDynamic("52")
+        advanceTimeBy(501)
+        detail.refresh()
+        advanceUntilIdle()
+        assertEquals("版本6", detail.state.value.items.single().content)
+        val other = vm(source, route = "dynamicDetail", mid = 7)
+        advanceUntilIdle()
+        other.refreshEditedDynamic("52")
+        advanceUntilIdle()
+        assertEquals(7, reads)
+    }
+
     @Test fun pendingAndSupersededCommentReadsDoNotRewriteAnEditor() = runTest(dispatcher) {
         val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
             {"id_str":"52","basic":{"comment_id_str":"123","comment_type":17},
