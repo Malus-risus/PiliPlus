@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
@@ -78,7 +79,9 @@ private val replyEmoteSize = 22.dp
 private val replyEmotePadding = 2.dp
 
 @Composable
-internal fun PublishKeyboardEffect(focus: FocusRequester, showKeyboard: Boolean, pickerOpen: Boolean = false) {
+internal fun PublishKeyboardEffect(
+    focus: FocusRequester, panelFocus: FocusRequester?, showKeyboard: Boolean, pickerOpen: Boolean = false,
+) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val window = LocalWindowInfo.current
@@ -87,7 +90,7 @@ internal fun PublishKeyboardEffect(focus: FocusRequester, showKeyboard: Boolean,
     var resumeCount by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
         stopped = true
-        focusManager.clearFocus(force = true)
+        if (panelFocus == null) focusManager.clearFocus(force = true)
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         if (stopped) {
@@ -95,7 +98,7 @@ internal fun PublishKeyboardEffect(focus: FocusRequester, showKeyboard: Boolean,
             resumeCount++
         }
     }
-    LaunchedEffect(showKeyboard, pickerOpen, stopped, resumeCount) {
+    LaunchedEffect(showKeyboard, panelFocus, pickerOpen, stopped, resumeCount) {
         if (stopped) return@LaunchedEffect
         if (showKeyboard) {
             if (initialFocus) {
@@ -111,7 +114,11 @@ internal fun PublishKeyboardEffect(focus: FocusRequester, showKeyboard: Boolean,
             if (stopped || !window.isWindowFocused) return@LaunchedEffect
             keyboard?.show()
         } else {
-            focusManager.clearFocus(force = true)
+            if (panelFocus != null) {
+                // Clearing focus can immediately refocus the text field on Android 8.
+                snapshotFlow { window.isWindowFocused }.first { it }
+                panelFocus.requestFocus()
+            } else focusManager.clearFocus(force = true)
             if (!pickerOpen) keyboard?.hide()
         }
     }
@@ -149,7 +156,10 @@ internal fun ReplyEditor(
         var visible by remember { mutableStateOf(false) }
         val offset by animateFloatAsState(if (visible) 0f else 1f, tween(500, easing = LinearEasing), label = "publish")
         LaunchedEffect(Unit) { visible = true }
-        PublishKeyboardEffect(focus, showKeyboard = panel == ReplyPanel.Keyboard)
+        val panelFocus = remember(panel) {
+            if (panel == ReplyPanel.More || panel == ReplyPanel.Emote) FocusRequester() else null
+        }
+        PublishKeyboardEffect(focus, panelFocus, showKeyboard = panel == ReplyPanel.Keyboard)
         Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
             vm.closeReplyEditor()
         }.safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
@@ -175,7 +185,7 @@ internal fun ReplyEditor(
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             val emoji = panel == ReplyPanel.Emote
-                            ToolbarButton(if (emoji) "输入" else "表情", if (emoji) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, emoji) {
+                            ToolbarButton(if (emoji) "输入" else "表情", if (emoji) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, emoji, panelFocus) {
                                 toggle(ReplyPanel.Emote)
                             }
                             if (item == null) ReplyPictureButton(draft.pictures,
@@ -188,7 +198,7 @@ internal fun ReplyEditor(
                                 vm.changeReply(draft.toggleFormulas(vm::replyNotice))
                             }
                             val more = panel == ReplyPanel.More
-                            ToolbarButton(if (more) "输入" else "更多", if (more) Icons.Default.Keyboard else Icons.Default.AddCircleOutline, more) {
+                            ToolbarButton(if (more) "输入" else "更多", if (more) Icons.Default.Keyboard else Icons.Default.AddCircleOutline, more, panelFocus) {
                                 toggle(ReplyPanel.More)
                             }
                             IconButton(onClick = { vm.changeReply(draft.copy(sync = !draft.sync)) },
@@ -383,8 +393,13 @@ internal fun ReplyInput(
 }
 
 @Composable
-internal fun ToolbarButton(label: String, icon: ImageVector, selected: Boolean = false, click: () -> Unit) {
-    IconButton(onClick = click, modifier = Modifier.size(34.dp)) {
+internal fun ToolbarButton(
+    label: String, icon: ImageVector, selected: Boolean = false, panelFocus: FocusRequester? = null, click: () -> Unit,
+) {
+    val modifier = if (selected && panelFocus != null) {
+        Modifier.focusRequester(panelFocus).focusProperties { canFocus = true }
+    } else Modifier
+    IconButton(onClick = click, modifier = modifier.size(34.dp)) {
         Icon(icon, label, Modifier.size(22.dp),
             tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
     }

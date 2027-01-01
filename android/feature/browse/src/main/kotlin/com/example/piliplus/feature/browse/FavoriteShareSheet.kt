@@ -65,7 +65,8 @@ internal fun DynamicShareEditor(
     ) {
         BindModalSheetFeedback()
         val panelHeight = rememberPublishPanelHeight()
-        if (expanded) PublishKeyboardEffect(focus, showKeyboard = !emoji && !mention, pickerOpen = mention)
+        val panelFocus = remember(emoji, mention) { if (emoji && !mention) FocusRequester() else null }
+        if (expanded) PublishKeyboardEffect(focus, panelFocus, showKeyboard = !emoji && !mention, pickerOpen = mention)
         Column(Modifier.fillMaxWidth().imePadding().animateContentSize(tween(300))) {
             if (!expanded) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
@@ -111,7 +112,7 @@ internal fun DynamicShareEditor(
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    ToolbarButton(if (emoji) "输入" else "表情", if (emoji) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, emoji) {
+                    ToolbarButton(if (emoji) "输入" else "表情", if (emoji) Icons.Default.Keyboard else Icons.Default.EmojiEmotions, emoji, panelFocus) {
                         emoji = !emoji
                     }
                     Spacer(Modifier.width(16.dp))

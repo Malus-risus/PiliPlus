@@ -107,6 +107,15 @@ class MainReplyScreenTest {
             compose.waitUntil(5_000) { compose.onAllNodesWithText(panelItem).fetchSemanticsNodes().isNotEmpty() }
             awaitKeyboard(false)
             input.assertIsNotFocused()
+            if (button == "更多") {
+                compose.tapEditorTarget(compose.onNodeWithContentDescription("表情"), withIme = false)
+                compose.waitUntil(5_000) { compose.onAllNodesWithText("夹具表情").fetchSemanticsNodes().isNotEmpty() }
+                input.assertIsNotFocused().assertTextEquals(expected)
+                compose.tapEditorTarget(compose.onNodeWithContentDescription("更多"), withIme = false)
+                compose.onNodeWithText(panelItem).assertIsDisplayed()
+                awaitKeyboard(false)
+                input.assertIsNotFocused().assertTextEquals(expected)
+            }
             val layouts = mutableListOf<TextLayoutResult>()
             input.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { getLayout -> getLayout(layouts) }
             val cursor = layouts.single().getCursorRect(2).center
