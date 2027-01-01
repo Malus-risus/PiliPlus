@@ -103,14 +103,14 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 
 @Composable
 internal fun LoadMoreAtLastRow(
-    state: BrowseState, vm: BrowseViewModel, listState: LazyListState, loadMore: () -> Unit = vm::loadMore,
+    state: BrowseState, vm: BrowseViewModel, listState: LazyListState,
+    lastKey: Any? = state.items.lastOrNull()?.rowId, loadMore: () -> Unit = vm::loadMore,
 ) {
-    val lastId = state.items.lastOrNull()?.rowId ?: return
-    if (!state.hasMore || state.loading) return
+    if (lastKey == null || !state.hasMore || state.loading) return
     val onLastRow by rememberUpdatedState(loadMore)
     // A cached row can leave and re-enter the viewport without leaving composition.
-    LaunchedEffect(vm, listState, lastId, state.items.size) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.key == lastId }
+    LaunchedEffect(vm, listState, lastKey, state.items.size) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.key == lastKey } }
             .collect { visible -> if (visible) onLastRow() }
     }
 }
@@ -356,7 +356,35 @@ internal fun BrowseFeedSkeleton(horizontal: Boolean, modifier: Modifier, type: S
             end = Offset(size.width * (phase + 1), size.height * .95f),
         ), blendMode = BlendMode.SrcAtop)
     }
-    if (type == "blacklist") {
+    if (type == "dynamic") {
+        Column(skeleton) {
+            Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(color))
+                    Column(Modifier.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(Modifier.width(100.dp).height(13.dp).background(color))
+                        Box(Modifier.width(50.dp).height(11.dp).background(color))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                for (width in listOf(Modifier.fillMaxWidth(), Modifier.fillMaxWidth(), Modifier.width(300.dp),
+                    Modifier.width(250.dp), Modifier.width(100.dp))) {
+                    Box(width.padding(bottom = 7.dp).height(13.dp).background(color))
+                }
+                val tint = MaterialTheme.colorScheme.outline.copy(alpha = .2f)
+                Row(Modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.SpaceAround,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    for (label in listOf("转发", "评论", "点赞")) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.size(20.dp).border(2.dp, tint, CircleShape))
+                            Text(label, color = tint, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.fillMaxWidth().height(8.dp).background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = .05f)))
+        }
+    } else if (type == "blacklist") {
         Row(skeleton.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(45.dp).clip(CircleShape).background(color))
             Column(Modifier.padding(start = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

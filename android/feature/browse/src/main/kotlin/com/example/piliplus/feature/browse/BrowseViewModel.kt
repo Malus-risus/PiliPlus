@@ -387,9 +387,10 @@ open class BrowseViewModel(
                         rootText = if (append) old.rootText else result.rootText,
                         removedReplies = if (route != "replyDetail") emptyList() else
                             (if (append) old.removedReplies else emptyList()) + result.removedReplies.map(::snapshotBrowseItem),
-                        topicSortOptions = result.topicSortOptions.toList(),
+                        // A null topic_card_list ends paging without replacing the previous sort controls.
+                        topicSortOptions = if (result.topicSortBy == null) old.topicSortOptions else result.topicSortOptions.toList(),
                         filters = when {
-                            route == "topic" -> old.filters + ("sort_by" to result.topicSortBy.toString())
+                            result.topicSortBy != null -> old.filters + ("sort_by" to result.topicSortBy.toString())
                             result.replySort != null -> old.filters +
                                 ((if (route == "replyDetail") "threadSort" else "sort") to result.replySort.toString())
                             else -> old.filters
@@ -440,7 +441,7 @@ open class BrowseViewModel(
                 val message = failure.message?.takeIf(String::isNotBlank) ?: "加载失败，请重试"
                 val systemNotices = route == "message" && arguments["type"] == "sys"
                 val followSearch = route == "following" && "keyword" in request.filters
-                if (append && (topicFold || folder || route == "favorite" || route == "blacklist" || route == "later" ||
+                if (append && (route == "topic" || folder || route == "favorite" || route == "blacklist" || route == "later" ||
                         route == "liveHome" || systemNotices || followSearch)) {
                     // CommonListController keeps the existing list and retries the same page on the next load.
                     mutableState.update { it.copy(loadingMore = false) }
@@ -452,14 +453,14 @@ open class BrowseViewModel(
                     val disabled = !append && replies && failure.commentsClosed()
                     // CommonListController replaces the list with an error only on a failed refresh.
                     val replaceList = !append && (systemNotices || route in setOf(
-                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
+                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome", "topic",
                     ))
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
                             rootText = if (disabled) failure.message else it.rootText,
                             items = if (replaceList || folder) emptyList() else it.items,
-                            hasMore = !folder && route != "liveHome" && it.hasMore,
+                            hasMore = !folder && route != "liveHome" && route != "topic" && it.hasMore,
                             sections = if (route == "liveHome") it.sections.filterNot { section -> section.id == "liveTags" } else it.sections,
                             liveSelectionVersion = it.liveSelectionVersion + if (liveSelection) 1 else 0,
                             header = if (replaceList) null else it.header,
@@ -589,7 +590,7 @@ open class BrowseViewModel(
             mutableState.update { it.copy(notice = "话题标识格式错误") }
             return
         }
-        val name = state.value.topicHeader?.takeIf { it.id == id }?.title ?: arguments["name"].orEmpty()
+        val name = state.value.topicTop?.items?.singleOrNull()?.takeIf { it.id == id }?.title ?: arguments["name"].orEmpty()
         mutableNavigation.value = "dynamicEditor" to mapOf("topicId" to id, "topicName" to name)
     }
 

@@ -268,11 +268,11 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val data = repository.api.get(if (fold) BiliEndpoints.topicFold else BiliEndpoints.topicFeed, parameters)
         val list = when (val value = data["topic_card_list"]) {
-            null, JsonNull -> return BrowsePage(emptyList())
+            null, JsonNull -> return BrowsePage(emptyList(), advancePage = false)
             is JsonObject -> value
             else -> throw ApiException(-32700, "浏览响应 topic_card_list 格式错误", data)
         }
-        val items = BrowseParsers.objects(list, "items").mapNotNull(::topicFeedItem)
+        val items = BrowseParsers.objects(list, "items").map(::topicFeedItem)
         if (fold) return BrowsePage(items)
         val sort = list.obj("topic_sort_by_conf")
         val options = sort.list("all_sort_by").mapNotNull { option ->
@@ -280,7 +280,12 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             val label = option.str("sort_name").takeIf(String::isNotBlank) ?: return@mapNotNull null
             value.toString() to label
         }
-        return BrowsePaging.page(list, items, request.page, previousCursor = request.cursor).copy(
+        val offset = list.str("offset")
+        return BrowsePage(
+            items, cursor = if (offset.isBlank()) emptyMap() else mapOf("offset" to offset),
+            hasMore = items.isNotEmpty() && list.flag("has_more") != false &&
+                offset.isNotBlank() && offset != request.cursor["offset"],
+            retainDuplicates = true, advancePage = items.isNotEmpty(),
             topicSortBy = sort.str("show_sort_by").toIntOrNull()?.takeIf { it >= 0 } ?: 0,
             topicSortOptions = options,
         )
@@ -298,7 +303,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         return BrowseParsers.topic(topic).copy(destination = null)
     }
 
-    private fun topicFeedItem(entry: JsonObject): BrowseItem? {
+    private fun topicFeedItem(entry: JsonObject): BrowseItem {
         (entry["dynamic_card_item"] as? JsonObject)?.let { return BrowseParsers.dynamic(it) }
         val fold = entry["fold_card_item"] as? JsonObject
         if (fold != null) {
@@ -309,9 +314,8 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 raw = entry,
             )
         }
-        return entry.str("topic_type").takeIf(String::isNotBlank)?.let {
-            BrowseItem(id = it, title = it, kind = BrowseKind.Text, raw = entry)
-        }
+        val type = entry.str("topic_type", "err")
+        return BrowseItem(id = type, title = type, kind = BrowseKind.Text, raw = entry)
     }
 
     private suspend fun loadTopicSearch(request: BrowseRequest): BrowsePage {

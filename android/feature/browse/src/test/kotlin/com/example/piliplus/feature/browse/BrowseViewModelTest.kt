@@ -96,6 +96,43 @@ class BrowseViewModelTest {
         assertEquals("账号未登录", guest.state.value.notice)
     }
 
+    @Test fun topicAppendRetriesInPlaceButRefreshFailureRetiresRowsAndKeepsSort() = runTest(dispatcher) {
+        val requests = mutableListOf<BrowseRequest>()
+        val sort = listOf("3" to "热门")
+        val model = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request
+                return when (requests.size) {
+                    1 -> BrowsePage(listOf(BrowseItem("1", "原动态")), mapOf("offset" to "next"), true,
+                        topicSortBy = 3, topicSortOptions = sort)
+                    2, 4 -> error("加载失败")
+                    else -> BrowsePage(emptyList())
+                }
+            }
+        }, mapOf("id" to "7"), "topic")
+        advanceUntilIdle()
+        model.loadMore()
+        advanceUntilIdle()
+        assertNull(model.state.value.error)
+        assertEquals("原动态", model.state.value.items.single().title)
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(requests[1], requests[2])
+        assertFalse(model.state.value.hasMore)
+        assertEquals(sort, model.state.value.topicSortOptions)
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals("加载失败", model.state.value.error)
+        assertTrue(model.state.value.items.isEmpty())
+        assertFalse(model.state.value.hasMore)
+        model.retry()
+        advanceUntilIdle()
+        assertEquals(1, requests.last().page)
+        assertEquals("", requests.last().cursor["offset"])
+        assertEquals("3", requests.last().filters["sort_by"])
+        assertNull(model.state.value.error)
+    }
+
     @Test fun topicFoldRetriesOnlyTheCurrentTailAndCannotReplaceANewerSort() = runTest(dispatcher) {
         val fold = BrowseItem("tail", "展开", kind = BrowseKind.Text,
             raw = JsonObject(mapOf("fold_card_item" to JsonObject(emptyMap()))))

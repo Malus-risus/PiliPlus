@@ -83,6 +83,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -155,6 +156,63 @@ class BrowseNavigationTest {
                 }
             }
         }
+    }
+
+    @Test fun topicSortRevealsLateHeaderAndReturnsOnlyAsFarAsThePinnedRow() {
+        val list = LazyListState()
+        val top = CompletableDeferred<Unit>()
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                top.await()
+                return BrowseSection(id, items = listOf(BrowseItem("7", "迟到的话题", kind = BrowseKind.Topic)))
+            }
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                val sort = request.filters["sort_by"]?.toInt() ?: 7
+                return BrowsePage(List(60) { BrowseItem("$it", "排序$sort 第$it 条", kind = BrowseKind.Text) },
+                    topicSortBy = sort, topicSortOptions = listOf("7" to "热门", "2" to "最新"))
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("topic", mapOf("id" to "7"), { _, _ -> }, api, dataSource = source, listState = list)
+            }
+        }
+        compose.onNodeWithText("热门").assertIsSelected()
+        compose.runOnIdle { top.complete(Unit) }
+        compose.onNodeWithText("迟到的话题").assertIsDisplayed()
+        compose.onNodeWithText("最新").performClick()
+        compose.onNodeWithText("迟到的话题").assertIsDisplayed()
+        compose.onNodeWithText("排序2 第0 条").assertIsDisplayed()
+        compose.runOnIdle { list.requestScrollToItem(25) }
+        compose.onNodeWithText("热门").assertIsDisplayed().performClick()
+        compose.onNodeWithText("排序7 第0 条").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(1, list.firstVisibleItemIndex)
+            assertEquals(0, list.firstVisibleItemScrollOffset)
+        }
+    }
+
+    @Test fun topicRetriesEmptyAndFailedPagesUsingTheSelectedSort() {
+        var reads = 0
+        show("topic", mapOf("id" to "7")) { request ->
+            when (++reads) {
+                1 -> BrowsePage(emptyList(), topicSortBy = 7, topicSortOptions = listOf("7" to "热门"))
+                2 -> error("刷新失败")
+                else -> {
+                    assertEquals("7", request.filters["sort_by"])
+                    assertEquals("", request.cursor["offset"])
+                    BrowsePage(listOf(BrowseItem("1", "恢复内容", kind = BrowseKind.Text)))
+                }
+            }
+        }
+        compose.onNodeWithText("没有数据").assertExists()
+        compose.onNodeWithText("点击重试").performClick()
+        compose.onNodeWithText("刷新失败").assertExists()
+        compose.onNodeWithText("点击重试").performClick()
+        compose.onNodeWithText("恢复内容").assertIsDisplayed()
+        assertEquals(3, reads)
     }
 
     @Test fun retryAfterRefreshReplacesTheWholeMemberPageEvenWithRetainedRows() {

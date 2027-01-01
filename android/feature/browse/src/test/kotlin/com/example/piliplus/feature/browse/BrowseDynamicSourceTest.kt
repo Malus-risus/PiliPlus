@@ -196,16 +196,38 @@ class BrowseDynamicSourceTest {
         }
     }
 
+    @Test fun topicPagesKeepRepeatedAndUnknownCardsAndStopAtAnEmptyOrStalledPage() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"topic_card_list":{"offset":"next","items":[{},{"topic_type":"x"},{"topic_type":"x"}]}}}""",
+            """{"code":0,"data":{"topic_card_list":{"has_more":true,"offset":"next","items":[{}]}}}""",
+            """{"code":0,"data":{"topic_card_list":{"has_more":true,"offset":"last","items":[]}}}""",
+            """{"code":0,"data":{"topic_card_list":null}}""",
+        )
+        val initial = request("topic", mapOf("id" to "7"))
+        val page = fixture.browse.load(initial)
+        assertEquals(listOf("err", "x", "x"), page.items.map { it.title })
+        assertTrue(page.retainDuplicates)
+        assertTrue(page.hasMore)
+        val next = initial.copy(cursor = page.cursor, page = 2)
+        assertFalse(fixture.browse.load(next).hasMore)
+        assertFalse(fixture.browse.load(next).hasMore)
+        assertEquals(null, fixture.browse.load(next).topicSortBy)
+    }
+
     @Test fun topicFoldRequestsOnlyTheTopicAndItsCurrentSortAndParsesReturnedCards() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"topic_card_list":{"items":[{"fold_card_item":{"fold_count":2,"fold_desc":"展开"}}]}}}""",
+            """{"code":0,"data":{"topic_card_list":null}}""",
+            """{"code":0,"data":{"topic_card_list":{"items":null}}}""",
             """{"code":0,"data":{"topic_card_list":{"items":[{"dynamic_card_item":$DYNAMIC}]}}}""",
         )
         val initial = request("topic", mapOf("id" to "7"))
         val fold = fixture.browse.load(initial).items.single()
         assertTrue(fold.isTopicFold)
         assertEquals("展开", fold.title)
-        val page = fixture.browse.load(initial.copy(filters = mapOf("sort_by" to "3"), cursor = mapOf("fold" to fold.id)))
+        val expand = initial.copy(filters = mapOf("sort_by" to "3"), cursor = mapOf("fold" to fold.id))
+        repeat(2) { assertTrue(fixture.browse.load(expand).items.isEmpty()) }
+        val page = fixture.browse.load(expand)
         val url = fixture.requests.last().url
         assertEquals(BiliEndpoints.topicFold, url.encodedPath)
         assertEquals("7", url.queryParameter("topic_id"))

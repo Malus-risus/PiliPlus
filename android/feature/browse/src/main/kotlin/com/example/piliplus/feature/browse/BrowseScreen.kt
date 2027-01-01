@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -39,6 +40,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -252,6 +255,14 @@ fun BrowseScreen(
     }
     val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
     val topicDetail = normalized == "topic"
+    val topicHeader = state.topicTop?.takeIf { it.error == null }?.items?.singleOrNull()
+    if (topicDetail) LoadMoreAtLastRow(state, vm, listState,
+        lastKey = state.items.lastOrNull()?.let { browseRowKey(state.items.lastIndex, it) })
+    fun reloadTopic(sort: String? = null) {
+        val sortIndex = if (topicHeader == null) 0 else 1
+        if (listState.firstVisibleItemIndex >= sortIndex) listState.requestScrollToItem(sortIndex)
+        if (sort == null) vm.refresh(clear = true) else vm.filters(mapOf("sort_by" to sort))
+    }
     val detail = normalized == "replyDetail"
     val mainReplies = normalized == "reply"
     val replies = detail || mainReplies
@@ -432,7 +443,7 @@ fun BrowseScreen(
                     if (normalized != "whisper" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
                         showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic,
                         listState.takeIf { pickingTopic }) { prompt = it }
-                    if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!homeFeed && !replies && !topicDetail && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
                         BrowseFeedList(normalized, state, vm, navigate, listState,
                             Modifier.weight(1f).nestedScroll(scrollConnection),
@@ -444,14 +455,14 @@ fun BrowseScreen(
                         val list: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
                             modifier = listModifier.nestedScroll(scrollConnection),
                             state = listState,
-                            contentPadding = PaddingValues(if (replies || normalized == "whisper") 0.dp else 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (replies) 0.dp else 10.dp),
+                            contentPadding = PaddingValues(if (replies || topicDetail || normalized == "whisper") 0.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (replies || topicDetail) 0.dp else 10.dp),
                         ) {
                             if (normalized == "whisper") item(key = "inbox-feeds") {
                                 InboxFeeds(state.feedUnread, vm, navigate)
                             }
                             if (hasReplyPreamble) item(key = "reply-preamble") { replyPreamble?.invoke() }
-                            (if (topicDetail) state.topicHeader else state.header)?.let { header ->
+                            (if (topicDetail) topicHeader else state.header)?.let { header ->
                                 if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
                                         stickyHeader(key = "header") {
@@ -465,14 +476,9 @@ fun BrowseScreen(
                                 }
                             }
                             if (topicDetail && state.topicSortOptions.isNotEmpty()) {
-                                stickyHeader(key = "topic-sort") {
-                                    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-                                        FilterRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) {
-                                            val sortIndex = if (state.topicHeader == null) 0 else 1
-                                            if (listState.firstVisibleItemIndex >= sortIndex) listState.requestScrollToItem(sortIndex)
-                                            vm.filters(mapOf("sort_by" to it))
-                                        }
-                                    }
+                                // Anchoring the old first key would scroll a late header out of view.
+                                stickyHeader(key = if (topicHeader == null) "topic-sort-first" else "topic-sort") {
+                                    TopicSortRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) { reloadTopic(it) }
                                 }
                             }
                             if (threadRoot != null) {
@@ -498,7 +504,10 @@ fun BrowseScreen(
                             if (replies && state.loading && state.items.isEmpty()) {
                                 items(if (detail) 8 else if (videoReplies) 5 else if (articleReplies) 12 else 10) { VideoReplySkeleton() }
                             }
-                            state.error?.let { error ->
+                            if (topicDetail && state.items.isEmpty()) {
+                                if (state.loading) items(10) { BrowseFeedSkeleton(false, Modifier, "dynamic") }
+                                else item(key = "topic-error") { BrowseFeedError(state.error) { reloadTopic() } }
+                            } else state.error?.let { error ->
                                 item(key = "error") {
                                     OutlinedCard(Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -508,7 +517,7 @@ fun BrowseScreen(
                                     }
                                 }
                             }
-                            if (state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
+                            if (!topicDetail && state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
                                 item(key = "empty") {
                                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(if (replies) "还没有评论" else "暂无内容", style = MaterialTheme.typography.titleMedium)
@@ -534,7 +543,7 @@ fun BrowseScreen(
                                 threadRoot == null -> state.items
                                 else -> state.items.subList(1, state.items.size)
                             }
-                            itemsIndexed(rows, key = { index, item -> index.toString() + ":" + item.kind + ":" + item.id }) { _, item ->
+                            itemsIndexed(rows, key = ::browseRowKey) { _, item ->
                                 if (mainReplies) {
                                     val highlight = replyHighlight?.takeIf { it.first == item.id.toLongOrNull() }?.second
                                     Box(Modifier.background(highlight ?: Color.Transparent)) {
@@ -556,7 +565,7 @@ fun BrowseScreen(
                                         }, onMore = showMenu, prompt = ::requestAction)
                                     }
                                 } else if (topicDetail && item.isTopicFold) {
-                                    Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
+                                    Row(Modifier.fillMaxWidth().padding(top = 12.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
                                         .clickable(enabled = !state.loading && !state.loadingMore && rows.lastOrNull() === item,
                                             role = Role.Button) { vm.loadTopicFold(item) }
                                         .padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center,
@@ -564,6 +573,8 @@ fun BrowseScreen(
                                         Text(item.title)
                                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(22.dp))
                                     }
+                                } else if (topicDetail && item.kind == BrowseKind.Text) {
+                                    Text(item.title)
                                 } else if (normalized == "whisperDetail" && item.chatShare != null) {
                                     ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)
                                 } else {
@@ -581,6 +592,7 @@ fun BrowseScreen(
                                     ) { prompt = it }
                                 }
                             }
+                            if (topicDetail) return@LazyColumn
                             if (replies) {
                                 if (!state.loading && state.error == null && state.foldToken != null) {
                                     item(key = "folded-replies") {
@@ -609,7 +621,7 @@ fun BrowseScreen(
                                 }
                             } else if (state.hasMore && !state.loading && state.error == null) {
                                 item(key = "more") {
-                                    if ((pickingTopic || topicDetail) && state.items.isNotEmpty()) {
+                                    if (pickingTopic && state.items.isNotEmpty()) {
                                         LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
                                     } else OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
                                 }
@@ -969,6 +981,28 @@ private fun BrowseControls(
             }, enabled = "createGroup" in vm.capabilities) { Text("新建") }
         }
         if (showRefreshControl) TextButton(onClick = { vm.refresh() }, enabled = !state.loading) { Text("刷新") }
+    }
+}
+
+private fun browseRowKey(index: Int, item: BrowseItem) = "$index:${item.kind}:${item.id}"
+
+@Composable
+private fun TopicSortRow(selected: String, options: List<Pair<String, String>>, onSelect: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val textSize = with(LocalDensity.current) { 13.dp.toSp() }
+    Row(Modifier.fillMaxWidth().background(colors.surface).padding(start = 12.dp, top = 6.dp, bottom = 6.dp)) {
+        Row(Modifier.selectableGroup().clip(CircleShape).border(1.dp, colors.outlineVariant, CircleShape)) {
+            options.forEachIndexed { index, (value, label) ->
+                if (index > 0) Spacer(Modifier.width(1.dp).height(26.dp).background(colors.outlineVariant))
+                val active = selected == value
+                Box(Modifier.background(if (active) colors.secondaryContainer else colors.surface)
+                    .selectable(active, role = Role.RadioButton) { onSelect(value) }
+                    .widthIn(min = 54.dp).heightIn(min = 26.dp), contentAlignment = Alignment.Center) {
+                    Text(label, color = if (active) colors.onSecondaryContainer else colors.onSurface,
+                        fontSize = textSize, lineHeight = textSize)
+                }
+            }
+        }
     }
 }
 
