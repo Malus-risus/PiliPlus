@@ -1,6 +1,8 @@
 package com.example.piliplus
 
 import android.graphics.Rect
+import android.graphics.Region
+import android.os.Build
 import android.util.Log
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.geometry.Offset
@@ -17,14 +19,19 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, withIme: Boolean) =
     withInteractiveWindows { automation ->
         var previous: Triple<Int, Offset, Rect?>? = null
-        waitUntil("stable editor target with IME visible=$withIme", 5_000) {
+        // Android 13+ can keep the clipboard preview over the toolbar for six seconds.
+        waitUntil("stable unobstructed editor target with IME visible=$withIme", 10_000) {
             val node = target.fetchSemanticsNode()
             val center = node.positionOnScreen + (node.boundsInRoot.center - node.positionInRoot)
             val windows = automation.windows
             val focused = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
             val keyboard = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
                 ?.let { window -> Rect().also(window::getBoundsInScreen) }
-            val covered = keyboard?.contains(center.x.toInt(), center.y.toInt()) == true
+            val x = center.x.toInt()
+            val y = center.y.toInt()
+            val covered = keyboard?.contains(x, y) == true || (Build.VERSION.SDK_INT >= 33 && focused != null &&
+                windows.any { it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.layer > focused.layer &&
+                    Region().also(it::getRegionInScreen).contains(x, y) })
             val current = if (focused != null && !node.boundsInRoot.isEmpty && (keyboard != null) == withIme && !covered) {
                 Triple(focused.id, center, keyboard)
             } else null

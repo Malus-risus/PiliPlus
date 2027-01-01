@@ -67,7 +67,8 @@ class ReplyCompositionInputTest {
             graph.sessions.importAccounts("""{"100":{"name":"测试账号","accessKey":"fixture-composition-account",
                 "type":[0],"cookies":{"SESSDATA":"fixture-composition-cookie","bili_jct":"fixture-composition-csrf"}}}""")
             try {
-                var connection: InputConnection? = null
+                // The mention picker can open a second connection while the editor's is still live.
+                val connections = mutableListOf<InputConnection>()
                 var generation = 0
                 compose.setContent {
                     PiliPlusTheme {
@@ -76,10 +77,10 @@ class ReplyCompositionInputTest {
                             val ime = request.createInputConnection(EditorInfo())
                             val id = ++generation
                             Log.i("EditorTouch", "input connection opened=$id")
-                            connection = ime
+                            connections.add(ime)
                             try { awaitCancellation() } finally {
-                                Log.i("EditorTouch", "input connection closed=$id current=${connection === ime}")
-                                if (connection === ime) connection = null
+                                connections.remove(ime)
+                                Log.i("EditorTouch", "input connection closed=$id remaining=${connections.size}")
                                 ime.closeConnection()
                             }
                         }) {
@@ -100,7 +101,7 @@ class ReplyCompositionInputTest {
                     try {
                         compose.waitUntil("input connection at caret ${prefix.length}", 5_000) {
                             compose.runOnUiThread {
-                                val before = connection?.getTextBeforeCursor(prefix.length + 1, 0)
+                                val before = connections.lastOrNull()?.getTextBeforeCursor(prefix.length + 1, 0)
                                 lastLength = before?.length
                                 before?.toString() == prefix
                             }
@@ -132,7 +133,7 @@ class ReplyCompositionInputTest {
 
                 if (batch) {
                     compose.runOnIdle {
-                        val ime = checkNotNull(connection)
+                        val ime = connections.last()
                         assertTrue(ime.beginBatchEdit())
                         try {
                             assertTrue(ime.commitText("!", 1))
@@ -143,7 +144,7 @@ class ReplyCompositionInputTest {
                         }
                     }
                 } else {
-                    compose.runOnIdle { assertTrue(checkNotNull(connection).setComposingRegion(4, 5)) }
+                    compose.runOnIdle { assertTrue(connections.last().setComposingRegion(4, 5)) }
                     // Observe the composing span in a rendered frame before committing the deletion.
                     compose.waitUntil("IME composing region on the trailing space", 5_000) {
                         input.fetchSemanticsNode().config[SemanticsProperties.TextCompositionRange] == TextRange(4, 5)
@@ -154,7 +155,7 @@ class ReplyCompositionInputTest {
                     assertTrue("Expected composition on the mention's trailing space", layouts.single().layoutInput.text.spanStyles.any {
                         it.start == 4 && it.end == 5 && it.item.textDecoration == TextDecoration.Underline
                     })
-                    compose.runOnIdle { assertTrue(checkNotNull(connection).commitText("", 1)) }
+                    compose.runOnIdle { assertTrue(connections.last().commitText("", 1)) }
                 }
                 val expected = if (batch) "前后文!" else "前后文"
                 assertEditor(expected, 1)
