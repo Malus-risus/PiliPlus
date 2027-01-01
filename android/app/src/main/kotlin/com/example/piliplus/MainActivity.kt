@@ -619,7 +619,7 @@ private fun AppDestination(
         else graph.apiWhileRole(AccountRole.MAIN, key)
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
-        "later", "laterSearch", "favoriteFolder", "favSearch" -> isCurrentMain()
+        "later", "laterSearch", "favorite", "favoriteFolder", "favSearch" -> isCurrentMain()
         else -> true
     }
     val playerPreferences = remember(preferences) {
@@ -1046,7 +1046,7 @@ private fun AppDestination(
                     )
                 }
                 val sessionKey = when (name) {
-                    "reply", "replyDetail", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
+                    "reply", "replyDetail", "favorite", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
                     "member", "following", "fans", "followGroups" -> replyRoleKey
                     else -> null
@@ -1054,7 +1054,7 @@ private fun AppDestination(
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
-                        "vote" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
+                        "favorite", "vote" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
                         "favoriteFolder", "dynamic", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }

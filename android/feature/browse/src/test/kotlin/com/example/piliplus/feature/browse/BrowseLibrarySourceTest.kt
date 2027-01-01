@@ -283,13 +283,17 @@ class BrowseLibrarySourceTest {
         "has_more":false,"medias":[{"id":21,"type":2,"title":"首项"},{"id":22,"type":12,"title":"次项"}]}}"""
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    private fun withFolder(fixture: Fixture, route: String = "favoriteFolder", check: suspend (LibrarySearchViewModel) -> Unit) = runBlocking {
+    private fun withFolder(
+        fixture: Fixture, route: String = "favoriteFolder", guardedApi: BiliApiClient? = null,
+        check: suspend (LibrarySearchViewModel) -> Unit,
+    ) = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
         try {
             withTimeout(5000) {
                 val vm = LibrarySearchViewModel.create(
-                    BiliApiClient(session = fixture.session, client = fixture.client), route,
+                    guardedApi ?: BiliApiClient(session = fixture.session, client = fixture.client), route,
                     if (route == "favSearch") mapOf("mediaId" to "7") else mapOf("id" to "7"), 42L,
+                    checksMain = guardedApi != null,
                 )
                 vm.state.first { !it.loading }
                 check(vm)
@@ -359,6 +363,49 @@ class BrowseLibrarySourceTest {
             assertFalse(end.hasMore)
             assertEquals(4, end.items.size)
             assertEquals(listOf("1", "2"), fixture.libraryRequests().map { it.url.queryParameter("pn") })
+        }
+    }
+
+    @Test fun favoritePagesAndSortingRebindAfterRefreshAndRejectAnExpiredRole() {
+        val fixture = Fixture(
+            """{"code":0,"data":{"has_more":true,"list":[{"id":11},{"id":12}]}}""",
+            """{"code":0,"data":{"list":[{"note_id":51}]}}""",
+            """{"code":0,"data":{"has_more":false,"list":[{"id":13}]}}""",
+            """{"code":0,"data":{"list":[]}}""", """{"code":0}""",
+        )
+        var current: NetworkSession? = fixture.session
+        val main = object : NetworkSession by fixture.session {
+            override fun bind(url: String) = current ?: throw java.io.IOException("账号已切换")
+        }
+        val api = BiliApiClient(main, fixture.client)
+        withFolder(fixture, "favorite", guardedApi = api) { vm ->
+            val content = FavoriteContent(api, 42L, checksMain = true)
+            val notes = FavoriteSection(FavoriteTab.Note)
+            content.load(notes, 1, 0)
+            current = object : NetworkSession by fixture.session {
+                override fun bind(url: String) = this
+                override fun csrfFor(url: String) = "refreshed"
+            }
+            vm.loadMore()
+            val original = vm.state.first { !it.loadingMore && !it.hasMore }.items
+            content.load(notes, 2, 1)
+            vm.startSort()
+            vm.saveFolderOrder(listOf(original[0], original[2], original[1]))
+            vm.selection.first { !it.working && it.notice == "排序完成" }
+            val sent = fixture.libraryRequests()
+            assertEquals(listOf(fixture.session, fixture.session, current, current, current),
+                sent.map { it.tag(NetworkSession::class.java) })
+            assertEquals("2", sent[2].url.queryParameter("pn"))
+            assertEquals("pn=2&ps=10&csrf=refreshed", sent[3].url.encodedQuery)
+            assertEquals("refreshed", formBody(sent[4])["csrf"])
+            assertEquals("11,13,12", formBody(sent[4])["sort"])
+
+            vm.startSort()
+            current = null
+            vm.saveFolderOrder(original)
+            vm.selection.first { !it.working && it.notice == "账号已切换" }
+            assertTrue(runCatching { content.change(notes, listOf("51"), 0) }.exceptionOrNull() is java.io.IOException)
+            assertEquals(sent, fixture.libraryRequests())
         }
     }
 

@@ -18,8 +18,10 @@ internal data class FavoriteSection(val tab: FavoriteTab, val filter: Int = if (
 }
 
 /** The folder list uses LibrarySearchViewModel. Each other tab has its own paging contract. */
-internal class FavoriteContent(api: BiliApiClient, private val mid: Long?) {
-    private val reader = BrowseHttpReader(api.boundTo(BiliEndpoints.userFavFolder)) { System.currentTimeMillis() / 1000 }
+internal class FavoriteContent(api: BiliApiClient, private val mid: Long?, checksMain: Boolean = false) {
+    private val reader = BrowseHttpReader(if (checksMain) api else api.boundTo(BiliEndpoints.userFavFolder)) {
+        System.currentTimeMillis() / 1000
+    }
 
     suspend fun load(section: FavoriteSection, page: Int, loaded: Int): BrowsePage {
         val (path, query) = when (section.tab) {

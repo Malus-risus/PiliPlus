@@ -59,13 +59,14 @@ internal fun FavoriteScreen(
     api: BiliApiClient, mid: Long?, source: BrowseDataSource, modifier: Modifier,
     feedback: RootFeedbackState?, smallCardWidth: Float, refreshDisplacement: Float,
     image: @Composable (String, Modifier, Shape) -> Unit,
-    folderResult: Map<String, String>?, onFolderResultConsumed: () -> Unit,
+    folderResult: Map<String, String>?, onFolderResultConsumed: () -> Unit, sessionKey: String?,
 ) {
-    val vm: LibrarySearchViewModel = viewModel(key = "favorite:$mid") {
-        LibrarySearchViewModel.create(api, "favorite", emptyMap(), mid, source)
+    val checksMain = sessionKey != null
+    val vm: LibrarySearchViewModel = viewModel(key = "favorite:$mid:$sessionKey") {
+        LibrarySearchViewModel.create(api, "favorite", emptyMap(), mid, source, checksMain = checksMain)
     }
-    val content: FavoriteContentViewModel = viewModel(key = "favorite-content:$mid") {
-        FavoriteContentViewModel(FavoriteContent(api, mid))
+    val content: FavoriteContentViewModel = viewModel(key = "favorite-content:$mid:$sessionKey") {
+        FavoriteContentViewModel(FavoriteContent(api, mid, checksMain = checksMain))
     }
     val state by vm.state.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()

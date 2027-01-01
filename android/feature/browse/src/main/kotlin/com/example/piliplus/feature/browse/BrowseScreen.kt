@@ -188,9 +188,9 @@ fun BrowseScreen(
         return
     }
     if (normalized == "favorite") {
-        key(currentMid, args) {
+        key(currentMid, args, sessionKey) {
             FavoriteScreen(args, navigate, api, currentMid, dataSource, modifier, searchFeedback, smallCardWidth,
-                refreshDisplacement, folderImage, folderResult, onFolderResultConsumed)
+                refreshDisplacement, folderImage, folderResult, onFolderResultConsumed, sessionKey)
         }
         return
     }
