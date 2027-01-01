@@ -547,6 +547,57 @@ class LegacyAccountResetTest {
         }
     }
 
+    @Test fun historyStatusAndPauseSurviveRefreshOfTheSameRoleWithoutReposting() = runBlocking {
+        for (role in listOf(AccountRole.MAIN, AccountRole.HEARTBEAT)) withFixture { fixture ->
+            fixture.openStores { sessions, history, _ ->
+                sessions.importAccounts(startupAccounts)
+                sessions.select("200", role)
+                val owner = requireNotNull(sessions.accountFor(role))
+                val get = CompletableDeferred<Unit>()
+                val post = CompletableDeferred<Unit>()
+                val releaseGet = CountDownLatch(1)
+                val releasePost = CountDownLatch(1)
+                val calls = AtomicInteger()
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    val request = chain.request()
+                    calls.incrementAndGet()
+                    if (request.method == "GET") {
+                        get.complete(Unit)
+                        check(releaseGet.await(20, TimeUnit.SECONDS))
+                    } else {
+                        post.complete(Unit)
+                        check(releasePost.await(20, TimeUnit.SECONDS))
+                    }
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":0,"data":false}""".toResponseBody()).build()
+                }.build()
+                val api = BiliApiClient(session = sessions, client = client)
+                try {
+                    withTimeout(15_000) {
+                        val status = async { history.syncHistoryPause(api) }
+                        get.await()
+                        val pause = async { history.syncHistoryPause(api, true) }
+                        post.await()
+                        sessions.checkStartupRefresh(1_700_000_000L, infoSeconds = 60) { true }
+                        val renewed = requireNotNull(sessions.accountFor(role))
+                        assertEquals(owner.roleKey, renewed.roleKey)
+                        assertEquals(owner.credentialRevision + 1, renewed.credentialRevision)
+                        releaseGet.countDown()
+                        assertEquals(false, status.await())
+                        assertEquals(JsonPrimitive(false), fixture.settings.preferences.value.value("historyPause"))
+                        releasePost.countDown()
+                        assertEquals(true, pause.await())
+                        assertEquals(JsonPrimitive(true), fixture.settings.preferences.value.value("historyPause"))
+                        assertEquals(2, calls.get())
+                    }
+                } finally {
+                    releaseGet.countDown()
+                    releasePost.countDown()
+                }
+            }
+        }
+    }
+
     @Test fun lateProfileFailureCannotRemoveTheRefreshedMainOrItsCache() = runBlocking {
         withFixture { fixture ->
             val profile = """{"mid":200,"name":"保留","face":""}"""
