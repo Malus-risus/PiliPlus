@@ -157,14 +157,14 @@ internal data class ReplyDraft(
     fun insert(
         text: String, raw: String? = null, mid: Long? = null, image: String? = null,
         formula: Boolean = false, range: TextRange = value.selection,
-        emote: Boolean = false,
+        emote: Boolean = false, voteId: String? = null,
     ): ReplyDraft {
         val insertionRange = if (range.min < 0 || range.max > value.text.length) TextRange(value.text.length) else range
         val draft = replaceRange(insertionRange.min, insertionRange.max, text)
         if (raw == null || text.isEmpty()) return draft
         val end = draft.value.selection.end
         val start = end - text.length
-        val block = ReplyBlock(start, end, raw, mid, image, formula, emote)
+        val block = ReplyBlock(start, end, raw, mid, image, formula, emote, voteId)
         return draft.copy(blocks = (draft.blocks + block).sortedBy { it.start })
     }
 

@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
@@ -90,7 +91,13 @@ internal fun editPictures(encoded: String?): List<JsonObject> {
 }
 
 internal fun dynamicBody(args: Map<String, String>): ReplyDraft {
-    val encoded = args["editNodes"] ?: return ReplyDraft(value = TextFieldValue(args["text"].orEmpty()))
+    val encoded = args["editNodes"]
+    if (encoded == null) {
+        val draft = ReplyDraft(value = TextFieldValue(args["text"].orEmpty()))
+        val voteId = args["voteId"]?.takeIf(String::isNotBlank) ?: return draft
+        val title = args["voteTitle"].orEmpty()
+        return draft.insert(" $title ", title, range = TextRange(draft.value.text.length), voteId = voteId)
+    }
     val nodes = Json.parseToJsonElement(encoded)
     require(nodes is JsonArray && nodes.isNotEmpty())
     val blocks = mutableListOf<ReplyBlock>()
@@ -116,6 +123,11 @@ internal fun dynamicBody(args: Map<String, String>): ReplyDraft {
     }
     return ReplyDraft(value = TextFieldValue(text), blocks = blocks)
 }
+
+internal val ReplyDraft.vote get() = blocks.firstOrNull { it.voteId != null }
+
+internal fun ReplyDraft.insertVote(id: String, title: String) =
+    insert("我发起了一个投票").insert(" $title ", title, voteId = id)
 
 internal fun ReplyDraft.dynamicContents(voteId: String = "", voteTitle: String = ""): List<JsonObject> = buildList {
     fun part(text: String, type: Int = 1, id: String = "") {

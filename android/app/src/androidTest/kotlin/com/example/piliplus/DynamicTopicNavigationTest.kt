@@ -105,11 +105,13 @@ class DynamicTopicNavigationTest {
         mapOf("text" to "原始正文", "private" to "1", "closeComments" to "1",
             "voteId" to "77", "voteTitle" to "投票"),
     ) {
-        awaitText("原始正文")
+        val original = "原始正文 投票 "
+        awaitText(original)
         compose.waitUntil("正文获得焦点", 10_000) {
-            compose.onAllNodes(hasText("原始正文") and isFocused()).fetchSemanticsNodes().size == 1
+            compose.onAllNodes(hasText(original) and isFocused()).fetchSemanticsNodes().size == 1
         }
-        compose.onNodeWithText("原始正文").performTextReplacement("修改后的正文")
+        compose.onNodeWithText(original).performTextInputSelection(TextRange(0, 4))
+        compose.onNodeWithText(original).performTextInput("修改后的正文")
         val title = "题".repeat(19) + "🙂"
         show("标题，选填20字")
         compose.onNodeWithText("标题，选填20字").performTextReplacement(title + "多")
@@ -124,7 +126,7 @@ class DynamicTopicNavigationTest {
         awaitText(title)
         compose.onNodeWithText("搜索话题").assertDoesNotExist()
         show("选中的话题")
-        show("修改后的正文")
+        show("修改后的正文 投票 ")
         show("已附加投票")
         show("关闭评论")
         show("仅自己可见")
@@ -132,7 +134,7 @@ class DynamicTopicNavigationTest {
         show("选中的话题")
         compose.onNodeWithContentDescription("移除话题").performClick()
         show("选择话题")
-        show("修改后的正文")
+        show("修改后的正文 投票 ")
         compose.onNodeWithContentDescription("返回").performClick()
         awaitRoot()
         compose.onNodeWithText("发布动态").assertDoesNotExist()

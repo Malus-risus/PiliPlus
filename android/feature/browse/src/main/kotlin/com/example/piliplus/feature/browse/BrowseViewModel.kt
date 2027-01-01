@@ -39,11 +39,7 @@ open class BrowseViewModel(
         } else arguments.toMap()
         else -> arguments.toMap()
     }
-    private val mutableState = MutableStateFlow(BrowseState(
-        filters = initialFilters,
-        attachedVote = arguments["voteId"]?.takeIf { route == "dynamicEditor" && it.isNotBlank() }
-            ?.let { it to arguments["voteTitle"].orEmpty() },
-    ))
+    private val mutableState = MutableStateFlow(BrowseState(filters = initialFilters))
     private val drafts = mutableMapOf<String?, ReplyDraft>()
     internal val replyReport = ReplyReportState()
     private val mutableEditor = MutableStateFlow<ReplyDraft?>(null)
@@ -799,24 +795,24 @@ open class BrowseViewModel(
         }
     }
 
-    internal fun removeVote() {
-        mutableState.update { if (it.busy) it else it.copy(attachedVote = null) }
-    }
+    internal fun voteInserted() = mutableState.update { it.copy(pendingVote = null) }
 
     internal fun publishDynamic(
         body: ReplyDraft, retained: List<Int>, values: Map<String, String>, publications: DynamicPublications? = null,
     ) {
         val pictures = originalPictures ?: return
+        val vote = body.vote
         val fields = buildMap {
             putAll(values)
             put("text", body.message)
+            put("voteId", vote?.voteId.orEmpty())
+            put("voteTitle", vote?.raw.orEmpty())
             if (pictures.isNotEmpty()) {
                 put("editPics", JsonArray(pictures.filterIndexed { index, _ -> index in retained }).toString())
             }
         }
-        val vote = state.value.attachedVote
         perform("publishDynamic", values = fields, publications = publications,
-            dynamicContents = body.dynamicContents(vote?.first.orEmpty(), vote?.second.orEmpty()))
+            dynamicContents = body.dynamicContents())
     }
 
     fun perform(
@@ -866,10 +862,7 @@ open class BrowseViewModel(
         val draft = editor.value?.takeIf { name == "sendReply" && it.item?.id == item?.id }
         val fields = when {
             draft != null -> mapOf("message" to draft.message)
-            route == "dynamicEditor" && (name == "createVote" || name == "publishDynamic") -> {
-                val vote = state.value.attachedVote
-                values + mapOf("voteId" to vote?.first.orEmpty(), "voteTitle" to vote?.second.orEmpty())
-            }
+            route == "dynamicEditor" && name == "createVote" -> values + ("voteId" to "")
             else -> values.toMap()
         }
         val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem), fields, currentMid,
@@ -881,7 +874,7 @@ open class BrowseViewModel(
             try {
                 val result = source.perform(action)
                 result.createdVote?.let { vote ->
-                    mutableState.update { it.copy(busy = false, attachedVote = vote, notice = result.message) }
+                    mutableState.update { it.copy(busy = false, pendingVote = vote, notice = result.message) }
                     return@launch
                 }
                 result.voteResult?.let { page ->

@@ -21,6 +21,20 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ReplyDraftTest {
+    @Test fun dynamicVoteReplacesTheSelectionAndRemovingItKeepsNearbyRichText() {
+        val original = ReplyDraft().insert("@作者 ", "作者", mid = 42).insert("替换").insertEmote("[笑]", null)
+        val draft = original.edit(original.value.copy(selection = TextRange(4, 6))).insertVote("88", "新投票")
+        assertEquals("@作者 我发起了一个投票 新投票 [笑]", draft.value.text)
+        val vote = checkNotNull(draft.vote)
+        assertEquals(TextRange(vote.end), draft.value.selection)
+        assertEquals(listOf(2L, 1L, 1L, 4L, 1L, 9L), draft.dynamicContents().map { it.number("type") })
+        assertEquals("88", draft.dynamicContents()[3].str("biz_id"))
+        val removed = draft.insert("", range = TextRange(vote.start, vote.end))
+        assertNull(removed.vote)
+        assertEquals("@作者 我发起了一个投票[笑]", removed.message)
+        assertEquals(listOf(2L, 1L, 1L, 9L), removed.dynamicContents().map { it.number("type") })
+    }
+
     @Test fun clipboardExpandsOnlySelectedImagesAndPreservesLiteralSpacesAndDisplayedNames() {
         val draft = ReplyDraft().insertEmote("[外]", "outside").insert("前\u2003").insertEmote("[甲]", "a")
             .insert("标题 ", "https://example.com ").insert("@名字 ", "名字", mid = 42)

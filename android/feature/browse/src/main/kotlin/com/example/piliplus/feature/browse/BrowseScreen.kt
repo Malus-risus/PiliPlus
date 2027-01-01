@@ -1277,8 +1277,15 @@ private fun DynamicEditor(
     var focusPending by rememberSaveable(vm) { mutableStateOf(true) }
     var topicId by rememberSaveable(args["topicId"]) { mutableStateOf(args["topicId"].orEmpty()) }
     var topicName by rememberSaveable(args["topicName"]) { mutableStateOf(args["topicName"].orEmpty()) }
-    val vote = state.attachedVote
-    var addingVote by rememberSaveable(vote) { mutableStateOf(false) }
+    val vote = body.vote
+    var addingVote by rememberSaveable(vm) { mutableStateOf(false) }
+    state.pendingVote?.let { (id, name) ->
+        LaunchedEffect(vm, id) {
+            body = body.insertVote(id, name)
+            addingVote = false
+            vm.voteInserted()
+        }
+    }
     var privatePost by rememberSaveable { mutableStateOf(args["private"] == "1") }
     var comments by rememberSaveable(vm) { mutableStateOf(if (args["closeComments"] == "1") 1 else 0) }
     var retained by rememberSaveable(vm) { mutableStateOf(pictures.indices.toList()) }
@@ -1372,15 +1379,17 @@ private fun DynamicEditor(
         }
         if (args["id"].isNullOrBlank()) item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (vote == null) {
+                if (vote?.voteId == null) {
                     AssistChip(
                         onClick = { addingVote = true },
                         enabled = !state.busy && "createVote" in vm.capabilities,
                         label = { Text("添加投票") },
                     )
                 } else {
-                    AssistChip(onClick = { navigate("vote", mapOf("id" to vote.first)) }, label = { Text("已附加投票") })
-                    TextButton(enabled = !state.busy, onClick = vm::removeVote) { Text("移除投票") }
+                    AssistChip(onClick = { navigate("vote", mapOf("id" to vote.voteId)) }, label = { Text("已附加投票") })
+                    TextButton(enabled = !state.busy, onClick = {
+                        body = body.insert("", range = TextRange(vote.start, vote.end))
+                    }) { Text("移除投票") }
                 }
             }
         }

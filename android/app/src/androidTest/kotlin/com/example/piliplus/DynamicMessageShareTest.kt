@@ -4,11 +4,16 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -16,6 +21,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.text.TextRange
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.feature.browse.BrowseAction
 import com.example.piliplus.feature.browse.BrowseActionResult
@@ -28,6 +38,7 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -84,7 +95,8 @@ class DynamicMessageShareTest {
         }
     }
 
-    @Test fun failedReplacementKeepsVoteInputsAndSuccessUpdatesOnlyTheAttachment() {
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun failedVoteKeepsInputsAndRetryRestoresOneInlineVoteAtTheCaret() {
         val source = object : BrowseDataSource {
             override val capabilities = setOf("createVote", "publishDynamic")
             override suspend fun load(request: BrowseRequest): BrowsePage = error("无需加载")
@@ -99,11 +111,16 @@ class DynamicMessageShareTest {
             "voteId" to "77", "voteTitle" to "旧投票")
         val selected = mutableStateOf<Map<String, String>?>(null)
         val api = BiliApiClient(baseUrl = "https://example.invalid/")
-        compose.setContent {
-            MaterialTheme {
-                BrowseScreen("dynamicEditor", args, { name, values -> destination = name to values },
-                    api, currentMid = 42L, dataSource = source, showTopBar = false,
-                    pickerResult = selected.value, onPickerResultConsumed = { selected.value = null })
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+            DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                MaterialTheme {
+                    BrowseScreen("dynamicEditor", args, { name, values -> destination = name to values },
+                        api, currentMid = 42L, dataSource = source, showTopBar = false,
+                        pickerResult = selected.value, onPickerResultConsumed = { selected.value = null })
+                }
             }
         }
         fun click(label: String) {
@@ -111,6 +128,9 @@ class DynamicMessageShareTest {
             compose.onNodeWithText(label).performClick()
         }
         click("移除投票")
+        restoration.emulateSavedInstanceStateRestore()
+        click("正文")
+        compose.onNodeWithText("正文").performTextInputSelection(TextRange(1))
         click("添加投票")
         compose.onNodeWithText("投票标题").performTextInput("新投票")
         compose.onNodeWithText("选项（每行一个）").performTextInput("甲\n乙")
@@ -126,6 +146,9 @@ class DynamicMessageShareTest {
             selected.value = mapOf("topicId" to "7", "topicName" to "话题")
         }
         compose.onNodeWithText("话题").assertIsDisplayed()
+        restoration.emulateSavedInstanceStateRestore()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("正我发起了一个投票 新投票 文"))
+        compose.onNodeWithText("正我发起了一个投票 新投票 文").assertIsDisplayed()
         click("发布")
         compose.runOnIdle {
             assertNull(destination)
@@ -138,7 +161,10 @@ class DynamicMessageShareTest {
             assertNull(selected.value)
             assertEquals("7", published["topicId"])
             assertEquals("话题", published["topicName"])
-            for ((key, value) in args + mapOf("voteId" to "88", "voteTitle" to "新投票")) {
+            val contents = actions.last().dynamicContents
+            assertEquals(listOf("正我发起了一个投票", "新投票", " ", "文"), contents.map { it.getValue("raw_text").jsonPrimitive.content })
+            assertEquals(listOf("", "88", "", ""), contents.map { it.getValue("biz_id").jsonPrimitive.content })
+            for ((key, value) in args + mapOf("text" to "正我发起了一个投票新投票文", "voteId" to "88", "voteTitle" to "新投票")) {
                 assertEquals(key, value, published[key])
             }
         }

@@ -104,7 +104,7 @@ data class BrowseState(
     val historyPaused: Boolean = false,
     val historyPauseTarget: Boolean? = null,
     val historyTabs: List<Pair<String, String>> = emptyList(),
-    val attachedVote: Pair<String, String>? = null,
+    val pendingVote: Pair<String, String>? = null,
     val topicSortOptions: List<Pair<String, String>> = emptyList(),
 ) {
     internal val topicHeader get() = sections.firstOrNull { it.id == "topicTop" }?.items?.singleOrNull()
