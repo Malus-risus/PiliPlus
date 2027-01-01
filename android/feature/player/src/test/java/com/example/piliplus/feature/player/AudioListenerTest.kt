@@ -6,8 +6,12 @@ import com.example.piliplus.core.data.grpcPayload
 
 import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.*
@@ -22,9 +26,9 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class AudioListenerTest {
     private fun listenerReply(frame: ByteArray) = ListenerMessage(grpcPayload(frame))
-    private fun song(id: Long) = listenerProto(
+    private fun song(id: Long, stat: ByteArray? = listenerProto(7 to 1)) = listenerProto(
         1 to auPlayItem(id), 2 to listenerProto(2 to "song$id", 3 to "//cover.invalid/$id", 5 to 60, 9 to "au$id"),
-        4 to listenerProto(1 to 999, 2 to "artist"), 5 to listenerProto(7 to 1),
+        4 to listenerProto(1 to 999, 2 to "artist"), 5 to stat,
         11 to listenerProto(3 to 42, 4 to 83),
     )
     private val playlist = listenerProto(4 to song(300), 4 to song(301), 7 to listenerProto(1 to "next", 2 to "prev"))
@@ -130,6 +134,157 @@ class AudioListenerTest {
         assertEquals("https://first.invalid/a", media.audio.single().url)
     }
 
+    private fun flags(selected: Boolean): ByteArray {
+        val value = if (selected) 1 else 0
+        return listenerProto(7 to value, 8 to value, 9 to value)
+    }
+
+    private fun withAuActions(
+        page: (AtomicBoolean) -> ByteArray,
+        beforeLikeReply: () -> Unit = {},
+        test: suspend (VideoActionsViewModel, AudioListenerRepository, List<Pair<String, Long>>) -> Unit,
+    ) = runBlocking {
+        val active = AtomicBoolean(true)
+        val calls = CopyOnWriteArrayList<Pair<String, Long>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200).message("OK")
+            if (request.url.encodedPath == BiliEndpoints.userInfo) {
+                return@addInterceptor response.body("""{"code":0,"data":{"mid":42,"money":5}}""".toResponseBody()).build()
+            }
+            val method = request.url.pathSegments.last()
+            val body = listenerReply(Buffer().also { request.body!!.writeTo(it) }.readByteArray())
+            // Field 2 is the playlist oid or the ThumbUp action (0 like, 1 cancel).
+            calls += method to body.number(2)
+            val data = when (method) {
+                "Playlist" -> page(active)
+                "ThumbUp" -> {
+                    check(body.child(1)?.number(3) == 300L)
+                    beforeLikeReply()
+                    listenerProto(1 to "ok")
+                }
+                else -> error(method)
+            }
+            response.header("grpc-status", "0").body(listenerFrame(data).toResponseBody()).build()
+        }.build()
+        val api = BiliApiClient(client = client)
+        val listener = AudioListenerRepository(api) { "test-device" }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val model = VideoActionsViewModel(BiliRepository(api), "b", active::get)
+        try {
+            withTimeout(5_000) { test(model, listener, calls) }
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun newMainUsesMatchingPlaylistFlagsForAuActions() {
+        for (selected in listOf(false, true)) {
+            val item = auPage(ListenerMessage(listenerProto(4 to song(300, flags(!selected))))).items.single()
+            val page = listenerProto(4 to song(301, flags(!selected)), 4 to song(300, flags(selected)))
+            withAuActions({ page }) { model, listener, calls ->
+                model.bind("", item.oid, 1, item, listener)
+                val state = model.state.first { !it.loading }
+                assertEquals(selected, state.liked)
+                assertEquals(if (selected) 2 else 0, state.paidCoins)
+                assertEquals(selected, state.favorited)
+                assertEquals(selected, state.hasTriple)
+                model.like()
+                assertEquals(!selected, model.state.first { !it.busy }.liked)
+                assertEquals(listOf("Playlist" to 300L, "ThumbUp" to if (selected) 1L else 0L), calls)
+            }
+        }
+    }
+
+    @Test fun returningToOwnedAuKeepsSuccessfulLikeOverStalePlaylist() {
+        val page = listenerProto(4 to song(300, flags(false)), 4 to song(301, flags(false)))
+        val (first, next) = auPage(ListenerMessage(page)).items
+        withAuActions({ page }) { model, listener, calls ->
+            suspend fun select(item: AuItem): VideoActionsState {
+                model.bind("", item.oid, 1, item, listener, auOwned = true)
+                return model.state.first { !it.loading }
+            }
+            assertFalse(select(first).liked)
+            model.like()
+            assertTrue(model.state.first { !it.busy }.liked)
+            assertFalse(select(next).liked)
+            assertTrue(select(first).liked)
+            model.like()
+            assertFalse(model.state.first { !it.busy }.liked)
+            assertEquals(listOf("ThumbUp" to 0L, "ThumbUp" to 1L), calls)
+        }
+    }
+
+    @Test fun returningAfterAnUnconfirmedLikeRechecksTheSongWithoutChangingItsNeighbor() {
+        val page = listenerProto(4 to song(300, flags(false)), 4 to song(301, flags(false)))
+        val (first, next) = auPage(ListenerMessage(page)).items
+        val accepted = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        withAuActions({ listenerProto(4 to song(300)) }, beforeLikeReply = {
+            accepted.complete(Unit)
+            check(release.await(5, TimeUnit.SECONDS))
+        }) { model, listener, calls ->
+            suspend fun select(item: AuItem): VideoActionsState {
+                model.bind("", item.oid, 1, item, listener, auOwned = true)
+                return model.state.first { !it.loading }
+            }
+            assertFalse(select(first).liked)
+            model.like()
+            val pending = model.viewModelScope.coroutineContext.job.children.toList()
+            try {
+                accepted.await()
+                assertTrue(model.state.value.busy)
+                assertFalse(select(next).liked)
+            } finally {
+                release.countDown()
+            }
+            pending.joinAll()
+            assertEquals(next, model.state.value.au)
+            assertFalse(model.state.value.liked)
+            assertNull(model.state.value.notice)
+            assertTrue(select(first).liked)
+            model.like()
+            assertFalse(model.state.first { !it.busy }.liked)
+            assertEquals(listOf("ThumbUp" to 0L, "Playlist" to 300L, "ThumbUp" to 1L), calls)
+        }
+    }
+
+    @Test fun pendingMissingOrRetiredAuLookupCannotWrite() {
+        val item = auPage(ListenerMessage(playlist)).items.first()
+        fun verify(reply: ByteArray, retire: Boolean = false) {
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            withAuActions({ active ->
+                started.complete(Unit)
+                check(release.await(5, TimeUnit.SECONDS))
+                if (retire) active.set(false)
+                listenerProto(4 to reply)
+            }) { model, listener, calls ->
+                suspend fun idle() = model.state.first { !it.loading && !it.busy }
+                model.bind("", item.oid, 1, item, listener)
+                try {
+                    started.await()
+                    assertFalse(model.state.value.liked)
+                    model.like()
+                } finally {
+                    release.countDown()
+                }
+                assertFalse(idle().liked)
+                model.like()
+                idle()
+                model.payCoin(1, false)
+                idle()
+                model.triple()
+                idle()
+                assertEquals(setOf("Playlist" to 300L), calls.toSet())
+            }
+        }
+        verify(song(301, flags(true)))
+        verify(song(300, stat = null))
+        verify(song(300, flags(true)), retire = true)
+    }
+
     @Test fun switchingSongsReusesPlaylistAndNeverRequestsAVideo() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         val methods = CopyOnWriteArrayList<String>()
@@ -149,10 +304,11 @@ class AudioListenerTest {
         val model = AudioPlaybackViewModel(BiliRepository(api), AudioListenerRepository(api) { "test-device" })
         try {
             for (id in 300L..301L) {
-                model.loadAu(id)
+                model.loadAu(id, mainKey = if (id == 300L) "a" else "b")
                 val state = withTimeout(10000) { model.state.first { !it.loading } }
                 assertNull(state.error)
                 assertEquals(id, state.au?.oid)
+                assertEquals("a", state.au?.mainKey)
                 assertEquals("song$id", state.source?.title)
             }
             model.removeSong(301)

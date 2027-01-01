@@ -38,9 +38,10 @@ internal class ListenerMessage(bytes: ByteArray) {
     }
 }
 
-internal data class AuItem(val oid: Long, val subId: Long, val detail: JsonObject) {
+internal data class AuItem(val oid: Long, val subId: Long, val detail: JsonObject, val mainKey: String? = null) {
     val url get() = "${BiliHttp.baseUrl}/audio/au$oid"
     val playItem get() = auPlayItem(oid, subId)
+    val stat get() = detail["stat"] as? JsonObject
 }
 
 internal fun auPlayItem(oid: Long, subId: Long = oid): ByteArray {
@@ -51,7 +52,7 @@ internal fun auPlayItem(oid: Long, subId: Long = oid): ByteArray {
 
 internal data class AuPage(val items: List<AuItem>, val prev: String?, val next: String?)
 
-internal fun auPage(reply: ListenerMessage): AuPage {
+internal fun auPage(reply: ListenerMessage, mainKey: String? = null): AuPage {
     val pagination = reply.child(7)
     val items = reply.bytes(4).mapNotNull { bytes ->
         val value = ListenerMessage(bytes)
@@ -83,13 +84,13 @@ internal fun auPage(reply: ListenerMessage): AuPage {
             putJsonObject("owner") {
                 put("mid", owner?.number(1)); put("name", owner?.text(2)); put("face", owner?.text(3))
             }
-            putJsonObject("stat") {
+            if (stats != null) putJsonObject("stat") {
                 listOf("like", "coin", "favorite", "reply", "share", "view", "hasLike", "hasCoin", "hasFav")
-                    .forEachIndexed { index, name -> put(name, stats?.number(index + 1)) }
+                    .forEachIndexed { index, name -> put(name, stats.number(index + 1)) }
             }
             if (mv != null) { put("mvAid", mv.number(3)); put("mvCid", mv.subId()) }
             if (parts.isNotEmpty()) put("parts", buildJsonArray { parts.forEach { add(it) } })
-        })
+        }, mainKey)
     }
     return AuPage(items, pagination?.text(2)?.takeIf { it.isNotBlank() && reply.number(2) == 0L },
         pagination?.text(1)?.takeIf { it.isNotBlank() && reply.number(3) == 0L })
@@ -118,13 +119,13 @@ internal class AudioListenerRepository(api: BiliApiClient, buvid: suspend () -> 
     private val grpc = BiliGrpc(api, buvid)
     private val args = listenerProto(1 to 80, 3 to 4048, 4 to 2, 5 to 1)
 
-    suspend fun playlist(oid: Long, memberId: Long?, order: Int, cursor: String? = null): AuPage {
+    suspend fun playlist(oid: Long, memberId: Long?, order: Int, cursor: String? = null, mainKey: String? = null): AuPage {
         val anchor = if (cursor == null) auPlayItem(oid) else byteArrayOf()
         return auPage(request("Playlist", listenerProto(
             1 to if (cursor != null) null else if (memberId == null) 3 else 1,
             2 to (memberId ?: oid), 3 to anchor, 5 to args, 7 to listenerProto(1 to order),
             8 to listenerProto(1 to 20, 2 to cursor),
-        )))
+        )), mainKey)
     }
 
     suspend fun play(oid: Long, subId: Long) = request("PlayURL", listenerProto(1 to auPlayItem(oid, subId), 2 to args))

@@ -94,7 +94,8 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, pr
     fun audioHeaders(media: PlaybackSource, url: String) =
         repository.api.mediaHeaders(url, state.value.au?.url ?: "https://www.bilibili.com/video/${media.bvid}")
 
-    fun loadAu(oid: Long, ownerId: Long? = null, startMs: Long? = null, force: Boolean = false, subId: Long? = null) {
+    fun loadAu(oid: Long, ownerId: Long? = null, startMs: Long? = null, force: Boolean = false, subId: Long? = null,
+        mainKey: String? = null) {
         val service = requireNotNull(listener)
         initialPosition.capture(startMs)
         initialPosition.bindTarget(oid)
@@ -109,7 +110,7 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, pr
                 require(oid > 0) { "此音频链接缺少有效的 AU 编号" }
                 val cached = state.value.auPage?.takeIf { !force && it.items.any { song -> song.oid == oid } }
                 val (page, reply) = coroutineScope {
-                    val songs = async { cached ?: service.playlist(oid, memberId, state.value.order) }
+                    val songs = async { cached ?: service.playlist(oid, memberId, state.value.order, mainKey = mainKey) }
                     val stream = async { service.play(oid, selectedSubId ?: cached?.items?.find { it.oid == oid }?.subId ?: oid) }
                     songs.await() to stream.await()
                 }
@@ -118,13 +119,13 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, pr
                 val selected = selectedSubId?.let { current.copy(subId = it) } ?: current
                 mutableState.update { it.copy(detail = current.detail, source = source, au = selected,
                     auPage = page, loading = false, error = null) }
-                if (page.items.lastOrNull() == current) loadPage(false)
+                if (page.items.lastOrNull() == current) loadPage(false, mainKey = mainKey)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (failure: Exception) { mutableState.update { it.copy(loading = false, error = failure.message ?: "音频加载失败") } }
         }
     }
 
-    fun loadPage(previous: Boolean, order: Int? = null) {
+    fun loadPage(previous: Boolean, order: Int? = null, mainKey: String? = null) {
         val current = state.value
         val service = listener ?: return
         val page = current.auPage ?: return
@@ -134,7 +135,7 @@ internal class AudioPlaybackViewModel(private val repository: BiliRepository, pr
             mutableState.update { it.copy(paging = true) }
             try {
                 val result = service.playlist(if (cursor == null) requireNotNull(current.au).oid else anchor,
-                    memberId, order ?: current.order, cursor)
+                    memberId, order ?: current.order, cursor, mainKey)
                 mutableState.update { state ->
                     val items = state.auPage?.items.orEmpty()
                     val merged = when {

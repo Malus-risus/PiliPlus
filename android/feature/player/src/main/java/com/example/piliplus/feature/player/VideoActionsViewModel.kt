@@ -92,6 +92,7 @@ internal data class VideoActionsState(
     val sentDanmaku: Danmaku? = null,
     val notice: String? = null,
     val au: AuItem? = null,
+    val auStat: JsonObject? = null,
     val episodeId: Long? = null,
     val repost: String? = null,
 ) {
@@ -130,27 +131,46 @@ internal class VideoActionsViewModel(
     private var loadJob: Job? = null
     private var actionJob: Job? = null
     private var listener: AudioListenerRepository? = null
+    private data class AuActions(val stat: JsonObject, val liked: Boolean, val coins: Int, val favorite: Boolean)
+    private val songs = mutableMapOf<Long, AuActions?>()
 
     fun bind(bvid: String, aid: Long, copyright: Int, au: AuItem? = null, audio: AudioListenerRepository? = null,
-        episodeId: Long? = null) {
-        if (bvid == state.value.bvid && aid == state.value.aid && au == state.value.au && episodeId == state.value.episodeId) return
+        episodeId: Long? = null, auOwned: Boolean = false) {
+        val old = state.value
+        if (!ownsMain()) return
+        if (bvid == old.bvid && aid == old.aid && au == old.au && episodeId == old.episodeId &&
+            (au == null || old.loading || old.auStat != null)) return
+        if (old.au != null && old.auStat != null) {
+            // Cancelling a write cannot tell us whether it reached the server. Recheck before the next action.
+            songs[old.au.oid] = if (old.busy) null else AuActions(old.auStat, old.liked, old.paidCoins, old.favorited)
+        }
         loadJob?.cancel(); actionJob?.cancel()
         listener = audio
-        val stat = au?.detail?.obj("stat")
         mutableState.value = VideoActionsState(bvid = bvid, aid = aid, copyright = copyright, au = au, episodeId = episodeId,
-            folderOwner = folderOwner,
-            liked = stat?.flag("hasLike") == true, favorited = stat?.flag("hasFav") == true,
-            initiallyFavorited = stat?.flag("hasFav") == true,
-            paidCoins = if (stat?.flag("hasCoin") == true) 2 else 0)
+            folderOwner = folderOwner)
         loadJob = viewModelScope.launch {
             try {
                 val account = repository.nav()
                 if (!ownsMain()) return@launch
                 val mid = account.number("mid")
                 mutableState.update { it.copy(accountMid = mid, balance = account["money"]?.let { _ -> account.decimal("money") }) }
-                if (mid > 0 && au == null) {
+                if (mid > 0 && au != null) {
+                    // Playback survives a role switch. Only the new MAIN can supply its own interaction flags.
+                    val saved = songs[au.oid]
+                    val initial = au.stat.takeIf { auOwned && au.oid !in songs }
+                    val stat = saved?.stat ?: initial
+                        ?: requireNotNull(audio).playlist(au.oid, null, 1).items.firstOrNull { it.oid == au.oid }?.stat
+                        ?: error("播放列表中未找到该音频")
+                    if (!isActive || !ownsMain()) return@launch
+                    mutableState.update { it.copy(
+                        auStat = stat, liked = saved?.liked ?: stat.flag("hasLike"),
+                        paidCoins = saved?.coins ?: if (stat.flag("hasCoin")) 2 else 0,
+                        favorited = saved?.favorite ?: stat.flag("hasFav"), initiallyFavorited = stat.flag("hasFav"),
+                    ) }
+                } else if (mid > 0) {
                     val relation = if (episodeId == null) repository.videoRelation(bvid)
                         else repository.api.get(BiliEndpoints.pgcLikeCoinFav, mapOf("ep_id" to episodeId))
+                    if (!isActive || !ownsMain()) return@launch
                     val favorite = relation.flag("favorite")
                     mutableState.update { it.copy(
                         liked = relation.flag("like"), favorited = favorite, initiallyFavorited = favorite,
@@ -158,14 +178,26 @@ internal class VideoActionsViewModel(
                     ) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { /* Anonymous playback does not depend on account endpoints. */ }
+            catch (failure: Exception) {
+                if (au != null && state.value.loggedIn && ownsMain()) notice(failure.message ?: "播放列表加载失败")
+            }
             finally { if (isActive) mutableState.update { it.copy(loading = false) } }
         }
     }
 
+    private fun canAct(): Boolean {
+        val current = state.value
+        if (!ownsMain() || current.busy || current.au != null && current.loading) return false
+        if (!current.loggedIn) { notice("账号未登录"); return false }
+        if (current.au != null && current.auStat == null) {
+            bind(current.bvid, current.aid, current.copyright, current.au, listener)
+            return false
+        }
+        return true
+    }
+
     private fun action(block: suspend () -> Unit) {
-        if (!ownsMain() || state.value.busy) return
-        if (!state.value.loggedIn) { notice("账号未登录"); return }
+        if (!canAct()) return
         mutableState.update { it.copy(busy = true, notice = null) }
         actionJob = viewModelScope.launch {
             try { block() }
@@ -182,12 +214,12 @@ internal class VideoActionsViewModel(
             repository.likeVideo(current.bvid, liked)
             if (liked) "点赞成功" else "取消赞"
         }
-        mutableState.update { it.copy(liked = liked, notice = message.takeIf(String::isNotEmpty)) }
+        if (ownsMain()) mutableState.update { it.copy(liked = liked, notice = message.takeIf(String::isNotEmpty)) }
     }
 
     fun showCoins() {
         val current = state.value
-        if (!current.loggedIn) { notice("账号未登录"); return }
+        if (!canAct()) return
         if (current.paidCoins >= coinLimit(current.copyright)) { notice("达到投币上限啦~"); return }
         mutableState.update { it.copy(coinDialog = true, notice = if (it.balance != null && it.balance < 1) "硬币不足" else null) }
     }
@@ -199,6 +231,7 @@ internal class VideoActionsViewModel(
             val current = state.value
             if (current.au != null) requireNotNull(listener).coin(current.au, count, alsoLike)
             else repository.coinVideo(current.bvid, count, alsoLike)
+            if (!ownsMain()) return@action
             mutableState.update { it.copy(
                 paidCoins = it.paidCoins + count, liked = it.liked || alsoLike,
                 balance = it.balance?.minus(count), notice = "投币成功",
@@ -211,6 +244,7 @@ internal class VideoActionsViewModel(
             val current = state.value
             val response = if (current.au == null) repository.triple(current.bvid) else null
             val coinOk = response?.flag("coin") ?: requireNotNull(listener).triple(requireNotNull(current.au))
+            if (!ownsMain()) return@action
             val paid = if (coinOk && current.paidCoins == 0) 2 else current.paidCoins
             mutableState.update { it.copy(
                 liked = it.liked || response?.flag("like") != false, favorited = it.favorited || response?.flag("fav") != false,

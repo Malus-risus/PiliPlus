@@ -203,7 +203,8 @@ fun AudioScreen(
         onDispose { player?.removeListener(listener) }
     }
     LaunchedEffect(identity, activeBvid, selectedCid, preferences.videoQuality, reload, selectedSubId) {
-        if (oid != null) model.loadAu(selectedCid, memberId, startMs, reload != appliedReload, selectedSubId.takeIf { it > 0 })
+        if (oid != null) model.loadAu(selectedCid, memberId, startMs, reload != appliedReload,
+            selectedSubId.takeIf { it > 0 }, mainKey = accountId)
         else model.load(activeBvid, selectedCid, preferences.videoQuality, force = reload != appliedReload, startMs = startMs, initialCid = cid)
         appliedReload = reload
     }
@@ -276,7 +277,8 @@ fun AudioScreen(
     LaunchedEffect(actionsModel, detail, ui.au, ui.source) {
         val aid = ui.au?.oid ?: detail?.number("aid") ?: return@LaunchedEffect
         if (aid > 0 && ui.source?.bvid == activeBvid) actionsModel.bind(activeBvid, aid,
-            detail?.number("copyright", 1)?.toInt() ?: 1, ui.au, actionListener)
+            detail?.number("copyright", 1)?.toInt() ?: 1, ui.au, actionListener,
+            auOwned = accountId != null && ui.au?.mainKey == accountId)
     }
     LaunchedEffect(ui.notice) { ui.notice?.let { snackbar.showSnackbar(it); model.clearNotice() } }
     LaunchedEffect(actionsModel, actions.notice) {
@@ -287,7 +289,7 @@ fun AudioScreen(
     val au = ui.au
     val current = source
     val owner = detail?.obj("owner")
-    val stat = detail?.obj("stat")
+    val stat = actions.auStat?.takeIf { actions.au == au } ?: detail?.obj("stat")
     val colors = MaterialTheme.colorScheme
     val modes = listOf(Icons.Default.Pause, Icons.Default.KeyboardDoubleArrowRight, Icons.Default.PlayCircleOutline, Icons.Default.Sync)
     @Composable
@@ -327,7 +329,7 @@ fun AudioScreen(
                 val enabled = !ui.loading && !actions.loading && !actions.busy && actions.aid == (au?.oid ?: detail.number("aid"))
                 fun count(key: String, delta: Int = 0) = mediaCount((stat.number(key) + delta).coerceAtLeast(0))
                 fun changed(flag: String, selected: Boolean) = when {
-                    au == null || stat.flag(flag) == selected -> 0
+                    au == null || actions.auStat == null || stat.flag(flag) == selected -> 0
                     selected -> 1
                     else -> -1
                 }
@@ -394,7 +396,7 @@ fun AudioScreen(
                     DropdownMenu(orderMenu, { orderMenu = false }) {
                         listOf("无序", "正序", "倒序", "随机").forEachIndexed { index, text ->
                             DropdownMenuItem(text = { Text(text, color = if (index == ui.order) colors.primary else colors.onSurface) },
-                                onClick = { orderMenu = false; model.loadPage(false, index) })
+                                onClick = { orderMenu = false; model.loadPage(false, index, accountId) })
                         }
                     }
                 }
@@ -421,7 +423,7 @@ fun AudioScreen(
     if (playlistDialog) ModalBottomSheet(onDismissRequest = { playlistDialog = false }) {
         val listState = rememberLazyListState(playlist.indexOfFirst { it.cid == current?.cid }.coerceAtLeast(0))
         val page = ui.auPage
-        PullToRefreshBox(isRefreshing = ui.paging && page?.prev != null, onRefresh = { model.loadPage(true) },
+        PullToRefreshBox(isRefreshing = ui.paging && page?.prev != null, onRefresh = { model.loadPage(true, mainKey = accountId) },
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
         LazyColumn(Modifier.fillMaxWidth(), state = listState) {
             items(playlist, key = { "${it.bvid}-${it.cid}" }) { item ->
@@ -456,7 +458,7 @@ fun AudioScreen(
                 }
             }
             if (page?.next != null) item {
-                LaunchedEffect(page.next) { model.loadPage(false) }
+                LaunchedEffect(page.next) { model.loadPage(false, mainKey = accountId) }
                 if (ui.paging) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
