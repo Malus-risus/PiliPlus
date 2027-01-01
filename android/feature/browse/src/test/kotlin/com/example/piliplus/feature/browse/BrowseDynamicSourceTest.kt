@@ -243,7 +243,7 @@ class BrowseDynamicSourceTest {
 
     @Test fun pgcUnionAndRedirectedArchivesResolveEpisodesBeforeOpeningThePlayer() = runBlocking {
         val pgc = """{"code":0,"result":{"season_id":10,"episodes":[{"ep_id":12,"cid":31,"bvid":"BV12"}]}}"""
-        val fixture = Fixture(pgc, pgc, """{"code":0,"data":{"redirect_url":"/bangumi/play/ep12"}}""", pgc,
+        val fixture = Fixture(pgc, pgc, WBI_KEYS, """{"code":0,"data":{"redirect_url":"/bangumi/play/ep12"}}""", pgc,
             """{"code":0,"data":{"season_id":15,"episodes":[{"id":25,"aid":170001,"cid":41}]}}""")
         for (card in listOf(
             dynamicCard("PGC_UNION", """"pgc":{"epid":12}"""),
@@ -260,7 +260,7 @@ class BrowseDynamicSourceTest {
         assertEquals("pugv", args["videoType"])
         assertEquals("41", args["cid"])
         assertEquals("15", fixture.requests.last().url.queryParameter("season_id"))
-        assertEquals(listOf(BiliEndpoints.pgcInfo, BiliEndpoints.pgcInfo, BiliEndpoints.videoIntro,
+        assertEquals(listOf(BiliEndpoints.pgcInfo, BiliEndpoints.pgcInfo, BiliEndpoints.userInfo, BiliEndpoints.videoIntro,
             BiliEndpoints.pgcInfo, BiliEndpoints.pugvInfo), fixture.requests.map { it.url.encodedPath })
     }
 
