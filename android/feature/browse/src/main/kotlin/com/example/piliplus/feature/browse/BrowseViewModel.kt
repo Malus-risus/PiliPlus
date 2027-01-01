@@ -48,6 +48,11 @@ open class BrowseViewModel(
     internal val replyReport = ReplyReportState()
     private val mutableEditor = MutableStateFlow<ReplyDraft?>(null)
     internal val editor = mutableEditor.asStateFlow()
+    internal val originalBody = if (route == "dynamicEditor") try {
+        dynamicBody(arguments)
+    } catch (_: IllegalArgumentException) {
+        null
+    } else null
     internal val originalPictures = try {
         if (route == "dynamicEditor" && !arguments["id"].isNullOrBlank()) editPictures(arguments["editPics"])
         else emptyList()
@@ -740,14 +745,24 @@ open class BrowseViewModel(
         mutableState.update { if (it.busy) it else it.copy(attachedVote = null) }
     }
 
-    internal fun publishDynamic(values: Map<String, String>, retained: List<Int>) {
+    internal fun publishDynamic(body: ReplyDraft, retained: List<Int>, values: Map<String, String>) {
         val pictures = originalPictures ?: return
-        val fields = if (pictures.isEmpty()) values else values +
-            ("editPics" to JsonArray(pictures.filterIndexed { index, _ -> index in retained }).toString())
-        perform("publishDynamic", values = fields)
+        val fields = buildMap {
+            putAll(values)
+            put("text", body.message)
+            if (pictures.isNotEmpty()) {
+                put("editPics", JsonArray(pictures.filterIndexed { index, _ -> index in retained }).toString())
+            }
+        }
+        val vote = state.value.attachedVote
+        perform("publishDynamic", values = fields, dynamicContents = body.dynamicContents(
+            vote?.first.orEmpty(), vote?.second.orEmpty()))
     }
 
-    fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
+    fun perform(
+        name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap(),
+        dynamicContents: List<JsonObject> = emptyList(),
+    ) {
         if (name == "clearHistory") return clearHistory(listOf(this))
         if (mutableState.value.busy) return
         if (name == "vote") {
@@ -798,7 +813,8 @@ open class BrowseViewModel(
         }
         val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem), fields, currentMid,
             mentions = draft?.mentions.orEmpty(), pictureUris = draft?.pictures.orEmpty().toList(),
-            syncToDynamic = draft?.sync == true, historyRows = viewed.map(::snapshotBrowseItem))
+            syncToDynamic = draft?.sync == true, historyRows = viewed.map(::snapshotBrowseItem),
+            dynamicContents = dynamicContents)
         mutableState.update { it.copy(busy = true, notice = null) }
         viewModelScope.launch {
             try {

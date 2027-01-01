@@ -427,6 +427,33 @@ class BrowseDynamicSourceTest {
         }
     }
 
+    @Test fun richRepostRetainsNodesAndIdsAfterEditingTextOnEitherSide() = runBlocking {
+        val item = BrowseParsers.dynamic(Json.parseToJsonElement("""
+            {"id_str":"52","orig":{"id_str":"51"},"modules":{"module_dynamic":{"major":{"opus":{"summary":{
+              "text":"展示文本","rich_text_nodes":[
+                {"type":"RICH_TEXT_NODE_TYPE_TEXT","orig_text":"前🙂"},
+                {"type":"RICH_TEXT_NODE_TYPE_AT","orig_text":"作者","rid":"9007199254740995"},
+                {"type":"RICH_TEXT_NODE_TYPE_EMOJI","orig_text":"[笑]","emoji":{"url":"//example.org/emote"}},
+                {"type":"RICH_TEXT_NODE_TYPE_TOPIC","orig_text":"#话题#","rid":"80"},
+                {"type":"RICH_TEXT_NODE_TYPE_VOTE","orig_text":"投票","rid":"91"}
+              ]}}}}}}
+        """).jsonObject)
+        val args = item.dynamicEditArgs(false)
+        val draft = dynamicBody(args)
+        assertEquals("前🙂作者${REPLY_IMAGE_PLACEHOLDER}#话题#投票", draft.value.text)
+        assertEquals("https://example.org/emote", draft.blocks[1].image)
+        val edited = draft.insert("新").insert("后", range = androidx.compose.ui.text.TextRange(draft.value.text.length + 1))
+        val fixture = Fixture(WBI_KEYS, """{"code":0,"data":{}}""")
+        fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor", args,
+            values = mapOf("text" to edited.message), dynamicContents = edited.dynamicContents(), currentMid = 42L))
+        val body = json(fixture.requests.last())
+        assertEquals("51", body.textAt("web_repost_src", "dyn_id_str"))
+        val parts = body.obj("dyn_req").obj("content").list("contents")
+        assertEquals(listOf("新前🙂", "@作者", " ", "[笑]", "#话题#", "投票", " ", "后"), parts.map { it.str("raw_text") })
+        assertEquals(listOf(1L, 2L, 1L, 9L, 1L, 4L, 1L, 1L), parts.map { it.number("type") })
+        assertEquals(listOf("", "9007199254740995", "", "", "", "91", "", ""), parts.map { it.str("biz_id") })
+    }
+
     @Test fun opusEditKeepsRemotePicturesInOrderUntilExplicitRemovalAndRepostStillWins() = runBlocking {
         val item = BrowseParsers.dynamic(Json.parseToJsonElement("""
             {"id_str":"52","modules":{"module_dynamic":{"major":{"opus":{"summary":{"text":"配文"},"pics":[

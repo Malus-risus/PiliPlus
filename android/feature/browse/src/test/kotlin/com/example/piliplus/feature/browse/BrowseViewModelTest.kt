@@ -74,6 +74,39 @@ class BrowseViewModelTest {
         }
     }
 
+    @Test fun replacingMentionWithIdenticalTextAndRemovingOnePictureDoesNotRestoreOldFields() = runTest(dispatcher) {
+        val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"id_str":"52","modules":{"module_dynamic":{
+              "desc":{"rich_text_nodes":[{"type":"RICH_TEXT_NODE_TYPE_AT","orig_text":"作者","rid":"42"},
+                {"type":"RICH_TEXT_NODE_TYPE_VOTE","orig_text":"选项","rid":"51"}]},
+              "major":{"opus":{"pics":[{"url":"https://example.org/1"},{"url":"https://example.org/2"}]}}
+            }}}
+        """) as JsonObject)
+        val actions = mutableListOf<BrowseAction>()
+        val editor = vm(object : BrowseDataSource {
+            override val capabilities = setOf("publishDynamic")
+            override suspend fun load(request: BrowseRequest) = error("无需加载")
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                actions += action
+                error("发布失败")
+            }
+        }, post.dynamicEditArgs(false), "dynamicEditor")
+        val body = checkNotNull(editor.originalBody).insert("作者", range = androidx.compose.ui.text.TextRange(0, 2))
+        repeat(2) {
+            editor.publishDynamic(body, listOf(1), emptyMap())
+            advanceUntilIdle()
+            assertFalse(editor.state.value.busy)
+            assertNull(editor.navigation.value)
+        }
+        assertEquals(2, actions.size)
+        assertEquals(actions.first(), actions.last())
+        val action = actions.first()
+        assertEquals("作者选项", action.values["text"])
+        assertEquals(listOf(1L, 4L, 1L), action.dynamicContents.map { it.number("type") })
+        assertEquals(listOf("", "51", ""), action.dynamicContents.map { it.str("biz_id") })
+        assertEquals("https://example.org/2", editPictures(action.values["editPics"]).single().str("img_src"))
+    }
+
     @Test fun voteCannotRefreshOverSubmissionAndRetriesOnlyFailedRequests() = runTest(dispatcher) {
         val header = BrowseItem("55", "投票", kind = BrowseKind.Vote, raw = JsonObject(mapOf(
             "end_time" to JsonPrimitive(4_102_444_800L), "choice_cnt" to JsonPrimitive(1),

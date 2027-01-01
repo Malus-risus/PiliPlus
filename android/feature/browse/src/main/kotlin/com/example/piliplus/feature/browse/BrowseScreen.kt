@@ -82,6 +82,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -89,6 +90,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -102,7 +104,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -1188,13 +1192,27 @@ private fun ActionDialog(
     )
 }
 
+private val dynamicBodySaver = listSaver<ReplyDraft, Any>(
+    save = { listOf(it.value.text, it.value.selection.start, it.value.selection.end) + it.blocks },
+    restore = {
+        ReplyDraft(value = TextFieldValue(it[0] as String, TextRange(it[1] as Int, it[2] as Int)),
+            blocks = it.drop(3).map { block -> block as ReplyBlock })
+    },
+)
+
 @Composable
 private fun DynamicEditor(
     args: Map<String, String>, state: BrowseState, vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
     topicResult: Map<String, String>?, onTopicConsumed: () -> Unit, showTopBar: Boolean, modifier: Modifier,
 ) {
-    var text by rememberSaveable(args["id"]) { mutableStateOf(args["text"].orEmpty()) }
+    val original = vm.originalBody
+    val pictures = vm.originalPictures
+    if (original == null || pictures == null) {
+        Text("动态数据无效", modifier, color = MaterialTheme.colorScheme.error)
+        return
+    }
+    var body by rememberSaveable(vm, stateSaver = dynamicBodySaver) { mutableStateOf(original) }
     var title by rememberSaveable(args["id"]) { mutableStateOf(args["title"].orEmpty()) }
     var topicId by rememberSaveable(args["topicId"]) { mutableStateOf(args["topicId"].orEmpty()) }
     var topicName by rememberSaveable(args["topicName"]) { mutableStateOf(args["topicName"].orEmpty()) }
@@ -1202,11 +1220,6 @@ private fun DynamicEditor(
     var addingVote by rememberSaveable(vote) { mutableStateOf(false) }
     var privatePost by rememberSaveable { mutableStateOf(args["private"] == "1") }
     var closeComments by rememberSaveable { mutableStateOf(args["closeComments"] == "1") }
-    val pictures = vm.originalPictures
-    if (pictures == null) {
-        Text("动态图片数据无效", modifier, color = MaterialTheme.colorScheme.error)
-        return
-    }
     var retained by rememberSaveable(vm) { mutableStateOf(pictures.indices.toList()) }
     val images = remember(retained, pictures) { retained.map { secureImage(pictures[it].str("img_src")) } }
     var preview by remember { mutableStateOf<Int?>(null) }
@@ -1230,12 +1243,14 @@ private fun DynamicEditor(
             Text("正在转发一条动态", style = MaterialTheme.typography.bodySmall)
         }
         item { OutlinedTextField(title, { title = it }, Modifier.fillMaxWidth(), label = { Text("标题（可选）") }, singleLine = true) }
-        item { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("分享你的想法") }, minLines = 6, maxLines = 15) }
+        item {
+            ReplyInput(body, "说点什么吧", remember { FocusRequester() }, !state.busy, Modifier, Int.MAX_VALUE) { body = it }
+        }
         if (images.isNotEmpty()) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 itemsIndexed(images) { index, url ->
-                    val original = retained[index]
-                    val remove = { retained = retained - original }
+                    val pictureIndex = retained[index]
+                    val remove = { retained = retained - pictureIndex }
                     Box {
                         AsyncImage(url, "图片 ${index + 1}", Modifier.height(100.dp).widthIn(min = 48.dp)
                             .combinedClickable(onClick = { preview = index }, onLongClick = if (state.busy) null else remove))
@@ -1279,13 +1294,13 @@ private fun DynamicEditor(
         item {
             Button(
                 onClick = {
-                    vm.publishDynamic(mapOf(
-                        "text" to text, "title" to title, "topicId" to topicId,
+                    vm.publishDynamic(body, retained, mapOf(
+                        "title" to title, "topicId" to topicId,
                         "topicName" to topicName,
                         "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
-                    ), retained)
+                    ))
                 },
-                enabled = text.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,
+                enabled = body.message.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (state.busy) "正在发布" else "发布") }
         }

@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import com.example.piliplus.core.data.AppPreferences
+import kotlinx.serialization.json.JsonObject
 
 /**
  * UI/data boundary. A source must advertise only actions it actually implements.
@@ -50,6 +51,7 @@ data class BrowseAction(
     val pictureUris: List<String> = emptyList(),
     val syncToDynamic: Boolean = false,
     val historyRows: List<BrowseItem> = emptyList(),
+    val dynamicContents: List<JsonObject> = emptyList(),
 )
 
 data class BrowseActionResult(

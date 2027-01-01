@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import androidx.compose.ui.text.input.TextFieldValue
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliHttp
@@ -33,11 +34,23 @@ internal fun BrowseItem.dynamicEditArgs(commentsClosed: Boolean): Map<String, St
     val opus = dynamic.obj("major").obj("opus")
     val desc = dynamic.obj("desc")
     val summary = opus.obj("summary")
-    val nodes = desc.list("rich_text_nodes").ifEmpty { summary.list("rich_text_nodes") }
+    val nodes = desc.at("rich_text_nodes") ?: summary.at("rich_text_nodes")
     put("id", id)
     // The display string includes the quoted post, which is not part of the editable text.
-    put("text", if (nodes.isNotEmpty() && nodes.all { "orig_text" in it }) nodes.joinToString("") { it.str("orig_text") }
-        else desc.str("text", summary.str("text")))
+    require(nodes == null || nodes is JsonArray) { "动态正文数据无效" }
+    if (nodes is JsonArray && nodes.isNotEmpty()) {
+        put("editNodes", JsonArray(nodes.map { node ->
+            require(node is JsonObject && (node["orig_text"] as? JsonPrimitive)?.isString == true) { "动态正文数据无效" }
+            buildJsonObject {
+                put("text", node.str("orig_text"))
+                put("type", node.str("type"))
+                node.at("rid")?.let { put("rid", node.str("rid")) }
+                replyImage(node.textAt("emoji", "url"))?.let { put("image", it) }
+            }
+        }).toString())
+    } else {
+        put("text", desc.str("text", summary.str("text")))
+    }
     put("title", opus.str("title"))
     opus.at("pics")?.let { pics ->
         require(pics is JsonArray) { "动态图片数据无效" }
@@ -73,6 +86,57 @@ internal fun editPictures(encoded: String?): List<JsonObject> {
             require(number is JsonPrimitive && !number.isString && number.content.toDoubleOrNull()?.isFinite() == true)
         }
         picture
+    }
+}
+
+internal fun dynamicBody(args: Map<String, String>): ReplyDraft {
+    val encoded = args["editNodes"] ?: return ReplyDraft(value = TextFieldValue(args["text"].orEmpty()))
+    val nodes = Json.parseToJsonElement(encoded)
+    require(nodes is JsonArray && nodes.isNotEmpty())
+    val blocks = mutableListOf<ReplyBlock>()
+    val text = buildString {
+        for (node in nodes) {
+            require(node is JsonObject && (node["text"] as? JsonPrimitive)?.isString == true)
+            val raw = node.str("text")
+            val start = length
+            val type = node.str("type")
+            val image = if (type == "RICH_TEXT_NODE_TYPE_EMOJI") replyImage(node.str("image")) else null
+            append(if (image != null) REPLY_IMAGE_PLACEHOLDER else raw)
+            if (length == start) continue
+            val block = ReplyBlock(start, length, raw)
+            blocks += when (type) {
+                "RICH_TEXT_NODE_TYPE_AT" -> block.copy(mid = node.number("rid").also { require(it > 0) })
+                "RICH_TEXT_NODE_TYPE_VOTE" -> block.copy(voteId = node.str("rid").also { require(it.isNotBlank()) })
+                "RICH_TEXT_NODE_TYPE_EMOJI" -> block.copy(image = image, emote = true)
+                "RICH_TEXT_NODE_TYPE_BV", "RICH_TEXT_NODE_TYPE_TOPIC", "RICH_TEXT_NODE_TYPE_LOTTERY",
+                "RICH_TEXT_NODE_TYPE_VIEW_PICTURE" -> block
+                else -> continue
+            }
+        }
+    }
+    return ReplyDraft(value = TextFieldValue(text), blocks = blocks)
+}
+
+internal fun ReplyDraft.dynamicContents(voteId: String = "", voteTitle: String = ""): List<JsonObject> = buildList {
+    fun part(text: String, type: Int = 1, id: String = "") {
+        add(buildJsonObject { put("raw_text", text); put("type", type); put("biz_id", id) })
+    }
+    var cursor = 0
+    for (block in blocks) {
+        if (cursor < block.start) part(value.text.substring(cursor, block.start))
+        when {
+            block.mid != null -> part("@${block.raw}", 2, block.mid.toString())
+            block.voteId != null -> part(block.raw, 4, block.voteId)
+            block.emote || block.image != null -> part(block.raw, 9)
+            else -> part(block.raw)
+        }
+        if (block.mid != null || block.voteId != null) part(" ")
+        cursor = block.end
+    }
+    if (cursor < value.text.length || isEmpty()) part(value.text.substring(cursor))
+    if (voteId.isNotBlank()) {
+        part(voteTitle, 4, voteId)
+        part(" ")
     }
 }
 
@@ -525,11 +589,14 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val uploadId = "${if (editId == null && rid != null) 0 else mid}_" +
             "${System.currentTimeMillis() / 1000}_${ThreadLocalRandom.current().nextInt(1000, 10000)}"
+        val contents = share?.dynamicContents() ?: action.dynamicContents.ifEmpty {
+            ReplyDraft(value = TextFieldValue(text)).dynamicContents(voteId, voteTitle)
+        }
         val body = dynamicRequestBody(
-            text = text, title = title, topicId = topicId, topicName = topicName, voteId = voteId,
-            voteTitle = voteTitle, privatePost = privatePost, closeComments = closeComments, scene = scene, uploadId = uploadId,
+            contents = contents, title = title, topicId = topicId, topicName = topicName,
+            privatePost = privatePost, closeComments = closeComments, scene = scene, uploadId = uploadId,
             dynId = editId, repostId = repostId, rid = rid, dynType = dynType, edit = editId != null,
-            share = share, pictures = pictures,
+            sharing = share != null, pictures = pictures,
         )
         if (share != null) {
             val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
@@ -560,47 +627,12 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         "x-bili-web-req-json" to """{"spm_id": "333.999"}""",
     )
 
-    private fun shareContents(draft: ReplyDraft): List<JsonObject> = buildList {
-        fun part(text: String, type: Int = 1, id: String = "") {
-            add(buildJsonObject { put("raw_text", text); put("type", type); put("biz_id", id) })
-        }
-        var cursor = 0
-        for (block in draft.blocks) {
-            if (cursor < block.start) part(draft.value.text.substring(cursor, block.start))
-            if (block.mid == null) part(block.raw, 9) else {
-                part("@${block.raw}", 2, block.mid.toString())
-                part(" ")
-            }
-            cursor = block.end
-        }
-        if (cursor < draft.value.text.length || isEmpty()) part(draft.value.text.substring(cursor))
-    }
-
     private fun dynamicRequestBody(
-        text: String, title: String, topicId: String, topicName: String, voteId: String,
-        voteTitle: String, privatePost: Boolean, closeComments: Boolean, scene: Int, uploadId: String,
-        dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean, share: ReplyDraft?,
+        contents: List<JsonObject>, title: String, topicId: String, topicName: String,
+        privatePost: Boolean, closeComments: Boolean, scene: Int, uploadId: String,
+        dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean, sharing: Boolean,
         pictures: List<JsonObject>,
     ): JsonObject = buildJsonObject {
-        val contents = if (share != null) shareContents(share) else buildList<JsonObject> {
-            add(buildJsonObject {
-                put("raw_text", text)
-                put("type", JsonPrimitive(1))
-                put("biz_id", "")
-            })
-            if (voteId.isNotBlank()) {
-                add(buildJsonObject {
-                    put("raw_text", voteTitle)
-                    put("type", JsonPrimitive(4))
-                    put("biz_id", voteId)
-                })
-                add(buildJsonObject {
-                    put("raw_text", " ")
-                    put("type", JsonPrimitive(1))
-                    put("biz_id", "")
-                })
-            }
-        }
         val content = buildJsonObject {
             put("contents", JsonArray(contents))
             if (title.isNotBlank()) put("title", title)
@@ -626,7 +658,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val dynReq = buildJsonObject {
             put("content", content)
-            if (share == null || privatePost || closeComments) put("option", option)
+            if (!sharing || privatePost || closeComments) put("option", option)
             put("scene", JsonPrimitive(scene))
             if (pictures.isNotEmpty()) put("pics", JsonArray(pictures))
             put("attach_card", JsonNull)
@@ -641,7 +673,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 repostId?.let { put("dyn_id_str", it) }
                 if (rid != null) {
                     putJsonObject("revs_id") {
-                        if (share != null) {
+                        if (sharing) {
                             put("dyn_type", dynType.toInt())
                             put("rid", rid.toLong())
                         } else {

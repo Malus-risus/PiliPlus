@@ -8,8 +8,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 internal data class ReplyBlock(
     val start: Int, val end: Int, val raw: String,
     val mid: Long? = null, val image: String? = null, val formula: Boolean = false,
-    val emote: Boolean = false,
-)
+    val emote: Boolean = false, val voteId: String? = null,
+) : java.io.Serializable
 
 internal data class ReplyDraft(
     val item: BrowseItem? = null,
