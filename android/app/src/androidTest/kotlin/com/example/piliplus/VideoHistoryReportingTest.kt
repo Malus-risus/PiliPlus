@@ -553,11 +553,34 @@ class VideoHistoryReportingTest {
             compose.waitUntil("return control after playback stops", 5_000) {
                 compose.onAllNodes(hasContentDescription("返回")).fetchSemanticsNodes().size == 1
             }
-            val position = compose.runOnUiThread { player.currentPosition }
+            val controllerPosition = compose.runOnUiThread { player.currentPosition }
             val observed = SystemClock.elapsedRealtime()
+            assertTrue("Expected a short play, got $controllerPosition ms", controllerPosition in 1_000L..4_999L)
+            val position = if (phase == "read") {
+                assertEquals(resume, controllerPosition)
+                controllerPosition
+            } else {
+                // A controller connected during playback can retain its extrapolated position after pause.
+                val context = InstrumentationRegistry.getInstrumentation().targetContext
+                val paused = compose.runOnUiThread {
+                    MediaController.Builder(context, checkNotNull(player.connectedToken)).buildAsync()
+                }
+                try {
+                    val snapshot = paused.get(10, TimeUnit.SECONDS)
+                    compose.runOnUiThread {
+                        assertEquals(player.currentMediaItem?.mediaId, snapshot.currentMediaItem?.mediaId)
+                        assertEquals(42L, snapshot.currentMediaItem?.mediaMetadata?.extras?.getLong("cid"))
+                        assertEquals(DURATION_MS, snapshot.duration)
+                        assertTrue(!snapshot.isPlaying && !snapshot.playWhenReady)
+                        assertEquals(Player.STATE_READY, snapshot.playbackState)
+                        snapshot.currentPosition
+                    }
+                } finally {
+                    compose.runOnUiThread { MediaController.releaseFuture(paused) }
+                }
+            }
             assertTrue("Expected a short play, got $position ms", position in 1_000L..4_999L)
             assertReports()
-            // The slider and the test observe different controllers. Neither supplies the service's pause sample.
             val ranges = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
             val slider = compose.onAllNodes(ranges).fetchSemanticsNodes().mapNotNull {
                 it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)
@@ -582,7 +605,7 @@ class VideoHistoryReportingTest {
                     val form = report.request.body as FormBody
                     (0 until form.size).find { form.name(it) == "played_time" }?.let { form.value(it) }
                 }
-                throw AssertionError("phase=$phase owner=200 cid=42 controller=$position/$DURATION_MS ms " +
+                throw AssertionError("phase=$phase owner=200 cid=42 controller=$controllerPosition/$DURATION_MS ms paused=$position " +
                     "pause=$pauseRequest observed=$observed slider=$slider exit=$leaving " +
                     "progress writes=$saves Room=$rows heartbeat seconds=$seconds", failure)
             }
