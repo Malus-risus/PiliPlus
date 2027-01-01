@@ -171,13 +171,18 @@ class AudioListenerTest {
                 }
                 return@addInterceptor response.body(data.toResponseBody()).build()
             }
-            if (request.url.encodedPath == BiliEndpoints.favVideo) {
+            if (request.url.encodedPath == BiliEndpoints.favVideo || request.url.encodedPath == BiliEndpoints.unfavAll) {
                 val form = request.body as FormBody
                 fun field(name: String) = form.value((0 until form.size).single { form.name(it) == name })
-                val resource = field("resources")
-                calls += method to resource.substringBefore(':').toLong()
-                check(request.method == "POST" && resource == "300:12")
-                check(field("add_media_ids") == "9,8" && field("del_media_ids") == "7")
+                check(request.method == "POST")
+                if (request.url.encodedPath == BiliEndpoints.unfavAll) {
+                    calls += method to field("rid").toLong()
+                    check(field("type") == "12")
+                } else {
+                    val resource = field("resources")
+                    calls += method to resource.substringBefore(':').toLong()
+                    check(resource == "300:12" && field("add_media_ids") == "9,8" && field("del_media_ids") == "7")
+                }
                 return@addInterceptor response.body("""{"code":0}""".toResponseBody()).build()
             }
             val body = listenerReply(Buffer().also { request.body!!.writeTo(it) }.readByteArray())
@@ -279,6 +284,21 @@ class AudioListenerTest {
             model.like()
             assertFalse(model.state.first { !it.busy }.liked)
             assertEquals(listOf("ThumbUp" to 0L, "Playlist" to 300L, "ThumbUp" to 1L), calls)
+        }
+    }
+
+    @Test fun quickFavoriteUsesLiveMembershipOnTheFirstTapWithoutAuStats() {
+        val page = listenerProto(4 to song(300, stat = null))
+        val item = auPage(ListenerMessage(page)).items.single()
+        withAuActions({ page }) { model, listener, calls ->
+            model.bind("", item.oid, 1, item, listener)
+            assertNull(model.state.first { !it.loading }.auStat)
+            model.showFavorites(quick = true)
+            val result = model.state.first { !it.busy && !it.loading }
+            assertFalse(result.favorited)
+            assertEquals("取消收藏成功", result.notice)
+            assertEquals(listOf("Playlist" to 300L, BiliEndpoints.favFolder.substringAfterLast('/') to 300L,
+                BiliEndpoints.unfavAll.substringAfterLast('/') to 300L), calls)
         }
     }
 

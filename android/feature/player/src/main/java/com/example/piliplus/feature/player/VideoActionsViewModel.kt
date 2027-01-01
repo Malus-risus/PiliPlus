@@ -271,8 +271,7 @@ internal class VideoActionsViewModel(
         }
     }
 
-    // The picker restores and submits explicit membership changes from the live folder list.
-    fun showFavorites(quick: Boolean = false, quickId: Long? = null, clearInvalidId: (Long) -> Unit = {}) = action(requireAuStat = quick) {
+    fun showFavorites(quick: Boolean = false, quickId: Long? = null, clearInvalidId: (Long) -> Unit = {}) = action(requireAuStat = false) {
         val current = state.value
         val (rid, type) = current.resource
         if (!quick) mutableState.update { it.copy(folders = emptyList(), loadingFolders = true, folderError = null) }
