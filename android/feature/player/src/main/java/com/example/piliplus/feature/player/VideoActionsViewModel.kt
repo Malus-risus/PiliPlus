@@ -268,7 +268,7 @@ internal class VideoActionsViewModel(
     }
 
     // The picker restores and submits explicit membership changes from the live folder list.
-    fun showFavorites(quick: Boolean = false, quickId: Long? = null, clearInvalidId: () -> Unit = {}) = action(requireAuStat = quick) {
+    fun showFavorites(quick: Boolean = false, quickId: Long? = null, clearInvalidId: (Long) -> Unit = {}) = action(requireAuStat = quick) {
         val current = state.value
         val (rid, type) = current.resource
         if (!quick) mutableState.update { it.copy(folders = emptyList(), loadingFolders = true, folderError = null) }
@@ -292,7 +292,7 @@ internal class VideoActionsViewModel(
             if (wasFavorite) repository.unfavoriteAll(rid, type)
             else {
                 val target = folders.firstOrNull { it.id == quickId }
-                if (quickId != null && target == null) clearInvalidId()
+                if (quickId != null && target == null) clearInvalidId(quickId)
                 val folder = requireNotNull(target ?: folders.firstOrNull()) { "暂无收藏夹" }
                 repository.favorite(rid, listOf(folder.id), type = type)
             }

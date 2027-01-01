@@ -356,7 +356,8 @@ fun AudioScreen(
                 action(if (actions.favorited) Icons.Default.Star else Icons.Outlined.StarBorder, "收藏",
                     actions.favoriteCount(stat.number("favorite"), audio = true), actions.favorited,
                     if (quick) ({ actionsModel.showFavorites() }) else null) {
-                    actionsModel.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 }, settings::clearQuickFavorite)
+                    actionsModel.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 },
+                        settings.onInvalidQuickFavorite(actionsModel.ownsMain))
                 }
                 action(Icons.Default.ChatBubbleOutline, "评论", count("reply")) {
                     navigate("reply", mapOf("oid" to actions.aid.toString(), "type" to if (au == null) "1" else "14"))

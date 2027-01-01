@@ -264,6 +264,13 @@ class SettingsRepository(
         editBox(box, preservePassword = key != "webdavPassword", generation = settingsGeneration.value) { JsonObject(it - key) }
     }
 
+    suspend fun clearQuickFavorite(id: Long, generation: Long, ownsMain: () -> Boolean) {
+        editBox(PreferenceBox.SETTING, preservePassword = true, generation = generation) { current ->
+            if (ownsMain() && AppPreferences(current).long("quickFavId") == id) JsonObject(current - "quickFavId")
+            else current
+        }
+    }
+
     private suspend fun editBox(
         box: PreferenceBox,
         preservePassword: Boolean,

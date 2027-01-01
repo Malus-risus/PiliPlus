@@ -695,7 +695,7 @@ fun VideoScreen(
                         enabled = (ugc && actionAid > 0 || actionEpisode != null) && !ui.loading && !actions.busy && !actions.loading &&
                             actions.episodeId == actionEpisode && actions.aid == actionAid,
                         onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"),
-                            savedSettings.long("quickFavId").takeIf { it > 0 }, settingsModel::clearQuickFavorite) },
+                            savedSettings.long("quickFavId").takeIf { it > 0 }, settingsModel.onInvalidQuickFavorite(actionsModel.ownsMain)) },
                         onLongClick = if (savedSettings.bool("enableQuickFav")) ({ actionsModel.showFavorites() }) else null,
                     ).padding(horizontal = 12.dp)) {
                         val color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant

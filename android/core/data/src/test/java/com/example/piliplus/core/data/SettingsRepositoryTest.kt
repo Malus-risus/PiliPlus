@@ -70,6 +70,27 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test fun quickFavoriteCleanupOnlyRemovesTheOriginalOwnersUnchangedSetting() = runBlocking {
+        withTimeout(10_000) {
+            val key = "quickFavId"
+            val generation = settings.settingsGeneration.value
+            settings.set(key, JsonPrimitive(8))
+            settings.clearQuickFavorite(8, generation) { false }
+            assertEquals(8L, settings.preferences.value.long(key))
+            settings.set(key, JsonPrimitive(9))
+            settings.clearQuickFavorite(8, generation) { true }
+            assertEquals(9L, settings.preferences.value.long(key))
+            settings.importJson("""{"setting":{"quickFavId":8},"video":{}}""")
+            settings.clearQuickFavorite(8, generation) { true }
+            assertEquals(8L, settings.preferences.value.long(key))
+            settings.clearQuickFavorite(8, settings.settingsGeneration.value) { true }
+            assertNull(settings.preferences.value.value(key))
+            val fresh = SettingsRepository(store, scope)
+            fresh.ready.first { it }
+            assertNull(fresh.preferences.value.value(key))
+        }
+    }
+
     @Test fun concurrentFirstReadsPersistOneDeviceBuvid() = runBlocking {
         withTimeout(10_000) {
             val start = CompletableDeferred<Unit>()

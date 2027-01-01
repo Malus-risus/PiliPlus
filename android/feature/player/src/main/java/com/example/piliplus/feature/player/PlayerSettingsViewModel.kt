@@ -130,7 +130,10 @@ internal class PlayerSettingsViewModel(private val settings: SettingsRepository)
         save { settings.set(key, value, box) }
     }
 
-    fun clearQuickFavorite() = save { settings.reset("quickFavId") }
+    fun onInvalidQuickFavorite(ownsMain: () -> Boolean): (Long) -> Unit {
+        val generation = settings.settingsGeneration.value
+        return { id -> save { settings.clearQuickFavorite(id, generation, ownsMain) } }
+    }
 
     fun setDanmakuVisibility(enabled: Boolean, live: Boolean, fromLiveInput: Boolean = false) {
         val edit = ++visibilityEdit
