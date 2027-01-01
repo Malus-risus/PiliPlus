@@ -353,8 +353,10 @@ internal fun PiliPlusApp(
             )
         }
     }
-    LaunchedEffect(main?.roleKey) {
-        stacks.forEach { stack -> stack.removeAll { it is AppRoute && it.expiredForMain(main?.roleKey) } }
+    LaunchedEffect(mainKey) {
+        stacks.forEach { stack ->
+            stack.removeAll { it is AppRoute && it.expiredForMain(main?.roleKey, graph.sessions.guestMainKey) }
+        }
     }
     val navigate: (String, Map<String, String>) -> Unit = { name, arguments ->
         val route = routeFromTarget(name, arguments)
@@ -613,6 +615,7 @@ private fun AppDestination(
     val main = roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }
     val historyAccount = roles[AccountRole.HEARTBEAT] ?: main
     val replyRoleKey = main?.roleKey ?: graph.sessions.guestMainKey
+    if (route.expiredForMain(main?.roleKey, graph.sessions.guestMainKey)) return
     val historyKey = historyAccount?.roleKey ?: replyRoleKey
     fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
     fun mainApi(key: String) = if (key == graph.sessions.guestMainKey) graph.apiWhileMain(key)
@@ -620,7 +623,7 @@ private fun AppDestination(
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
         "later", "laterSearch", "favorite", "favoriteFolder", "favSearch",
-        "dynamic", "dynamicDetail", "memberDynamics" -> isCurrentMain()
+        "dynamic", "dynamicDetail", "memberDynamics", "dynamicEditor", "topic", "topicSearch" -> isCurrentMain()
         else -> true
     }
     val playerPreferences = remember(preferences) {
@@ -896,7 +899,7 @@ private fun AppDestination(
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
             )
         }
-        "favSearch", "laterSearch", "historySearch" -> if (!route.expiredForMain(main?.roleKey)) {
+        "favSearch", "laterSearch", "historySearch" -> {
             val historySearch = route.name == "historySearch"
             val owner = if (historySearch) historyAccount else main
             val sessionKey = if (historySearch) "$historyKey:$replyRoleKey" else replyRoleKey
@@ -912,7 +915,7 @@ private fun AppDestination(
                 )
             }
         }
-        "followSearch" -> if (main != null && !route.expiredForMain(main.roleKey)) {
+        "followSearch" -> if (main != null) {
             val view = LocalView.current
             val page = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
             com.example.piliplus.feature.browse.FollowSearchScreen(
@@ -942,7 +945,7 @@ private fun AppDestination(
                 onNotice = { if (isCurrentMain()) feedback.showNotice(it) },
             )
         }
-        "editProfile" -> if (main != null && !route.expiredForMain(main.roleKey)) {
+        "editProfile" -> if (main != null) {
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             val owner = remember(graph, route, main.credentialRevision) { graph.mine.bindProfile(main) } ?: return
             val editor = remember(owner) { graph.mine.profileEditorRepository(owner) }
@@ -1049,13 +1052,15 @@ private fun AppDestination(
                 val sessionKey = when (name) {
                     "reply", "replyDetail", "favorite", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
-                    "member", "following", "fans", "followGroups", "memberDynamics", "dynamicDetail" -> replyRoleKey
+                    "member", "following", "fans", "followGroups", "memberDynamics", "dynamicDetail",
+                    "dynamicEditor", "topic", "topicSearch" -> replyRoleKey
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
-                        "favorite", "vote" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
+                        "favorite", "vote", "dynamicEditor" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
+                        "topic", "topicSearch",
                         "favoriteFolder", "dynamic", "dynamicDetail", "memberDynamics", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }
@@ -1081,7 +1086,8 @@ private fun AppDestination(
                         currentMid = when (name) {
                             "history" -> historyAccount?.takeUnless { it.needsLogin }?.mid
                             "reply", "replyDetail", "member", "following", "fans", "followGroups", "later",
-                            "dynamic", "dynamicDetail", "memberDynamics", "favorite", "favoriteFolder", "favSearch", "message", "whisper", "vote" -> main?.mid
+                            "dynamic", "dynamicDetail", "memberDynamics", "dynamicEditor", "topic", "topicSearch",
+                            "favorite", "favoriteFolder", "favSearch", "message", "whisper", "vote" -> main?.mid
                             else -> account?.mid
                         },
                         showTopBar = false,

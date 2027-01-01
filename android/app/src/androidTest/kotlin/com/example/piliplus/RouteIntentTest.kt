@@ -42,6 +42,25 @@ class RouteIntentTest {
         }
     }
 
+    @Test fun dynamicDraftAndItsPickerExpireTogetherEvenWhenTheSameMidReturns() {
+        val search = AppRoute("topicSearch")
+        val editor = AppRoute("dynamicEditor", mapOf("text" to "私密草稿", "mainOwnerKey" to "other"))
+        val picker = AppRoute("topicSearch", mapOf("returnTo" to "dynamicEditor"))
+        val stack = listOf(search, editor, picker).map { checkNotNull(it.forEntry("first", 42, "guest")) }
+        assertEquals(stack, stack.filterNot { it.expiredForMain("first", "guest") })
+        for (current in listOf("other", "renewed", null)) {
+            assertEquals(listOf(search), stack.filterNot { it.expiredForMain(current, "guest") })
+            for (page in stack.drop(1)) assertNull(page.forEntry(current, 42, "guest"))
+        }
+        for (page in listOf(editor, picker)) {
+            assertTrue(page.expiredForMain("first", "guest"))
+            val guest = checkNotNull(page.forEntry(null, null, "guest"))
+            assertEquals(guest, guest.forEntry(null, null, "guest"))
+            assertTrue(guest.expiredForMain("first", "guest"))
+            assertTrue(guest.expiredForMain(null, "next-guest"))
+        }
+    }
+
     @Test fun followSearchRequiresTheOriginalMainAndItsOwnList() {
         for (key in listOf("mid", "uid", "vmid")) {
             val search = routeFromTarget("/followSearch", mapOf(key to "42", "mainOwnerKey" to "other"))

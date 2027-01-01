@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
 import com.example.piliplus.feature.browse.BrowseAction
@@ -49,6 +50,34 @@ class ReplyOwnerTest {
             sessions.selectTemporarily("200", AccountRole.MAIN)
             assertEquals("账号已切换", runCatching { page.dynamicDetail("43") }.exceptionOrNull()?.message)
             assertEquals(listOf("csrf-a" to "fixture-b", "csrf-a" to "fixture-a"), requests.toList())
+        }
+    }
+
+    @Test fun oldDynamicDraftCannotBindAfterMainSwitchOrSameMidReplacement() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { error("旧草稿不应发出请求") }.build()
+        withIsolatedAppGraph(client) { graph ->
+            val sessions = graph.sessions
+            val role = AccountRole.MAIN
+            fun editor() = BiliBrowseDataSource(BiliRepository(
+                graph.apiWhileRole(role, checkNotNull(sessions.accountFor(role)).roleKey)
+            ))
+            suspend fun rejected(page: BiliBrowseDataSource) {
+                for (name in listOf("publishDynamic", "createVote")) {
+                    val action = BrowseAction(name, "dynamicEditor", emptyMap(), currentMid = 100L,
+                        values = mapOf("text" to "正文", "title" to "投票", "options" to "甲\n乙"))
+                    assertEquals("账号已切换", runCatching { page.perform(action) }.exceptionOrNull()?.message)
+                }
+            }
+            sessions.importAccounts(account(100, "a", 0))
+            sessions.importAccounts(account(200, "b", 1))
+            val first = editor()
+            sessions.selectTemporarily("200", role)
+            rejected(first)
+            sessions.selectTemporarily("100", role)
+            rejected(first)
+            val returned = editor()
+            sessions.importAccounts(account(100, "replacement", 0))
+            rejected(returned)
         }
     }
 

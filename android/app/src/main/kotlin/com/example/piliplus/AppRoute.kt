@@ -18,7 +18,9 @@ data class AppRoute(
         return if (target == null) mainMid else target.toLongOrNull()?.takeIf { it > 0 }
     }
 
-    private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch"
+    internal val pickingDynamicTopic get() = name == "topicSearch" && arguments["returnTo"] == "dynamicEditor"
+    private val dynamicDraft get() = name == "dynamicEditor" || pickingDynamicTopic
+    private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch" || dynamicDraft
 
     internal fun forEntry(mainKey: String?, mainMid: Long? = null, guestKey: String? = null): AppRoute? = when {
         name == "video" && mainOwnerKey == null && arguments["sourceType"] in listOf("fav", "playlist") ->
@@ -26,6 +28,8 @@ data class AppRoute(
         name == "video" && arguments["sourceType"] == "watchLater" && mainOwnerKey == null &&
             mainMid != null && arguments["mediaId"]?.toLongOrNull() == mainMid -> copy(mainOwnerKey = mainKey)
         !requiresMain -> this
+        dynamicDraft && mainKey == null && guestKey != null ->
+            if (mainOwnerKey == null || mainOwnerKey == guestKey) copy(mainOwnerKey = guestKey) else null
         mainKey == null -> null
         name == "followSearch" && (mainMid == null || followingMid(mainMid) != mainMid) -> null
         name == "laterSearch" && (mainMid == null || listOf("mid", "mediaId").any {
@@ -36,8 +40,8 @@ data class AppRoute(
         else -> null
     }
 
-    internal fun expiredForMain(mainKey: String?) =
-        requiresMain && (mainKey == null || mainOwnerKey != mainKey)
+    internal fun expiredForMain(mainKey: String?, guestKey: String? = null) =
+        requiresMain && (mainOwnerKey == null || mainOwnerKey != (mainKey ?: guestKey.takeIf { dynamicDraft }))
 }
 
 internal fun routeFromTarget(target: String, arguments: Map<String, String> = emptyMap()): AppRoute {

@@ -518,6 +518,18 @@ class BrowseDynamicSourceTest {
         }
     }
 
+    @Test fun draftWritesCheckTheBoundPublisherBeforeSigningOrSending() = runBlocking {
+        val fixture = Fixture(routeCommentAsGuest = true)
+        val fields = mapOf("title" to "标题", "text" to "正文", "options" to "甲\n乙")
+        for (name in listOf("publishDynamic", "createVote")) {
+            for (args in listOf(emptyMap(), mapOf("id" to "123", "voteId" to "77"))) {
+                val action = BrowseAction(name, "dynamicEditor", args, values = fields, currentMid = 84L)
+                assertEquals("账号未登录", runCatching { fixture.source.perform(action) }.exceptionOrNull()?.message)
+            }
+        }
+        assertTrue(fixture.requests.isEmpty())
+    }
+
     @Test fun publishDynamicValidatesTextAndLoginBeforeNetwork() = runBlocking {
         val fixture = Fixture()
         assertTrue(runCatching { fixture.source.perform(BrowseAction("publishDynamic", "dynamicEditor", emptyMap(),

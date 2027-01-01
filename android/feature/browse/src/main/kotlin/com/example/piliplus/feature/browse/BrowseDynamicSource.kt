@@ -326,7 +326,9 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         ).trim().takeIf(String::isNotBlank)?.let {
             it.toLongOrNull()?.takeIf { value -> value > 0 } ?: throw IllegalArgumentException("无效的投票id")
         }
-        val csrf = repository.api.session.csrf.orEmpty()
+        val endpoint = if (existingVote == null) BiliEndpoints.createVote else BiliEndpoints.updateVote
+        val api = repository.api.boundTo(endpoint)
+        val csrf = dynamicCsrf(api.session, BiliHttp.apiBaseUrl + endpoint, mid)
         val voteInfo = buildJsonObject {
             put("title", title)
             put("desc", firstText(values["desc"].orEmpty(), args["desc"].orEmpty()))
@@ -344,11 +346,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             existingVote?.let { put("vote_id", JsonPrimitive(it)) }
         }
         val body = buildJsonObject { put("vote_info", voteInfo) }
-        val data = repository.api.postJson(
-            if (existingVote == null) BiliEndpoints.createVote else BiliEndpoints.updateVote,
-            body,
-            parameters = mapOf("csrf" to csrf),
-        )
+        val data = api.postJson(endpoint, body, parameters = mapOf("csrf" to csrf))
         val resolvedId = firstText(data.str("vote_id"), data.str("id")).trim().ifBlank {
             existingVote?.toString().orEmpty()
         }
@@ -500,7 +498,9 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             BiliBrowseDataSource.checkCode(response)
             return response.obj("data")
         }
-        val csrf = repository.api.session.csrf.orEmpty()
+        val endpoint = if (editId == null) BiliEndpoints.createDynamic else BiliEndpoints.editDyn
+        val api = repository.api.boundTo(endpoint)
+        val csrf = dynamicCsrf(api.session, BiliHttp.apiBaseUrl + endpoint, mid)
         val parameters = if (editId != null) {
             buildMap<String, Any?> {
                 put("platform", "web")
@@ -510,12 +510,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 put("w_dyn_req.meta", """{"app_meta":{"from":"create.dynamic.web","mobi_app":"web"}}""")
             }
         } else createParameters(csrf)
-        return repository.api.postJson(
-            if (editId == null) BiliEndpoints.createDynamic else BiliEndpoints.editDyn,
-            body,
-            parameters = parameters,
-            wbi = editId != null,
-        )
+        return api.postJson(endpoint, body, parameters = parameters, wbi = editId != null)
     }
 
     private fun createParameters(csrf: String) = mapOf(
