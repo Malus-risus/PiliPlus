@@ -314,7 +314,8 @@ class LegacyHistoryResetTest {
     @Test fun deletingOneSearchDuringHiveFailureKeepsOtherTermsEligibleForRetry() = runBlocking {
         val old = frame("cacheList", byteArrayOf(9) + int(2) + int(3) + "new".encodeToByteArray() + int(3) + "old".encodeToByteArray())
         checkSearchRetry(old = old, beforeRetry = emptyList(), afterRetry = listOf("old")) { history, db, _ ->
-            assertFalse(history.deleteSearch("old"))
+            assertTrue(history.deleteSearch("old"))
+            assertEquals(listOf("new"), history.searches.first().map { it.term })
             assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
             val sql = db.openHelper.writableDatabase
             sql.execSQL(
