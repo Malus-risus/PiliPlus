@@ -21,6 +21,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
@@ -33,8 +34,10 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -415,15 +418,108 @@ class BrowseNavigationTest {
         }
     }
 
-    @Test fun dynamicPullRefreshReplacesFailedRepliesAndRetriesWithoutRefetchingThePost() {
-        val post = BrowseItem("52", "发布者", content = "保留正文", kind = BrowseKind.Dynamic, raw = buildJsonObject {
+    private val detailPost = BrowseItem("52", "发布者", content = "保留正文", kind = BrowseKind.Dynamic,
+        raw = buildJsonObject {
             put("basic", buildJsonObject { put("comment_id_str", "123"); put("comment_type", 17) })
         })
+
+    private fun detailList() = compose.onNode(hasScrollToIndexAction() and !hasAnyAncestor(hasScrollToIndexAction()))
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun dynamicCommentEntryKeepsThePostCollapsedThroughErrorEmptyAndShortPages() {
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "dynamicDetail") return BrowsePage(listOf(detailPost))
+                return when (++loads) {
+                    1 -> error("评论加载失败")
+                    2 -> BrowsePage(emptyList())
+                    else -> BrowsePage(listOf(BrowseItem("45", "读者", content = "仅一条评论",
+                        kind = BrowseKind.Reply, arguments = request.arguments + ("root" to "45"))))
+                }
+            }
+        }
+        val api = BiliApiClient()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamicDetail", mapOf("id" to "52", "viewComment" to "true"), { _, _ -> },
+                    api, dataSource = source, showTopBar = false)
+            }
+        }
+        val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+        val portrait = context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+        val body = compose.onNodeWithText("保留正文")
+        fun checkPage(text: String) {
+            compose.onNodeWithText(text).assertIsDisplayed()
+            if (portrait) body.assertIsNotDisplayed() else body.assertIsDisplayed()
+        }
+        checkPage("评论加载失败")
+        compose.onNodeWithText("重试").performClick()
+        checkPage("还没有评论")
+        compose.onNodeWithText("刷新").performClick()
+        checkPage("仅一条评论")
+        if (portrait) detailList().performScrollToIndex(0)
+        body.assertIsDisplayed()
+        restoration.emulateSavedInstanceStateRestore()
+        body.assertIsDisplayed()
+        compose.runOnIdle { assertEquals(3, loads) }
+    }
+
+    private fun showAnchoredPost(child: String? = null): LazyListState {
+        val root = "9007199254740993"
+        val args = buildMap {
+            put("id", "52")
+            put("comment_root_id", root)
+            if (child != null) put("comment_secondary_id", child)
+        }
+        val list = LazyListState()
+        show("dynamicDetail", args, list) { request ->
+            if (request.route == "dynamicDetail") return@show BrowsePage(listOf(detailPost))
+            BrowsePage(List(40) { index ->
+                val id = if (index == 25) root else (index + 1).toString()
+                BrowseItem(id, "读者", content = "锚点评论 $index", kind = BrowseKind.Reply,
+                    arguments = mapOf("oid" to "123", "type" to "17", "root" to id))
+            }, totalResults = 40)
+        }
+        return list
+    }
+
+    @Test fun dynamicRootAnchorScrollsInsideTheReplyListWithoutCountingThePost() {
+        val list = showAnchoredPost()
+        compose.onNodeWithText("锚点评论 25").assertIsDisplayed()
+        compose.runOnIdle {
+            val visible = list.layoutInfo.visibleItemsInfo
+            val sort = visible.single { it.key == "reply-sort" }
+            assertEquals(0, sort.index)
+            assertTrue(visible.single { it.index == 26 }.offset >= sort.offset + sort.size)
+            assertTrue(destinations.isEmpty())
+        }
+    }
+
+    @Test fun dynamicChildOpensOnceWhenItsRootEntersTheReplyListViewport() {
+        val child = "9007199254740995"
+        val list = showAnchoredPost(child)
+        compose.onNodeWithText("锚点评论 0").assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(destinations.isEmpty())
+            list.requestScrollToItem(26)
+        }
+        compose.runOnIdle {
+            assertEquals("replyDetail" to mapOf("oid" to "123", "type" to "17",
+                "root" to "9007199254740993", "secondRpId" to child), destinations.single())
+            list.requestScrollToItem(0)
+        }
+        compose.runOnIdle { list.requestScrollToItem(26) }
+        compose.runOnIdle { assertEquals(1, destinations.size) }
+    }
+
+    @Test fun dynamicPullRefreshReplacesFailedRepliesAndRetriesWithoutRefetchingThePost() {
         val requests = mutableListOf<String>()
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest): BrowsePage {
                 requests += request.route
-                if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
+                if (request.route == "dynamicDetail") return BrowsePage(listOf(detailPost))
                 if (requests.size == 3) error("评论刷新失败")
                 return BrowsePage(listOf(BrowseItem("45", "读者", content = "评论版本${requests.size}",
                     kind = BrowseKind.Reply, arguments = request.arguments + ("root" to "45"))))
@@ -437,7 +533,7 @@ class BrowseNavigationTest {
             }
         }
         compose.onNodeWithText("评论版本2").assertIsDisplayed()
-        val list = compose.onNode(hasScrollToIndexAction())
+        val list = detailList()
         val context = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
         if (context.resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT) {
             assertTrue(list.fetchSemanticsNode().boundsInRoot.width <= 301 * context.resources.displayMetrics.density)

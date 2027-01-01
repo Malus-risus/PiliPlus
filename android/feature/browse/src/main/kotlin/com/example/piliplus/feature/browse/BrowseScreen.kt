@@ -225,6 +225,7 @@ fun BrowseScreen(
     replyPreamble: (@Composable () -> Unit)? = null,
     locateMainReply: Boolean = videoReplies,
     model: BrowseViewModel? = null,
+    dynamicHeader: LazyListState? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -381,6 +382,10 @@ fun BrowseScreen(
     val detailAuthor = if (dynamicDetail) state.items.firstOrNull { it.kind == BrowseKind.Dynamic } else null
     val detailReplies = if (detailAuthor != null) vm.dynamicReplies else null
     val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val postScroll = if (dynamicDetail) key(args) {
+        val jump = args["viewComment"] == "true" || "rootRpId" in args || "comment_root_id" in args
+        rememberLazyListState(if (portrait && jump) 1 else 0)
+    } else null
     val detailScroll = if (detailReplies != null && !portrait) rememberScrollState() else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
     fun openThread(item: BrowseItem, child: String?) {
@@ -393,17 +398,23 @@ fun BrowseScreen(
         onOpenVideoThread?.invoke(target) ?: navigate("replyDetail", target)
     }
     val articleReplies = mainReplies && locateMainReply && !videoReplies
-    val hasReplyPreamble = mainReplies && replyPreamble != null
+    val hasReplyPreamble = mainReplies && replyPreamble != null && dynamicHeader == null
     val rootTarget = if (mainReplies && locateMainReply) args["rootRpId"] ?: args["comment_root_id"] else null
     val childTarget = args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"]
     if (rootTarget != null && childTarget != null) {
-        LaunchedEffect(vm, state.loading, state.items) {
-            if (!vm.replyTargetShown && !state.loading && state.error == null) {
-                state.items.firstOrNull { it.id == rootTarget }?.let {
-                    vm.replyTargetShown = true
-                    openThread(it, childTarget)
-                }
+        LaunchedEffect(vm, listState, rootTarget, childTarget, state.loading, state.error, state.items) {
+            if (vm.replyTargetShown || state.loading || state.error != null) return@LaunchedEffect
+            val index = state.items.indexOfFirst { it.kind == BrowseKind.Reply && it.id == rootTarget }
+            if (index < 0) return@LaunchedEffect
+            val root = state.items[index]
+            if (articleReplies) {
+                val key = browseRowKey(index, root)
+                snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.key == key } }.first { it }
             }
+            val current = vm.state.value
+            if (current.loading || current.error != null || current.items.getOrNull(index) != root) return@LaunchedEffect
+            vm.replyTargetShown = true
+            openThread(root, childTarget)
         }
     }
     val threadRoot = if (thread) state.threadRoot else null
@@ -518,10 +529,11 @@ fun BrowseScreen(
                     expandedHeight = 56.dp,
                     title = {
                         val threshold = with(LocalDensity.current) { 55.dp.toPx() }
-                        val showAuthor by remember(listState, detailScroll, threshold) {
+                        val scroll = postScroll.takeIf { detailReplies != null } ?: listState
+                        val showAuthor by remember(scroll, detailScroll, threshold) {
                             derivedStateOf {
                                 if (detailScroll != null) detailScroll.value > threshold
-                                else listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > threshold
+                                else scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > threshold
                             }
                         }
                         val alpha by animateFloatAsState(if (showAuthor) 1f else 0f, tween(300, easing = LinearEasing), label = "author")
@@ -573,13 +585,6 @@ fun BrowseScreen(
                         put("uploaderFace", post.cover)
                     }
                 }
-                var located by rememberSaveable(post.id) { mutableStateOf(false) }
-                LaunchedEffect(detailReplies) {
-                    if (!located && ("viewComment" in args || "rootRpId" in args || "comment_root_id" in args)) {
-                        if (portrait) listState.requestScrollToItem(1)
-                        located = true
-                    }
-                }
                 val panel: @Composable () -> Unit = {
                     BrowseCard(post, normalized, currentMid, vm, navigate,
                         onDynamicMore = { dynamicMenu = post }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
@@ -589,7 +594,7 @@ fun BrowseScreen(
                         showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                         listState = listState, searchSettings = searchSettings, searchFeedback = searchFeedback,
                         sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
-                        locateMainReply = true, model = detailReplies)
+                        locateMainReply = true, model = detailReplies, dynamicHeader = postScroll.takeIf { portrait })
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val sidePadding = (maxWidth / 2 - smallCardWidth.dp).coerceAtLeast(0.dp)
@@ -790,7 +795,21 @@ fun BrowseScreen(
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { if (!dynamicComments || !state.loading && !state.loadingMore) vm.refresh() },
                                 modifier = Modifier.weight(1f)) {
-                                list(Modifier.fillMaxSize())
+                                if (dynamicHeader != null && replyPreamble != null) {
+                                    // The post collapses independently even when replies cannot scroll.
+                                    val collapse = remember(dynamicHeader) {
+                                        object : NestedScrollConnection {
+                                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                                if (available.y >= 0) return Offset.Zero
+                                                return Offset(0f, -dynamicHeader.dispatchRawDelta(-available.y))
+                                            }
+                                        }
+                                    }
+                                    LazyColumn(Modifier.fillMaxSize(), state = dynamicHeader) {
+                                        item(key = "post") { replyPreamble() }
+                                        item(key = "comments") { list(Modifier.fillParentMaxSize().nestedScroll(collapse)) }
+                                    }
+                                } else list(Modifier.fillMaxSize())
                             }
                         } else list(Modifier.weight(1f))
                     }
