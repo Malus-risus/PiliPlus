@@ -83,7 +83,9 @@ class AppGraph(
     val api: BiliApiClient = BiliApiClient(sessions),
 ) {
     // First read after startup data is ready. Activity recreation is not an app restart.
-    internal val launchNavigation by lazy { LaunchNavigation(settings.preferences.value) }
+    internal val launchNavigation by lazy {
+        LaunchNavigation(settings.preferences.value, context.resources.configuration.smallestScreenWidthDp >= 600)
+    }
     val videoDanmaku = VideoDanmakuRepository(settings, sessions)
     val history = LocalHistoryRepository(database, sessions, settings)
     internal fun apiForAccount(id: String?) =
@@ -145,7 +147,9 @@ class AppGraph(
     }
 }
 
-internal class LaunchNavigation(preferences: AppPreferences) {
+internal class LaunchNavigation(preferences: AppPreferences, tablet: Boolean) {
+    val dynamicsWaterfallFlow = preferences.bool("dynamicsWaterfallFlow", preferences.bool("horizontalScreen", tablet))
+    val dynamicCardWidth = preferences.double("smallCardWidth", 240.0).toFloat()
     val rootIds = preferences.navigationTabs
     val homeIds = preferences.homeTabs
     val homeTabs = homeIds.map { BrowseHomeTab.entries[it] }

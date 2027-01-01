@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.material.icons.outlined.PlaylistPlay
@@ -20,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -40,6 +43,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -87,6 +94,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
@@ -118,6 +126,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -135,6 +144,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.roundToInt
+import kotlin.math.ceil
 
 /** Commands from the original root-tab and Home-tab reselect gestures. */
 enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
@@ -179,6 +189,7 @@ fun BrowseScreen(
     pickerResult: Map<String, String>? = null,
     onPickerResultConsumed: () -> Unit = {},
     smallCardWidth: Float = 240f,
+    dynamicsWaterfallFlow: Boolean = false,
     publications: DynamicPublications? = null,
     dynamicFilters: DynamicFeedFilters? = null,
     refreshDisplacement: Float = 20f,
@@ -249,23 +260,30 @@ fun BrowseScreen(
         VoteDialog(state, vm, navigate, searchFeedback, onBack ?: { navigate("back", emptyMap()) })
         return
     }
+    val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
+    val topicDetail = normalized == "topic"
+    val dynamicList = topicDetail || normalized == "dynamic"
+    val grid = if (dynamicList && dynamicsWaterfallFlow) rememberLazyStaggeredGridState() else null
+    val topicScroll = remember(listState, grid) { TopicScroll(listState, grid) }
+    val scrollable: ScrollableState = grid ?: listState
     if (normalized == "dynamic" && publications != null) {
         val published by publications.pending.collectAsStateWithLifecycle()
         LaunchedEffect(vm, publications, published, state.loading, state.filters["type"]) {
             if (published.isNotEmpty()) {
                 publications.insertInto(vm)
-                if (publications.pending.value.isEmpty() && !listState.canScrollBackward) listState.requestScrollToItem(0)
+                if (publications.pending.value.isEmpty() && !scrollable.canScrollBackward) {
+                    grid?.requestScrollToItem(0) ?: listState.requestScrollToItem(0)
+                }
             }
         }
     }
-    val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
-    val topicDetail = normalized == "topic"
-    val dynamicList = topicDetail || normalized == "dynamic"
     val topicHeader = state.topicTop?.takeIf { it.error == null }?.items?.singleOrNull()
-    if (dynamicList) LoadMoreAtLastRow(state, vm, listState)
+    if (dynamicList) LoadMoreAtLastRow(state, vm, listState, grid)
     fun reloadDynamicList(sort: String? = null) {
         val sortIndex = if (topicHeader == null) 0 else 1
-        if (listState.firstVisibleItemIndex >= sortIndex) listState.requestScrollToItem(sortIndex)
+        if ((grid?.firstVisibleItemIndex ?: listState.firstVisibleItemIndex) >= sortIndex) {
+            grid?.requestScrollToItem(sortIndex) ?: listState.requestScrollToItem(sortIndex)
+        }
         if (sort == null) vm.refresh(clear = true) else vm.filters(mapOf("sort_by" to sort))
     }
     val detail = normalized == "replyDetail"
@@ -342,7 +360,11 @@ fun BrowseScreen(
             }
         }
     }
-    LaunchedEffect(listState, normalized, args, currentMid) {
+    LaunchedEffect(listState, grid, normalized, args, currentMid) {
+        if (grid != null) {
+            snapshotFlow { grid.canScrollBackward }.collect { if (!it) scrollPixels = 0f }
+            return@LaunchedEffect
+        }
         snapshotFlow {
             geometry to BrowseScrollLayout(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset,
                 listState.layoutInfo.mainAxisItemSpacing,
@@ -365,17 +387,23 @@ fun BrowseScreen(
     LaunchedEffect(vm, navigation) {
         navigation?.let { navigate(it.first, it.second); vm.clearNavigation() }
     }
-    LaunchedEffect(vm, listState, allActions) {
+    LaunchedEffect(vm, listState, grid, allActions) {
+        suspend fun jumpToTop() {
+            grid?.scrollToItem(0) ?: listState.scrollToItem(0)
+            scrollPixels = 0f
+        }
         collectBrowseScrollActions(
             actions = allActions,
             position = {
                 BrowseScrollPosition(scrollPixels,
-                    listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset,
-                    listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
+                    grid?.layoutInfo?.viewportSize?.height ?:
+                        (listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset),
+                    if (grid != null) !grid.canScrollBackward
+                    else listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0)
             },
-            jumpToTop = { listState.scrollToItem(0); scrollPixels = 0f },
+            jumpToTop = { jumpToTop() },
             animateToTop = { pixels, spec ->
-                listState.scroll {
+                scrollable.scroll {
                     var previous = 0f
                     animate(0f, pixels, animationSpec = spec) { value, _ ->
                         val consumed = scrollBy(previous - value)
@@ -383,8 +411,7 @@ fun BrowseScreen(
                         previous = value
                     }
                 }
-                listState.scrollToItem(0)
-                scrollPixels = 0f
+                jumpToTop()
             },
             refresh = { vm.refresh() },
         )
@@ -395,7 +422,7 @@ fun BrowseScreen(
             topBar = {
                 if (topicDetail) TopicAppBar(topicHeader, state.topicTop?.loading == true,
                     state.topicTop?.items?.singleOrNull()?.title ?: args["name"].orEmpty(),
-                    listState, vm, navigate, onBack ?: { navigate("back", emptyMap()) })
+                    topicScroll, vm, navigate, onBack ?: { navigate("back", emptyMap()) })
                 else if (weekly && onBack != null) TopAppBar(
                     expandedHeight = 56.dp,
                     title = { Text(state.header?.title ?: BrowseRoutes.title(normalized)) },
@@ -424,7 +451,7 @@ fun BrowseScreen(
             snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
                 if (topicDetail) {
-                    val slide by animateFloatAsState(if (listState.lastScrolledForward) 1f else 0f,
+                    val slide by animateFloatAsState(if (scrollable.lastScrolledForward) 1f else 0f,
                         tween(100), label = "participate")
                     ExtendedFloatingActionButton(
                         onClick = vm::participateInTopic,
@@ -449,7 +476,7 @@ fun BrowseScreen(
                 DynamicEditor(args, state, vm, navigate, publications, pickerResult, onPickerResultConsumed,
                     showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
             } else {
-                val background = if (topicHeader != null) Modifier.topicBackground(listState, padding) else Modifier
+                val background = if (topicHeader != null) Modifier.topicBackground(topicScroll, padding) else Modifier
                 Column(background.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
                     if (normalized != "whisper" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
@@ -463,23 +490,27 @@ fun BrowseScreen(
                                 localActions.tryEmit(BrowseScrollAction.SCROLL_TO_TOP)
                                 vm.refresh()
                             }, api = api)
+                    } else if (dynamicList) {
+                        PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
+                            onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f).nestedScroll(scrollConnection)) {
+                            DynamicFeedList(state, vm, topicScroll, topicHeader, smallCardWidth, topicDetail, ::reloadDynamicList) { item ->
+                                BrowseCard(item, normalized, currentMid, vm, navigate,
+                                    onDynamicMore = { dynamicMenu = item }) { prompt = it }
+                            }
+                        }
                     } else {
                         val list: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
                             modifier = listModifier.nestedScroll(scrollConnection),
                             state = listState,
-                            contentPadding = PaddingValues(if (replies || dynamicList || normalized == "whisper") 0.dp else 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(if (replies || dynamicList) 0.dp else 10.dp),
+                            contentPadding = PaddingValues(if (replies || normalized == "whisper") 0.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (replies) 0.dp else 10.dp),
                         ) {
                             if (normalized == "whisper") item(key = "inbox-feeds") {
                                 InboxFeeds(state.feedUnread, vm, navigate)
                             }
                             if (hasReplyPreamble) item(key = "reply-preamble") { replyPreamble?.invoke() }
-                            (if (topicDetail) topicHeader else state.header)?.let { header ->
-                                if (topicDetail) {
-                                    item(key = "header") {
-                                        TopicHeader(header, listState, vm, state.topicTop?.loading != true)
-                                    }
-                                } else if (weekly) {
+                            state.header?.let { header ->
+                                if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
                                         stickyHeader(key = "header") {
                                             WeeklyEditionHeader(header, vm::selectWeeklyEdition)
@@ -489,12 +520,6 @@ fun BrowseScreen(
                                     item(key = "header") {
                                         BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
                                     }
-                                }
-                            }
-                            if (topicDetail && state.topicSortOptions.isNotEmpty()) {
-                                // Anchoring the old first key would scroll a late header out of view.
-                                stickyHeader(key = if (topicHeader == null) "topic-sort-first" else "topic-sort") {
-                                    TopicSortRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) { reloadDynamicList(it) }
                                 }
                             }
                             if (threadRoot != null) {
@@ -520,10 +545,7 @@ fun BrowseScreen(
                             if (replies && state.loading && state.items.isEmpty()) {
                                 items(if (detail) 8 else if (videoReplies) 5 else if (articleReplies) 12 else 10) { VideoReplySkeleton() }
                             }
-                            if (dynamicList && state.items.isEmpty()) {
-                                if (state.loading) items(10) { BrowseFeedSkeleton(false, Modifier, "dynamic") }
-                                else item(key = "dynamic-error") { BrowseFeedError(state.error) { reloadDynamicList() } }
-                            } else state.error?.let { error ->
+                            state.error?.let { error ->
                                 item(key = "error") {
                                     OutlinedCard(Modifier.fillMaxWidth()) {
                                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -533,7 +555,7 @@ fun BrowseScreen(
                                     }
                                 }
                             }
-                            if (!dynamicList && state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
+                            if (state.items.isEmpty() && !state.loading && state.error == null && state.foldToken == null) {
                                 item(key = "empty") {
                                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                         Text(if (replies) "还没有评论" else "暂无内容", style = MaterialTheme.typography.titleMedium)
@@ -580,17 +602,6 @@ fun BrowseScreen(
                                             else -> null
                                         }, onMore = showMenu, prompt = ::requestAction)
                                     }
-                                } else if (topicDetail && item.isTopicFold) {
-                                    Row(Modifier.fillMaxWidth().padding(top = 12.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
-                                        .clickable(enabled = !state.loading && !state.loadingMore,
-                                            role = Role.Button) { vm.loadTopicFold(item) }
-                                        .padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Text(item.title)
-                                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(22.dp))
-                                    }
-                                } else if (topicDetail && item.kind == BrowseKind.Text) {
-                                    Text(item.title)
                                 } else if (normalized == "whisperDetail" && item.chatShare != null) {
                                     ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)
                                 } else {
@@ -608,7 +619,6 @@ fun BrowseScreen(
                                     ) { prompt = it }
                                 }
                             }
-                            if (dynamicList) return@LazyColumn
                             if (replies) {
                                 if (!state.loading && state.error == null && state.foldToken != null) {
                                     item(key = "folded-replies") {
@@ -648,7 +658,7 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || dynamicList || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                        if (weekly || normalized == "whisper" || replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
@@ -1001,7 +1011,84 @@ private fun BrowseControls(
     }
 }
 
-private fun browseRowKey(index: Int, item: BrowseItem): Any = item.rowId ?: "$index:${item.kind}:${item.id}"
+private fun browseRowKey(index: Int, item: BrowseItem) = "$index:${item.kind}:${item.id}"
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun DynamicFeedList(
+    state: BrowseState, vm: BrowseViewModel, scroll: TopicScroll, header: BrowseItem?,
+    smallCardWidth: Float, topic: Boolean, reload: (String?) -> Unit, card: @Composable (BrowseItem) -> Unit,
+) {
+    val grid = scroll.grid
+    val width = smallCardWidth.takeIf { it in 150f..500f }?.times(2) ?: 480f
+    val padding = PaddingValues(bottom = if (topic) 0.dp else 100.dp)
+    val showSort = topic && state.topicSortOptions.isNotEmpty()
+    // A late header must not anchor the old first sort key above the viewport.
+    val sortKey = if (header == null) "topic-sort-first" else "topic-sort"
+    val sort: @Composable () -> Unit = {
+        TopicSortRow(state.filters["sort_by"] ?: "0", state.topicSortOptions, reload)
+    }
+    val empty = state.items.isEmpty() && !state.loading
+    val count = if (state.items.isEmpty() && state.loading) 10 else state.items.size
+    val rowKey: (Int) -> Any = { index -> state.items.getOrNull(index)?.rowId ?: "skeleton:$index" }
+    val row: @Composable (Int) -> Unit = { index ->
+        val item = state.items.getOrNull(index)
+        when {
+            item == null -> BrowseFeedSkeleton(false, Modifier, "dynamic")
+            topic && item.isTopicFold -> {
+                Row(Modifier.fillMaxWidth().padding(top = 12.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
+                    .clickable(enabled = !state.loading && !state.loadingMore, role = Role.Button) { vm.loadTopicFold(item) }
+                    .padding(vertical = 10.dp), horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(item.title)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(22.dp))
+                }
+            }
+            topic && item.kind == BrowseKind.Text -> Text(item.title)
+            else -> card(item)
+        }
+    }
+    if (grid == null) {
+        LazyColumn(Modifier.fillMaxSize(), state = scroll.list, contentPadding = padding,
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            if (header != null) item("header") { TopicHeader(header, scroll, vm, state.topicTop?.loading != true) }
+            if (showSort) stickyHeader(key = sortKey) { sort() }
+            if (empty) item("dynamic-error") {
+                BrowseFeedError(state.error, Modifier.widthIn(max = width.dp)) { reload(null) }
+            }
+            items(count, key = rowKey) { index -> Box(Modifier.widthIn(max = width.dp).fillMaxWidth()) { row(index) } }
+        }
+        return
+    }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val columns = ceil(maxWidth.value / (width + 4f)).toInt().coerceAtLeast(1)
+        val cellWidth = (maxWidth - 4.dp * (columns - 1)) / columns
+        val density = LocalDensity.current
+        var sortHeight by remember(density) { mutableIntStateOf(with(density) { 38.dp.roundToPx() }) }
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Fixed(columns), state = grid, modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp), contentPadding = padding,
+        ) {
+            if (header != null) item("header", span = StaggeredGridItemSpan.FullLine) {
+                TopicHeader(header, scroll, vm, state.topicTop?.loading != true)
+            }
+            if (showSort) item(sortKey, span = StaggeredGridItemSpan.FullLine) {
+                Spacer(Modifier.height(with(density) { sortHeight.toDp() }))
+            }
+            if (empty) item("dynamic-error", span = StaggeredGridItemSpan.FullLine) {
+                BrowseFeedError(state.error) { reload(null) }
+            }
+            items(count, key = rowKey) { index ->
+                if (state.items.isEmpty()) {
+                    Box(Modifier.padding(bottom = 4.dp).height(cellWidth / 1.6f + 50.dp).clipToBounds()) { row(index) }
+                } else row(index)
+            }
+        }
+        // Staggered grids have no stickyHeader. Reserve a full line and move the single control with the header.
+        if (showSort) Box(Modifier.offset { IntOffset(0, scroll.topicRow?.bottom?.coerceAtLeast(0) ?: 0) }
+            .onSizeChanged { sortHeight = it.height }) { sort() }
+    }
+}
 
 @Composable
 private fun TopicSortRow(selected: String, options: List<Pair<String, String>>, onSelect: (String) -> Unit) {

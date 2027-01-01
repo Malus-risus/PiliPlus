@@ -8,6 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,12 +42,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val LazyListState.topicRow
-    get() = layoutInfo.visibleItemsInfo.firstOrNull()?.takeIf { it.key == "header" }
+internal class TopicScroll(val list: LazyListState, val grid: LazyStaggeredGridState?) {
+    class Row(val size: Int, val offset: Int) {
+        val bottom get() = size + offset
+        fun opacity(toolbar: Float) = (bottom / minOf(size.toFloat(), toolbar).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    }
+
+    val collapsed get() = (grid?.firstVisibleItemIndex ?: list.firstVisibleItemIndex) > 0
+    val topicRow: Row?
+        get() = if (grid == null) {
+            list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "header" }?.let { Row(it.size, it.offset) }
+        } else {
+            grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "header" }?.let { Row(it.size.height, it.offset.y) }
+        }
+}
 
 // Flutter's flexible space moves at a quarter of the scroll speed and fades over the last toolbar height.
 @Composable
-internal fun Modifier.topicBackground(list: LazyListState, padding: PaddingValues): Modifier {
+internal fun Modifier.topicBackground(list: TopicScroll, padding: PaddingValues): Modifier {
     val image = painterResource(R.drawable.topic_header_bg)
     return drawBehind {
         val row = list.topicRow ?: return@drawBehind
@@ -54,7 +67,7 @@ internal fun Modifier.topicBackground(list: LazyListState, padding: PaddingValue
         val source = image.intrinsicSize
         val scale = maxOf(size.width / source.width, height / source.height)
         val target = Size(source.width * scale, source.height * scale)
-        val opacity = ((row.size + row.offset) / 56.dp.toPx()).coerceIn(0f, 1f)
+        val opacity = row.opacity(56.dp.toPx())
         clipRect(bottom = height + row.offset) {
             translate((size.width - target.width) / 2, (height - target.height) / 2 + row.offset / 4f) {
                 with(image) { draw(target, alpha = opacity) }
@@ -69,13 +82,13 @@ internal fun topicShareText(item: BrowseItem) =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TopicAppBar(
-    item: BrowseItem?, loading: Boolean, fallback: String, list: LazyListState, vm: BrowseViewModel,
+    item: BrowseItem?, loading: Boolean, fallback: String, list: TopicScroll, vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit, onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     val dark = colors.surface.luminance() < .5f
-    val collapsed by remember(list) { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    val collapsed by remember(list) { derivedStateOf { list.collapsed } }
     val titleAlpha by animateFloatAsState(if (collapsed) 1f else 0f,
         tween(500, easing = CubicBezierEasing(.2f, 0f, 0f, 1f)), label = "topic title")
     TopAppBar(
@@ -96,7 +109,7 @@ internal fun TopicAppBar(
                         Modifier.graphicsLayer {
                             list.topicRow?.let {
                                 translationY = it.offset / 4f
-                                alpha = ((it.size + it.offset) / 56.dp.toPx()).coerceIn(0f, 1f)
+                                alpha = it.opacity(56.dp.toPx())
                             }
                         }.clickable { navigate("member", mapOf("mid" to uid.toString())) },
                         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -134,7 +147,7 @@ internal fun TopicAppBar(
 }
 
 @Composable
-internal fun TopicHeader(item: BrowseItem, list: LazyListState, vm: BrowseViewModel, enabled: Boolean) {
+internal fun TopicHeader(item: BrowseItem, list: TopicScroll, vm: BrowseViewModel, enabled: Boolean) {
     val colors = MaterialTheme.colorScheme
     val stats = item.raw
     val liked = stats.flag("is_like") == true
@@ -143,7 +156,7 @@ internal fun TopicHeader(item: BrowseItem, list: LazyListState, vm: BrowseViewMo
         Column(Modifier.fillMaxWidth().graphicsLayer {
             list.topicRow?.let {
                 translationY = -it.offset * .75f
-                alpha = ((it.size + it.offset) / 56.dp.toPx()).coerceIn(0f, 1f)
+                alpha = it.opacity(56.dp.toPx())
             }
         }.padding(start = 12.dp, end = 12.dp, bottom = 6.dp)) {
             Text(item.title, fontSize = 16.sp, fontWeight = FontWeight.Bold)

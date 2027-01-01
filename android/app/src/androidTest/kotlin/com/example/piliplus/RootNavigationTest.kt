@@ -11,11 +11,13 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.feature.browse.BrowseHomeTab
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -27,6 +29,17 @@ import org.junit.runner.RunWith
 class RootNavigationTest {
     @get:Rule
     val compose = createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun waterfallUsesTheHorizontalLayoutDefaultUnlessExplicitlySet() {
+        val empty = AppPreferences()
+        assertEquals(false, LaunchNavigation(empty, tablet = false).dynamicsWaterfallFlow)
+        assertEquals(true, LaunchNavigation(empty, tablet = true).dynamicsWaterfallFlow)
+        val horizontal = mapOf("horizontalScreen" to JsonPrimitive(true))
+        assertEquals(true, LaunchNavigation(AppPreferences(JsonObject(horizontal)), tablet = false).dynamicsWaterfallFlow)
+        val off = horizontal + ("dynamicsWaterfallFlow" to JsonPrimitive(false))
+        assertEquals(false, LaunchNavigation(AppPreferences(JsonObject(off)), tablet = true).dynamicsWaterfallFlow)
+    }
 
     @Test
     fun coldStartShowsRootNavigationWithHomeSelected() {
@@ -84,6 +97,8 @@ class RootNavigationTest {
             "navBarSort" to JsonArray(listOf(JsonPrimitive(2), JsonPrimitive(0))),
             "tabBarSort" to JsonArray(listOf(JsonPrimitive(2), JsonPrimitive(0))),
             "defaultHomePage" to JsonPrimitive(2),
+            "dynamicsWaterfallFlow" to JsonPrimitive(!active.dynamicsWaterfallFlow),
+            "smallCardWidth" to JsonPrimitive(if (active.dynamicCardWidth == 180f) 240 else 180),
         )
         try {
             val saved = runBlocking {
@@ -101,7 +116,10 @@ class RootNavigationTest {
             assertEquals(listOf(0, 1, 2), active.rootIds)
             assertEquals(BrowseHomeTab.entries, active.homeTabs)
 
-            val nextLaunch = LaunchNavigation(saved)
+            assertEquals(active, graph.launchNavigation)
+            val nextLaunch = LaunchNavigation(saved, tablet = false)
+            assertEquals(!active.dynamicsWaterfallFlow, nextLaunch.dynamicsWaterfallFlow)
+            assertEquals(if (active.dynamicCardWidth == 180f) 240f else 180f, nextLaunch.dynamicCardWidth, 0f)
             assertEquals(listOf(2, 0), nextLaunch.rootIds)
             assertEquals(listOf(BrowseHomeTab.HOT, BrowseHomeTab.LIVE), nextLaunch.homeTabs)
             assertEquals(2, nextLaunch.initialRootId)

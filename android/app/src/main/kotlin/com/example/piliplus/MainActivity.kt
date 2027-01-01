@@ -1134,7 +1134,9 @@ private fun AppDestination(
                         searchHistory = graph.history,
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
-                        smallCardWidth = preferences.double("smallCardWidth", 240.0).toFloat(),
+                        smallCardWidth = if (name == "dynamic" || name == "topic") graph.launchNavigation.dynamicCardWidth
+                            else preferences.double("smallCardWidth", 240.0).toFloat(),
+                        dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
                         refreshDisplacement = preferences.double("refreshDisplacement", 20.0).toFloat(),
                         folderImage = { url, imageModifier, shape ->
                             MineImage(url, MineImages(preferences.int("defaultPicQa", 10),

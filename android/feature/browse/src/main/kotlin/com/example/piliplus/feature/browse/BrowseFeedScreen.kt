@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -104,15 +105,18 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 internal fun LoadMoreAtLastRow(
     state: BrowseState, vm: BrowseViewModel, listState: LazyListState,
+    grid: LazyStaggeredGridState? = null,
     loadMore: () -> Unit = vm::loadMore,
 ) {
     val lastKey = state.items.lastOrNull()?.rowId ?: return
     if (!state.hasMore || state.loading) return
     val onLastRow by rememberUpdatedState(loadMore)
     // A cached row can leave and re-enter the viewport without leaving composition.
-    LaunchedEffect(vm, listState, lastKey) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.any { it.key == lastKey } }
-            .collect { visible -> if (visible) onLastRow() }
+    LaunchedEffect(vm, listState, grid, lastKey) {
+        snapshotFlow {
+            grid?.layoutInfo?.visibleItemsInfo?.any { it.key == lastKey }
+                ?: listState.layoutInfo.visibleItemsInfo.any { it.key == lastKey }
+        }.collect { visible -> if (visible) onLastRow() }
     }
 }
 

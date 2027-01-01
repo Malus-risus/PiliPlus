@@ -9,6 +9,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,6 +49,8 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.common.Player
@@ -102,6 +105,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -246,6 +250,86 @@ class BrowseNavigationTest {
         compose.runOnIdle {
             assertEquals(1, list.firstVisibleItemIndex)
             assertEquals(0, list.firstVisibleItemScrollOffset)
+        }
+    }
+
+    @Test fun waterfallPlacesTheNextRowInTheShorterColumnAndPinsSortAfterTheHeader() {
+        val top = CompletableDeferred<Unit>()
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                top.await()
+                return BrowseSection(id, items = listOf(BrowseItem("7", "瀑布流话题", kind = BrowseKind.Topic)))
+            }
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                val sort = request.filters["sort_by"]?.toInt() ?: 7
+                return BrowsePage(List(100) {
+                    BrowseItem("重复", if (it == 0) "长行\n一\n二\n三" else "排序$sort 条目$it", kind = BrowseKind.Text)
+                }, topicSortBy = sort, topicSortOptions = listOf("7" to "热门", "2" to "最新"))
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("topic", mapOf("id" to "7"), { _, _ -> }, api, dataSource = source,
+                    modifier = Modifier.width(320.dp), smallCardWidth = 150f, dynamicsWaterfallFlow = true)
+            }
+        }
+        compose.onNodeWithText("热门").assertIsSelected()
+        compose.runOnIdle { top.complete(Unit) }
+        compose.onNodeWithText("瀑布流话题").assertIsDisplayed()
+        fun bounds(text: String) = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot
+        val tall = bounds("长行\n一\n二\n三")
+        val short = bounds("排序7 条目1")
+        val third = bounds("排序7 条目2")
+        assertEquals(tall.top, short.top, 1f)
+        assertTrue(short.left > tall.left)
+        assertEquals(short.left, third.left, 1f)
+        assertTrue(third.top < tall.bottom)
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(60)
+        compose.onNodeWithText("最新").assertIsDisplayed().performClick()
+        compose.onNodeWithText("最新").assertIsSelected()
+        compose.onNodeWithText("排序2 条目1").assertIsDisplayed()
+        assertTrue(bounds("最新").bottom <= bounds("排序2 条目1").top)
+    }
+
+    @Test fun waterfallRetriesTheTailOnReentryAndExpandsTheFoldBeforeTheAppendedPage() {
+        val reads = mutableListOf<Map<String, String>>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                reads += request.cursor
+                fun row(text: String) = BrowseItem("重复", text, kind = BrowseKind.Text)
+                if ("fold" in request.cursor) return BrowsePage(listOf(row("已展开")))
+                if (request.page == 1) {
+                    val fold = row("展开话题").copy(raw = buildJsonObject { put("fold_card_item", buildJsonObject {}) })
+                    return BrowsePage(List(99) { row("前页$it") } + fold, mapOf("offset" to "next"), hasMore = true)
+                }
+                if (reads.size == 2) error("续页失败")
+                return BrowsePage(listOf(row("后页")), retainDuplicates = true)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("topic", mapOf("id" to "7"), { _, _ -> }, api, dataSource = source,
+                    modifier = Modifier.width(320.dp), smallCardWidth = 150f, dynamicsWaterfallFlow = true)
+            }
+        }
+        val grid = compose.onNode(hasScrollToIndexAction())
+        compose.onNodeWithText("前页0").assertIsDisplayed()
+        grid.performScrollToIndex(99)
+        compose.runOnIdle { assertEquals(2, reads.size) }
+        grid.performScrollToIndex(0)
+        compose.onNodeWithText("前页0").assertIsDisplayed()
+        grid.performScrollToIndex(99)
+        compose.onNodeWithText("展开话题").performClick()
+        compose.onNodeWithText("已展开").assertIsDisplayed()
+        compose.onNodeWithText("后页").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(4, reads.size)
+            assertEquals(mapOf("offset" to "next"), reads[1])
+            assertEquals(reads[1], reads[2])
+            assertTrue("fold" in reads.last())
         }
     }
 
