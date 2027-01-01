@@ -342,7 +342,7 @@ class LegacyHistoryResetTest {
         val source = frame("cacheList", byteArrayOf(9) + int(3) + newer + older + newer)
         val original = listOf("new", "old", "new")
         val normal = mutableListOf<List<String>>()
-        withSearchHive { context, search ->
+        withHiveBox("historyword") { context, search ->
             search.writeBytes(source)
             withHistory(context) { history, migrator, _ ->
                 assertTrue(migrator.migrate().isEmpty())
@@ -368,14 +368,14 @@ class LegacyHistoryResetTest {
         }
     }
 
-    private suspend fun withSearchHive(block: suspend (Context, File) -> Unit) {
+    private suspend fun withHiveBox(box: String, block: suspend (Context, File) -> Unit) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
-        val fixture = "search-retry-${UUID.randomUUID()}"
+        val fixture = "$box-retry-${UUID.randomUUID()}"
         val files = temporary.newFolder(fixture)
         val context = historyContext(app, files)
-        val search = files.resolve("hive").apply { check(mkdir()) }.resolve("historyword.hive")
+        val hive = files.resolve("hive").apply { check(mkdir()) }.resolve("$box.hive")
         try {
-            block(context, search)
+            block(context, hive)
         } finally {
             app.deleteDatabase("$fixture.db")
             app.deleteSharedPreferences("$fixture-compose-danmaku-rules")
@@ -389,7 +389,7 @@ class LegacyHistoryResetTest {
         afterRetry: List<String> = replacement ?: listOf("new", "old"),
         edit: suspend (LocalHistoryRepository, PiliDatabase, LocalHistoryRepository.HistoryOperation) -> Unit,
     ) {
-        withSearchHive { context, search ->
+        withHiveBox("historyword") { context, search ->
             search.writeBytes(old.copyOf(old.size - 1))
             withHistory(context) { history, migrator, db ->
                 assertEquals("historyword", migrator.migrate().single().box)
@@ -408,6 +408,38 @@ class LegacyHistoryResetTest {
                     assertEquals(afterRetry, history.searches.first().map { it.term })
                     assertTrue(db.legacyImportDao().completed("historyword"))
                     assertTrue(db.legacyImportDao().deletedKeys("historyword").isEmpty())
+                }
+            }
+        }
+    }
+
+    @Test fun repairedHiveHonorsTheSameDeletedKeyAsAnOpenReplyBox() = runBlocking {
+        // Flutter's debug bulk save copies one reply to multiple keys. Deletion targets just the decimal key.
+        fun reply(key: String, id: Byte) = frame(key, byteArrayOf(5) + int(4) + byteArrayOf(16, id, 80, 1))
+        suspend fun LocalHistoryRepository.replyIds() = savedReplies().map { (it["id"] as JsonPrimitive).content }
+        val source = reply("42", 43) + reply("43", 42) + reply("44", 42) + reply("45", 45)
+        for (damaged in listOf(false, true)) {
+            withHiveBox("reply") { context, hive ->
+                hive.writeBytes(if (damaged) source.copyOf(source.size - 1) else source)
+                context.filesDir.resolve("legacy-data-archive").apply { check(mkdir()) }
+                    .resolve("reply.json").writeText("""[{"id":"42","ctime":"1"}]""")
+                withHistory(context) { history, migrator, db ->
+                    assertEquals(if (damaged) listOf("reply") else emptyList(), migrator.migrate().map { it.box })
+                    val rows = db.localDataDao().savedReplies()
+                    assertEquals(if (damaged) listOf("42") else listOf("45", "44", "43", "42"), rows.map { it.storageKey })
+                    assertEquals(if (damaged) listOf("42") else listOf("45", "42", "42", "43"), history.replyIds())
+                    history.deleteSavedReply(42, history.acceptOperation())
+                    assertEquals(if (damaged) 1 else 0, db.legacyImportDao().deletedKeys("reply").size)
+                }
+                hive.writeBytes(source)
+                repeat(2) {
+                    withHistory(context) { history, migrator, db ->
+                        assertTrue(migrator.migrate().isEmpty())
+                        assertEquals(listOf("45", "44", "43"), db.localDataDao().savedReplies().map { it.storageKey })
+                        assertEquals(listOf("45", "42", "42"), history.replyIds())
+                        assertTrue(db.legacyImportDao().completed("reply"))
+                        assertTrue(db.legacyImportDao().deletedKeys("reply").isEmpty())
+                    }
                 }
             }
         }
