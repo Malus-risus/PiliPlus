@@ -576,6 +576,8 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val voteTitle = pick(action, "voteTitle", "vote_title")
         val privatePost = parseFlag(pick(action, "private", "privatePost", "private_pub"), "无效的可见范围")
         val closeComments = parseFlag(pick(action, "closeComments", "close_comment"), "无效的评论设置")
+        val chooseComments = parseFlag(pick(action, "chooseComments"), "无效的评论设置")
+        require(!closeComments || !chooseComments) { "无效的评论设置" }
         val editId = pick(action, "id", "dynId", "dyn_id").trim().takeIf(String::isNotBlank)
         val pictures = if (editId == null) emptyList() else editPictures(pick(action, "editPics"))
         val repostId = pick(action, "repostId", "repost_id", "dynIdStr").trim().takeIf(String::isNotBlank)
@@ -594,7 +596,8 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val body = dynamicRequestBody(
             contents = contents, title = title, topicId = topicId, topicName = topicName,
-            privatePost = privatePost, closeComments = closeComments, scene = scene, uploadId = uploadId,
+            privatePost = privatePost, closeComments = closeComments, chooseComments = chooseComments,
+            scene = scene, uploadId = uploadId,
             dynId = editId, repostId = repostId, rid = rid, dynType = dynType, edit = editId != null,
             sharing = share != null, pictures = pictures,
         )
@@ -629,7 +632,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
 
     private fun dynamicRequestBody(
         contents: List<JsonObject>, title: String, topicId: String, topicName: String,
-        privatePost: Boolean, closeComments: Boolean, scene: Int, uploadId: String,
+        privatePost: Boolean, closeComments: Boolean, chooseComments: Boolean, scene: Int, uploadId: String,
         dynId: String?, repostId: String?, rid: String?, dynType: String, edit: Boolean, sharing: Boolean,
         pictures: List<JsonObject>,
     ): JsonObject = buildJsonObject {
@@ -640,6 +643,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val option = buildJsonObject {
             if (privatePost) put("private_pub", JsonPrimitive(1))
             if (closeComments) put("close_comment", JsonPrimitive(1))
+            if (chooseComments) put("up_choose_comment", 1)
         }
         val topic = topicId.takeIf(String::isNotBlank)?.let { raw ->
             val id = raw.toLongOrNull() ?: throw IllegalArgumentException("话题标识格式错误")
@@ -658,7 +662,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val dynReq = buildJsonObject {
             put("content", content)
-            if (!sharing || privatePost || closeComments) put("option", option)
+            if (!sharing || option.isNotEmpty()) put("option", option)
             put("scene", JsonPrimitive(scene))
             if (pictures.isNotEmpty()) put("pics", JsonArray(pictures))
             put("attach_card", JsonNull)

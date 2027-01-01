@@ -48,19 +48,23 @@ class BrowseViewModelTest {
         """) as JsonObject
         val post = BrowseParsers.dynamic(raw)
         assertTrue(post.content.contains("被转发正文"))
-        for (code in listOf(12061, 12002, 0)) {
+        for (code in listOf(12061, 12002, -1, 0)) {
+            var reads = 0
             val model = vm(object : BrowseDataSource {
                 override suspend fun load(request: BrowseRequest): BrowsePage {
                     if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
                     assertEquals("reply", request.route)
                     assertEquals(mapOf("oid" to "123", "type" to "17"), request.arguments)
+                    reads++
                     if (code != 0) throw ApiException(code, "评论已关闭")
                     return BrowsePage(emptyList())
                 }
             }, route = "dynamicDetail")
             advanceUntilIdle()
+            assertEquals(1, reads)
             model.editDynamic(model.state.value.items.single())
             advanceUntilIdle()
+            assertEquals(1, reads)
             val (route, args) = checkNotNull(model.navigation.value)
             assertEquals("dynamicEditor", route)
             assertEquals("52", args["id"])
@@ -70,8 +74,37 @@ class BrowseViewModelTest {
             assertEquals("7", args["topicId"])
             assertEquals("话题", args["topicName"])
             assertEquals("1", args["private"])
-            assertEquals(if (code == 0) null else "1", args["closeComments"])
+            assertEquals(if (code == 12061 || code == 12002) "1" else null, args["closeComments"])
         }
+    }
+
+    @Test fun pendingAndSupersededCommentReadsDoNotRewriteAnEditor() = runTest(dispatcher) {
+        val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"id_str":"52","basic":{"comment_id_str":"123","comment_type":17},
+             "modules":{"module_author":{"mid":42},"module_dynamic":{"desc":{"text":"正文"}}}}
+        """) as JsonObject)
+        var reads = 0
+        val detail = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
+                if (++reads == 1) withContext(NonCancellable) {
+                    delay(500)
+                    throw ApiException(12061, "评论已关闭")
+                }
+                return BrowsePage(emptyList())
+            }
+        }, route = "dynamicDetail")
+        runCurrent()
+        detail.editDynamic(detail.state.value.items.single())
+        val original = checkNotNull(detail.navigation.value)
+        assertNull(original.second["closeComments"])
+        detail.refresh()
+        advanceUntilIdle()
+        assertEquals(original, detail.navigation.value)
+        detail.clearNavigation()
+        detail.editDynamic(detail.state.value.items.single())
+        assertEquals(original, detail.navigation.value)
+        assertEquals(2, reads)
     }
 
     @Test fun replacingMentionWithIdenticalTextAndRemovingOnePictureDoesNotRestoreOldFields() = runTest(dispatcher) {

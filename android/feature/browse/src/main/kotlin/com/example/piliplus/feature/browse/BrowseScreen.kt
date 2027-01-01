@@ -57,6 +57,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -1192,6 +1194,22 @@ private fun ActionDialog(
     )
 }
 
+@Composable
+private fun DynamicOption(labels: List<String>, selected: Int, enabled: Boolean, select: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { expanded = true }, enabled = enabled) { Text(labels[selected]) }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            labels.forEachIndexed { index, label ->
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    expanded = false
+                    select(index)
+                })
+            }
+        }
+    }
+}
+
 private val dynamicBodySaver = listSaver<ReplyDraft, Any>(
     save = { listOf(it.value.text, it.value.selection.start, it.value.selection.end) + it.blocks },
     restore = {
@@ -1219,7 +1237,7 @@ private fun DynamicEditor(
     val vote = state.attachedVote
     var addingVote by rememberSaveable(vote) { mutableStateOf(false) }
     var privatePost by rememberSaveable { mutableStateOf(args["private"] == "1") }
-    var closeComments by rememberSaveable { mutableStateOf(args["closeComments"] == "1") }
+    var comments by rememberSaveable(vm) { mutableStateOf(if (args["closeComments"] == "1") 1 else 0) }
     var retained by rememberSaveable(vm) { mutableStateOf(pictures.indices.toList()) }
     val images = remember(retained, pictures) { retained.map { secureImage(pictures[it].str("img_src")) } }
     var preview by remember { mutableStateOf<Int?>(null) }
@@ -1285,10 +1303,11 @@ private fun DynamicEditor(
             }
         }
         item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(privatePost, { privatePost = it }); Text("仅自己可见")
-                Spacer(Modifier.width(12.dp))
-                Checkbox(closeComments, { closeComments = it }); Text("关闭评论")
+            Column {
+                DynamicOption(listOf("允许评论", "关闭评论", "精选评论"), comments, !state.busy) { comments = it }
+                DynamicOption(listOf("所有人可见", "仅自己可见"), if (privatePost) 1 else 0, !state.busy) {
+                    privatePost = it == 1
+                }
             }
         }
         item {
@@ -1297,7 +1316,9 @@ private fun DynamicEditor(
                     vm.publishDynamic(body, retained, mapOf(
                         "title" to title, "topicId" to topicId,
                         "topicName" to topicName,
-                        "private" to if (privatePost) "1" else "0", "closeComments" to if (closeComments) "1" else "0",
+                        "private" to if (privatePost) "1" else "0",
+                        "closeComments" to if (comments == 1) "1" else "0",
+                        "chooseComments" to if (comments == 2) "1" else "0",
                     ))
                 },
                 enabled = body.message.isNotBlank() && "publishDynamic" in vm.capabilities && !state.busy,

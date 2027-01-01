@@ -73,6 +73,7 @@ open class BrowseViewModel(
     private val sectionJobs = mutableMapOf<String, Job>()
     private val sectionGenerations = mutableMapOf<String, Int>()
     private var generation = 0
+    private var dynamicCommentsClosed = false
     private val mutableNavigation = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
     val navigation: StateFlow<Pair<String, Map<String, String>>?> = mutableNavigation.asStateFlow()
 
@@ -394,6 +395,21 @@ open class BrowseViewModel(
                         liveSelectionVersion = old.liveSelectionVersion + if (liveSelection) 1 else 0,
                     )
                 }
+                if (route == "dynamicDetail" && !append) {
+                    dynamicCommentsClosed = false
+                    val post = incoming.singleOrNull()?.takeIf { it.ownedDynamic(currentMid) } ?: return@launch
+                    val oid = post.raw.textAt("basic", "comment_id_str")
+                    val type = post.raw.textAt("basic", "comment_type")
+                    if (oid.isBlank() || (type.toIntOrNull() ?: 0) <= 0) return@launch
+                    try {
+                        val args = mapOf("oid" to oid, "type" to type)
+                        source.load(BrowseRequest("reply", args, emptyMap(), 1, emptyMap(), currentMid))
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        if (generation == requestGeneration) dynamicCommentsClosed = failure.commentsClosed()
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -543,29 +559,10 @@ open class BrowseViewModel(
         val page = state.value
         if (route != "dynamicDetail" || !item.ownedDynamic(currentMid) || page.loading || page.busy ||
             page.items.none { it === item }) return
-        val version = generation
-        mutableState.update { it.copy(busy = true) }
-        viewModelScope.launch {
-            try {
-                val oid = item.raw.textAt("basic", "comment_id_str")
-                val type = item.raw.textAt("basic", "comment_type")
-                val closed = if (oid.isBlank() || (type.toIntOrNull() ?: 0) <= 0) false else try {
-                    val args = mapOf("oid" to oid, "type" to type)
-                    source.load(BrowseRequest("reply", args, emptyMap(), 1, emptyMap(), currentMid))
-                    false
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    failure.commentsClosed()
-                }
-                if (generation == version && state.value.items.any { it === item }) {
-                    mutableNavigation.value = "dynamicEditor" to item.dynamicEditArgs(closed)
-                }
-            } catch (failure: IllegalArgumentException) {
-                mutableState.update { it.copy(notice = failure.message) }
-            } finally {
-                mutableState.update { it.copy(busy = false) }
-            }
+        try {
+            mutableNavigation.value = "dynamicEditor" to item.dynamicEditArgs(dynamicCommentsClosed)
+        } catch (failure: IllegalArgumentException) {
+            mutableState.update { it.copy(notice = failure.message) }
         }
     }
 

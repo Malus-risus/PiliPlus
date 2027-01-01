@@ -427,6 +427,21 @@ class BrowseDynamicSourceTest {
         }
     }
 
+    @Test fun featuredCommentsReplaceClosedCommentsForBothCreationAndEdit() = runBlocking {
+        for (edit in listOf(false, true)) {
+            val fixture = if (edit) Fixture(WBI_KEYS, """{"code":0,"data":{}}""") else Fixture("""{"code":0,"data":{}}""")
+            val args = if (edit) mapOf("id" to "52", "closeComments" to "1") else emptyMap()
+            val action = BrowseAction("publishDynamic", "dynamicEditor", args,
+                values = mapOf("text" to "稿件", "closeComments" to "0", "chooseComments" to "1"), currentMid = 42L)
+            val conflict = action.copy(values = action.values + ("closeComments" to "1"))
+            assertTrue(runCatching { fixture.source.perform(conflict) }.exceptionOrNull() is IllegalArgumentException)
+            assertTrue(fixture.requests.isEmpty())
+            fixture.source.perform(action)
+            assertEquals(Json.parseToJsonElement("""{"up_choose_comment":1}"""),
+                json(fixture.requests.last()).obj("dyn_req")["option"])
+        }
+    }
+
     @Test fun richRepostRetainsNodesAndIdsAfterEditingTextOnEitherSide() = runBlocking {
         val item = BrowseParsers.dynamic(Json.parseToJsonElement("""
             {"id_str":"52","orig":{"id_str":"51"},"modules":{"module_dynamic":{"major":{"opus":{"summary":{
