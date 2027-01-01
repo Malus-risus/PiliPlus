@@ -1285,6 +1285,60 @@ class BrowseViewModelTest {
         assertEquals(listOf(raw), DynamicFeedFilters(MutableStateFlow(AppPreferences())).visible(listOf(raw), "all"))
     }
 
+    @Test fun dynamicLikesUpdateOnlyTheTappedOccurrenceAndIgnoreErrorsAndStaleResults() = runTest(dispatcher) {
+        val post = BrowseItem("100", "动态", kind = BrowseKind.Dynamic)
+        val cursor = mapOf("offset" to "next")
+        var loads = 0
+        var writes = 0
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("likeDynamic")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(listOf(post, post), cursor, hasMore = true)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                assertEquals(42L, action.currentMid)
+                writes++
+                delay(100)
+                if (writes == 2) error("失败")
+                return BrowseActionResult("成功", refresh = false)
+            }
+        }
+        val page = vm(source, route = "dynamic")
+        runCurrent()
+        val (first, second) = page.state.value.items
+        page.perform("likeDynamic", second)
+        page.perform("likeDynamic", second)
+        advanceUntilIdle()
+        val liked = page.state.value.items.last()
+        assertEquals(1, writes)
+        assertEquals(1, loads)
+        assertSame(first, page.state.value.items.first())
+        assertEquals(second.rowId, liked.rowId)
+        assertEquals(true, liked.dynamicLike.flag("status"))
+        assertEquals(1L, liked.dynamicLike.number("count"))
+        assertEquals(cursor, page.state.value.cursor)
+        page.perform("likeDynamic", second)
+        page.perform("likeDynamic", liked)
+        advanceUntilIdle()
+        assertEquals("失败", page.state.value.notice)
+        assertSame(liked, page.state.value.items.last())
+        page.perform("likeDynamic", liked)
+        advanceUntilIdle()
+        val unliked = page.state.value.items.last()
+        assertEquals(false, unliked.dynamicLike.flag("status"))
+        assertEquals(0L, unliked.dynamicLike.number("count"))
+        page.perform("likeDynamic", unliked)
+        runCurrent()
+        page.refresh()
+        advanceUntilIdle()
+        assertEquals(4, writes)
+        assertEquals(2, loads)
+        assertTrue(page.state.value.items.all { it.dynamicLike.isEmpty() })
+        assertFalse(page.state.value.busy)
+        assertNull(page.state.value.notice)
+    }
+
     @Test fun feedDeletionKeepsTheOtherIdenticalRowAndTheNextPageCursor() = runTest(dispatcher) {
         val post = BrowseItem("1", "动态", kind = BrowseKind.Dynamic, raw = JsonObject(mapOf(
             "modules" to JsonObject(mapOf("module_author" to JsonObject(mapOf("mid" to JsonPrimitive(42)))))

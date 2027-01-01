@@ -111,11 +111,7 @@ internal class BrowseArticleSource(
     }
 
     suspend fun setLike(page: BrowseArticlePage, liked: Boolean) {
-        reader.postAction(BiliEndpoints.thumbDynamic, referer = BiliHttp.dynamicShareBaseUrl, json = buildJsonObject {
-            put("dyn_id_str", page.opus?.idStr ?: page.read?.dynIdStr)
-            put("up", if (liked) 1 else 2)
-            put("spmid", "333.1365.0.0")
-        })
+        reader.thumbDynamic(page.opus?.idStr ?: page.read?.dynIdStr, liked)
     }
 
     suspend fun reportHistory(commentId: Long) {
@@ -128,12 +124,11 @@ internal class BrowseArticleSource(
         path: String,
         fields: Map<String, Any?> = emptyMap(),
         json: JsonObject? = null,
-        referer: String = BiliHttp.baseUrl,
     ) {
         val envelope = post(path, parameters = { account, url ->
             fields + ("csrf" to account.csrfFor(url).orEmpty())
         }, headers = { account, url ->
-            BiliBrowseDataSource.headers(browseAccountMetadata(account, url)) + ("Referer" to referer)
+            BiliBrowseDataSource.headers(browseAccountMetadata(account, url)) + ("Referer" to BiliHttp.baseUrl)
         }, json = json)
         BiliBrowseDataSource.checkCode(envelope)
     }

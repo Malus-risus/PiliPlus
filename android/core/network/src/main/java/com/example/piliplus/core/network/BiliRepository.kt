@@ -195,8 +195,6 @@ class BiliRepository(
         csrf?.takeIf(String::isNotEmpty)?.let { put("csrf", it) }
     }
     suspend fun dynamicPortal(): JsonObject = api.get(BiliEndpoints.followUp, mapOf("up_list_more" to 1, "web_location" to "333.1365"))
-    suspend fun likeDynamic(id: String, liked: Boolean): JsonObject = api.post(BiliEndpoints.thumbDynamic,
-        mapOf("dyn_id_str" to id, "up" to if (liked) 1 else 2))
     suspend fun removeDynamic(id: String): JsonObject = api.postJson(BiliEndpoints.removeDynamic,
         buildJsonObject { put("dyn_id_str", id) }, parameters = mapOf("platform" to "web"))
 

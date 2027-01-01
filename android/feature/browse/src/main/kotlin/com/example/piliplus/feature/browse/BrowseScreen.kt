@@ -58,6 +58,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
@@ -1272,10 +1274,15 @@ private fun CardActions(
                 val ownerMid = entry.raw.textAt("modules", "module_author", "mid")
                 val commentId = entry.raw.textAt("basic", "comment_id_str")
                 val commentType = entry.raw.textAt("basic", "comment_type")
-                val liked = entry.raw.obj("modules").obj("module_stat").obj("like").flag("status") == true
+                val liked = entry.dynamicLike.flag("status") == true
                 item {
-                    AssistChip(onClick = { vm.perform("likeDynamic", entry, mapOf("up" to if (liked) "0" else "1")) },
-                        enabled = "likeDynamic" in vm.capabilities, label = { Text(if (liked) "取消赞" else "点赞") })
+                    TextButton(onClick = { vm.perform("likeDynamic", entry) }, enabled = "likeDynamic" in vm.capabilities) {
+                        val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                            if (liked) "已赞" else "点赞", Modifier.size(16.dp), tint = color)
+                        Spacer(Modifier.width(8.dp))
+                        Text(entry.dynamicLike.str("count").toLongOrNull()?.let(::shortCount) ?: "点赞", color = color)
+                    }
                 }
                 if (commentId.isNotBlank() && commentType.isNotBlank()) item {
                     AssistChip(onClick = { navigate("reply", mapOf("oid" to commentId, "type" to commentType)) }, label = { Text("评论") })

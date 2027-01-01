@@ -30,6 +30,39 @@ import kotlinx.serialization.json.putJsonObject
 internal fun defaultVoteDurationSeconds(now: ZonedDateTime = ZonedDateTime.now()): Long =
     Duration.between(now, now.plusDays(1).withSecond(0).withNano(0)).seconds
 
+private fun dynamicCsrf(bound: NetworkSession, url: String, mid: Long): String {
+    val account = browseAccountMetadata(bound, url)
+    val csrf = bound.csrfFor(url)
+    require(mid > 0 && account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
+    return csrf
+}
+
+internal suspend fun BrowseHttpReader.thumbDynamic(id: String?, liked: Boolean, mid: Long? = null) {
+    val envelope = post(BiliEndpoints.thumbDynamic, parameters = { account, url ->
+        mapOf("csrf" to if (mid == null) account.csrfFor(url).orEmpty() else dynamicCsrf(account, url, mid))
+    }, headers = { account, url ->
+        BiliBrowseDataSource.headers(browseAccountMetadata(account, url)) + ("Referer" to BiliHttp.dynamicShareBaseUrl)
+    }, json = buildJsonObject {
+        put("dyn_id_str", id)
+        put("up", if (liked) 1 else 2)
+        put("spmid", "333.1365.0.0")
+    })
+    BiliBrowseDataSource.checkCode(envelope)
+}
+
+internal val BrowseItem.dynamicLike get() = raw.obj("modules").obj("module_stat").obj("like")
+
+internal fun BrowseItem.toggleDynamicLike(): BrowseItem {
+    val modules = raw.obj("modules")
+    val stat = modules.obj("module_stat")
+    val like = dynamicLike
+    val liked = like.flag("status") != true
+    val count = like.number("count") + if (liked) 1 else -1
+    val updated = JsonObject(like + mapOf("status" to JsonPrimitive(liked), "count" to JsonPrimitive(count.coerceAtLeast(0))))
+    val next = JsonObject(stat + ("like" to updated))
+    return copy(raw = JsonObject(raw + ("modules" to JsonObject(modules + ("module_stat" to next)))))
+}
+
 internal fun BrowseItem.ownedDynamic(mid: Long?): Boolean =
     kind == BrowseKind.Dynamic && id.isNotBlank() && mid != null && mid > 0 &&
         raw.obj("modules").obj("module_author").number("mid") == mid
@@ -499,7 +532,7 @@ internal class BrowseDynamicSource(
 
     private suspend fun likeDynamic(action: BrowseAction): BrowseActionResult {
         val id = dynamicId(action)
-        val currentLiked = action.item?.raw?.obj("modules")?.obj("module_stat")?.obj("like")?.flag("status") == true
+        val currentLiked = action.item?.dynamicLike?.flag("status") == true
         val rawUp = action.values["up"]?.trim()
         val liked = when (rawUp?.lowercase()) {
             null, "" -> !currentLiked
@@ -507,8 +540,8 @@ internal class BrowseDynamicSource(
             "0", "2", "false" -> false
             else -> throw IllegalArgumentException("无效的点赞状态")
         }
-        repository.likeDynamic(id, liked)
-        return BrowseActionResult(if (liked) "点赞成功" else "取消赞")
+        reader.thumbDynamic(id, liked, requireNotNull(action.currentMid) { "账号未登录" })
+        return BrowseActionResult(if (liked) "点赞成功" else "取消赞", refresh = false)
     }
 
     private suspend fun deleteDynamic(action: BrowseAction): BrowseActionResult {
@@ -686,13 +719,6 @@ internal class BrowseDynamicSource(
         return publishDynamic(action, draft).str("dyn_id").takeIf { it.isNotBlank() }
     }
 
-    private fun dynamicCsrf(bound: NetworkSession, url: String, mid: Long): String {
-        val account = browseAccountMetadata(bound, url)
-        val csrf = bound.csrfFor(url)
-        require(mid > 0 && account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
-        return csrf
-    }
-
     private suspend fun <T> shareResult(block: suspend () -> T): Result<T> = try {
         Result.success(block())
     } catch (cancelled: CancellationException) {
@@ -828,7 +854,11 @@ internal class BrowseDynamicSource(
     }
 
     private fun dynamicId(action: BrowseAction): String {
-        val fromItem = action.item?.let { firstText(it.arguments["id"].orEmpty(), it.id) }.orEmpty()
+        val fromItem = action.item?.let {
+            val target = it.arguments["id"].orEmpty()
+            require(target.isBlank() || it.id.isBlank() || target == it.id) { "动态标识不一致" }
+            firstText(it.id, target)
+        }.orEmpty()
         val id = firstText(fromItem, action.arguments["id"].orEmpty(), action.values["id"].orEmpty()).trim()
         require(id.isNotBlank()) { "动态标识缺失" }
         return id

@@ -439,15 +439,26 @@ class BrowseDynamicSourceTest {
     @Test fun likeAndDeleteUseRepositoryPayloadsAndReportBaselineMessages() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
         val item = BrowseItem("100", "动态", arguments = mapOf("id" to "100"))
-        assertEquals("点赞成功", fixture.source.perform(BrowseAction("likeDynamic", "dynamic", emptyMap(), item,
-            mapOf("up" to "1"), 42L)).message)
+        val toggle = BrowseAction("likeDynamic", "dynamic", emptyMap(), item, currentMid = 42L)
+        for (invalid in listOf(toggle.copy(currentMid = null), toggle.copy(currentMid = 43L),
+            toggle.copy(item = item.copy(id = "101")))) {
+            assertTrue(runCatching { fixture.source.perform(invalid) }.isFailure)
+        }
+        assertTrue(fixture.requests.isEmpty())
+        val resultLike = fixture.source.perform(toggle)
+        assertEquals("点赞成功", resultLike.message)
+        assertFalse(resultLike.refresh)
         val like = fixture.requests.first()
         assertEquals(BiliEndpoints.thumbDynamic, like.url.encodedPath)
-        assertEquals(mapOf("dyn_id_str" to "100", "up" to "1"), form(like).filterKeys { it in setOf("dyn_id_str", "up") })
+        assertEquals("https://t.bilibili.com", like.header("Referer"))
+        assertEquals(setOf("csrf"), like.url.queryParameterNames)
+        assertEquals("main-csrf", like.url.queryParameter("csrf"))
+        assertEquals("application/json", like.body?.contentType()?.toString()?.substringBefore(';'))
+        assertEquals(Json.parseToJsonElement("""{"dyn_id_str":"100","up":1,"spmid":"333.1365.0.0"}"""), json(like))
 
         assertEquals("取消赞", fixture.source.perform(BrowseAction("likeDynamic", "dynamic", emptyMap(), item,
             mapOf("up" to "0"), 42L)).message)
-        assertEquals("2", form(fixture.requests[1])["up"])
+        assertEquals(JsonPrimitive(2), json(fixture.requests[1])["up"])
         val post = item.copy(kind = BrowseKind.Dynamic, raw = Json.parseToJsonElement(
             """{"modules":{"module_author":{"mid":42}}}"""
         ).jsonObject)

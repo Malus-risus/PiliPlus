@@ -922,6 +922,12 @@ open class BrowseViewModel(
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         val unblock = route == "blacklist" && name == "unblock"
         val deleteDynamic = name == "deleteDynamic"
+        val likeDynamic = name == "likeDynamic"
+        if (likeDynamic) {
+            if (item == null || item.kind != BrowseKind.Dynamic || item.id.isBlank() ||
+                state.value.items.none { it === item }) return
+            if (currentMid == null || currentMid <= 0) return replyNotice("账号未登录")
+        }
         if (deleteDynamic && (item == null || !item.canDeleteDynamic(route, currentMid) ||
                 state.value.loading || state.value.items.none { it === item })) return
         val removeRow = route == "history" && name == "removeHistory"
@@ -933,7 +939,7 @@ open class BrowseViewModel(
                 return
             }
         } else emptyList()
-        val removalGeneration = if (deleteDynamic || removeRow || viewed.isNotEmpty()) generation else null
+        val rowGeneration = if (likeDynamic || deleteDynamic || removeRow || viewed.isNotEmpty()) generation else null
         if (route == "favoriteFolder") {
             if (state.value.loading) return
             if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
@@ -949,7 +955,11 @@ open class BrowseViewModel(
             return
         }
         val draft = editor.value?.takeIf { name == "sendReply" && it.item?.id == item?.id }
-        val fields = if (draft != null) mapOf("message" to draft.message) else values.toMap()
+        val fields = when {
+            draft != null -> mapOf("message" to draft.message)
+            likeDynamic -> emptyMap()
+            else -> values.toMap()
+        }
         val action = BrowseAction(name, route, arguments.toMap(), item?.let(::snapshotBrowseItem), fields, currentMid,
             mentions = draft?.mentions.orEmpty(), pictureUris = draft?.pictures.orEmpty().toList(),
             syncToDynamic = draft?.sync == true, historyRows = viewed.map(::snapshotBrowseItem),
@@ -967,8 +977,17 @@ open class BrowseViewModel(
                     mutableState.update { it.copy(busy = false, header = page.header, items = page.items) }
                     return@launch
                 }
-                if (removalGeneration != null && removalGeneration != generation) {
+                if (rowGeneration != null && rowGeneration != generation) {
                     mutableState.update { it.copy(busy = false) }
+                    return@launch
+                }
+                if (likeDynamic && item != null) {
+                    mutableState.update { old ->
+                        val index = old.items.indexOfFirst { it === item }
+                        if (index < 0) old.copy(busy = false)
+                        else old.copy(busy = false, notice = result.message,
+                            items = old.items.toMutableList().apply { this[index] = item.toggleDynamicLike() })
+                    }
                     return@launch
                 }
                 if (draft != null) {
@@ -1020,7 +1039,7 @@ open class BrowseViewModel(
             } catch (failure: Exception) {
                 ensureActive()
                 mutableState.update {
-                    if (removalGeneration != null && removalGeneration != generation) it.copy(busy = false)
+                    if (rowGeneration != null && rowGeneration != generation) it.copy(busy = false)
                     else it.copy(busy = false, notice = failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试")
                 }
             }
