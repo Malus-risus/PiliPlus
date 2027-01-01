@@ -51,6 +51,18 @@ class RouteIntentTest {
         }
     }
 
+    @Test fun topicReportExpiresWithItsMainSessionWithoutRemovingOtherWebPages() {
+        val report = routeFromTarget("webview", mapOf("inApp" to "true",
+            "url" to "https://www.bilibili.com/h5/topic-active/topic-report?topic_id=7"))
+        val web = report.copy(arguments = report.arguments + ("url" to "https://www.bilibili.com/"))
+        assertNull(report.forEntry(null))
+        val bound = checkNotNull(report.forEntry("first", 42))
+        assertNull(bound.forEntry("renewed", 42))
+        for (key in listOf(null, "renewed", "other")) {
+            assertEquals(listOf(web), listOf(web, bound).filterNot { it.expiredForMain(key) })
+        }
+    }
+
     @Test fun dynamicDraftAndItsPickerExpireTogetherEvenWhenTheSameMidReturns() {
         val search = AppRoute("topicSearch")
         val editor = AppRoute("dynamicEditor", mapOf("text" to "私密草稿", "mainOwnerKey" to "other"))

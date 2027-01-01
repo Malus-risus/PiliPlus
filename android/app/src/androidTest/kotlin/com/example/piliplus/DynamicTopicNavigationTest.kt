@@ -9,6 +9,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -28,6 +29,7 @@ import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -146,6 +148,68 @@ class DynamicTopicNavigationTest {
 
     private fun account(version: String) = """{"42":{"type":[0],"cookies":{
         "DedeUserID":"42","SESSDATA":"fixture-$version","bili_jct":"fixture-$version"}}}"""
+
+    @Test fun sameUidReplacementRetiresOldTopicActionsAndTheirLateResponses() = runBlocking {
+        val headers = AtomicInteger()
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        val posts = CopyOnWriteArrayList<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val path = request.url.encodedPath
+            val body = when {
+                request.url.newBuilder().query(null).build().toString() == BiliEndpoints.topicTop ->
+                    """{"code":0,"data":{"top_details":{"topic_item":{"id":7,"name":"话题页${headers.incrementAndGet()}","like":7,"fav":8}}}}"""
+                path == BiliEndpoints.topicFeed -> """{"code":0,"data":{"topic_card_list":{"items":[]}}}"""
+                path == BiliEndpoints.likeTopic || path == BiliEndpoints.addFavTopic -> {
+                    posts.add(path)
+                    if (path == BiliEndpoints.likeTopic) {
+                        started.countDown()
+                        if (!release.await(30, TimeUnit.SECONDS)) throw IOException("等待旧请求超时")
+                        answered.countDown()
+                    }
+                    """{"code":0}"""
+                }
+                else -> """{"code":-1,"message":"未配置的请求"}"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
+                .body(body.toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            graph.settings.setAll(mapOf("navBarSort" to JsonArray(listOf(JsonPrimitive(2))), "mineTabs" to JsonArray(emptyList())))
+            graph.sessions.importAccounts(account("first"))
+            incoming.value = AppRoute("topic", mapOf("id" to "7"))
+            try {
+                compose.setContent {
+                    val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
+                    PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
+                }
+                awaitText("话题页1")
+                val stale = checkNotNull(compose.onNodeWithContentDescription("收藏")
+                    .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                compose.onNodeWithContentDescription("点赞").performClick()
+                assertTrue(started.await(10, TimeUnit.SECONDS))
+                val owner = graph.sessions.accountFor(AccountRole.MAIN)?.roleKey
+                graph.sessions.importAccounts(account("second"))
+                assertNotEquals(owner, graph.sessions.accountFor(AccountRole.MAIN)?.roleKey)
+                awaitText("话题页2")
+                compose.runOnIdle { stale() }
+                release.countDown()
+                assertTrue(answered.await(10, TimeUnit.SECONDS))
+                compose.onNodeWithContentDescription("收藏").performClick()
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithContentDescription("取消收藏").fetchSemanticsNodes().size == 1
+                }
+                compose.onNodeWithContentDescription("点赞").assertIsDisplayed()
+                compose.onNodeWithContentDescription("取消点赞").assertDoesNotExist()
+                assertEquals(listOf(BiliEndpoints.likeTopic, BiliEndpoints.addFavTopic), posts.toList())
+            } finally {
+                release.countDown()
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
 
     @Test fun sameUidReplacementRetiresThePickerAndLatePublicationCannotPopTheNextDraft() =
         replacePublisher(emptyMap(), BiliEndpoints.createDynamic)

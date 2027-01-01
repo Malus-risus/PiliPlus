@@ -643,6 +643,16 @@ private fun AppDestination(
     if (route.expiredForMain(main?.roleKey, graph.sessions.guestMainKey)) return
     val historyKey = historyAccount?.roleKey ?: replyRoleKey
     fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
+    val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+    fun openWeb(url: String) {
+        if (preferences.bool("openInBrowser")) {
+            try {
+                uriHandler.openUri(url)
+            } catch (_: IllegalArgumentException) {
+                feedback.showNotice("Could not launch $url")
+            }
+        } else navigate("webview", mapOf("url" to url, "inApp" to "true"))
+    }
     fun mainApi(key: String) = if (key == graph.sessions.guestMainKey) graph.apiWhileMain(key)
         else graph.apiWhileRole(AccountRole.MAIN, key)
     fun canNavigateFrom(page: String) = when (page) {
@@ -974,21 +984,12 @@ private fun AppDestination(
             )
         }
         "editProfile" -> if (main != null) {
-            val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
             val owner = remember(graph, route, main.credentialRevision) { graph.mine.bindProfile(main) } ?: return
             val editor = remember(owner) { graph.mine.profileEditorRepository(owner) }
             EditProfileScreen(
                 editor, onBack, expectedMid = main.mid, onNotice = feedback::showNotice,
                 onIdentity = remember(owner) { graph.mine.bindProfileEditor(owner) },
-                onOpenWeb = { url ->
-                    if (preferences.bool("openInBrowser")) {
-                        try {
-                            uriHandler.openUri(url)
-                        } catch (_: IllegalArgumentException) {
-                            feedback.showNotice("Could not launch $url")
-                        }
-                    } else navigate("webview", mapOf("url" to url, "inApp" to "true"))
-                },
+                onOpenWeb = ::openWeb,
             )
         }
         "spaceSetting" -> SpaceSettingScreen(graph.repository, onBack, onNotice = feedback::showNotice)
@@ -1080,8 +1081,9 @@ private fun AppDestination(
                 val sessionKey = when (name) {
                     "reply", "replyDetail", "favorite", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
+                    "topic" -> "$replyRoleKey:${roles[AccountRole.RECOMMEND]?.roleKey}"
                     "member", "following", "fans", "followGroups", "memberDynamics", "dynamicDetail",
-                    "dynamicEditor", "topic", "topicSearch" -> replyRoleKey
+                    "dynamicEditor", "topicSearch" -> replyRoleKey
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
@@ -1096,7 +1098,13 @@ private fun AppDestination(
                     }
                     BrowseScreen(
                         route = name, args = args, api = pageApi,
-                        navigate = { target, values -> if (canNavigateFrom(name)) navigate(target, values) },
+                        navigate = { target, values ->
+                            if (canNavigateFrom(name)) {
+                                val url = values["url"]
+                                if (name == "topic" && target == "webview" && values["inApp"] == "true" && url != null) openWeb(url)
+                                else navigate(target, values)
+                            }
+                        },
                         sessionKey = sessionKey,
                         dynamicFilters = dynamicFilters,
                         dataSource = when (name) {
@@ -1139,7 +1147,7 @@ private fun AppDestination(
                         onBack = if (name == "vote") null else onBack,
                     )
                 } }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "dynamicDetail", "popularWeekly", "vote")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "dynamicDetail", "topic", "popularWeekly", "vote")) browse()
                 else if (name == "following") key(replyRoleKey) {
                     val mid = route.followingMid(main?.mid)
                     val owner = mid != null && mid == main?.mid

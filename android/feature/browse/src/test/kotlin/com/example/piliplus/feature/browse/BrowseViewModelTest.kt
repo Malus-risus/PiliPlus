@@ -159,6 +159,32 @@ class BrowseViewModelTest {
         assertEquals(3, actions.size)
     }
 
+    @Test fun topicReportNeedsTheCurrentHeaderAndLoginAndEscapesTheNameSeparatelyFromTheTheme() = runTest(dispatcher) {
+        val source = object : BrowseDataSource {
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())
+            override suspend fun loadSection(id: String, request: BrowseRequest) =
+                BrowseSection(id, items = listOf(BrowseItem("7", "A &+#", kind = BrowseKind.Topic)))
+        }
+        val args = mapOf("id" to "7")
+        val guest = vm(source, args, "topic", mid = null)
+        val model = vm(source, args, "topic")
+        advanceUntilIdle()
+        val item = model.state.value.topicTop!!.items.single()
+        assertEquals("A &+# https://m.bilibili.com/topic-detail?topic_id=7", topicShareText(item))
+        guest.reportTopic(guest.state.value.topicTop!!.items.single(), false)
+        assertEquals("账号未登录", guest.state.value.notice)
+        assertNull(guest.navigation.value)
+        model.reportTopic(item.copy(), true)
+        assertNull(model.navigation.value)
+        val base = "https://www.bilibili.com/h5/topic-active/topic-report?topic_id=7&topic_name=A%20%26%2B%23&"
+        for ((dark, theme) in listOf(true to "native.theme=2&night=1", false to "native.theme=1&night=0")) {
+            model.reportTopic(item, dark)
+            assertEquals("webview" to mapOf("url" to base + theme, "inApp" to "true"), model.navigation.value)
+            model.clearNavigation()
+        }
+    }
+
     @Test fun staleTopicTopCannotReplaceTheCurrentHeaderOrDecideItsActions() = runTest(dispatcher) {
         var reads = 0
         val model = vm(object : BrowseDataSource {

@@ -354,7 +354,7 @@ fun BrowseScreen(
     }
     LaunchedEffect(vm, state.notice) {
         state.notice?.let {
-            if ((replies || dynamicDetail || normalized == "dynamicEditor" || normalized == "dynamic" || normalized == "whisperDetail" ||
+            if ((replies || dynamicDetail || normalized == "dynamicEditor" || dynamicList || normalized == "whisperDetail" ||
                     normalized == "message" || normalized == "whisper") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
@@ -391,7 +391,10 @@ fun BrowseScreen(
         Scaffold(
             modifier = bodyModifier,
             topBar = {
-                if (weekly && onBack != null) TopAppBar(
+                if (topicDetail) TopicAppBar(topicHeader, state.topicTop?.loading == true,
+                    state.topicTop?.items?.singleOrNull()?.title ?: args["name"].orEmpty(),
+                    listState, vm, navigate, onBack ?: { navigate("back", emptyMap()) })
+                else if (weekly && onBack != null) TopAppBar(
                     expandedHeight = 56.dp,
                     title = { Text(state.header?.title ?: BrowseRoutes.title(normalized)) },
                     navigationIcon = {
@@ -419,8 +422,11 @@ fun BrowseScreen(
             snackbarHost = { SnackbarHost(snackbar) },
             floatingActionButton = {
                 if (topicDetail) {
+                    val slide by animateFloatAsState(if (listState.lastScrolledForward) 1f else 0f,
+                        tween(100), label = "participate")
                     ExtendedFloatingActionButton(
                         onClick = vm::participateInTopic,
+                        modifier = Modifier.graphicsLayer { translationY = size.height * slide },
                         icon = { Icon(Icons.Outlined.Tag, null, Modifier.size(20.dp)) },
                         text = { Text("参与话题") },
                     )
@@ -433,7 +439,7 @@ fun BrowseScreen(
                     }
                 }
             },
-            contentWindowInsets = if (showTopBar || weekly) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
+            contentWindowInsets = if (showTopBar || weekly || topicDetail) ScaffoldDefaults.contentWindowInsets else WindowInsets(0, 0, 0, 0),
         ) { padding ->
             if (normalized == "message" && args["type"] == "sys") {
                 SystemNoticeList(state, vm, listState, navigate, Modifier.padding(padding).consumeWindowInsets(padding))
@@ -441,7 +447,8 @@ fun BrowseScreen(
                 DynamicEditor(args, state, vm, navigate, publications, pickerResult, onPickerResultConsumed,
                     showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
             } else {
-                Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                val background = if (topicHeader != null) Modifier.topicBackground(listState, padding) else Modifier
+                Column(background.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
                     if (normalized != "whisper" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
                         showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic && !dynamicList,
@@ -466,7 +473,11 @@ fun BrowseScreen(
                             }
                             if (hasReplyPreamble) item(key = "reply-preamble") { replyPreamble?.invoke() }
                             (if (topicDetail) topicHeader else state.header)?.let { header ->
-                                if (weekly) {
+                                if (topicDetail) {
+                                    item(key = "header") {
+                                        TopicHeader(header, listState, vm, state.topicTop?.loading != true)
+                                    }
+                                } else if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
                                         stickyHeader(key = "header") {
                                             WeeklyEditionHeader(header, vm::selectWeeklyEdition)

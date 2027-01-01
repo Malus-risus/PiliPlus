@@ -20,7 +20,9 @@ data class AppRoute(
 
     internal val pickingDynamicTopic get() = name == "topicSearch" && arguments["returnTo"] == "dynamicEditor"
     private val dynamicDraft get() = name == "dynamicEditor" || pickingDynamicTopic
-    private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch" || dynamicDraft
+    private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch" ||
+        dynamicDraft || name == "webview" && arguments["inApp"] == "true" &&
+        arguments["url"]?.startsWith("https://www.bilibili.com/h5/topic-active/topic-report?") == true
 
     internal fun forEntry(mainKey: String?, mainMid: Long? = null, guestKey: String? = null): AppRoute? = when {
         name == "video" && mainOwnerKey == null && arguments["sourceType"] in listOf("fav", "playlist") ->

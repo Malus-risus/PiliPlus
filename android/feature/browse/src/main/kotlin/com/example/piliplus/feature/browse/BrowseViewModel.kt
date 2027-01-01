@@ -627,6 +627,17 @@ open class BrowseViewModel(
         }
     }
 
+    internal fun reportTopic(item: BrowseItem, dark: Boolean) {
+        val top = state.value.topicTop ?: return
+        if (route != "topic" || top.error != null || top.items.singleOrNull() !== item ||
+            item.id != arguments.topicId() || (item.id.toLongOrNull() ?: 0) <= 0) return
+        if (currentMid == null || currentMid <= 0) return replyNotice("账号未登录")
+        val theme = if (dark) "native.theme=2&night=1" else "native.theme=1&night=0"
+        val title = java.net.URLEncoder.encode(item.title, "UTF-8").replace("+", "%20")
+        val url = "https://www.bilibili.com/h5/topic-active/topic-report?topic_id=${item.id}&topic_name=$title&$theme"
+        mutableNavigation.value = "webview" to mapOf("url" to url, "inApp" to "true")
+    }
+
     internal fun participateInTopic() {
         if (route != "topic") return
         if (currentMid == null || currentMid <= 0) {

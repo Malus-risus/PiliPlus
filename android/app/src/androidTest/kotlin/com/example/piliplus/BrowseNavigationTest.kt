@@ -67,6 +67,8 @@ import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.browse.BrowseAction
+import com.example.piliplus.feature.browse.BrowseActionResult
 import com.example.piliplus.feature.browse.BrowseDataSource
 import com.example.piliplus.feature.browse.BrowseCardMetadata
 import com.example.piliplus.feature.browse.BrowseItem
@@ -158,6 +160,58 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun topicHeaderOpensItsCreatorAndSharesTheFavoriteStateWithTheOverflowMenu() {
+        val actions = mutableListOf<String>()
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("likeTopic", "favoriteTopic")
+            override fun sectionIds(request: BrowseRequest) = listOf("topicTop")
+            override suspend fun loadSection(id: String, request: BrowseRequest) = BrowseSection(id,
+                items = listOf(BrowseItem("7", "新话题", "一段说明", kind = BrowseKind.Topic, raw = buildJsonObject {
+                    put("topic_creator", buildJsonObject { put("uid", 91); put("name", "发起用户") })
+                    put("view", 12000)
+                    put("discuss", 12)
+                    put("like", 9)
+                    put("fav", 20)
+                })))
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(BrowseItem("1", "讨论", kind = BrowseKind.Text)))
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                actions += action.name
+                return BrowseActionResult("", refresh = false)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("topic", mapOf("id" to "7"), { route, args -> destinations += route to args },
+                    api, currentMid = 42L, dataSource = source, showTopBar = false)
+            }
+        }
+        compose.onNodeWithText("发起用户").performClick()
+        compose.runOnIdle { assertEquals("member" to mapOf("mid" to "91"), destinations.single()) }
+        compose.onNodeWithText("一段说明").assertIsDisplayed()
+        compose.onNodeWithText("1.2万浏览 · 12讨论").assertIsDisplayed()
+        compose.onNodeWithContentDescription("分享").assertIsDisplayed()
+        compose.onNodeWithContentDescription("点赞").performClick()
+        compose.onNodeWithContentDescription("取消点赞").assertIsSelected()
+        compose.onNodeWithText("10").assertIsDisplayed()
+        compose.onNodeWithContentDescription("收藏").performClick()
+        compose.onNodeWithText("21").assertIsDisplayed()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("取消收藏").performClick()
+        compose.onNodeWithText("20").assertIsDisplayed()
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("举报").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("likeTopic", "favoriteTopic", "favoriteTopic"), actions)
+            assertEquals("webview", destinations.last().first)
+            assertEquals("true", destinations.last().second["inApp"])
+        }
+        compose.onNodeWithText("参与话题").performClick()
+        compose.runOnIdle {
+            assertEquals("dynamicEditor" to mapOf("topicId" to "7", "topicName" to "新话题"), destinations.last())
+        }
+    }
+
     @Test fun topicSortRevealsLateHeaderAndReturnsOnlyAsFarAsThePinnedRow() {
         val list = LazyListState()
         val top = CompletableDeferred<Unit>()
@@ -186,6 +240,7 @@ class BrowseNavigationTest {
         compose.onNodeWithText("迟到的话题").assertIsDisplayed()
         compose.onNodeWithText("排序2 第0 条").assertIsDisplayed()
         compose.runOnIdle { list.requestScrollToItem(25) }
+        compose.onNodeWithText("迟到的话题").assertIsDisplayed()
         compose.onNodeWithText("热门").assertIsDisplayed().performClick()
         compose.onNodeWithText("排序7 第0 条").assertIsDisplayed()
         compose.runOnIdle {
