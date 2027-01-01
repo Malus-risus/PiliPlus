@@ -210,6 +210,8 @@ class MediaQueueTest {
                 assertEquals(loaded.entries, model.state.value?.entries)
                 model.retire()
                 model.remove(entry)
+                active.set(true)
+                model.remove(entry)
                 model.addLater(entry)
                 model.load(reverse = true)
                 assertNull(model.state.value)

@@ -23,6 +23,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -40,6 +41,9 @@ class FavoriteQueueOwnerTest {
 
     @Test fun staleFavoriteConfirmationCannotRemoveBeforeRecomposition() =
         checkQueue(Change.SWITCH, confirmBeforeFrame = true)
+
+    @Test fun staleFavoriteConfirmationCannotRemoveWithRenewedCredentialsBeforeRecomposition() =
+        checkQueue(Change.RENEW, confirmBeforeFrame = true)
 
     private fun checkQueue(change: Change, confirmBeforeFrame: Boolean = false) = runBlocking {
         val requests = CopyOnWriteArrayList<String>()
@@ -146,7 +150,10 @@ class FavoriteQueueOwnerTest {
                     assertEquals(emptyList<String>(), unexpected.toList())
                     return@withIsolatedAppGraph
                 }
-                val staleConfirm = checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                // Compose click actions require an attached node. Deliver the late click before redraw.
+                val staleConfirm = if (confirmBeforeFrame) {
+                    checkNotNull(confirm.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+                } else null
                 val ownerA = checkNotNull(graph.sessions.accountFor(AccountRole.MAIN)).roleKey
 
                 if (confirmBeforeFrame) compose.mainClock.autoAdvance = false
@@ -157,7 +164,7 @@ class FavoriteQueueOwnerTest {
                         graph.sessions.selectTemporarily("200", AccountRole.MAIN)
                     }
                     assertNotEquals(ownerA, graph.sessions.accountFor(AccountRole.MAIN)?.roleKey)
-                    if (confirmBeforeFrame) compose.runOnUiThread { staleConfirm() }
+                    if (staleConfirm != null) compose.runOnUiThread { assertTrue(staleConfirm()) }
                 } finally {
                     if (confirmBeforeFrame) compose.mainClock.autoAdvance = true
                 }
@@ -170,14 +177,13 @@ class FavoriteQueueOwnerTest {
                 confirm.assertDoesNotExist()
                 compose.onNodeWithText("收藏夹-a").assertDoesNotExist()
                 await("BV11")
-                compose.runOnUiThread { staleConfirm() }
                 assertEquals(listOf("a:favorite", "a:queue"), requests.toList())
                 assertEquals(emptyList<String>(), writes.toList())
                 if (change == Change.SWITCH) {
                     graph.sessions.selectTemporarily("100", AccountRole.MAIN)
                     await("BV11")
                     compose.onNodeWithText("收藏夹-a").assertDoesNotExist()
-                    compose.runOnUiThread { staleConfirm() }
+                    confirm.assertDoesNotExist()
                 }
                 compose.waitForIdle()
                 assertEquals(listOf("a:favorite", "a:queue"), requests.toList())
