@@ -93,7 +93,10 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
                 loadProfile(readCache = true)
                 tabs.forEach { load(it) }
             }
-        } else if (old?.historyRoleKey != next.historyRoleKey && main != null && MineTab.HISTORY in tabs) {
+        } else if (main != null && old?.main?.credentialRevision != main.credentialRevision) {
+            loadProfile()
+        }
+        if (!changedMain && old?.historyRoleKey != next.historyRoleKey && main != null && MineTab.HISTORY in tabs) {
             mutable.update { it.copy(sections = it.sections - MineTab.HISTORY) }
             load(MineTab.HISTORY)
         }
@@ -116,7 +119,7 @@ internal class MineViewModel(private val repository: MineRepository) : ViewModel
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                messages.trySend(error.message ?: "请求失败")
+                if (owner.isCurrent()) messages.trySend(error.message ?: "请求失败")
             }
             if (!owner.isCurrent()) return@launch
             try {

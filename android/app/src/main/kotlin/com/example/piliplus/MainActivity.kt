@@ -943,7 +943,7 @@ private fun AppDestination(
         }
         "editProfile" -> if (main != null && !route.expiredForMain(main.roleKey)) {
             val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
-            val owner = remember(graph, route) { graph.mine.bindProfile(main) } ?: return
+            val owner = remember(graph, route, main.credentialRevision) { graph.mine.bindProfile(main) } ?: return
             val editor = remember(owner) { graph.mine.profileEditorRepository(owner) }
             EditProfileScreen(
                 editor, onBack, expectedMid = main.mid, onNotice = feedback::showNotice,
@@ -1028,6 +1028,7 @@ private fun AppDestination(
                     operationScope = graph.operationScope,
                     cookieHeader = graph.sessions::cookieHeader,
                     webViewCookies = { graph.sessions.webViewCookies() },
+                    webViewSession = main?.let { it.roleKey to it.credentialRevision },
                     wbiQuery = { graph.api.signWbi(it) },
                     repository = graph.repository,
                     settings = graph.settings,

@@ -18,6 +18,7 @@ import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.SessionRepository
 import com.example.piliplus.core.data.SettingsRepository
+import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
@@ -30,6 +31,8 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -499,6 +502,171 @@ class LegacyAccountResetTest {
                 assertFalse("expires_in" in sessions.exportAccounts())
             }
         }
+    }
+
+    @Test fun startupStoresAbsoluteExpiryAndOnlyCommitsConfirmedRefreshBelowFiveDays() = runBlocking {
+        withFixture { fixture ->
+            val now = 1_700_000_000L
+            val fiveDays = 5 * 86_400
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(startupAccounts)
+                sessions.checkStartupRefresh(now, infoSeconds = fiveDays)
+                sessions.assertStartupVideo("video", now + fiveDays)
+            }
+            fixture.open { sessions, _, _ ->
+                sessions.assertStartupVideo("video", now + fiveDays)
+                sessions.checkStartupRefresh(now + 1) { false }
+                sessions.assertStartupVideo("video", now + fiveDays)
+            }
+            fixture.open { sessions, _, _ ->
+                sessions.assertStartupVideo("video", now + fiveDays)
+                sessions.checkStartupRefresh(now + 1) { true }
+                sessions.assertStartupVideo("renewed", now + 1 + 864_000)
+            }
+            fixture.open { sessions, _, _ -> sessions.assertStartupVideo("renewed", now + 1 + 864_000) }
+        }
+    }
+
+    @Test fun startupCanRenewAnExpiredAccountWithoutExposingItToOrdinaryRequests() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(startupAccounts)
+                sessions.sessionFor(AccountRole.VIDEO).onAuthenticationExpired()
+                withTimeout(10_000) {
+                    sessions.accounts.first { accounts -> accounts.any { it.mid == 200L && it.needsLogin } }
+                }
+                assertNull(sessions.sessionFor(AccountRole.VIDEO).accessKey)
+                val main = sessions.accountFor(AccountRole.MAIN)
+                val cookies = sessions.webViewCookies()
+                sessions.checkStartupRefresh(1_700_000_000L, infoSeconds = 60) { true }
+                assertEquals(main, sessions.accountFor(AccountRole.MAIN))
+                assertTrue(cookies == sessions.webViewCookies())
+                assertFalse(requireNotNull(sessions.accountFor(AccountRole.VIDEO)).needsLogin)
+                sessions.assertStartupVideo("renewed", 1_700_864_000L)
+            }
+        }
+    }
+
+    @Test fun lateProfileFailureCannotRemoveTheRefreshedMainOrItsCache() = runBlocking {
+        withFixture { fixture ->
+            val profile = """{"mid":200,"name":"保留","face":""}"""
+            fixture.openStores { sessions, history, _ ->
+                sessions.importAccounts(startupAccounts)
+                sessions.select("200")
+                val pending = history.bindProfile(200)
+                val main = requireNotNull(sessions.accountFor(AccountRole.MAIN))
+                val page = sessions.requestsWhileRole(AccountRole.MAIN, main.roleKey)
+                val cookies = sessions.webViewCookies()
+                pending.save(profile)
+                assertEquals(profile, pending.read())
+                sessions.checkStartupRefresh(1_700_000_000L, infoSeconds = 60) { true }
+                val renewed = requireNotNull(sessions.accountFor(AccountRole.MAIN))
+                assertEquals(main.roleKey, renewed.roleKey)
+                assertEquals(main.credentialRevision + 1, renewed.credentialRevision)
+                assertTrue(cookies != sessions.webViewCookies())
+                assertTrue(page.accessKey != null && page.accessKey == sessions.sessionFor(AccountRole.MAIN).accessKey)
+                assertFalse(pending.isCurrent())
+                pending.session.onAuthenticationExpired()
+                sessions.removeBoundAccounts(listOf(pending.session), AccountRole.MAIN)
+                pending.save("{}")
+                assertEquals(profile, history.bindProfile(200).read())
+            }
+            fixture.openStores { sessions, history, _ ->
+                val current = history.bindProfile(200)
+                assertEquals(profile, current.read())
+                sessions.removeBoundAccounts(listOf(current.session), AccountRole.MAIN)
+                assertFalse(current.isCurrent())
+                assertTrue(sessions.accounts.value.none { it.mid == 200L })
+                sessions.importAccounts(backup(200, "fresh", 0))
+                assertNull(history.bindProfile(200).read())
+            }
+        }
+    }
+
+    @Test fun pendingStartupConfirmationCannotOverwriteSameUidRestoredAfterReset() = runBlocking {
+        withFixture { fixture ->
+            fixture.open { sessions, _, _ ->
+                sessions.importAccounts(startupAccounts)
+                val now = 1_700_000_000L
+                val confirming = CompletableDeferred<Unit>()
+                val release = CountDownLatch(1)
+                withTimeout(15_000) {
+                    val pending = async(Dispatchers.IO) {
+                        sessions.checkStartupRefresh(now, infoSeconds = 60) {
+                            confirming.complete(Unit)
+                            release.await(20, TimeUnit.SECONDS)
+                        }
+                    }
+                    try {
+                        confirming.await()
+                        sessions.assertStartupVideo("video", now + 60)
+                        sessions.resetAccounts()
+                        sessions.importAccounts(startupAccounts)
+                        assertFalse(pending.isCompleted)
+                    } finally {
+                        release.countDown()
+                    }
+                    pending.await()
+                }
+                sessions.assertStartupVideo("video", null)
+            }
+            fixture.open { sessions, _, _ -> sessions.assertStartupVideo("video", null) }
+        }
+    }
+
+    private fun SessionRepository.assertStartupVideo(marker: String, expiry: Long?) {
+        val video = Json.parseToJsonElement(exportAccounts()).jsonObject.getValue("200").jsonObject
+        assertTrue(video["expires_in"] == expiry?.let { JsonPrimitive(it) })
+        assertTrue(video["accessKey"] == JsonPrimitive("$marker-key"))
+        assertTrue(video["refresh"] == JsonPrimitive("$marker-refresh"))
+        assertTrue(video.getValue("cookies").jsonObject["SESSDATA"] == JsonPrimitive(marker))
+        assertTrue(sessionFor(AccountRole.MAIN).accessKey == "main-key")
+    }
+
+    private suspend fun SessionRepository.checkStartupRefresh(
+        now: Long,
+        infoSeconds: Int? = null,
+        confirm: (() -> Boolean)? = null,
+    ) {
+        val paths = buildList {
+            if (infoSeconds != null) add("/info")
+            if (confirm != null) addAll(listOf("/refresh_token", "/confirm/refresh"))
+        }
+        val calls = AtomicInteger()
+        val invalid = AtomicBoolean()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val url = request.url
+            val path = paths.getOrNull(calls.getAndIncrement())
+            val info = path == "/info"
+            val unsigned = url.queryParameterNames.filterNot { it in setOf("appkey", "ts", "sign") }
+                .associateWith(url::queryParameter)
+            if (AppSigner.sign(unsigned, now) != url.queryParameterNames.associateWith(url::queryParameter) ||
+                (!info && request.body?.contentLength() != 0L)) invalid.set(true)
+            val confirming = path == "/confirm/refresh"
+            if (path == null || !url.encodedPath.endsWith(path) ||
+                request.method != (if (info) "GET" else "POST") ||
+                url.queryParameter("access_key") != "video-key" ||
+                url.queryParameter("refresh_token") != (if (info) null else "video-refresh") ||
+                url.queryParameter("mid") != (if (confirming) "200" else null) ||
+                url.queryParameter("session") != (if (confirming) "renewed" else null)
+            ) {
+                invalid.set(true)
+                throw IOException("Unexpected startup refresh request")
+            }
+            val body = when (path) {
+                "/info" -> """{"code":0,"data":{"expires_in":$infoSeconds}}"""
+                "/refresh_token" -> """{"code":0,"data":{"status":0,
+                    "cookie_info":{"cookies":[{"name":"SESSDATA","value":"renewed"},{"name":"DedeUserID","value":"200"}]},
+                    "token_info":{"mid":200,"access_token":"renewed-key","refresh_token":"renewed-refresh","expires_in":864000}}}"""
+                else -> if (confirm!!()) """{"code":0}""" else """{"code":-1,"message":"rejected"}"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(body.toResponseBody()).build()
+        }.build()
+        refreshStoredAccounts(client) { now }
+        assertFalse("Unexpected startup refresh method, path or parameters", invalid.get())
+        assertEquals(paths.size, calls.get())
     }
 
     @Test fun invalidAccountBatchAndConflictingLoginKeepTheOldIdentityAcrossReopen() = runBlocking {
@@ -995,6 +1163,11 @@ class LegacyAccountResetTest {
 
     private companion object {
         const val URL = "https://api.bilibili.com/"
+
+        val startupAccounts = """{
+            "100":{"cookies":{"SESSDATA":"main"},"accessKey":"main-key","refresh":"main-refresh","type":[0],"expires_in":4102444800},
+            "200":{"cookies":{"SESSDATA":"video"},"accessKey":"video-key","refresh":"video-refresh","type":[3]}
+        }"""
 
         val mixedBackup = """{
             "100":{"cookies":{"SESSDATA":"stale"},"type":[0]},

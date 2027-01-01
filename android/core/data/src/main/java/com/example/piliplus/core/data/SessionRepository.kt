@@ -13,6 +13,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.piliplus.core.network.AnonymousSession
+import com.example.piliplus.core.network.AppSigner
+import com.example.piliplus.core.network.BiliApiClient
+import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.NetworkSession
 import java.io.IOException
 import java.security.KeyStore
@@ -27,6 +30,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,12 +52,14 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
 
 private val Context.piliSessions by preferencesDataStore("pili_sessions")
 internal const val PROFILE_CLEANUP_ERROR = "账号资料缓存清理失败"
@@ -76,6 +82,7 @@ data class Account(
     // A role assignment also ends when switching away and back without replacing credentials.
     val roleKey: String = sessionKey,
     val expiresIn: Long? = null,
+    val credentialRevision: Long = 0,
 )
 
 /** Binds an explicit import to the accounts and role choices at confirmation. */
@@ -202,12 +209,14 @@ class SessionRepository(
     private val lock = Any()
     internal class AccountToken {
         val sessionKey = java.util.UUID.randomUUID().toString()
+        var credentialRevision = 0L
         var deleted = false
         var deletionRevision = 0L
     }
     private interface AccountBinding : NetworkSession {
         val accountId: String
         val token: AccountToken
+        val credentialRevision: Long
     }
     private data class TokenSnapshot(
         val token: AccountToken,
@@ -370,8 +379,9 @@ class SessionRepository(
         return object : AccountBinding {
             override val accountId = id
             override val token = generation
+            override val credentialRevision = token.credentialRevision
             private val cookies = bound.cookies.mapNotNull(::restoreCookie)
-            private fun active() = synchronized(lock) { currentRole() && isActiveLocked(id, token) }
+            private fun active() = synchronized(lock) { currentRole() && bindingMatchesLocked(this, null) }
             override val csrf: String?
                 get() = if (active()) cookies.firstOrNull { it.name == "bili_jct" }?.value else null
             override val accessKey: String?
@@ -391,7 +401,7 @@ class SessionRepository(
                     if (!active()) return@launch
                     try {
                         update(expectedAccountId = id, expectedToken = token) { current ->
-                            if (!currentRole()) return@update current
+                            if (!active()) return@update current
                             current.copy(accounts = current.accounts.map { account ->
                                 if (account.id != id) account else account.copy(
                                     cookies = mergeCookies(
@@ -408,7 +418,94 @@ class SessionRepository(
                     }
                 }
             }
-            override fun onAuthenticationExpired() { markExpired(id, token, currentRole) }
+            override fun onAuthenticationExpired() { markExpired(id, token, ::active) }
+        }
+    }
+
+    suspend fun refreshStoredAccounts(client: OkHttpClient, nowSeconds: () -> Long = { System.currentTimeMillis() / 1000 }) {
+        initialized.await()
+        val accounts = synchronized(lock) {
+            state.accounts.mapNotNull { account ->
+                // Only the refresh flow can try credentials previously rejected by a normal request.
+                val binding = bindAccount(account.copy(needsLogin = false)) as? AccountBinding ?: return@mapNotNull null
+                account to binding
+            }
+        }
+        coroutineScope {
+            for ((account, binding) in accounts) launch {
+                try {
+                    refreshAccount(account, binding, client, nowSeconds)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // An unavailable account must not prevent startup or another account's refresh.
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshAccount(
+        account: StoredAccount, binding: AccountBinding, client: OkHttpClient, now: () -> Long,
+    ) {
+        val id = account.id
+        fun current() = synchronized(lock) { bindingMatchesLocked(binding, null) }
+        if (!current()) return
+        // Keep response cookies out of the live jar until confirmation. Signed POSTs have an empty body.
+        val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession = this
+            override fun cookieHeader(url: String) = binding.cookieHeader(url)
+        }
+        val api = BiliApiClient(session, client.newBuilder().followRedirects(false).build())
+        val params = mutableMapOf("access_key" to account.accessKey)
+        fun signed() = AppSigner.sign(params, now())
+        fun lifetime(data: JsonObject): Long {
+            val seconds = data.getValue("expires_in").jsonPrimitive
+            require(!seconds.isString)
+            return seconds.content.toLong()
+        }
+        val expiry = account.expiresIn ?: run {
+            val info = api.get(BiliEndpoints.oauthInfo, signed())
+            val deadline = Math.addExact(now(), lifetime(info))
+            update(refreshBinding = binding) { current ->
+                current.copy(accounts = current.accounts.map { if (it.id == id) it.copy(expiresIn = deadline) else it })
+            }
+            deadline
+        }
+        if (expiry >= now() + 5 * 86_400 || !current()) return
+        params["refresh_token"] = account.refresh
+        val result = api.post(BiliEndpoints.refreshToken, query = signed())
+        if (result["status"] != JsonPrimitive(0)) return
+        val info = result.getValue("token_info").jsonObject
+        fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.let {
+            require(it.isString && it.content.isNotBlank())
+            it.content
+        }
+        val access = info.text("access_token")
+        val refresh = info.text("refresh_token")
+        val seconds = lifetime(info)
+        val cookies = result.getValue("cookie_info").jsonObject.getValue("cookies").jsonArray.mapNotNull {
+            val cookie = it.jsonObject
+            when (val name = cookie.text("name")) {
+                "SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid" -> backupCookie(name, cookie.text("value"))
+                else -> null
+            }
+        }
+        cookies.verifiedMid(id)
+        if ("mid" in info) require(accountMid(info.getValue("mid").jsonPrimitive.content) == account.mid)
+        params["mid"] = id
+        params["session"] = cookies.single { it.name == "SESSDATA" }.value
+        if (!current()) return
+        api.post(BiliEndpoints.confirmRefresh, query = signed())
+        val confirmed = now()
+        val received = cookies + backupCookie("b_nut", confirmed.toString())
+        update(refreshBinding = binding, confirmedRefresh = true) { current ->
+            current.copy(accounts = current.accounts.map {
+                if (it.id != id) it else it.copy(
+                    accessKey = access, refresh = refresh, expiresIn = Math.addExact(confirmed, seconds),
+                    cookies = mergeCookies(it.cookies.mapNotNull(::restoreCookie), received).map(::encodeCookie),
+                    needsLogin = false,
+                )
+            })
         }
     }
 
@@ -578,6 +675,7 @@ class SessionRepository(
 
     private fun bindingMatchesLocked(binding: AccountBinding, role: AccountRole?) =
         isActiveLocked(binding.accountId, binding.token) &&
+            binding.token.credentialRevision == binding.credentialRevision &&
             (role == null || effectiveRoleIdLocked(role) == binding.accountId)
 
     private fun beginRemovalLocked(targets: Set<String>): Boolean {
@@ -705,7 +803,8 @@ class SessionRepository(
     }
 
     fun webViewCookies(role: AccountRole = AccountRole.MAIN): List<String> = synchronized(lock) {
-        state.accounts.firstOrNull { it.id == state.roles[role] }?.cookies.orEmpty()
+        val id = accountFor(role)?.takeUnless { it.needsLogin }?.id ?: return emptyList()
+        state.accounts.firstOrNull { it.id == id }?.cookies.orEmpty()
             .mapNotNull(::restoreCookie).map(Cookie::toString)
     }
 
@@ -951,6 +1050,7 @@ class SessionRepository(
                 account.needsLogin,
                 accountTokens.getValue(account.id).sessionKey,
                 expiresIn = account.expiresIn,
+                credentialRevision = accountTokens.getValue(account.id).credentialRevision,
             )
         }
         _accounts.value = publicAccounts
@@ -1005,10 +1105,13 @@ class SessionRepository(
         clearTemporaryRoles: Set<AccountRole> = emptySet(),
         expectedAccountId: String? = null,
         expectedToken: AccountToken? = null,
+        refreshBinding: AccountBinding? = null,
+        confirmedRefresh: Boolean = false,
         expectedResetGeneration: Any? = null,
         transform: suspend (StoredSessions) -> StoredSessions,
     ): List<Account> = mutex.withLock {
         val snapshot = synchronized(lock) {
+            if (refreshBinding != null && !bindingMatchesLocked(refreshBinding, null)) return@withLock _accounts.value
             if (expectedToken != null &&
                 (expectedAccountId == null || !isActiveLocked(expectedAccountId, expectedToken))) {
                 return@withLock _accounts.value
@@ -1016,7 +1119,8 @@ class SessionRepository(
             commitSnapshotLocked(expectedResetGeneration)
         }
         commitLocked(snapshot, recoverUnreadStorage, renewedAccountIds, publishMainSelection,
-            clearTemporaryRoles = clearTemporaryRoles, changedAccountId = expectedAccountId, transform = transform)
+            clearTemporaryRoles = clearTemporaryRoles, changedAccountId = refreshBinding?.accountId ?: expectedAccountId,
+            confirmedRefresh = confirmedRefresh, transform = transform)
     }
 
     private suspend fun commitLocked(
@@ -1027,6 +1131,7 @@ class SessionRepository(
         clearTemporaryRoles: Set<AccountRole> = emptySet(),
         roleImportSnapshot: AccountRoleImportSnapshot? = null,
         changedAccountId: String? = null,
+        confirmedRefresh: Boolean = false,
         transform: suspend (StoredSessions) -> StoredSessions,
     ): List<Account> {
         currentCoroutineContext().ensureActive()
@@ -1091,6 +1196,10 @@ class SessionRepository(
                 (AccountRole.entries.filterTo(mutableSetOf()) { state.roles[it] != nextState.roles[it] } + clearTemporaryRoles)
                     .forEach { role ->
                     persistedRoleRevisions[role] = persistedRoleRevisions.getValue(role) + 1
+                }
+                // Retire in-flight credential callbacks without changing the owner of open pages.
+                if (confirmedRefresh && changedAccountId != null) {
+                    committedTokens[changedAccountId]?.let { it.credentialRevision++ }
                 }
                 state = nextState
                 clearTemporaryRoles.forEach(temporaryRoles::remove)

@@ -75,10 +75,12 @@ class EditProfileTest {
         ))
     }
 
+    private fun Fixture.editor() = ProfileEditor(repository) { mid, name, face ->
+        identities += "$mid:$name:$face"
+    }
+
     private fun viewModel(fixture: Fixture, expectedMid: Long? = 42L) =
-        EditProfileViewModel(fixture.repository, expectedMid) { mid, name, face ->
-            fixture.identities += "$mid:$name:$face"
-        }
+        EditProfileViewModel(fixture.editor(), expectedMid)
 
     private suspend fun EditProfileViewModel.awaitRequests() = withTimeout(2_000) {
         viewModelScope.coroutineContext.job.children.toList().joinAll()
@@ -242,6 +244,25 @@ class EditProfileTest {
         model.awaitRequests()
         assertEquals("新昵称", model.state.value.profile?.name)
         assertTrue(fixture.identities.isEmpty())
+    }
+
+    @Test fun renewedCredentialsKeepTheDraftAndChargeTheNewBindingOnlyOnce() = runBlocking {
+        val first = Fixture("""{"code":0,"data":{"mid":42,"name":"Bob","face":"//a/b.jpg","coins":6}}""")
+        val model = viewModel(first)
+        model.awaitRequests()
+        model.openNickname()
+        model.updateDraft("新昵称")
+        val draft = model.state.value.dialog
+        val renewed = Fixture("""{"code":0}""")
+        model.bind(renewed.editor())
+        assertEquals(draft, model.state.value.dialog)
+        repeat(2) { model.confirmEdit() }
+        model.awaitRequests()
+        assertEquals(1, first.requests.size)
+        assertEquals("新昵称", form(renewed.requests.single())["uname"])
+        assertEquals(0.0, requireNotNull(model.state.value.profile).coins, 0.0)
+        assertEquals(1, first.identities.size)
+        assertTrue(renewed.identities.single().contains("新昵称"))
     }
 
     @Test fun nicknameCostsSixCoinsOnlyAfterSuccessAndRechecksTheRemainingBalance() = runBlocking {

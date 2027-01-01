@@ -34,6 +34,7 @@ fun ToolsScreen(
     operationScope: CoroutineScope,
     cookieHeader: (String) -> String? = { null },
     webViewCookies: (() -> List<String>)? = null,
+    webViewSession: Pair<String, Long>? = null,
     wbiQuery: (suspend (Map<String, String>) -> Map<String, String>)? = null,
     repository: com.example.piliplus.core.network.BiliRepository? = null,
     settings: com.example.piliplus.core.data.SettingsRepository? = null,
@@ -42,7 +43,7 @@ fun ToolsScreen(
     val context = LocalContext.current.applicationContext
     val logs = viewModel<ToolLogsViewModel> { ToolLogsViewModel(context, settings) }
     when (route.substringBefore('?')) {
-        "/webview" -> BrowserScreen(args, navigate, webViewCookies)
+        "/webview" -> BrowserScreen(args, navigate, webViewCookies, webViewSession)
         "/musicDetail" -> MusicScreen(args["musicId"].orEmpty(), repository, settings, navigate, onBack)
         "/dlna" -> DlnaScreen(args, repository, settings, onBack)
         "/sponsorBlock" -> SponsorBlockScreen(args, navigate)

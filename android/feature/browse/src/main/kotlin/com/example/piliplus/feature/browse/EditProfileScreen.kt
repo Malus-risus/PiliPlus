@@ -41,6 +41,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -55,7 +56,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -180,12 +180,17 @@ internal data class EditProfileState(
     val dialog: EditProfileDialog? = null,
 )
 
+internal class ProfileEditor(
+    val repository: BiliRepository,
+    val onIdentity: suspend (Long, String, String) -> Unit,
+) {
+    val csrf = repository.api.session.csrf
+}
+
 internal class EditProfileViewModel(
-    private val repository: BiliRepository,
+    private var editor: ProfileEditor,
     private val expectedMid: Long?,
-    private val onIdentity: suspend (Long, String, String) -> Unit = { _, _, _ -> },
 ) : ViewModel() {
-    private val initialCsrf = repository.api.session.csrf
     private val renaming = AtomicBoolean()
     private val mutable = MutableStateFlow(EditProfileState())
     val state = mutable.asStateFlow()
@@ -196,26 +201,36 @@ internal class EditProfileViewModel(
         load()
     }
 
+    fun bind(next: ProfileEditor) {
+        if (editor === next) return
+        editor = next
+        // Only restart an unfinished read. Keep drafts and never replay a paid edit.
+        if (mutable.value.profile == null) load()
+    }
+
     fun load() {
         mutable.value = EditProfileState()
+        val request = editor
         viewModelScope.launch {
             try {
                 check(expectedMid != null && expectedMid > 0) { "账号未登录" }
-                val data = repository.api.get(
+                val data = request.repository.api.get(
                     path = "${BiliHttp.appBaseUrl}/x/v2/account/myinfo",
                     parameters = editProfileMyInfoParameters(),
                     appSigned = true,
                 )
+                if (request !== editor) return@launch
                 val profile = parseEditProfile(data)
                 if (profile.mid != expectedMid) {
                     mutable.value = EditProfileState(loading = false, error = "用户信息异常")
                     return@launch
                 }
                 mutable.update { it.copy(loading = false, error = null, profile = profile) }
-                syncIdentity(profile)
+                request.syncIdentity(profile)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (request !== editor) return@launch
                 mutable.update {
                     it.copy(loading = false, error = failure.message ?: "加载失败")
                 }
@@ -262,7 +277,7 @@ internal class EditProfileViewModel(
         mutable.update { it.copy(dialog = null) }
     }
 
-    private suspend fun syncIdentity(profile: EditProfileData) {
+    private suspend fun ProfileEditor.syncIdentity(profile: EditProfileData) {
         if (profile.name.isBlank() || profile.face.isBlank()) return
         try {
             onIdentity(profile.mid, profile.name, profile.face)
@@ -280,11 +295,12 @@ internal class EditProfileViewModel(
                 val bytes = withContext(Dispatchers.IO) { file.readBytes() }
                 check(bytes.isNotEmpty()) { "无法读取图片" }
                 if (mutable.value.profile == null) return@launch
-                repository.api.upload(
+                val request = editor
+                request.repository.api.upload(
                     path = "/x/member/web/face/update",
                     bytes = bytes, fileName = file.name, fieldName = "face",
                     parameters = mapOf("dopost" to "save", "DisplayRank" to "10000"),
-                    expectedQueryCsrf = initialCsrf.orEmpty(),
+                    expectedQueryCsrf = request.csrf.orEmpty(),
                 )
                 notice("修改成功")
                 delay(500)
@@ -331,7 +347,8 @@ internal class EditProfileViewModel(
 
     private fun update(type: EditProfileType, value: String, submitted: EditProfileDialog.TextEdit? = null) {
         if (mutable.value.profile == null) return
-        val accessKey = repository.api.session.accessKey?.takeIf(String::isNotBlank)
+        val request = editor
+        val accessKey = request.repository.api.session.accessKey?.takeIf(String::isNotBlank)
         if (accessKey == null) {
             notice("请退出账号后重新登录")
             return
@@ -340,7 +357,7 @@ internal class EditProfileViewModel(
         if (type == EditProfileType.UNAME && !renaming.compareAndSet(false, true)) return
         viewModelScope.launch {
             try {
-                repository.api.post(
+                request.repository.api.post(
                     path = type.path,
                     parameters = editProfileUpdateParameters(type, value, accessKey),
                     appSigned = true,
@@ -362,7 +379,7 @@ internal class EditProfileViewModel(
                     )
                 }
                 notice("修改成功")
-                if (type == EditProfileType.UNAME) mutable.value.profile?.let { syncIdentity(it) }
+                if (type == EditProfileType.UNAME) mutable.value.profile?.let { request.syncIdentity(it) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -375,18 +392,6 @@ internal class EditProfileViewModel(
 
     private fun notice(message: String) {
         noticeChannel.trySend(message)
-    }
-
-    class Factory(
-        private val repository: BiliRepository,
-        private val expectedMid: Long?,
-        private val onIdentity: suspend (Long, String, String) -> Unit,
-    ) : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass.isAssignableFrom(EditProfileViewModel::class.java))
-            return EditProfileViewModel(repository, expectedMid, onIdentity) as T
-        }
     }
 }
 
@@ -401,10 +406,9 @@ fun EditProfileScreen(
     onNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val factory = remember(repository, expectedMid) {
-        EditProfileViewModel.Factory(repository, expectedMid, onIdentity)
-    }
-    val model: EditProfileViewModel = viewModel(factory = factory)
+    val editor = remember(repository, onIdentity) { ProfileEditor(repository, onIdentity) }
+    val model: EditProfileViewModel = viewModel { EditProfileViewModel(editor, expectedMid) }
+    SideEffect { model.bind(editor) }
     val state by model.state.collectAsStateWithLifecycle()
     val notice by rememberUpdatedState(onNotice)
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)

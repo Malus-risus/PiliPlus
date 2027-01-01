@@ -69,7 +69,10 @@ import org.json.JSONObject
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
 @Composable
-internal fun BrowserScreen(args: Map<String, String>, navigate: (String, Map<String, String>) -> Unit, webViewCookies: (() -> List<String>)?) {
+internal fun BrowserScreen(
+    args: Map<String, String>, navigate: (String, Map<String, String>) -> Unit,
+    webViewCookies: (() -> List<String>)?, webViewSession: Pair<String, Long>?,
+) {
     val context = LocalContext.current
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     val navigateLatest by rememberUpdatedState(navigate)
@@ -97,6 +100,18 @@ internal fun BrowserScreen(args: Map<String, String>, navigate: (String, Map<Str
         }
         supplier().forEach { cookies.setCookie("https://www.bilibili.com", it) }
         cookies.flush()
+    }
+    var syncedSession by remember { mutableStateOf(webViewSession) }
+    LaunchedEffect(webViewSession) {
+        if (syncedSession != webViewSession && view != null) {
+            try {
+                synchronizeCookies()
+            } catch (_: RuntimeException) {
+                // The page stays open and the existing manual sync action can retry.
+                return@LaunchedEffect
+            }
+        }
+        syncedSession = webViewSession
     }
     fun launchExternal(url: String) {
         runCatching {

@@ -19,6 +19,7 @@ import com.example.piliplus.feature.player.PlaybackProgressStore
 import com.example.piliplus.feature.player.VideoDanmakuRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +53,9 @@ class PiliPlusApplication : Application() {
                     created.history,
                 ).migrate()
                 created.settings.initializeDynamicColor(this@PiliPlusApplication)
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    created.sessions.refreshStoredAccounts(created.api.httpClient)
+                }
                 created.observeHistoryPause()
                 _graph.value = created
             } catch (error: CancellationException) {
