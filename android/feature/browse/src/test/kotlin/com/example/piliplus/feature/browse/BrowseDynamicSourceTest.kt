@@ -692,6 +692,19 @@ class BrowseDynamicSourceTest {
             json(fixture.requests.last())["web_repost_src"])
     }
 
+    @Test fun audioSharePreservesSpacesAndPublishesOnlyTheAudioResource() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"dyn_id":"789"}}""")
+        fixture.source.shareVideo(42L, 300L, 256, ReplyDraft().insert(" 前 后 "), commentAid = null,
+            onPublished = { assertEquals("789", it.getOrThrow()) }, onCommentFailure = { throw it })
+        val request = fixture.requests.single()
+        assertEquals(BiliEndpoints.createDynamic, request.url.encodedPath)
+        val body = json(request)
+        assertEquals(Json.parseToJsonElement("""{"revs_id":{"dyn_type":256,"rid":300}}"""), body["web_repost_src"])
+        val dyn = body.obj("dyn_req")
+        assertTrue(dyn.str("upload_id").startsWith("0_"))
+        assertEquals(" 前 后 ", dyn.obj("content").list("contents").single().str("raw_text"))
+    }
+
     @Test fun videoShareUsesRichContentAndCommentsOnTheAidWithTypeOneForUgcAndPgc() = runBlocking {
         for ((rid, type) in listOf(100L to 8, 321L to 4097)) {
             val fixture = Fixture(routeCommentAsGuest = true, responseFor = { request ->

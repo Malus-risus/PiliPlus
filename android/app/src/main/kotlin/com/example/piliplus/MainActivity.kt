@@ -122,6 +122,7 @@ import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.LiveRoomScreen
 import com.example.piliplus.feature.player.SeasonAccounts
 import com.example.piliplus.feature.player.PlayerPreferences
+import com.example.piliplus.feature.player.VideoDynamicShare
 import com.example.piliplus.feature.player.VideoScreen
 import com.example.piliplus.feature.settings.AboutScreen
 import com.example.piliplus.feature.settings.BarSettingScreen
@@ -657,6 +658,14 @@ private fun AppDestination(
             autoPlay = preferences.autoPlay,
         )
     }
+    val shareToDynamic: @Composable (VideoDynamicShare, () -> Unit) -> Unit = { content, dismiss ->
+        if (main != null) {
+            val shareRepository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
+            VideoDynamicShareSheet(shareRepository, main.mid, content.rid, content.dynType, content.picture,
+                content.title, content.author, content.authorMid, content.commentAid, navigate,
+                publications, feedback, dismiss)
+        }
+    }
     val args = route.arguments
     when (route.name) {
         "home" -> HomeRootScreen(
@@ -814,14 +823,7 @@ private fun AppDestination(
                 apiWhileMain = { mainApi(checkNotNull(it)) },
                 folderOwner = folderOwner,
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
-                shareToDynamic = { content, dismiss ->
-                    if (main != null) {
-                        val shareRepository = remember(graph, replyRoleKey) { graph.replyRepository(replyRoleKey) }
-                        VideoDynamicShareSheet(shareRepository, main.mid, content.rid, content.dynType, content.picture,
-                            content.title, content.author, content.authorMid, content.commentAid, navigate,
-                            publications, feedback, dismiss)
-                    }
-                },
+                shareToDynamic = shareToDynamic,
                 courseImage = { url, modifier, avatar -> MineImage(url, images, modifier, avatar) },
                 onCreateFavoriteFolder = { navigate("createFav", emptyMap()) },
                 folderResult = pickerResult,
@@ -893,6 +895,7 @@ private fun AppDestination(
                     cid = args["cid"]?.toLongOrNull(), progressStore = graph.progress,
                     preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                     oid = oid, memberId = memberId, onNavigate = navigate,
+                    shareToDynamic = shareToDynamic,
                     accountId = replyRoleKey,
                     actionRepository = remember(graph, replyRoleKey) { BiliRepository(mainApi(replyRoleKey)) },
                     ownsMain = ::isCurrentMain,
@@ -908,6 +911,7 @@ private fun AppDestination(
                 preferences = playerPreferences, startMs = args["startMs"]?.toLongOrNull(),
                 onNavigate = navigate,
                 accountId = replyRoleKey,
+                shareToDynamic = shareToDynamic,
                 actionRepository = remember(graph, replyRoleKey) { BiliRepository(mainApi(replyRoleKey)) },
                 ownsMain = ::isCurrentMain,
                 folderOwner = folderOwner,

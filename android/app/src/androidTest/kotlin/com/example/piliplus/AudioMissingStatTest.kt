@@ -13,10 +13,14 @@ import com.example.piliplus.core.data.grpcPayload
 import com.example.piliplus.core.data.grpcProto
 import com.example.piliplus.core.data.grpcVarint
 import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.browse.DynamicPublications
+import com.example.piliplus.feature.browse.VideoDynamicShareSheet
 import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
+import com.example.piliplus.feature.player.VideoDynamicShare
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -42,6 +46,7 @@ class AudioMissingStatTest {
     private val nextItem = grpcProto(1 to 3, 3 to 301, 4 to grpcVarint(301))
     private val playlists = AtomicInteger()
     private val writes = CopyOnWriteArrayList<Request>()
+    private var shared: VideoDynamicShare? = null
     private val routes = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
 
     @Test fun guestCanOpenRepliesMvAndShareAndGetsLoginPrompt() = withAudio(loggedIn = false) {
@@ -75,6 +80,24 @@ class AudioMissingStatTest {
         assertEquals("$listener/ThumbUp", write.url.encodedPath)
         val body = Buffer().also { checkNotNull(write.body).writeTo(it) }
         assertArrayEquals(grpcProto(1 to item, 2 to 1), grpcPayload(body.readByteArray()))
+    }
+
+    @Test fun audioShareWithoutStatsDropsDismissedPublishAndOmitsVideoComment() = withAudio(loggedIn = true) {
+        like("未点赞", "0")
+        compose.onNodeWithContentDescription("分享").performClick()
+        await(hasText("分享至动态") and hasClickAction()).performClick()
+        val publish = await(hasText("立即发布") and hasClickAction())
+        val stalePublish = checkNotNull(publish.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        assertEquals(VideoDynamicShare(300, 256, "", "测试曲目", "", null, null), shared)
+        compose.onNodeWithText("说点什么吧").performClick()
+        await(hasSetTextAction()).performTextInput("草稿")
+        compose.onNodeWithText("同时评论").assertDoesNotExist()
+        compose.onNode(hasContentDescription("返回") and hasAnySibling(hasText("分享至动态"))).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("分享至动态").fetchSemanticsNodes().isEmpty() }
+        compose.runOnIdle { stalePublish() }
+        compose.waitForIdle()
+        assertEquals(2, playlists.get())
+        assertTrue(writes.isEmpty())
     }
 
     @Test fun previousSongClicksStayRetiredAfterSwitchAndReturn() = withAudio(loggedIn = true) {
@@ -142,13 +165,21 @@ class AudioMissingStatTest {
             if (loggedIn) sessions.importAccounts(roleAccountFixture(100, "a", AccountRole.MAIN))
             val key = sessions.accountFor(AccountRole.MAIN)?.roleKey ?: sessions.guestMainKey
             val actions = BiliRepository(if (loggedIn) graph.apiWhileRole(AccountRole.MAIN, key) else graph.apiWhileMain(key))
+            val page = graph.replyRepository(key)
+            val publications = DynamicPublications(page, graph.settings.preferences, 100L) { sessions.ownsPage(key) }
             val context = compose.activity.applicationContext
             try {
                 compose.setContent {
                     PiliPlusTheme {
                         AudioScreen(graph.repository, graph.settings, bvid = "", oid = 300, accountId = key,
                             actionRepository = actions, ownsMain = { sessions.ownsPage(key) },
-                            onNavigate = { route, args -> routes += route to args })
+                            onNavigate = { route, args -> routes += route to args },
+                            shareToDynamic = { card, dismiss ->
+                                androidx.compose.runtime.SideEffect { shared = card }
+                                VideoDynamicShareSheet(page, 100, card.rid, card.dynType, card.picture, card.title,
+                                    card.author, card.authorMid, card.commentAid, { route, _ -> error(route) },
+                                    publications, rememberRootFeedbackState(), dismiss)
+                            })
                     }
                 }
                 checks()

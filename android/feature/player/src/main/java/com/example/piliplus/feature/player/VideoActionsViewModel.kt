@@ -94,7 +94,7 @@ internal data class VideoActionsState(
     val au: AuItem? = null,
     val auStat: JsonObject? = null,
     val episodeId: Long? = null,
-    val repost: String? = null,
+    val repost: VideoDynamicShare? = null,
     // Copies keep this binding. Returning to the same song starts a new one.
     val binding: Any = Any(),
 ) {
@@ -155,7 +155,7 @@ internal class VideoActionsViewModel(
         val old = state.value
         if (!ownsMain()) return
         val same = bvid == old.bvid && aid == old.aid && au == old.au && episodeId == old.episodeId
-        if (same && (old.loading || old.busy || old.folders != null)) return
+        if (same && (old.loading || old.busy || old.folders != null || old.repost != null)) return
         if (same && old.navError == null && (au == null || old.auStat != null)) return
         if (old.au != null && old.auStat != null) {
             // Cancelling a write cannot tell us whether it reached the server. Recheck before the next action.
@@ -363,47 +363,17 @@ internal class VideoActionsViewModel(
         val sent = Danmaku(response.number("dmid").takeIf { it > 0 } ?: System.nanoTime(), positionMs, current.danmakuMode, current.danmakuColor, current.message, current.danmakuFontSize)
         mutableState.update { it.copy(message = "", sentDanmaku = sent, notice = "发送成功") }
     }
-    fun showRepost() {
-        if (!state.value.loggedIn) { notice("账号未登录"); return }
-        mutableState.update { it.copy(repost = "") }
-    }
-    fun editRepost(text: String?) = mutableState.update { it.copy(repost = text) }
-    fun repost() = action {
+    fun showRepost(media: PlaybackSource) {
         val current = state.value
-        val text = current.repost?.trim().orEmpty().ifEmpty { "转发动态" }
-        val rid = current.au?.oid ?: current.aid
-        val dynType = if (current.au != null) 256 else 8
-        require(rid > 0) { "无法转发当前内容" }
-        val body = buildJsonObject {
-            putJsonObject("dyn_req") {
-                putJsonObject("content") {
-                    putJsonArray("contents") {
-                        addJsonObject {
-                            put("raw_text", text)
-                            put("type", 1)
-                            put("biz_id", "")
-                        }
-                    }
-                }
-                put("scene", 5)
-            }
-            putJsonObject("web_repost_src") {
-                putJsonObject("revs_id") {
-                    put("dyn_type", dynType)
-                    put("rid", rid)
-                }
-            }
-        }
-        repository.api.postJson(
-            BiliEndpoints.createDynamic,
-            body,
-            mapOf(
-                "platform" to "web",
-                "x-bili-device-req-json" to "{\"platform\":\"web\",\"device\":\"pc\"}",
-                "x-bili-web-req-json" to "{\"spm_id\":\"333.999\"}",
-            ),
-        )
-        mutableState.update { it.copy(repost = null, notice = "转发成功") }
+        if (!canAct(requireAuStat = false) || current.repost != null) return
+        val au = current.au
+        if (media.bvid != current.bvid || au != null && media.cid != au.oid) return
+        val share = VideoDynamicShare(au?.oid ?: current.aid, if (au == null) 8 else 256, media.cover, media.title,
+            media.ownerName, authorMid = null, commentAid = null)
+        mutableState.update { it.copy(repost = share) }
+    }
+    fun dismissRepost(share: VideoDynamicShare) = mutableState.update {
+        if (it.repost === share) it.copy(repost = null) else it
     }
     fun clearNotice() = mutableState.update { it.copy(notice = null) }
     private fun notice(message: String) = mutableState.update { it.copy(notice = message) }

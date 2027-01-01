@@ -75,6 +75,7 @@ fun AudioScreen(
     folderResult: Map<String, String>? = null,
     onFolderResultConsumed: () -> Unit = {},
     shareToMessage: (@Composable (JsonObject, () -> Unit) -> Unit)? = null,
+    shareToDynamic: (@Composable (VideoDynamicShare, () -> Unit) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val settings: PlayerSettingsViewModel = viewModel(key = "player-settings", factory = PlayerSettingsViewModel.factory(settingsRepository))
@@ -121,7 +122,7 @@ fun AudioScreen(
     var minutes by remember { mutableStateOf("15") }
     var orderMenu by remember { mutableStateOf(false) }
     var moreMenu by remember { mutableStateOf(false) }
-    var shareDialog by remember { mutableStateOf(false) }
+    var shareDialog by remember(actions.binding) { mutableStateOf(false) }
     var messageShare by remember(identity, accountId) { mutableStateOf<JsonObject?>(null) }
     var volumeDialog by remember { mutableStateOf(false) }
     var infoDialog by remember { mutableStateOf(false) }
@@ -364,7 +365,9 @@ fun AudioScreen(
                 action(Icons.Default.ChatBubbleOutline, "评论", count("reply")) {
                     navigate("reply", mapOf("oid" to actions.aid.toString(), "type" to if (au == null) "1" else "14"))
                 }
-                action(Icons.Default.Share, "分享", count("share")) { shareDialog = true }
+                action(Icons.Default.Share, "分享", count("share")) {
+                    if (actionsModel.forMedia(actions) != null) shareDialog = true
+                }
                 if (detail.number("mvAid") > 0 && detail.number("mvCid") > 0) {
                     action(Icons.Default.PlayCircleOutline, "看MV", "看MV") {
                         navigate("video", mapOf("aid" to detail.number("mvAid").toString(), "cid" to detail.number("mvCid").toString()))
@@ -538,7 +541,10 @@ fun AudioScreen(
                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(url)), null))
                     }
                     PlayerShareOption("分享视频") { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }
-                    PlayerShareOption("分享至动态") { shareDialog = false; actionsModel.forMedia(actions)?.showRepost() }
+                    if (shareToDynamic != null) PlayerShareOption("分享至动态") {
+                        shareDialog = false
+                        actionsModel.forMedia(actions)?.showRepost(current)
+                    }
                     if (messageContent != null) PlayerShareOption("分享至消息") {
                         shareDialog = false
                         messageShare = messageContent
@@ -548,20 +554,7 @@ fun AudioScreen(
         }
     }
     messageShare?.let { content -> shareToMessage?.invoke(content) { messageShare = null } }
-    if (actions.repost != null && current != null) ModalBottomSheet(onDismissRequest = { actionsModel.forMedia(actions)?.editRepost(null) }) {
-        Column(Modifier.fillMaxWidth().padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("分享至动态", Modifier.weight(1f))
-                Button(onClick = { actionsModel.forMedia(actions)?.repost() }, enabled = !actions.busy) { Text("发布") }
-            }
-            OutlinedTextField(actions.repost, { actionsModel.forMedia(actions)?.editRepost(it) }, Modifier.fillMaxWidth(), placeholder = { Text("说点什么吧") },
-                enabled = !actions.busy, minLines = 3)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AsyncImage(https(current.cover), null, Modifier.size(60.dp), contentScale = ContentScale.Crop)
-                Text("@${current.ownerName}\n${current.title}", Modifier.padding(start = 12.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
+    actions.repost?.let { share -> shareToDynamic?.invoke(share) { actionsModel.dismissRepost(share) } }
     if (timerDialog) AlertDialog(onDismissRequest = { timerDialog = false }, title = { Text("定时关闭") }, text = {
         Column {
             Row { listOf(15, 30, 45, 60).forEach { value -> TextButton(onClick = { minutes = value.toString() }) { Text("$value") } } }

@@ -36,6 +36,7 @@ import kotlin.time.TimeSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -48,7 +49,7 @@ fun VideoDynamicShareSheet(
     title: String,
     author: String?,
     authorMid: Long?,
-    commentAid: Long,
+    commentAid: Long?,
     navigate: (String, Map<String, String>) -> Unit,
     publications: DynamicPublications,
     feedback: RootFeedbackState,
@@ -59,7 +60,7 @@ fun VideoDynamicShareSheet(
     } else null
     key(rid, dynType, commentAid) {
         DynamicRepostSheet(repository, mid, picture, title, author, topMention, navigate, publications, feedback,
-            isRepost = false, onDismiss = onDismiss, onSuccess = onDismiss,
+            isRepost = false, canComment = commentAid != null, onDismiss = onDismiss, onSuccess = onDismiss,
         ) { draft, comment, published, commentFailed ->
             shareVideo(mid, rid, dynType, draft, commentAid.takeIf { comment }, published, commentFailed)
         }
@@ -104,6 +105,7 @@ private fun DynamicRepostSheet(
     publications: DynamicPublications,
     feedback: RootFeedbackState,
     isRepost: Boolean,
+    canComment: Boolean = true,
     onDismiss: () -> Unit,
     onSuccess: () -> Unit,
     submit: SubmitDynamicShare,
@@ -126,7 +128,7 @@ private fun DynamicRepostSheet(
                 api = repository.api, navigate = navigate, busy = busy,
                 update = model::edit, publish = { model.publish(feedback, submit) }, onDismiss = onDismiss, topMention = topMention,
                 isRepost = isRepost,
-                toolbarEnd = {
+                toolbarEnd = if (!canComment) null else (@Composable {
                     val color = if (state.comment) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                     Row(
                         Modifier.height(36.dp).toggleable(state.comment, enabled = !busy,
@@ -137,7 +139,7 @@ private fun DynamicRepostSheet(
                             null, Modifier.size(20.dp), tint = color)
                         Text("同时评论", color = color)
                     }
-                },
+                }),
             )
         }
     }
@@ -170,7 +172,7 @@ private class DynamicRepostViewModel(
 
     fun publish(feedback: RootFeedbackState, submit: SubmitDynamicShare) {
         val current = mutable.value
-        if (current.publishing || current.published || !publications.isCurrent()) return
+        if (!viewModelScope.isActive || current.publishing || current.published || !publications.isCurrent()) return
         mutable.value = current.copy(publishing = true)
         // The optional comment can finish after the successful share closes this sheet.
         publications.viewModelScope.launch {

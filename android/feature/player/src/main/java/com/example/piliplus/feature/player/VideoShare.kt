@@ -13,7 +13,7 @@ data class VideoDynamicShare(
     val title: String,
     val author: String?,
     val authorMid: Long?,
-    val commentAid: Long,
+    val commentAid: Long?,
 )
 
 internal data class VideoShare(
