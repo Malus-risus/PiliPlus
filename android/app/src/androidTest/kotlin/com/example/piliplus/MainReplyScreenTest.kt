@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
@@ -17,8 +18,11 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -86,9 +90,11 @@ class MainReplyScreenTest {
     }
 
     @Test fun touchingReplyInputClosesMoreAndEmotesAndKeepsTheKeyboardOnResume() {
+        val emoteRequests = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             check(request.url.encodedPath == BiliEndpoints.myEmote)
+            emoteRequests.incrementAndGet()
             val body = """{"code":0,"data":{"packages":[{"type":4,"emote":[{"text":"夹具表情"}]}]}}"""
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("fixture")
                 .body(body.toResponseBody()).build()
@@ -109,7 +115,21 @@ class MainReplyScreenTest {
             input.assertIsNotFocused()
             if (button == "更多") {
                 compose.tapEditorTarget(compose.onNodeWithContentDescription("表情"), withIme = false)
-                compose.waitUntil(5_000) { compose.onAllNodesWithText("夹具表情").fetchSemanticsNodes().isNotEmpty() }
+                try {
+                    compose.waitUntil(5_000) { compose.onAllNodesWithText("夹具表情").fetchSemanticsNodes().isNotEmpty() }
+                } catch (timeout: ComposeTimeoutException) {
+                    val nodes = compose.onAllNodes(hasAnyAncestor(isDialog())).fetchSemanticsNodes(atLeastOneRootRequired = false)
+                    val toolbar = listOf("输入", "更多", "表情").filter { hasContentDescription(it).matchesAny(nodes) }
+                    val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+                    throw AssertionError(
+                        "More to emote fixture timed out, toolbar=$toolbar, screenshot=${hasText(panelItem).matchesAny(nodes)}, " +
+                            "fieldFocused=${(hasSetTextAction() and isFocused()).matchesAny(nodes)}, " +
+                            "returnFocused=${(hasContentDescription("输入") and isFocused()).matchesAny(nodes)}, " +
+                            "myEmoteRequests=${emoteRequests.get()}, loading=${progress.matchesAny(nodes)}, " +
+                            "packagesLoaded=${hasContentDescription("表情设置").matchesAny(nodes)}",
+                        timeout,
+                    )
+                }
                 input.assertIsNotFocused().assertTextEquals(expected)
                 scenario.moveToState(Lifecycle.State.CREATED)
                 scenario.moveToState(Lifecycle.State.RESUMED)
