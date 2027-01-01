@@ -303,7 +303,7 @@ internal fun PiliPlusApp(
     }
     var reselect by remember { mutableStateOf(RootReselectState()) }
     val backStack = stacks[selectedTab.id]
-    val atRoot = backStack.size == 1
+    val atRoot = backStack.count { (it as AppRoute).name != "vote" } == 1
     LaunchedEffect(atRoot, bottom, selectedTab.id) { headerModel.visible(atRoot, bottom, selectedTab.id) }
     val feedbackOnTap: () -> Unit = {
         if (preferences.feedBackEnable) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -421,6 +421,7 @@ internal fun PiliPlusApp(
                         CompositionLocalProvider(LocalReplyReportPageActive provides active) {
                             AppDestination(
                                 route, graph, preferences, { name, args ->
+                                    if (route.name == "vote" && stack.lastOrNull() != route) return@AppDestination
                                     if (name == "back" && (route.pickingDynamicTopic || route.name == "dynamicEditor" ||
                                             route.name == "favoriteFolder" && "deletedFolderId" in args)) returnResult(args)
                                     else navigate(name, args)
@@ -474,14 +475,21 @@ internal fun PiliPlusApp(
                     modifier = Modifier.testTag("root-pager"),
                 ) { page, active ->
                     val tab = tabs[page]
-                    val root = stacks[tab.id].size == 1
+                    val stack = stacks[tab.id]
+                    // Keep the caller on screen while the decorated vote entry owns its dialog and state.
+                    val pages = entries[tab.id].filterIndexed { index, _ -> (stack[index] as AppRoute).name != "vote" }
+                    val root = pages.size == 1
                     val insets = if (!root) WindowInsets(0, 0, 0, 0)
                     else WindowInsets.safeDrawing.only(
                         if (bottom) WindowInsetsSides.Top + WindowInsetsSides.Horizontal
                         else WindowInsetsSides.Top + WindowInsetsSides.End,
                     )
                     Box(Modifier.fillMaxSize().windowInsetsPadding(insets).consumeWindowInsets(insets)) {
-                        NavDisplay(entries = entries[tab.id], onBack = back, modifier = Modifier.fillMaxSize())
+                        NavDisplay(entries = pages, onBack = back, modifier = Modifier.fillMaxSize())
+                        val top = stack.last() as AppRoute
+                        if (tab == selectedTab && top.name == "vote") key(top.instanceId) {
+                            entries[tab.id].last().Content()
+                        }
                     }
                 }
                 if (atRoot && bottom) {
@@ -632,7 +640,7 @@ private fun AppDestination(
         else graph.apiWhileRole(AccountRole.MAIN, key)
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
-        "later", "laterSearch", "favorite", "favoriteFolder", "favSearch",
+        "later", "laterSearch", "favorite", "favoriteFolder", "favSearch", "vote",
         "dynamic", "dynamicDetail", "memberDynamics", "dynamicEditor", "topic", "topicSearch" -> isCurrentMain()
         else -> true
     }
@@ -1117,10 +1125,10 @@ private fun AppDestination(
                         pickerResult = pickerResult,
                         onPickerResultConsumed = onPickerResultConsumed,
                         shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
-                        onBack = onBack,
+                        onBack = if (name == "vote") null else onBack,
                     )
                 } }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "dynamicDetail", "popularWeekly")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "dynamicDetail", "popularWeekly", "vote")) browse()
                 else if (name == "following") key(replyRoleKey) {
                     val mid = route.followingMid(main?.mid)
                     val owner = mid != null && mid == main?.mid

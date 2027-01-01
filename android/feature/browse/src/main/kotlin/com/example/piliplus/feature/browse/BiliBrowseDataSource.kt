@@ -240,6 +240,16 @@ class BiliBrowseDataSource(
 
     override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection = when (id) {
         "topicTop" -> BrowseSection(id, items = listOfNotNull(dynamicSource.loadTopicTop(request.arguments.topicId())))
+        "followeeVotes" -> {
+            require(request.route == "vote" && (request.currentMid ?: 0L) > 0)
+            val voteId = requireNotNull(request.arguments["id"]?.toLongOrNull()?.takeIf { it > 0 })
+            val data = repository.api.get(BiliEndpoints.followeeVotes, mapOf("vote_id" to voteId))
+            BrowseSection(id, items = BrowseParsers.objects(data, "votes").mapNotNull { entry ->
+                val mid = entry.number("uid").takeIf { it > 0 } ?: return@mapNotNull null
+                BrowseItem(mid.toString(), entry.str("name"), cover = replyImage(entry.str("face")).orEmpty(),
+                    kind = BrowseKind.Member, raw = entry)
+            })
+        }
         "pgcFollow" -> {
             val mid = requireNotNull(request.currentMid) { "账号未登录" }
             require(mid > 0) { "账号未登录" }

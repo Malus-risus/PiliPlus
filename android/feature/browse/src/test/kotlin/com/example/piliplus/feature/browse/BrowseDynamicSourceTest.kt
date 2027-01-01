@@ -260,6 +260,23 @@ class BrowseDynamicSourceTest {
         assertEquals("无效的投票id", failure.message)
     }
 
+    @Test fun votePicturesAndFolloweesOnlyExposeRemoteImagesAndValidMembers() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"type":1,"face":"//example.org/avatar",
+            "options":[{"opt_idx":0,"img_url":"http://example.org/a"},{"opt_idx":1,"img_url":"file:///a"}]}}}""",
+            """{"code":0,"data":{"votes":[{"uid":2,"name":"乙","votes":[1,0]},{"uid":0,"name":"无效"}]}}""")
+        val request = request("vote", mapOf("id" to "55"))
+        val page = fixture.browse.load(request)
+        assertEquals("https://example.org/avatar", page.header?.cover)
+        assertEquals(listOf("https://example.org/a", ""), page.items.map { it.cover })
+        assertTrue(runCatching { fixture.browse.loadSection("followeeVotes", request.copy(currentMid = null)) }.isFailure)
+        val friend = fixture.browse.loadSection("followeeVotes", request).items.single()
+        assertEquals("2", friend.id)
+        assertEquals("乙", friend.title)
+        assertEquals("[1,0]", friend.raw["votes"].toString())
+        assertEquals(2, fixture.requests.size)
+        assertEquals(BiliEndpoints.followeeVotes + "?vote_id=55", fixture.requests.last().url.toString())
+    }
+
     @Test fun voteRequiresTheRequestedIdAndKeepsTheSubmittedSelection() = runBlocking {
         val args = mapOf("id" to "55")
         val action = BrowseAction("vote", "vote", args, values = mapOf("votes" to "1", "anonymous" to "true"), currentMid = 42L)

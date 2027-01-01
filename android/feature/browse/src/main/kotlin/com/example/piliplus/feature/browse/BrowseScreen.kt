@@ -59,7 +59,6 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -78,7 +77,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -142,12 +140,6 @@ enum class BrowseScrollAction { SCROLL_TO_TOP, TOP_OR_REFRESH, REFRESH }
 @Composable
 fun BrowseAvatarImage(url: String, modifier: Modifier = Modifier) {
     AsyncImage(model = url, contentDescription = null, modifier = modifier.clip(CircleShape), contentScale = ContentScale.Crop)
-}
-
-internal fun toggleVoteOption(votes: List<String>, id: String, limit: Int?): List<String> = when {
-    id in votes -> votes - id
-    limit != null && votes.size >= limit -> votes.drop(1) + id
-    else -> votes + id
 }
 
 /**
@@ -248,6 +240,10 @@ fun BrowseScreen(
     )
     // Equal rows from a previous session must not replace the current model's row references.
     val state = key(vm) { vm.state.collectAsStateWithLifecycle().value }
+    if (normalized == "vote") {
+        VoteDialog(state, vm, navigate, searchFeedback, onBack ?: { navigate("back", emptyMap()) })
+        return
+    }
     if (normalized == "dynamic" && publications != null) {
         val published by publications.pending.collectAsStateWithLifecycle()
         LaunchedEffect(vm, published, state.loading, state.filters["type"]) {
@@ -315,13 +311,6 @@ fun BrowseScreen(
     fun requestAction(action: ActionPrompt) {
         if (action.action == "sendReply") vm.openReplyEditor(action.item) else prompt = action
     }
-    val vote = state.header?.takeIf { normalized == "vote" }
-    val voting = state.items.isNotEmpty() && vote?.canVote(System.currentTimeMillis() / 1000) == true
-    var choices by rememberSaveable(args["id"], sessionKey) { mutableStateOf(emptyList<String>()) }
-    var anonymous by rememberSaveable(args["id"], sessionKey) { mutableStateOf(false) }
-    var showPercentage by rememberSaveable(args["id"], sessionKey) { mutableStateOf(false) }
-    val votes = if (voting) choices else vote?.myVotes.orEmpty()
-    val totalVotes = if (vote != null && (!voting || showPercentage)) state.items.sumOf { it.raw.number("cnt") } else null
     var scrollPixels by rememberSaveable(normalized, args, currentMid) { mutableFloatStateOf(0f) }
     var geometry by remember(listState, normalized, args, currentMid) { mutableStateOf<BrowseScrollGeometry?>(null) }
     val measuredSizes = remember(listState, normalized, args, currentMid) { mutableMapOf<Int, Int>() }
@@ -352,7 +341,7 @@ fun BrowseScreen(
     LaunchedEffect(vm, state.notice) {
         state.notice?.let {
             if ((replies || dynamicDetail || normalized == "dynamicEditor" || normalized == "dynamic" || normalized == "whisperDetail" ||
-                    normalized == "message" || normalized == "whisper" || normalized == "vote") && searchFeedback != null) searchFeedback.showNotice(it)
+                    normalized == "message" || normalized == "whisper") && searchFeedback != null) searchFeedback.showNotice(it)
             else snackbar.showSnackbar(it)
             vm.clearNotice()
         }
@@ -440,7 +429,7 @@ fun BrowseScreen(
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
-                    if (normalized != "whisper" && normalized != "vote" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
+                    if (normalized != "whisper" && !topicDetail) BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks && !pickingTopic,
                         showRefreshControl && !homeFeed && !replies && !weekly && !pickingTopic,
                         listState.takeIf { pickingTopic }) { prompt = it }
                     if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -525,12 +514,6 @@ fun BrowseScreen(
                                     }
                                 }
                             }
-                            if (vote != null) item(key = "vote-status") {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(if (voting) "投票选项" else if (votes.isEmpty()) "已结束" else "已完成")
-                                    if (voting) Text("${votes.size} / ${vote.raw.number("choice_cnt", state.items.size.toLong())}")
-                                }
-                            }
                             if (tree != null) {
                                 items(tree.rows, key = { "tree:" + it.item.id }) { node ->
                                     val toggle: (() -> Unit)? = if (node.hasChildren) ({ vm.toggleCollapse(node.item.id) }) else null
@@ -581,21 +564,6 @@ fun BrowseScreen(
                                     }
                                 } else if (normalized == "whisperDetail" && item.chatShare != null) {
                                     ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)
-                                } else if (normalized == "vote" && item.kind == BrowseKind.Vote) {
-                                    OutlinedCard(Modifier.fillMaxWidth().toggleable(item.id in votes,
-                                        enabled = voting && !state.busy, role = Role.Checkbox) {
-                                        val limit = state.header?.raw?.str("choice_cnt")?.toIntOrNull()
-                                        choices = toggleVoteOption(choices, item.id, limit)
-                                    }) {
-                                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Checkbox(checked = item.id in votes, onCheckedChange = null)
-                                            Text(item.title, Modifier.weight(1f))
-                                            if (totalVotes != null) {
-                                                val share = if (totalVotes == 0L) 0.0 else item.raw.number("cnt").toDouble() / totalVotes
-                                                Text("${(share * 100).roundToInt()}%")
-                                            }
-                                        }
-                                    }
                                 } else {
                                     val displayItem = if (pickingTopic && item.kind == BrowseKind.Topic) {
                                         item.copy(destination = "back", arguments = mapOf(
@@ -643,7 +611,7 @@ fun BrowseScreen(
                                         LaunchedEffect(vm, state.page, state.cursor) { vm.loadMore() }
                                     } else OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
                                 }
-                            } else if (!weekly && normalized != "vote" && state.items.isNotEmpty() && state.error == null) {
+                            } else if (!weekly && state.items.isNotEmpty() && state.error == null) {
                                 item(key = "end") {
                                     Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -657,31 +625,9 @@ fun BrowseScreen(
                             }
                         } else list(Modifier.weight(1f))
                     }
-                    when (normalized) {
-                        "whisperDetail" -> TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
+                    if (normalized == "whisperDetail") {
+                        TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
                             vm.perform("sendMessage", values = mapOf("message" to text))
-                        }
-                        "vote" -> if (voting) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Row(Modifier.toggleable(showPercentage, role = Role.Checkbox) { showPercentage = it }.heightIn(min = 48.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(showPercentage, null)
-                                    Text("显示比例")
-                                }
-                                Spacer(Modifier.width(16.dp))
-                                Row(Modifier.toggleable(anonymous, enabled = !state.busy, role = Role.Checkbox) { anonymous = it }.heightIn(min = 48.dp),
-                                    verticalAlignment = Alignment.CenterVertically) {
-                                    Checkbox(anonymous, null, enabled = !state.busy)
-                                    Text("匿名")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { vm.perform("vote", values = mapOf(
-                                    "votes" to votes.joinToString(","), "anonymous" to anonymous.toString(),
-                                )) },
-                                enabled = votes.isNotEmpty() && "vote" in vm.capabilities && !state.busy,
-                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                            ) { Text("投票") }
                         }
                     }
                 }

@@ -7,9 +7,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.test.espresso.Espresso.pressBack
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
+import com.example.piliplus.core.network.BiliHttp
 import com.example.piliplus.core.network.NetworkSession
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -59,15 +61,52 @@ class VoteOwnerTest {
 
     @Test fun successCompletesWithoutReloadOrResubmission() = withVote {
         select("选项1")
+        compose.onNodeWithText("显示比例").performClick()
+        compose.onNodeWithText("0%").assertIsDisplayed()
         val submitPosition = submit.fetchSemanticsNode().boundsInRoot.center
         submit.performClick()
         awaitCompleted()
+        compose.onNodeWithText("100%").assertIsDisplayed()
         // The button is detached after success. Repeat the touch on the surviving screen.
         compose.onNode(isRoot() and hasAnyDescendant(hasText("已完成")), useUnmergedTree = true)
             .performTouchInput { click(submitPosition) }
         awaitCompleted()
         assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
         assertEquals(listOf(100L), voters.toList())
+    }
+
+    @Test fun picturePreviewAndMemberReturnKeepTheAnonymousBallot() = withVote(pictures = true) {
+        val choice = compose.onNodeWithText("选项1")
+        choice.assert(hasAnyAncestor(isDialog())).performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("图片 1/2").assertIsDisplayed().performClick()
+        choice.assertIsOff()
+        select("选项1")
+        compose.onNodeWithText("匿名").performClick().assertIsOn()
+        compose.onNodeWithText("显示比例").performClick()
+        compose.onNodeWithText("25%").assertIsDisplayed()
+        compose.onNodeWithText("75%").assertIsDisplayed()
+        val friends = compose.onNodeWithContentDescription("关注的人的投票")
+        compose.waitUntil("followee choices", 10_000) { friends.isDisplayed() }
+        friends.performClick()
+        compose.onNodeWithText("选项2、选项1").assertIsDisplayed()
+        compose.onNodeWithText("关注用户").performClick()
+        compose.waitUntil("member covers the vote", 10_000) {
+            compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() &&
+                compose.onNodeWithText("成员300").isDisplayed()
+        }
+        pressBack()
+        compose.waitUntil("return to followees", 10_000) { compose.onNodeWithText("关注用户").isDisplayed() }
+        pressBack()
+        choice.assertIsOn()
+        compose.onNodeWithText("匿名").assertIsOn()
+        compose.onNodeWithText("25%").assertIsDisplayed()
+        submit.performClick()
+        awaitCompleted()
+        choice.performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("图片 1/2").assertIsDisplayed().performClick()
+        pressBack()
+        compose.waitUntil("back to caller", 10_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
     }
 
     @Test fun failureKeepsChoiceAndAllowsRetry() = withVote(firstCode = -400) {
@@ -218,12 +257,18 @@ class VoteOwnerTest {
         submit.assertIsEnabled()
     }
 
-    private fun withVote(firstCode: Int = 0, late: Boolean = false, block: suspend (AppGraph) -> Unit) = runBlocking {
+    private fun withVote(firstCode: Int = 0, late: Boolean = false, pictures: Boolean = false,
+        block: suspend (AppGraph) -> Unit) = runBlocking {
         val reads = AtomicInteger()
         fun info(option: Int, label: Int, voted: Boolean): String {
-            val vote = """
-                "vote_id":55,"title":"选择","choice_cnt":1,"end_time":4102444800,
+            val options = if (pictures) """
+                "type":1,"options":[{"opt_idx":1,"opt_desc":"选项1","cnt":1,"img_url":"//example.invalid/a"},
+                    {"opt_idx":2,"opt_desc":"选项2","cnt":3,"img_url":"//example.invalid/b"}]
+            """ else """
                 "options":[{"opt_idx":$option,"opt_desc":"选项$label","cnt":${if (voted) 1 else 0}}]
+            """
+            val vote = """
+                "vote_id":55,"title":"选择","choice_cnt":1,"end_time":4102444800,$options
             """
             return if (voted) """{"vote_info":{$vote,"my_votes":[$option]}}"""
             else """{"vote_info":{$vote},"my_votes":[]}"""
@@ -240,8 +285,20 @@ class VoteOwnerTest {
             var code = 0
             var old = false
             val data = when (request.url.encodedPath) {
-                BiliEndpoints.userInfo -> """{"isLogin":true,"mid":${if (owner == "b") 200 else 100},"uname":"用户"}"""
+                BiliEndpoints.userInfo -> """{"isLogin":true,"mid":${if (owner == "b") 200 else 100},"uname":"用户",
+                    "wbi_img":{"img_url":"https://example.invalid/0123456789abcdef0123456789abcdef.png",
+                    "sub_url":"https://example.invalid/fedcba9876543210fedcba9876543210.png"}}"""
                 BiliEndpoints.userStatOwner -> """{"dynamic_count":0}"""
+                BiliEndpoints.memberInfo -> {
+                    val mid = request.url.queryParameter("mid")
+                    """{"mid":$mid,"name":"成员$mid"}"""
+                }
+                BiliEndpoints.memberCardInfo, BiliEndpoints.userStat, BiliEndpoints.relation -> "{}"
+                BiliEndpoints.followeeVotes.removePrefix(BiliHttp.tUrl) -> {
+                    if (pictures && owner == "a" && request.url.queryParameter("vote_id") == "55")
+                        """{"votes":[{"uid":300,"name":"关注用户","votes":[2,1]}]}"""
+                    else """{"votes":[]}"""
+                }
                 BiliEndpoints.voteInfo -> {
                     val number = reads.incrementAndGet()
                     calls += if (request.url.queryParameter("vote_id") == "55") "${request.method}:$owner" else "invalid read"
@@ -253,7 +310,8 @@ class VoteOwnerTest {
                     val option = payload.getValue("votes").jsonArray.single().jsonPrimitive.int
                     val mid = payload.getValue("voter_uid").jsonPrimitive.long
                     val csrf = "csrf-$owner"
-                    val valid = request.url.queryParameter("csrf") == csrf && payload["csrf"] == JsonPrimitive(csrf) &&
+                    val valid = payload["status"] == JsonPrimitive(if (pictures) 1 else 0) &&
+                        request.url.queryParameter("csrf") == csrf && payload["csrf"] == JsonPrimitive(csrf) &&
                         payload["csrf_token"] == JsonPrimitive(csrf) && payload["vote_id"] == JsonPrimitive(55)
                     calls += if (valid) "${request.method}:$owner:$option" else "invalid vote"
                     voters += mid

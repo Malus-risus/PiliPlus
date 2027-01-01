@@ -343,8 +343,13 @@ class BrowseViewModelTest {
         val page = BrowsePage(listOf(BrowseItem("0", "甲"), BrowseItem("1", "乙")), header = header)
         val voted = header.copy(raw = JsonObject(header.raw + ("my_votes" to JsonArray(listOf(JsonPrimitive(1))))))
         val requests = mutableListOf<String>()
+        val followees = mutableListOf<Pair<String, String?>>()
         val model = vm(object : BrowseDataSource {
             override val capabilities = setOf("vote")
+            override suspend fun loadSection(id: String, request: BrowseRequest): BrowseSection {
+                followees += id to request.arguments["id"]
+                error("关注者读取失败")
+            }
             override suspend fun load(request: BrowseRequest): BrowsePage {
                 requests += "GET"
                 delay(100)
@@ -361,6 +366,7 @@ class BrowseViewModelTest {
         fun submit(ids: String = "1") = model.perform("vote", values = mapOf("votes" to ids))
         advanceUntilIdle()
         assertEquals("读取失败", model.state.value.error)
+        assertTrue(followees.isEmpty())
         model.retry()
         runCurrent()
         submit()
@@ -389,6 +395,7 @@ class BrowseViewModelTest {
         assertFalse(model.state.value.busy)
         advanceUntilIdle()
         assertEquals(listOf("GET", "GET", "POST 1", "POST 1"), requests)
+        assertEquals(listOf("followeeVotes" to "55"), followees)
         assertEquals(voted, model.state.value.header)
         assertFalse(model.state.value.busy)
         assertNull(model.state.value.notice)

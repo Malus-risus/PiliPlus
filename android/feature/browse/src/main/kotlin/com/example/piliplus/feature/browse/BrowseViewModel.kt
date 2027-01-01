@@ -413,6 +413,9 @@ open class BrowseViewModel(
                         liveSelectionVersion = old.liveSelectionVersion + if (liveSelection) 1 else 0,
                     )
                 }
+                if (route == "vote" && currentMid != null && result.header != null) {
+                    loadSection("followeeVotes", request.copy(arguments = mapOf("id" to result.header.id)), append = false)
+                }
                 if (route == "dynamicDetail" && !append) {
                     dynamicCommentsClosed = false
                     val post = incoming.singleOrNull()?.takeIf { it.ownedDynamic(currentMid) } ?: return@launch

@@ -158,7 +158,7 @@ internal val BrowseItem.myVotes: List<String>
     }
 
 internal fun BrowseItem.canVote(nowSeconds: Long) =
-    kind == BrowseKind.Vote && myVotes.isEmpty() && raw.number("end_time") > nowSeconds &&
+    kind == BrowseKind.Vote && myVotes.isEmpty() && raw.number("end_time") in (nowSeconds + 1)..8_640_000_000_000L &&
         raw.number("choice_cnt", 1) > 0
 
 internal fun Map<String, String>.topicId() =
@@ -363,7 +363,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     private fun votePage(voteInfo: JsonObject, selected: JsonArray): BrowsePage {
         val resolvedId = voteInfo.str("vote_id")
         val options = BrowseParsers.objects(voteInfo, "options")
-        val items = options.map { voteOptionItem(it, resolvedId) }
+        val items = options.map(::voteOptionItem)
         if (items.any { it.id.toIntOrNull() == null } || items.distinctBy { it.id }.size != items.size) {
             throw ApiException(-32700, "投票选项格式错误", voteInfo)
         }
@@ -371,23 +371,21 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
             id = resolvedId,
             title = voteInfo.str("title"),
             subtitle = voteInfo.str("desc"),
-            content = voteInfo.str("desc"),
+            cover = replyImage(voteInfo.str("face")).orEmpty(),
             kind = BrowseKind.Vote,
             raw = JsonObject(voteInfo + ("my_votes" to selected)),
         )
         return BrowsePage(items = items, header = header, hasMore = false)
     }
 
-    private fun voteOptionItem(option: JsonObject, voteId: String): BrowseItem {
+    private fun voteOptionItem(option: JsonObject): BrowseItem {
         val optionId = firstText(option.str("opt_idx"), option.str("id"))
-        val image = secureImage(option.str("img_url"))
         return BrowseItem(
             id = optionId,
             title = option.str("opt_desc"),
             subtitle = option.str("cnt"),
-            cover = image,
+            cover = replyImage(option.str("img_url")).orEmpty(),
             kind = BrowseKind.Vote,
-            arguments = mapOf("id" to optionId, "voteId" to voteId),
             raw = option,
         )
     }
