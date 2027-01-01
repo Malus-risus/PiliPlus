@@ -485,12 +485,18 @@ class LivePlaybackViewModelTest {
             clock.runCurrent()
             val (peer, auth) = withTimeout(5_000) { frames.receive() }
             assertEquals(7, LiveDanmakuCodec.decode(auth.toByteArray()).single().operation)
+            val missing = LiveDanmakuCodec.packet(8, "{}".encodeToByteArray())
+            val early = LiveDanmakuCodec.packet(5, """{"cmd":"EARLY"}""".encodeToByteArray())
+            assertTrue(peer.send((missing + early).toByteString()))
             clock.advanceTimeBy(45_000)
             assertTrue(stream.isActive)
             assertTrue(frames.tryReceive().isFailure)
             val ready = LiveDanmakuCodec.packet(8, """{"code":0}""".encodeToByteArray())
             val update = LiveDanmakuCodec.packet(5, """{"cmd":"LIVE"}""".encodeToByteArray())
-            assertTrue(peer.send((ready + update).toByteString()))
+            val invalid = LiveDanmakuCodec.packet(8, """{"code":"0"}""".encodeToByteArray())
+            val broken = LiveDanmakuCodec.packet(8, "{".encodeToByteArray())
+            val brokenEvent = LiveDanmakuCodec.packet(5, "{".encodeToByteArray())
+            assertTrue(peer.send((invalid + early + broken + ready + brokenEvent + update).toByteString()))
             assertEquals("LIVE", withTimeout(5_000) { event.await() }.text("cmd"))
             for (sequence in 1..2) {
                 clock.advanceTimeBy(30_000)
@@ -506,13 +512,13 @@ class LivePlaybackViewModelTest {
         }
     }
 
-    @Test fun rejectedAuthenticationAndFramesAfterRoleRetirementCannotPublish() = runBlocking(main) {
+    @Test fun rejectionDisconnectAndRetirementCannotPublishPendingEvents() = runBlocking(main) {
         val peers = Channel<WebSocket>(Channel.UNLIMITED)
         socketListener = object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) { peers.trySend(webSocket) }
         }
         val token = Json.parseToJsonElement("""{"token":"test","host_list":[{"host":"chat.invalid"}]}""").jsonObject
-        for (retire in listOf(false, true)) {
+        suspend fun expectNoEvents(frames: ByteArray, close: Boolean = false, retire: Boolean = false) {
             val active = AtomicBoolean(true)
             val client = LiveDanmakuClient(BiliRepository(mainApi("watch")), 99, 200, active::get)
             val event = async(start = CoroutineStart.UNDISPATCHED) { client.events.first() }
@@ -520,11 +526,8 @@ class LivePlaybackViewModelTest {
             try {
                 val peer = withTimeout(5_000) { peers.receive() }
                 if (retire) active.set(false)
-                val code = if (retire) 0 else -1
-                val reply = LiveDanmakuCodec.packet(8, """{"code":$code}""".encodeToByteArray())
-                val late = LiveDanmakuCodec.packet(5, """{"cmd":"LIVE"}""".encodeToByteArray())
-                assertTrue(peer.send((reply + late).toByteString()))
-                if (retire) assertTrue(peer.close(1000, "done"))
+                assertTrue(peer.send(frames.toByteString()))
+                if (close) assertTrue(peer.close(1000, "done"))
                 assertNull(withTimeout(5_000) { stream.await() })
                 assertFalse(event.isCompleted)
             } finally {
@@ -532,7 +535,13 @@ class LivePlaybackViewModelTest {
                 stream.cancel()
             }
         }
-        assertEquals(2, requests.count { it == "/sub" })
+        val ready = LiveDanmakuCodec.packet(8, """{"code":0}""".encodeToByteArray())
+        val update = LiveDanmakuCodec.packet(5, """{"cmd":"LIVE"}""".encodeToByteArray())
+        val rejected = LiveDanmakuCodec.packet(8, """{"code":-1}""".encodeToByteArray())
+        expectNoEvents(update + rejected + ready + update)
+        expectNoEvents(update, close = true)
+        expectNoEvents(ready + update, close = true, retire = true)
+        assertEquals(3, requests.count { it == "/sub" })
     }
 
     @Test fun exhaustionNotifiesOnceAndAnEstablishedStreamDoesNotReconnectOnClose() = runBlocking(main) {

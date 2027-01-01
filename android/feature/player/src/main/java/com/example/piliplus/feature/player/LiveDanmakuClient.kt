@@ -55,6 +55,10 @@ private val liveChatJson = Json {
 
 internal data class LivePacket(val operation: Int, val body: ByteArray)
 
+private fun LivePacket.jsonBody(): JsonObject? = try {
+    Json.parseToJsonElement(body.decodeToString(throwOnInvalidSequence = true)) as? JsonObject
+} catch (_: Exception) { null }
+
 internal object LiveDanmakuCodec {
     private const val MAX_BYTES = 8 * 1024 * 1024
 
@@ -256,19 +260,21 @@ internal class LiveDanmakuClient(
             }
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
                 if (!active() || bytes.size > 8 * 1024 * 1024) return
-                try {
-                    for (packet in LiveDanmakuCodec.decode(bytes.toByteArray())) {
-                        if (!active()) return
-                        when (packet.operation) {
-                            8 -> {
-                                val result = Json.parseToJsonElement(packet.body.decodeToString()).jsonObject
-                                if (result.number("code", -1L) != 0L) return finish()
-                                ready.complete(true)
-                            }
-                            5 -> mutableEvents.tryEmit(Json.parseToJsonElement(packet.body.decodeToString()).jsonObject)
+                val packets = try { LiveDanmakuCodec.decode(bytes.toByteArray()) } catch (_: Exception) { return }
+                for (packet in packets) {
+                    if (!active()) return
+                    when (packet.operation) {
+                        8 -> {
+                            val code = packet.jsonBody()?.integer("code") ?: continue
+                            if (code != 0L) return finish()
+                            ready.complete(true)
+                        }
+                        5 -> if (ready.isCompleted) {
+                            val event = packet.jsonBody() ?: continue
+                            if (active()) mutableEvents.tryEmit(event)
                         }
                     }
-                } catch (_: Exception) { /* Ignore malformed messages without dropping the stream. */ }
+                }
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = finish()
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
