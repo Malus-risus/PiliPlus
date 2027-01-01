@@ -264,6 +264,17 @@ class BrowseDynamicSourceTest {
             BiliEndpoints.pgcInfo, BiliEndpoints.pugvInfo), fixture.requests.map { it.url.encodedPath })
     }
 
+    @Test fun expandingTextSkipsTheMediaTargetAndDoesNotScrollToComments() = runBlocking {
+        val fixture = Fixture()
+        val live = dynamicCard("LIVE", """"live":{"id":90}""")
+        val expanded = live.copy(arguments = live.arguments + ("viewComment" to "false"))
+        assertEquals("dynamicDetail" to mapOf("id" to "101"), fixture.browse.resolveDestination(expanded, null))
+        val opus = expanded.copy(raw = JsonObject(expanded.raw + ("basic" to
+            Json.parseToJsonElement("""{"comment_type":12}"""))))
+        assertEquals("article" to mapOf("id" to "101", "type" to "opus"), fixture.browse.resolveDestination(opus, null))
+        assertTrue(fixture.requests.isEmpty())
+    }
+
     @Test fun commentsOpenThePostOrOpusUnlessAFoldedLinkRequiresFreshDetail() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"item":{"basic":{"comment_type":12}}}}""",
             """{"code":0,"data":{"item":$DYNAMIC}}""")

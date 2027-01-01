@@ -415,6 +415,39 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun dynamicTextLongPressAndTopicDoNotTriggerMediaPlayback() {
+        val body = (1..8).joinToString("\n") { "动态正文 $it" }
+        val post = BrowseItem("52", "发布者", content = body, kind = BrowseKind.Dynamic,
+            destination = "dynamicDetail", arguments = mapOf("id" to "52"), raw = buildJsonObject {
+                put("type", "DYNAMIC_TYPE_LIVE")
+                put("modules", buildJsonObject {
+                    put("module_dynamic", buildJsonObject {
+                        put("topic", buildJsonObject { put("id", 42); put("name", "直播话题") })
+                        put("major", buildJsonObject {
+                            put("live", buildJsonObject { put("id", 13); put("title", "直播封面") })
+                        })
+                    })
+                    put("module_interaction", buildJsonObject {
+                        put("items", JsonArray(listOf(buildJsonObject {
+                            put("type", 1)
+                            put("desc", buildJsonObject {
+                                put("rich_text_nodes", JsonArray(listOf(buildJsonObject { put("orig_text", "互动摘要") })))
+                            })
+                        })))
+                    })
+                })
+            })
+        show("dynamic", emptyMap()) { BrowsePage(listOf(post)) }
+        compose.onNodeWithText("直播话题").performClick()
+        compose.runOnIdle { assertEquals("topic" to mapOf("id" to "42", "name" to "直播话题"), destination) }
+        compose.onNodeWithText(body, useUnmergedTree = true).performTouchInput { longClick() }
+        compose.onNodeWithText("直播封面").assertIsDisplayed()
+        pressBack()
+        compose.onNodeWithText("查看更多").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("互动摘要", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { assertEquals(1, destinations.size) }
+    }
+
     @Test fun hiddenDynamicTailLoadsTheNextPageAndOnlyAppearsAfterUnfold() {
         val parent = BrowseItem("1", "原动态", kind = BrowseKind.Dynamic, raw = buildJsonObject {
             put("modules", buildJsonObject { put("module_fold", buildJsonObject {

@@ -355,7 +355,7 @@ fun MemberSearchScreen(
     navigate: (String, Map<String, String>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val source = remember(repository) { BiliBrowseDataSource(repository) }
+    val source = remember(repository, dynamicFilters) { BiliBrowseDataSource(repository, dynamicFilters = dynamicFilters) }
     val vm = viewModel<MemberSearchViewModel>(key = "member-search:$mid:$sessionKey") {
         MemberSearchViewModel(repository, mid, currentMid, source)
     }

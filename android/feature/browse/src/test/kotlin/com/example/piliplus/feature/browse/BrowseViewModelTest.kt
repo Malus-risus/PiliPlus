@@ -2423,6 +2423,29 @@ class BrowseViewModelTest {
         assertNull(model.navigation.value)
     }
 
+    @Test fun disputeAndInteractionVisibilityBelongToEachLoadedPost() = runTest(dispatcher) {
+        val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"id_str":"11","modules":{"module_dispute":{"title":"争议信息"},"module_interaction":{"items":[]}}}
+        """) as JsonObject)
+        val source = object : BrowseDataSource {
+            override var dynamicSettings = AppPreferences()
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(post))
+        }
+        val feed = vm(source, route = "dynamic")
+        advanceUntilIdle()
+        fun modules(index: Int) = feed.state.value.items[index].raw.obj("modules").keys
+        assertEquals(setOf("module_interaction"), modules(0))
+        source.dynamicSettings = AppPreferences(JsonObject(mapOf(
+            "showDynDispute" to JsonPrimitive(true), "showDynInteraction" to JsonPrimitive(false))))
+        feed.insertPublishedDynamic(42L, post)
+        assertEquals(setOf("module_dispute"), modules(0))
+        assertEquals(setOf("module_interaction"), modules(1))
+        feed.refresh()
+        advanceUntilIdle()
+        assertEquals(setOf("module_dispute"), modules(0))
+        assertEquals(2, post.raw.obj("modules").size)
+    }
+
     @Test fun replacingDynamicRowsDiscardsOldNavigationAndDoesNotUnlockTheNextTap() = runTest(dispatcher) {
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest) = BrowsePage(emptyList())

@@ -33,7 +33,7 @@ class BiliBrowseDataSource(
     blacklistSettings: com.example.piliplus.core.data.SettingsRepository? = null,
     isCurrentMain: () -> Boolean = { true },
     historyRepository: BiliRepository = repository,
-    dynamicFilters: DynamicFeedFilters? = null,
+    private val dynamicFilters: DynamicFeedFilters? = null,
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
@@ -47,6 +47,7 @@ class BiliBrowseDataSource(
     override suspend fun feedUnread(): Map<String, Long> = inbox?.feedUnread().orEmpty()
     override val preferences: BrowsePreferences get() = preferenceProvider()
     override val replySettings: AppPreferences get() = replyPreferences()
+    override val dynamicSettings: AppPreferences get() = dynamicFilters?.settings ?: replySettings
     override fun initialReplySort(detail: Boolean): Int {
         val prefs = replyPreferences()
         return if (detail) prefs.defaultThreadSort else prefs.defaultReplySort
@@ -64,10 +65,11 @@ class BiliBrowseDataSource(
     }
 
     private suspend fun resolveDynamic(item: BrowseItem): Pair<String, Map<String, String>>? {
-        val comments = "viewComment" in item.arguments
+        // Both “查看更多” and the comment button bypass media playback. Only the latter scrolls.
+        val forceDetail = "viewComment" in item.arguments
         val module = item.raw.obj("modules").obj("module_dynamic")
         val type = item.raw.str("type")
-        if (!comments) {
+        if (!forceDetail) {
             val media = item.raw.dynamicMedia()
             when (type) {
                 "DYNAMIC_TYPE_AV", "DYNAMIC_TYPE_UGC_SEASON" -> {
@@ -116,10 +118,10 @@ class BiliBrowseDataSource(
         require(item.id.isNotBlank()) { "动态标识缺失" }
         val args = buildMap {
             put("id", item.id)
-            if (comments) put("viewComment", "true")
+            if (item.arguments["viewComment"] == "true") put("viewComment", "true")
         }
         if (item.raw.obj("basic").number("comment_type") == 12L ||
-            !comments && type == "DYNAMIC_TYPE_ARTICLE") {
+            !forceDetail && type == "DYNAMIC_TYPE_ARTICLE") {
             return "article" to args + ("type" to "opus")
         }
         val body = module["desc"] as? JsonObject ?: module.obj("major").obj("opus").obj("summary")

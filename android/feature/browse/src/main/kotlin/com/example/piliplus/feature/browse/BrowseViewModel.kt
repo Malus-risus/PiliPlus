@@ -10,6 +10,7 @@ import com.example.piliplus.core.network.BiliApiClient
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.coroutines.CancellationException
@@ -149,9 +150,21 @@ open class BrowseViewModel(
             notice = "已临时屏蔽${item.title}($mid)，重启恢复")
     }
 
+    // Flutter reads both switches when constructing ItemModulesModel, before the row becomes visible.
+    private fun snapshotRow(item: BrowseItem): BrowseItem {
+        val row = snapshotBrowseItem(item)
+        if (row.kind != BrowseKind.Dynamic) return row
+        val modules = row.raw["modules"] as? JsonObject ?: return row
+        val prefs = source.dynamicSettings
+        var visible: Map<String, JsonElement> = modules
+        if (!prefs.bool("showDynDispute") && "module_dispute" in modules) visible = visible - "module_dispute"
+        if (!prefs.bool("showDynInteraction", true) && "module_interaction" in modules) visible = visible - "module_interaction"
+        return if (visible === modules) row else row.copy(raw = JsonObject(row.raw + ("modules" to JsonObject(visible))))
+    }
+
     internal fun insertPublishedDynamic(author: Long, item: BrowseItem) {
         if (route != "dynamic" || currentMid != author || (state.value.filters["type"] ?: "all") != "all") return
-        val inserted = item.copy(rowId = ++nextRowId)
+        val inserted = snapshotRow(item).copy(rowId = ++nextRowId)
         mutableState.update { old ->
             // A refresh already in flight still owns its eventual replacement list or error.
             old.copy(items = listOf(inserted) + old.items, error = null, hasMore = old.hasMore || old.error != null)
@@ -377,7 +390,7 @@ open class BrowseViewModel(
                     (folder || route == "history" || route == "later" ||
                         route == "message" || route == "blacklist" || route == "following")
                 val incoming = result.items.map { item ->
-                    val row = snapshotBrowseItem(item)
+                    val row = snapshotRow(item)
                     if (keyed) row.copy(rowId = ++nextRowId) else row
                 }
                 if (topicFold) {
@@ -737,7 +750,7 @@ open class BrowseViewModel(
             if (version != generation || state.value.items.singleOrNull() !== post) return@launch
             bindDynamicReplies(updated, refresh = false)
             mutableState.update { page ->
-                page.copy(items = listOf(snapshotBrowseItem(updated)))
+                page.copy(items = listOf(snapshotRow(updated)))
             }
         }
     }

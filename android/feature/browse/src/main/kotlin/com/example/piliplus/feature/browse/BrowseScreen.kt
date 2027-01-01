@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -139,6 +140,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -1264,10 +1267,13 @@ private fun BrowseCard(
                 "DYNAMIC_TYPE_AV", "DYNAMIC_TYPE_UGC_SEASON", "DYNAMIC_TYPE_PGC_UNION", "DYNAMIC_TYPE_PGC",
                 "DYNAMIC_TYPE_LIVE", "DYNAMIC_TYPE_LIVE_RCMD", "DYNAMIC_TYPE_MEDIALIST", "DYNAMIC_TYPE_COURSES_SEASON",
             )
-            Modifier.combinedClickable(
-                onClick = { if (canOpen) vm.open(item) },
-                onLongClick = onDynamicLongPress?.let { press -> { press(item) } },
-            )
+            val press = onDynamicLongPress?.let { action -> { action(item) } }
+            if (canOpen) Modifier.combinedClickable(onClick = { vm.open(item) }, onLongClick = press)
+            else if (press != null) {
+                val show by rememberUpdatedState(press)
+                Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { show() }) }
+                    .semantics { onLongClick { show(); true } }
+            } else Modifier
         }
         item.destination != null -> Modifier.clickable { navigate(item.destination, item.arguments) }
         else -> Modifier
@@ -1292,9 +1298,13 @@ private fun BrowseCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (item.content.isNotBlank()) {
+            if (item.kind == BrowseKind.Dynamic) {
+                DynamicContent(item, route == "dynamicDetail", navigate) {
+                    vm.open(item.copy(arguments = item.arguments + ("viewComment" to "false")))
+                }
+            } else if (item.content.isNotBlank()) {
                 SelectionContainer {
-                    Text(item.content, maxLines = if (route in setOf("dynamicDetail", "replyDetail")) Int.MAX_VALUE else 8,
+                    Text(item.content, maxLines = if (route == "replyDetail") Int.MAX_VALUE else 8,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -1359,6 +1369,7 @@ private fun CardActions(
         val modules = entry.raw.obj("modules")
         val author = modules.obj("module_author")
         val dynamic = modules.obj("module_dynamic")
+        if (route != "dynamicDetail") DynamicInteraction(modules, navigate)
         val stats = modules.obj("module_stat")
         val liked = entry.dynamicLike.flag("status") == true
         val voteId = dynamic.textAt("additional", "vote", "vote_id")

@@ -233,7 +233,8 @@ internal val dynamicTabs = listOf("all" to "全部", "video" to "投稿", "pgc" 
 
 class DynamicFeedFilters(private val preferences: StateFlow<AppPreferences>) : ViewModel() {
     private val hiddenAuthors = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
-    internal val defaultTab get() = preferences.value.defaultDynamicType.takeIf { it in dynamicTabs.indices } ?: 0
+    internal val settings get() = preferences.value
+    internal val defaultTab get() = settings.defaultDynamicType.takeIf { it in dynamicTabs.indices } ?: 0
 
     internal fun hide(mid: Long) {
         hiddenAuthors.add(mid)
