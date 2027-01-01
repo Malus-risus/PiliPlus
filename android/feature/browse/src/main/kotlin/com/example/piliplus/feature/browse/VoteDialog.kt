@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
@@ -79,18 +80,23 @@ internal fun VoteDialog(
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.padding(horizontal = 40.dp, vertical = 24.dp).widthIn(max = 648.dp),
             shape = MaterialTheme.shapes.extraLarge, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
-            BoxWithConstraints(Modifier.padding(24.dp)) {
-                val title: @Composable () -> Unit = {
+            // Only change placement on rotation. Recreating the ballot resets the anonymous choice.
+            Layout(modifier = Modifier.padding(24.dp), content = {
+                Column {
                     VoteHeader(header, state) { navigate("member", mapOf("mid" to it)) }
                 }
-                if (maxWidth >= 600.dp && maxHeight < 600.dp) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f)) { title() }
-                        VoteOptions(header, state, vm, Modifier.weight(1f))
-                    }
-                } else Column {
-                    title()
-                    VoteOptions(header, state, vm, Modifier.fillMaxWidth())
+                VoteOptions(header, state, vm)
+            }) { children, bounds ->
+                val width = bounds.maxWidth
+                val wide = width >= 600.dp.roundToPx() && bounds.maxHeight < 600.dp.roundToPx()
+                val column = if (wide) (width - 12.dp.roundToPx()) / 2 else width
+                val child = bounds.copy(minWidth = column, maxWidth = column, minHeight = 0)
+                val title = children[0].measure(child)
+                val top = if (wide) 0 else title.height
+                val options = children[1].measure(child.copy(maxHeight = child.maxHeight - top))
+                layout(width, maxOf(title.height, top + options.height)) {
+                    title.placeRelative(0, 0)
+                    options.placeRelative(width - column, top)
                 }
             }
         }
@@ -163,7 +169,7 @@ private fun VoteHeader(header: BrowseItem, state: BrowseState, member: (String) 
 }
 
 @Composable
-private fun VoteOptions(header: BrowseItem, state: BrowseState, vm: BrowseViewModel, modifier: Modifier) {
+private fun VoteOptions(header: BrowseItem, state: BrowseState, vm: BrowseViewModel) {
     var choices by rememberSaveable(vm) { mutableStateOf(emptyList<String>()) }
     var anonymous by rememberSaveable(vm) { mutableStateOf(false) }
     var showPercentage by rememberSaveable(vm) { mutableStateOf(false) }
@@ -178,7 +184,7 @@ private fun VoteOptions(header: BrowseItem, state: BrowseState, vm: BrowseViewMo
     val total = if (!voting || showPercentage) options.sumOf { it.raw.number("cnt") } else null
     val pictures = header.raw.number("type") == 1L
     var preview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
-    Column(modifier) {
+    Column {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(if (voting) "投票选项" else if (votes.isEmpty()) "已结束" else "已完成")
             if (voting) Text("${votes.size} / $limit")
