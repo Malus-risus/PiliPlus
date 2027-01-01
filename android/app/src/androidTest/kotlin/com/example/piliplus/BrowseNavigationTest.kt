@@ -415,6 +415,36 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun dynamicPullRefreshReplacesFailedRepliesAndRetriesWithoutRefetchingThePost() {
+        val post = BrowseItem("52", "发布者", content = "保留正文", kind = BrowseKind.Dynamic, raw = buildJsonObject {
+            put("basic", buildJsonObject { put("comment_id_str", "123"); put("comment_type", 17) })
+        })
+        val requests = mutableListOf<String>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += request.route
+                if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
+                if (requests.size == 3) error("评论刷新失败")
+                return BrowsePage(listOf(BrowseItem("45", "读者", content = "评论版本${requests.size}",
+                    kind = BrowseKind.Reply, arguments = request.arguments + ("root" to "45"))))
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamicDetail", mapOf("id" to "52"), { _, _ -> }, api, dataSource = source, showTopBar = false)
+            }
+        }
+        compose.onNodeWithText("评论版本2").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        compose.onNodeWithText("评论刷新失败").assertIsDisplayed()
+        compose.onNodeWithText("保留正文").assertIsDisplayed()
+        compose.onNodeWithText("评论版本2").assertDoesNotExist()
+        compose.onNodeWithText("重试").performClick()
+        compose.onNodeWithText("评论版本4").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf("dynamicDetail", "reply", "reply", "reply"), requests) }
+    }
+
     @Test fun dynamicTextLongPressAndTopicDoNotTriggerMediaPlayback() {
         val body = (1..8).joinToString("\n") { "动态正文 $it" }
         val post = BrowseItem("52", "发布者", content = body, kind = BrowseKind.Dynamic,

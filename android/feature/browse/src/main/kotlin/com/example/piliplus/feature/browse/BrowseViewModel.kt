@@ -515,7 +515,7 @@ open class BrowseViewModel(
                     if (!append) subjectClosed = disabled
                     // CommonListController replaces the list with an error only on a failed refresh.
                     val replaceList = !append && (dynamicList || systemNotices || route in setOf(
-                        "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
+                        "reply", "searchResult", "popularWeekly", "popularPrecious", "fans", "following", "blacklist", "history", "later", "liveHome",
                     ))
                     mutableState.update {
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,

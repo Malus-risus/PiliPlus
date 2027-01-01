@@ -591,14 +591,12 @@ fun BrowseScreen(
                         sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
                         locateMainReply = true, model = detailReplies)
                 }
-                PullToRefreshBox(isRefreshing = state.loading, onRefresh = { vm.refresh() },
-                    modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-                    if (detailScroll == null) comments(Modifier.fillMaxSize())
-                    else Row(Modifier.fillMaxSize()) {
-                        val ratio = vm.replySettings.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)
-                        Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
-                        comments(Modifier.weight(1f - ratio).fillMaxHeight())
-                    }
+                val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+                if (detailScroll == null) comments(content)
+                else Row(content) {
+                    val ratio = vm.replySettings.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)
+                    Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
+                    comments(Modifier.weight(1f - ratio).fillMaxHeight())
                 }
             } else {
                 val background = if (topicHeader != null) Modifier.topicBackground(topicScroll, padding) else Modifier
@@ -784,9 +782,12 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        if (weekly || normalized == "whisper" || replies && model == null && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                        val dynamicComments = mainReplies && model != null
+                        if (weekly || normalized == "whisper" || dynamicComments ||
+                            replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
-                                onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f)) {
+                                onRefresh = { if (!dynamicComments || !state.loading && !state.loadingMore) vm.refresh() },
+                                modifier = Modifier.weight(1f)) {
                                 list(Modifier.fillMaxSize())
                             }
                         } else list(Modifier.weight(1f))
