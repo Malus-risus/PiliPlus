@@ -680,6 +680,12 @@ fun BrowseScreen(
                 vm.perform("addLater", item.copy(arguments = mapOf("bvid" to bvid)))
             } else null,
             onMessage = if (shareToMessage != null) { content -> messageContent = content } else null,
+            onEdit = if (dynamicDetail && item.ownedDynamic(currentMid)) {
+                { navigate("dynamicEditor", mapOf("id" to item.id, "text" to item.content)) }
+            } else null,
+            onRemove = if (item.canDeleteDynamic(normalized, currentMid) && "deleteDynamic" in vm.capabilities) {
+                { prompt = ActionPrompt("deleteDynamic", "确定删除该动态?", item, message = "", confirm = "确定") }
+            } else null,
             onNotice = { searchFeedback?.showNotice(it) ?: vm.replyNotice(it) },
             dismiss = { dynamicMenu = null },
         )
@@ -1068,15 +1074,6 @@ private fun CardActions(
                 item {
                     AssistChip(onClick = { navigate("dynamicEditor", mapOf("repostId" to entry.id)) }, label = { Text("转发") })
                 }
-                if (currentMid?.toString() == ownerMid) {
-                    item {
-                        AssistChip(onClick = { navigate("dynamicEditor", mapOf("id" to entry.id, "text" to entry.content)) }, label = { Text("编辑") })
-                    }
-                    item {
-                        AssistChip(onClick = { prompt(ActionPrompt("deleteDynamic", "删除这条动态？", entry)) },
-                            enabled = "deleteDynamic" in vm.capabilities, label = { Text("删除") })
-                    }
-                }
             }
             BrowseKind.Member -> {
                 if (route == "member" && entry.id == currentMid?.toString()) {
@@ -1153,12 +1150,14 @@ private fun ActionDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(prompt.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (prompt.fields.isEmpty()) Text(prompt.message)
-                prompt.fields.forEach { (key, label) ->
-                    OutlinedTextField(values[key].orEmpty(), { values = values + (key to it) },
-                        label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+        text = if (prompt.message.isEmpty() && prompt.fields.isEmpty()) null else {
+            {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (prompt.fields.isEmpty()) Text(prompt.message)
+                    prompt.fields.forEach { (key, label) ->
+                        OutlinedTextField(values[key].orEmpty(), { values = values + (key to it) },
+                            label = { Text(label) }, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         },

@@ -246,8 +246,18 @@ class BrowseDynamicSourceTest {
         assertEquals("取消赞", fixture.source.perform(BrowseAction("likeDynamic", "dynamic", emptyMap(), item,
             mapOf("up" to "0"), 42L)).message)
         assertEquals("2", form(fixture.requests[1])["up"])
-        assertEquals("删除成功", fixture.source.perform(BrowseAction("deleteDynamic", "dynamic", emptyMap(), item,
-            currentMid = 42L)).message)
+        val post = item.copy(kind = BrowseKind.Dynamic, raw = Json.parseToJsonElement(
+            """{"modules":{"module_author":{"mid":42}}}"""
+        ).jsonObject)
+        val action = BrowseAction("deleteDynamic", "dynamic", emptyMap(), post, currentMid = 42L)
+        assertTrue(runCatching { fixture.source.perform(action.copy(route = "dynamicDetail")) }.isFailure)
+        assertTrue(runCatching { fixture.source.perform(action.copy(currentMid = 43L)) }.isFailure)
+        val other = post.copy(raw = Json.parseToJsonElement("""{"modules":{"module_author":{"mid":43}}}""").jsonObject)
+        assertTrue(runCatching { fixture.source.perform(action.copy(item = other, currentMid = 43L)) }.isFailure)
+        assertEquals(2, fixture.requests.size)
+        val result = fixture.source.perform(action)
+        assertEquals("删除成功", result.message)
+        assertFalse(result.refresh)
         val delete = fixture.requests.last()
         assertEquals(BiliEndpoints.removeDynamic, delete.url.encodedPath)
         assertEquals("web", delete.url.queryParameter("platform"))

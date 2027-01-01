@@ -619,7 +619,8 @@ private fun AppDestination(
         else graph.apiWhileRole(AccountRole.MAIN, key)
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
-        "later", "laterSearch", "favorite", "favoriteFolder", "favSearch" -> isCurrentMain()
+        "later", "laterSearch", "favorite", "favoriteFolder", "favSearch",
+        "dynamic", "dynamicDetail", "memberDynamics" -> isCurrentMain()
         else -> true
     }
     val playerPreferences = remember(preferences) {
@@ -1048,14 +1049,14 @@ private fun AppDestination(
                 val sessionKey = when (name) {
                     "reply", "replyDetail", "favorite", "favoriteFolder", "dynamic", "message", "whisper", "later", "vote" -> replyRoleKey
                     "history" -> "$historyKey:$replyRoleKey"
-                    "member", "following", "fans", "followGroups" -> replyRoleKey
+                    "member", "following", "fans", "followGroups", "memberDynamics", "dynamicDetail" -> replyRoleKey
                     else -> null
                 }
                 val browse: @Composable () -> Unit = { key(sessionKey) {
                     val pageApi = when (name) {
                         "history" -> remember(graph, sessionKey) { graph.apiWhileMain(replyRoleKey, historyKey) }
                         "favorite", "vote" -> remember(graph, replyRoleKey) { mainApi(replyRoleKey) }
-                        "favoriteFolder", "dynamic", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
+                        "favoriteFolder", "dynamic", "dynamicDetail", "memberDynamics", "message", "whisper", "later" -> remember(graph, replyRoleKey) {
                             graph.apiWhileMain(replyRoleKey)
                         }
                         else -> graph.api
@@ -1080,7 +1081,7 @@ private fun AppDestination(
                         currentMid = when (name) {
                             "history" -> historyAccount?.takeUnless { it.needsLogin }?.mid
                             "reply", "replyDetail", "member", "following", "fans", "followGroups", "later",
-                            "dynamic", "dynamicDetail", "favorite", "favoriteFolder", "favSearch", "message", "whisper", "vote" -> main?.mid
+                            "dynamic", "dynamicDetail", "memberDynamics", "favorite", "favoriteFolder", "favSearch", "message", "whisper", "vote" -> main?.mid
                             else -> account?.mid
                         },
                         showTopBar = false,

@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ForwardToInbox
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -77,6 +80,8 @@ internal fun DynamicAuthorMenu(
     item: BrowseItem,
     onAddLater: ((String) -> Unit)?,
     onMessage: ((JsonObject) -> Unit)?,
+    onEdit: (() -> Unit)?,
+    onRemove: (() -> Unit)?,
     onNotice: (String) -> Unit,
     dismiss: () -> Unit,
 ) {
@@ -106,6 +111,16 @@ internal fun DynamicAuthorMenu(
                 dismiss()
                 val content = dynamicMessageShareContent(item.raw)
                 if (content == null) onNotice("动态资料不完整，无法分享") else onMessage(content)
+            }
+        }
+        if (onEdit != null) DynamicMenuRow("编辑动态", Icons.Outlined.EditNote) {
+            dismiss()
+            onEdit()
+        }
+        if (onRemove != null) CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.error) {
+            DynamicMenuRow("删除", Icons.Outlined.DeleteOutline) {
+                dismiss()
+                onRemove()
             }
         }
     }

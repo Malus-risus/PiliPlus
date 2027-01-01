@@ -708,8 +708,10 @@ open class BrowseViewModel(
         }
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         val unblock = route == "blacklist" && name == "unblock"
+        val deleteDynamic = name == "deleteDynamic"
+        if (deleteDynamic && (item == null || !item.canDeleteDynamic(route, currentMid))) return
         val removeRow = route == "history" && name == "removeHistory"
-        if ((unblock || removeRow) && (state.value.loading || item == null || item !in state.value.items)) return
+        if ((unblock || removeRow || deleteDynamic) && (state.value.loading || item == null || item !in state.value.items)) return
         val viewed = if (name == "removeViewedHistory") {
             if (route != "history" || state.value.loading) return
             state.value.items.filter { it.raw.number("progress") == -1L }.ifEmpty {
@@ -717,7 +719,7 @@ open class BrowseViewModel(
                 return
             }
         } else emptyList()
-        val historyGeneration = if (removeRow || viewed.isNotEmpty()) generation else null
+        val removalGeneration = if (deleteDynamic || removeRow || viewed.isNotEmpty()) generation else null
         if (route == "favoriteFolder") {
             if (state.value.loading) return
             if (name == "removeFavorite" && (item == null || item !in state.value.items || currentMid == null ||
@@ -745,7 +747,7 @@ open class BrowseViewModel(
                     mutableState.update { it.copy(busy = false, header = page.header, items = page.items) }
                     return@launch
                 }
-                if (historyGeneration != null && historyGeneration != generation) {
+                if (removalGeneration != null && removalGeneration != generation) {
                     mutableState.update { it.copy(busy = false) }
                     return@launch
                 }
@@ -754,10 +756,10 @@ open class BrowseViewModel(
                     setReplyDraft(null)
                 }
                 if (viewed.isNotEmpty()) discardItems(viewed.toSet())
-                if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow)) {
+                if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow || deleteDynamic)) {
                     discardItems(setOf(item))
                 }
-                if (historyGeneration != null) {
+                if (removeRow || viewed.isNotEmpty()) {
                     // The next page still uses the same cursor. Reload an empty list only if no page is in flight.
                     val current = state.value
                     if (current.items.isEmpty() && current.hasMore && !current.loadingMore) refresh()
@@ -788,7 +790,7 @@ open class BrowseViewModel(
                 throw cancelled
             } catch (failure: Exception) {
                 mutableState.update {
-                    if (historyGeneration != null && historyGeneration != generation) it.copy(busy = false)
+                    if (removalGeneration != null && removalGeneration != generation) it.copy(busy = false)
                     else it.copy(busy = false, notice = failure.message?.takeIf(String::isNotBlank) ?: "操作失败，请重试")
                 }
             }

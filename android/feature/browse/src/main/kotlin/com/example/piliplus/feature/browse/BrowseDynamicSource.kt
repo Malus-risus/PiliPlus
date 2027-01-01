@@ -19,6 +19,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
+internal fun BrowseItem.ownedDynamic(mid: Long?): Boolean =
+    kind == BrowseKind.Dynamic && id.isNotBlank() && mid != null && mid > 0 &&
+        raw.obj("modules").obj("module_author").number("mid") == mid
+
+internal fun BrowseItem.canDeleteDynamic(route: String, mid: Long?): Boolean =
+    (route == "dynamic" || route == "memberDynamics") && ownedDynamic(mid)
+
 internal val BrowseItem.myVotes: List<String>
     get() = (raw["my_votes"] as? JsonArray).orEmpty().mapNotNull {
         (it as? JsonPrimitive)?.content?.toIntOrNull()?.toString()
@@ -250,8 +257,13 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
     }
 
     private suspend fun deleteDynamic(action: BrowseAction): BrowseActionResult {
-        repository.removeDynamic(dynamicId(action))
-        return BrowseActionResult("删除成功")
+        val item = requireNotNull(action.item)
+        val mid = requireNotNull(action.currentMid)
+        require(item.canDeleteDynamic(action.route, mid)) { "无法删除该动态" }
+        val api = repository.api.boundTo(BiliEndpoints.removeDynamic)
+        dynamicCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.removeDynamic, mid)
+        BiliRepository(api).removeDynamic(item.id)
+        return BrowseActionResult("删除成功", refresh = false)
     }
 
     private suspend fun vote(action: BrowseAction): BrowseActionResult {
@@ -391,7 +403,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val publication = shareResult {
             val values = sourceValues()
             val api = repository.api.boundTo(BiliEndpoints.createDynamic)
-            shareCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic, mid)
+            dynamicCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic, mid)
             val bound = BrowseDynamicSource(BiliRepository(api))
             if (commentTarget != null && draft.value.text.isNotEmpty()) {
                 comment = async(start = CoroutineStart.UNDISPATCHED) {
@@ -409,7 +421,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         require(target.oid > 0) { target.missingIdMessage }
         val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
         val response = reader.post(BiliEndpoints.replyAdd, parameters = { bound, url ->
-            val csrf = shareCsrf(bound, url, mid)
+            val csrf = dynamicCsrf(bound, url, mid)
             buildMap {
                 put("type", target.type)
                 put("oid", target.oid)
@@ -433,7 +445,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         return publishDynamic(action, draft).str("dyn_id").takeIf { it.isNotBlank() }
     }
 
-    private fun shareCsrf(bound: NetworkSession, url: String, mid: Long): String {
+    private fun dynamicCsrf(bound: NetworkSession, url: String, mid: Long): String {
         val account = browseAccountMetadata(bound, url)
         val csrf = bound.csrfFor(url)
         require(mid > 0 && account.loggedIn && account.mid == mid && !csrf.isNullOrBlank()) { "账号未登录" }
@@ -483,7 +495,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         if (share != null) {
             val reader = BrowseHttpReader(repository.api) { System.currentTimeMillis() / 1000 }
             val response = reader.post(BiliEndpoints.createDynamic, json = body, parameters = { bound, url ->
-                createParameters(shareCsrf(bound, url, mid))
+                createParameters(dynamicCsrf(bound, url, mid))
             }, headers = { bound, url -> BiliBrowseDataSource.headers(browseAccountMetadata(bound, url)) })
             BiliBrowseDataSource.checkCode(response)
             return response.obj("data")

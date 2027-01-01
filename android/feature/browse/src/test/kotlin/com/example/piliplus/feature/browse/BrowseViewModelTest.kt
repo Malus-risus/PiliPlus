@@ -704,6 +704,45 @@ class BrowseViewModelTest {
         assertEquals(2, loads)
     }
 
+    @Test fun dynamicRemovalKeepsOtherRowsAndIgnoresAResultAfterReload() = runTest(dispatcher) {
+        val post = BrowseItem("1", "动态", kind = BrowseKind.Dynamic, raw = JsonObject(mapOf(
+            "modules" to JsonObject(mapOf("module_author" to JsonObject(mapOf("mid" to JsonPrimitive(42)))))
+        )))
+        val rows = listOf(post, post.copy(id = "2"))
+        var loads = 0
+        var writes = 0
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("deleteDynamic")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                loads++
+                return BrowsePage(rows)
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                if (++writes == 1) error("失败")
+                delay(100)
+                return BrowseActionResult("删除成功", refresh = false)
+            }
+        }
+        val page = vm(source, route = "memberDynamics")
+        runCurrent()
+        page.perform("deleteDynamic", post.copy(id = "3"))
+        page.perform("deleteDynamic", post)
+        advanceUntilIdle()
+        assertEquals(rows, page.state.value.items)
+        assertEquals("失败", page.state.value.notice)
+        page.perform("deleteDynamic", post)
+        advanceUntilIdle()
+        assertEquals(rows.drop(1), page.state.value.items)
+        assertEquals(1, loads)
+        page.perform("deleteDynamic", rows.last())
+        runCurrent()
+        page.refresh()
+        advanceUntilIdle()
+        assertEquals(3, writes)
+        assertEquals(rows, page.state.value.items)
+        assertFalse(page.state.value.busy)
+    }
+
     @Test fun publishedDynamicsWaitForTheAllTabAndReplaceDuplicateIds() = runTest(dispatcher) {
         val source = object : BrowseDataSource {
             override suspend fun load(request: BrowseRequest) =
