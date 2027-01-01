@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.util.Log
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -44,12 +45,33 @@ import org.junit.Test
 
 internal fun ComposeTestRule.chooseReplyMention(name: String) {
     withInteractiveWindows { automation ->
-        fun keyboardVisible() = automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        waitUntil("editor IME before mention", 5_000) { keyboardVisible() }
-        onNodeWithContentDescription("@").performClick()
-        // The row moves while the editor IME withdraws under the sheet.
-        waitUntil("mention picker without editor IME", 5_000) {
-            onAllNodesWithText(name).fetchSemanticsNodes().size == 1 && !keyboardVisible()
+        fun List<AccessibilityWindowInfo>.keyboardVisible() = any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        fun List<AccessibilityWindowInfo>.focusedAppId() =
+            firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }?.id
+        waitUntil("editor IME before mention", 5_000) { automation.windows.keyboardVisible() }
+        val editorWindowId = automation.windows.focusedAppId()
+        var clickReturned = false
+        var rows: Int? = null
+        try {
+            onNodeWithContentDescription("@").performClick()
+            clickReturned = true
+            // The row moves while the editor IME withdraws under the sheet.
+            waitUntil("mention picker without editor IME", 5_000) {
+                rows = onAllNodesWithText(name).fetchSemanticsNodes().size
+                rows == 1 && !automation.windows.keyboardVisible()
+            }
+        } catch (failure: Throwable) {
+            runCatching {
+                val windows = automation.windows
+                val focused = windows.focusedAppId()
+                val editorFocused = if (focused == null || editorWindowId == null) null else focused == editorWindowId
+                val sheet = runCatching {
+                    onAllNodesWithText("输入你想@的人", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+                }.getOrNull()
+                Log.i("EditorTouch", "mention clickReturned=$clickReturned sheet=$sheet rows=$rows " +
+                    "ime=${windows.keyboardVisible()} editorFocused=$editorFocused")
+            }
+            throw failure
         }
     }
     onNodeWithText(name).assertIsDisplayed().performClick()

@@ -1,8 +1,10 @@
 package com.example.piliplus
 
+import android.content.res.Resources
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.geometry.Offset
@@ -19,6 +21,9 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, withIme: Boolean) =
     withInteractiveWindows { automation ->
         var previous: Triple<Int, Offset, Rect?>? = null
+        // On API 26 the IME can still intercept DOWN after two identical accessibility snapshots.
+        val settleMs = Resources.getSystem().getInteger(android.R.integer.config_shortAnimTime)
+        var unchangedSince = 0L
         // Android 13+ can keep the clipboard preview over the toolbar for six seconds.
         waitUntil("stable unobstructed editor target with IME visible=$withIme", 10_000) {
             val node = target.fetchSemanticsNode()
@@ -35,7 +40,9 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             val current = if (focused != null && !node.boundsInRoot.isEmpty && (keyboard != null) == withIme && !covered) {
                 Triple(focused.id, center, keyboard)
             } else null
-            val stable = current != null && previous == current
+            val now = SystemClock.uptimeMillis()
+            val stable = current != null && previous == current && now - unchangedSince >= settleMs
+            if (previous != current) unchangedSince = now
             previous = current
             stable
         }
