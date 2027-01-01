@@ -180,6 +180,7 @@ fun BrowseScreen(
     onPickerResultConsumed: () -> Unit = {},
     smallCardWidth: Float = 240f,
     publications: DynamicPublications? = null,
+    dynamicFilters: DynamicFeedFilters? = null,
     refreshDisplacement: Float = 20f,
     sessionKey: String? = null,
     folderImage: @Composable (String, Modifier, Shape) -> Unit = { url, imageModifier, shape ->
@@ -222,8 +223,9 @@ fun BrowseScreen(
             enablePlayAll, smallCardWidth, pickerResult, onPickerResultConsumed, publications, sessionKey)
         return
     }
-    val source = remember(api, dataSource) {
-        if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api)) else dataSource
+    val source = remember(api, dataSource, dynamicFilters) {
+        if (dataSource === BrowseDataSource.Unavailable) BiliBrowseDataSource(BiliRepository(api), dynamicFilters = dynamicFilters)
+        else dataSource
     }
     if (normalized == "home" && showHomeTabs) {
         BrowseHomeScreen(args, navigate, api, currentMid, source, showTopBar, modifier, listState, scrollActions)
@@ -688,6 +690,7 @@ fun BrowseScreen(
                 vm.perform("addLater", item.copy(arguments = mapOf("bvid" to bvid)))
             } else null,
             onMessage = if (shareToMessage != null) { content -> messageContent = content } else null,
+            onBlock = dynamicFilters?.let { filters -> { vm.temporarilyBlockDynamic(item, filters) } },
             onEdit = if (dynamicDetail && item.ownedDynamic(currentMid)) {
                 { vm.editDynamic(item) }
             } else null,

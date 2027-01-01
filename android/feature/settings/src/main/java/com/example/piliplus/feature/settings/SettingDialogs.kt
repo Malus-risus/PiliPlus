@@ -763,7 +763,7 @@ internal fun InputSettingDialog(
             TextButton(onClick = {
                 try {
                     val updated: JsonElement = when {
-                        banWord -> JsonPrimitive(text)
+                        banWord -> JsonPrimitive(Regex(text, RegexOption.IGNORE_CASE).pattern)
                         descriptor.key == "liveCdnUrl" -> {
                             val value = text
                             if (value.isBlank()) JsonNull else JsonPrimitive(if (value.startsWith("http")) value else "https://$value")

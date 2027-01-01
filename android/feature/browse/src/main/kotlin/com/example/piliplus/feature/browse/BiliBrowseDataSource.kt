@@ -33,10 +33,11 @@ class BiliBrowseDataSource(
     blacklistSettings: com.example.piliplus.core.data.SettingsRepository? = null,
     isCurrentMain: () -> Boolean = { true },
     historyRepository: BiliRepository = repository,
+    dynamicFilters: DynamicFeedFilters? = null,
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
-    private val dynamicSource = BrowseDynamicSource(repository)
+    private val dynamicSource = BrowseDynamicSource(repository, dynamicFilters)
     private val memberSource = BrowseMemberSource(repository, blacklistSettings, isCurrentMain)
     private val librarySource = BrowseLibrarySource(repository, clockSeconds)
     private val historySource = if (historyRepository === repository) librarySource else BrowseLibrarySource(historyRepository, clockSeconds)

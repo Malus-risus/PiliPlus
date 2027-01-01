@@ -11,6 +11,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -80,6 +81,7 @@ internal fun DynamicAuthorMenu(
     item: BrowseItem,
     onAddLater: ((String) -> Unit)?,
     onMessage: ((JsonObject) -> Unit)?,
+    onBlock: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onRemove: (() -> Unit)?,
     onNotice: (String) -> Unit,
@@ -111,6 +113,12 @@ internal fun DynamicAuthorMenu(
                 dismiss()
                 val content = dynamicMessageShareContent(item.raw)
                 if (content == null) onNotice("动态资料不完整，无法分享") else onMessage(content)
+            }
+        }
+        if (onBlock != null && item.raw.obj("modules").obj("module_author").number("mid") > 0) {
+            DynamicMenuRow("临时屏蔽：${item.title}", Icons.Outlined.VisibilityOff) {
+                dismiss()
+                onBlock()
             }
         }
         if (onEdit != null) DynamicMenuRow("编辑动态", Icons.Outlined.EditNote) {

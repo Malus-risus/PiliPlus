@@ -29,6 +29,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.feature.browse.BrowseAction
 import com.example.piliplus.feature.browse.BrowseActionResult
@@ -38,6 +39,8 @@ import com.example.piliplus.feature.browse.BrowseKind
 import com.example.piliplus.feature.browse.BrowsePage
 import com.example.piliplus.feature.browse.BrowseRequest
 import com.example.piliplus.feature.browse.BrowseScreen
+import com.example.piliplus.feature.browse.DynamicFeedFilters
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -254,6 +257,14 @@ class DynamicMessageShareTest {
         compose.onNodeWithText("编辑动态").assertDoesNotExist()
     }
 
+    @Test fun temporaryBlockHidesTheSelectedFeedPostWithoutSendingAnAccountAction() {
+        showDynamic(false, filters = DynamicFeedFilters(MutableStateFlow(AppPreferences())))
+        openMore()
+        compose.onNodeWithText("临时屏蔽：示例作者").assertIsDisplayed().performClick()
+        compose.onNodeWithText("示例作者").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(actions.isEmpty()) }
+    }
+
     @Test fun feedRemovalRequiresFreshConfirmationEvenAfterSameMidLogin() {
         showDynamic(false, "dynamic", 9007199254740995L)
         fun requestRemoval() {
@@ -285,7 +296,8 @@ class DynamicMessageShareTest {
         compose.onNodeWithContentDescription("更多").assertIsDisplayed().performClick()
     }
 
-    private fun showDynamic(blocked: Boolean, route: String = "dynamic", mid: Long? = null, surroundPost: Boolean = false) {
+    private fun showDynamic(blocked: Boolean, route: String = "dynamic", mid: Long? = null, surroundPost: Boolean = false,
+        filters: DynamicFeedFilters? = null) {
         val raw = Json.parseToJsonElement("""
             {"id_str":"9007199254740993","basic":{"comment_type":17,"rid_str":"42"},
              "modules":{"module_author":{"name":"示例作者","mid":9007199254740995,
@@ -313,6 +325,7 @@ class DynamicMessageShareTest {
                 BrowseScreen(
                     route, emptyMap(), { name, args -> destination = name to args }, api, listState = list,
                     currentMid = mid, sessionKey = session.value, dataSource = source, showRouteLinks = false, showTopBar = false,
+                    dynamicFilters = filters,
                     shareToMessage = { content, dismiss ->
                         SideEffect { message = content }
                         TextButton(onClick = dismiss) { Text("关闭私信分享") }

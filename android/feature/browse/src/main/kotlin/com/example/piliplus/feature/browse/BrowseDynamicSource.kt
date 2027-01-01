@@ -2,6 +2,8 @@ package com.example.piliplus.feature.browse
 
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.lifecycle.ViewModel
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliHttp
@@ -15,6 +17,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -171,7 +174,49 @@ internal fun Map<String, String>.topicId() =
 
 internal val BrowseItem.isTopicFold get() = kind == BrowseKind.Text && raw["fold_card_item"] is JsonObject
 
-internal class BrowseDynamicSource(private val repository: BiliRepository) {
+class DynamicFeedFilters(private val preferences: StateFlow<AppPreferences>) : ViewModel() {
+    private val hiddenAuthors = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+
+    internal fun hide(mid: Long) {
+        hiddenAuthors.add(mid)
+    }
+
+    internal fun visible(rows: List<JsonObject>, type: String): List<JsonObject> {
+        val settings = preferences.value
+        val goods = settings.bool("antiGoodsDyn")
+        val keywords = try {
+            settings.banWordForDyn.takeIf { it.isNotEmpty() }?.let { Regex(it, RegexOption.IGNORE_CASE) }
+        } catch (_: java.util.regex.PatternSyntaxException) {
+            throw IllegalArgumentException("动态关键词过滤正则表达式无效")
+        }
+        if (!goods && keywords == null && hiddenAuthors.isEmpty()) return rows
+        fun excluded(row: JsonObject): Boolean {
+            val module = row.obj("modules").obj("module_dynamic")
+            if (goods && module.textAt("additional", "type") == "ADDITIONAL_TYPE_GOODS") return true
+            if (keywords == null) return false
+            val major = module.obj("major")
+            val opus = major.obj("opus")
+            val title = when (major.str("type")) {
+                "MAJOR_TYPE_ARCHIVE" -> major.textAt("archive", "title")
+                "MAJOR_TYPE_UGC_SEASON" -> major.textAt("ugc_season", "title")
+                "MAJOR_TYPE_PGC" -> major.textAt("pgc", "title")
+                "MAJOR_TYPE_COURSES" -> major.textAt("courses", "title")
+                else -> ""
+            }
+            return keywords.containsMatchIn(opus.str("title") + opus.textAt("summary", "text") +
+                module.textAt("desc", "text") + title)
+        }
+        return rows.filterNot { row ->
+            type != "up" && row.obj("modules").obj("module_author").number("mid") in hiddenAuthors ||
+                excluded(row) || (row["orig"] as? JsonObject)?.let(::excluded) == true
+        }
+    }
+}
+
+internal class BrowseDynamicSource(
+    private val repository: BiliRepository,
+    private val filters: DynamicFeedFilters? = null,
+) {
     val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
     val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote")
 
@@ -212,6 +257,7 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         require(type != "up" || hostMid != null) { "UP 标识缺失" }
         var cursor = request.cursor
         val seen = mutableSetOf<String>()
+        cursor["offset"]?.let(seen::add)
         while (true) {
             val offset = cursor["offset"]
             val data = try {
@@ -220,12 +266,14 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 if (error.code == 4101132) throw ApiException(error.code, "没有数据", error.payload, error)
                 throw error
             }
-            val items = BrowseParsers.objects(data, "items").map(BrowseParsers::dynamic)
+            val rows = BrowseParsers.objects(data, "items")
+            val items = (filters?.visible(rows, type) ?: rows).map(BrowseParsers::dynamic)
             val page = BrowsePaging.page(data, items, request.page, previousCursor = cursor)
-            if (data.flag("load_next") != true || items.isNotEmpty()) {
+            val skipEmpty = rows.isNotEmpty() && data.flag("has_more") == true || data.flag("load_next") == true
+            if (items.isNotEmpty() || !skipEmpty) {
                 val total = data.str("total").toLongOrNull()?.takeIf { it >= 0L && it <= Int.MAX_VALUE.toLong() }?.toInt()
                 return page.copy(totalResults = total, retainDuplicates = true,
-                    hasMore = page.hasMore && page.cursor["offset"]?.let { it != offset } == true)
+                    hasMore = items.isNotEmpty() && page.hasMore && page.cursor["offset"]?.let { it != offset } == true)
             }
             val next = data.str("offset")
             if (next.isBlank() || next == offset || !seen.add(next)) return page.copy(hasMore = false)

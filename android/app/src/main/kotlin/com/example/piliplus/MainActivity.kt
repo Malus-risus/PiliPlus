@@ -103,6 +103,7 @@ import com.example.piliplus.feature.browse.LocalReplyReportPageActive
 import com.example.piliplus.feature.browse.BrowseScrollAction
 import com.example.piliplus.feature.browse.BubbleScreen
 import com.example.piliplus.feature.browse.CreateFavScreen
+import com.example.piliplus.feature.browse.DynamicFeedFilters
 import com.example.piliplus.feature.browse.DynamicPublications
 import com.example.piliplus.feature.browse.DynamicVisibilityDialog
 import com.example.piliplus.feature.browse.VideoDynamicShareSheet
@@ -396,6 +397,9 @@ internal fun PiliPlusApp(
     }
     BackHandler(atRoot, onBack = back)
 
+    val dynamicFilters: DynamicFeedFilters = viewModel(key = "dynamic-filters:$mainKey") {
+        DynamicFeedFilters(graph.settings.preferences)
+    }
     val publications: DynamicPublications = viewModel(key = "publications:$mainKey") {
         DynamicPublications(graph.replyRepository(mainKey), graph.settings.preferences, main?.mid) {
             graph.sessions.accountFor(AccountRole.MAIN)?.takeUnless { it.needsLogin }?.roleKey == mainKey
@@ -433,6 +437,7 @@ internal fun PiliPlusApp(
                                 account = account,
                                 roles = roles,
                                 publications = publications,
+                                dynamicFilters = dynamicFilters,
                                 folderOwner = folderOwner,
                                 pickerResult = pickerResults[resultKey],
                                 onPickerResultConsumed = { pickerResults = pickerResults - resultKey },
@@ -626,6 +631,7 @@ private fun AppDestination(
     account: Account?,
     roles: Map<AccountRole, Account?>,
     publications: DynamicPublications,
+    dynamicFilters: DynamicFeedFilters,
     folderOwner: String,
     pickerResult: Map<String, String>?,
     onPickerResultConsumed: () -> Unit,
@@ -1092,6 +1098,7 @@ private fun AppDestination(
                         route = name, args = args, api = pageApi,
                         navigate = { target, values -> if (canNavigateFrom(name)) navigate(target, values) },
                         sessionKey = sessionKey,
+                        dynamicFilters = dynamicFilters,
                         dataSource = when (name) {
                             "reply", "replyDetail", "dynamicDetail" -> rememberReplySource(graph, replyRoleKey)
                             "member", "following", "fans", "followGroups" -> remember(graph, replyRoleKey) {

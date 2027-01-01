@@ -2,11 +2,13 @@ package com.example.piliplus.feature.browse
 
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelProvider
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.ApiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -1091,6 +1093,29 @@ class BrowseViewModelTest {
         assertEquals(3, writes)
         assertEquals(rows, page.state.value.items)
         assertFalse(page.state.value.busy)
+    }
+
+    @Test fun temporaryBlockRemovesJustTheTappedFeedRowAndLeavesTheUpTabIntact() = runTest(dispatcher) {
+        val filters = DynamicFeedFilters(MutableStateFlow(AppPreferences()))
+        val raw = kotlinx.serialization.json.Json.parseToJsonElement("""{"modules":{"module_author":{"mid":42}}}""") as JsonObject
+        val post = BrowseItem("1", "作者", kind = BrowseKind.Dynamic, raw = raw)
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(post, post))
+        }
+        val model = vm(source, route = "dynamic")
+        advanceUntilIdle()
+        val first = model.state.value.items.first()
+        model.temporarilyBlockDynamic(post, filters)
+        assertEquals(2, model.state.value.items.size)
+        model.temporarilyBlockDynamic(model.state.value.items.last(), filters)
+        assertSame(first, model.state.value.items.single())
+        assertEquals("已临时屏蔽作者(42)，重启恢复", model.state.value.notice)
+        assertTrue(filters.visible(listOf(raw), "video").isEmpty())
+        val up = vm(source, mapOf("type" to "up"), "dynamic")
+        advanceUntilIdle()
+        up.temporarilyBlockDynamic(up.state.value.items.first(), filters)
+        assertEquals(2, up.state.value.items.size)
+        assertEquals(listOf(raw), DynamicFeedFilters(MutableStateFlow(AppPreferences())).visible(listOf(raw), "all"))
     }
 
     @Test fun feedDeletionKeepsTheOtherIdenticalRowAndTheNextPageCursor() = runTest(dispatcher) {

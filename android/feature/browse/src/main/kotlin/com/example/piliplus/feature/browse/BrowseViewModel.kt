@@ -110,6 +110,17 @@ open class BrowseViewModel(
         mutableState.update { old -> old.copy(items = sorted + old.items.drop(sorted.size)) }
     }
 
+    internal fun temporarilyBlockDynamic(item: BrowseItem, filters: DynamicFeedFilters) {
+        val current = state.value
+        if (item.kind != BrowseKind.Dynamic || current.items.none { it === item }) return
+        val mid = item.raw.obj("modules").obj("module_author").number("mid")
+        if (mid <= 0) return
+        filters.hide(mid)
+        val remove = route == "dynamic" && current.filters["type"] != "up"
+        mutableState.value = current.copy(items = if (remove) current.items.filterNot { it === item } else current.items,
+            notice = "已临时屏蔽${item.title}($mid)，重启恢复")
+    }
+
     internal fun insertPublishedDynamics(items: List<BrowseItem>): Boolean {
         if (route != "dynamic" || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
         mutableState.update { old ->

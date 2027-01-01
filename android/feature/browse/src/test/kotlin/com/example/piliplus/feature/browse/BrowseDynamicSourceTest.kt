@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.ApiException
 import com.example.piliplus.core.network.BiliApiClient
@@ -11,6 +12,7 @@ import java.util.ArrayDeque
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -59,7 +61,9 @@ class BrowseDynamicSourceTest {
             session = router, client = client, clock = { 1702204169L },
         ), bindReplyHistory = { ReplyHistoryWrite(added = { saved += it.str("rpid") }) })
         val source = BrowseDynamicSource(repository)
-        val browse = BiliBrowseDataSource(repository)
+        val preferences = MutableStateFlow(AppPreferences())
+        val filters = DynamicFeedFilters(preferences)
+        val browse = BiliBrowseDataSource(repository, dynamicFilters = filters)
     }
 
     private fun request(
@@ -98,6 +102,59 @@ class BrowseDynamicSourceTest {
         assertTrue(page.hasMore)
         assertTrue(page.retainDuplicates)
         assertEquals("100", page.items.single().id)
+    }
+
+    @Test fun dynamicFiltersReadTheOriginalAndCurrentPostAndContinuePastFullyHiddenPages() = runBlocking {
+        val goods = """{"modules":{"module_dynamic":{"additional":{"type":"ADDITIONAL_TYPE_GOODS"}}}}"""
+        val word = """{"modules":{"module_dynamic":{"desc":{"text":"hI"},"major":{"type":"MAJOR_TYPE_ARCHIVE",
+            "opus":{"title":"A","summary":{"text":"b"}},"archive":{"title":"C"}}}}}"""
+        val hidden = """[$goods,{"orig":$goods},$word,{"orig":$word}]"""
+        val fixture = Fixture(
+            """{"code":0,"data":{"items":$hidden,"has_more":true,"offset":"next"}}""",
+            """{"code":0,"data":{"items":[$DYNAMIC],"has_more":true,"offset":"end"}}""",
+            """{"code":0,"data":{"items":$hidden,"has_more":false}}""",
+        )
+        fixture.preferences.value = AppPreferences(JsonObject(mapOf(
+            "antiGoodsDyn" to JsonPrimitive(true), "banWordForDyn" to JsonPrimitive("^abHIC$"),
+        )))
+        val first = request("dynamic")
+        val page = fixture.browse.load(first)
+        assertEquals("100", page.items.single().id)
+        assertEquals("next", fixture.requests.last().url.queryParameter("offset"))
+        fixture.preferences.value = AppPreferences()
+        assertEquals(4, fixture.browse.load(first.copy(page = 2, cursor = page.cursor)).items.size)
+    }
+
+    @Test fun temporaryBlocksSkipOnlyFeedAuthorsAndCannotLoopBackToTheOriginalOffset() = runBlocking {
+        val fixture = Fixture(
+            """{"code":0,"data":{"items":[$DYNAMIC],"has_more":true,"offset":"B"}}""",
+            """{"code":0,"data":{"items":[$DYNAMIC],"has_more":true,"offset":"A"}}""",
+            """{"code":0,"data":{"items":[$DYNAMIC,{"id_str":"2","orig":$DYNAMIC}]}}""",
+            """{"code":0,"data":{"items":[$DYNAMIC]}}""",
+        )
+        fixture.filters.hide(42)
+        val page = fixture.browse.load(request("dynamic", cursor = mapOf("offset" to "A")))
+        assertTrue(page.items.isEmpty())
+        assertFalse(page.hasMore)
+        assertEquals(2, fixture.requests.size)
+        assertEquals("2", fixture.browse.load(request("dynamic")).items.single().id)
+        val up = request("dynamic", filters = mapOf("type" to "up", "hostMid" to "42"))
+        assertEquals("100", fixture.browse.load(up).items.single().id)
+    }
+
+    @Test fun dynamicKeywordChecksOnlyTheMatchingMajorTitleAndRejectsMalformedSavedPatterns() {
+        val settings = MutableStateFlow(AppPreferences(JsonObject(mapOf("banWordForDyn" to JsonPrimitive("hidden")))))
+        val filters = DynamicFeedFilters(settings)
+        for (key in listOf("archive", "ugc_season", "pgc", "courses")) {
+            val row = Json.parseToJsonElement("""{"modules":{"module_dynamic":{"major":{
+                "type":"MAJOR_TYPE_${key.uppercase()}","$key":{"title":"HIDDEN"}}}}}""").jsonObject
+            assertTrue(filters.visible(listOf(row), "up").isEmpty())
+        }
+        val untouched = Json.parseToJsonElement("""{"modules":{"module_dynamic":{"major":{
+            "type":"MAJOR_TYPE_OPUS","archive":{"title":"hidden"}}}}}""").jsonObject
+        assertEquals(listOf(untouched), filters.visible(listOf(untouched), "video"))
+        settings.value = AppPreferences(JsonObject(mapOf("banWordForDyn" to JsonPrimitive("["))))
+        assertTrue(runCatching { filters.visible(listOf(untouched), "all") }.exceptionOrNull() is IllegalArgumentException)
     }
 
     @Test fun dynamicFeedReturnsBaselineNoDataMessageForCode4101132AndValidatesType() = runBlocking {
