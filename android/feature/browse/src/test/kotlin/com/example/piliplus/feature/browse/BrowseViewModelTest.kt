@@ -38,6 +38,61 @@ class BrowseViewModelTest {
         return vm
     }
 
+    @Test fun voteCannotRefreshOverSubmissionAndRetriesOnlyFailedRequests() = runTest(dispatcher) {
+        val header = BrowseItem("55", "投票", kind = BrowseKind.Vote, raw = JsonObject(mapOf(
+            "end_time" to JsonPrimitive(4_102_444_800L), "choice_cnt" to JsonPrimitive(1),
+        )))
+        val page = BrowsePage(listOf(BrowseItem("0", "甲"), BrowseItem("1", "乙")), header = header)
+        val voted = header.copy(raw = JsonObject(header.raw + ("my_votes" to JsonArray(listOf(JsonPrimitive(1))))))
+        val requests = mutableListOf<String>()
+        val model = vm(object : BrowseDataSource {
+            override val capabilities = setOf("vote")
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                requests += "GET"
+                delay(100)
+                if (requests.size == 1) error("读取失败")
+                return page
+            }
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                requests += "POST " + action.values["votes"]
+                delay(100)
+                if (requests.size == 3) error("提交失败")
+                return BrowseActionResult("投票成功", refresh = false, voteResult = page.copy(header = voted))
+            }
+        }, mapOf("id" to "55"), route = "vote")
+        fun submit(ids: String = "1") = model.perform("vote", values = mapOf("votes" to ids))
+        advanceUntilIdle()
+        assertEquals("读取失败", model.state.value.error)
+        model.retry()
+        runCurrent()
+        submit()
+        model.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("GET", "GET"), requests)
+        model.refresh(clear = true)
+        submit("2")
+        submit("0,1")
+        submit()
+        runCurrent()
+        assertTrue(model.state.value.busy)
+        model.refresh()
+        submit()
+        advanceUntilIdle()
+        assertEquals("提交失败", model.state.value.notice)
+        assertFalse(model.state.value.busy)
+        submit()
+        runCurrent()
+        model.refresh(clear = true)
+        advanceUntilIdle()
+        model.refresh()
+        submit()
+        advanceUntilIdle()
+        assertEquals(listOf("GET", "GET", "POST 1", "POST 1"), requests)
+        assertEquals(voted, model.state.value.header)
+        assertFalse(model.state.value.busy)
+        assertNull(model.state.value.notice)
+    }
+
     @Test fun systemNoticesRetryTheSameCursorAndDeleteOnlyOneOccurrence() = runTest(dispatcher) {
         val duplicate = BrowseItem("11", "甲", kind = BrowseKind.Message)
         val other = duplicate.copy(id = "22", title = "乙")

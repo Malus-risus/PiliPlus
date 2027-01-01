@@ -203,11 +203,35 @@ class BrowseDynamicSourceTest {
         assertEquals(BiliEndpoints.voteInfo, fixture.requests.single().url.encodedPath)
         assertEquals("55", fixture.requests.single().url.queryParameter("vote_id"))
         assertEquals("投票", page.header!!.title)
+        assertEquals(listOf("0"), page.header.myVotes)
+        val active = page.header.copy(raw = JsonObject(mapOf("end_time" to JsonPrimitive(100))))
+        assertTrue(active.canVote(99))
+        assertFalse(active.canVote(100))
+        assertFalse(page.header.copy(raw = JsonObject(page.header.raw + active.raw)).canVote(99))
         assertEquals(listOf("0", "1"), page.items.map { it.id })
         assertEquals(listOf("甲", "乙"), page.items.map { it.title })
         val invalid = Fixture("""{"code":0,"data":{"vote_info":{"title":"没有编号"}}}""")
         val failure = runCatching { invalid.source.load("vote", request("vote", mapOf("id" to "55"))) }.exceptionOrNull() as ApiException
         assertEquals("无效的投票id", failure.message)
+    }
+
+    @Test fun voteRequiresTheRequestedIdAndKeepsTheSubmittedSelection() = runBlocking {
+        val args = mapOf("id" to "55")
+        val action = BrowseAction("vote", "vote", args, values = mapOf("votes" to "1", "anonymous" to "true"), currentMid = 42L)
+        val mismatch = """{"code":0,"data":{"vote_info":{"vote_id":56}}}"""
+        val invalid = Fixture(mismatch, mismatch)
+        assertTrue(runCatching { invalid.source.load("vote", request("vote", args)) }.exceptionOrNull() is ApiException)
+        assertTrue(runCatching { invalid.source.perform(action) }.exceptionOrNull() is ApiException)
+        val inner = """{"code":0,"data":{"vote_info":{"vote_id":55,"my_votes":[0],"end_time":100,
+            "options":[{"opt_idx":0},{"opt_idx":1}]}}}"""
+        val fixture = Fixture(inner, inner, """{"code":0,"data":{"vote_info":{"vote_id":55}}}""")
+        val page = fixture.source.load("vote", request("vote", args))
+        assertTrue(checkNotNull(page.header).canVote(99))
+        repeat(2) {
+            val updated = checkNotNull(fixture.source.perform(action).voteResult)
+            assertEquals(listOf("1"), checkNotNull(updated.header).myVotes)
+            assertEquals(1, (json(fixture.requests.last())["status"] as JsonPrimitive).intOrNull)
+        }
     }
 
     @Test fun likeAndDeleteUseRepositoryPayloadsAndReportBaselineMessages() = runBlocking {
@@ -258,10 +282,15 @@ class BrowseDynamicSourceTest {
     }
 
     @Test fun votePostsJsonWithBoundIdentityAndValidatesSelections() = runBlocking {
-        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"options":[]}}}""")
+        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"my_votes":[0,2],
+            "options":[{"opt_idx":0,"cnt":3},{"opt_idx":2,"cnt":1}]},"my_votes":[1]}}""")
         val result = fixture.source.perform(BrowseAction("vote", "vote", mapOf("id" to "55", "dynamicId" to "100"),
             values = mapOf("votes" to "0,2"), currentMid = 42L))
         assertEquals("投票成功", result.message)
+        assertFalse(result.refresh)
+        val updated = checkNotNull(result.voteResult)
+        assertEquals(listOf("0", "2"), updated.header!!.myVotes)
+        assertEquals(listOf("3", "1"), updated.items.map { it.subtitle })
         val sent = fixture.requests.single()
         assertEquals(BiliEndpoints.doVote, sent.url.encodedPath)
         assertEquals("main-csrf", sent.url.queryParameter("csrf"))

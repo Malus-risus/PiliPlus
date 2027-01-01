@@ -57,4 +57,5 @@ data class BrowseActionResult(
     val refresh: Boolean = true,
     val navigation: Pair<String, Map<String, String>>? = null,
     val reply: BrowseItem? = null,
+    val voteResult: BrowsePage? = null,
 )

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -69,6 +70,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -95,6 +97,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.text.input.ImeAction
@@ -292,7 +295,13 @@ fun BrowseScreen(
     fun requestAction(action: ActionPrompt) {
         if (action.action == "sendReply") vm.openReplyEditor(action.item) else prompt = action
     }
-    var votes by rememberSaveable(args["id"]) { mutableStateOf(emptyList<String>()) }
+    val vote = state.header?.takeIf { normalized == "vote" }
+    val voting = state.items.isNotEmpty() && vote?.canVote(System.currentTimeMillis() / 1000) == true
+    var choices by rememberSaveable(args["id"], sessionKey) { mutableStateOf(emptyList<String>()) }
+    var anonymous by rememberSaveable(args["id"], sessionKey) { mutableStateOf(false) }
+    var showPercentage by rememberSaveable(args["id"], sessionKey) { mutableStateOf(false) }
+    val votes = if (voting) choices else vote?.myVotes.orEmpty()
+    val totalVotes = if (vote != null && (!voting || showPercentage)) state.items.sumOf { it.raw.number("cnt") } else null
     var scrollPixels by rememberSaveable(normalized, args, currentMid) { mutableFloatStateOf(0f) }
     var geometry by remember(listState, normalized, args, currentMid) { mutableStateOf<BrowseScrollGeometry?>(null) }
     val measuredSizes = remember(listState, normalized, args, currentMid) { mutableMapOf<Int, Int>() }
@@ -404,7 +413,7 @@ fun BrowseScreen(
             } else {
                 Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val homeFeed = normalized in browseHomeFeedRoutes
-                    if (normalized != "whisper") BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks,
+                    if (normalized != "whisper" && normalized != "vote") BrowseControls(normalized, args, state, vm, navigate, showTopBar, showRouteLinks,
                         showRefreshControl && !homeFeed && !replies && !weekly) { prompt = it }
                     if (!homeFeed && !replies && normalized != "whisper" && (state.loading || state.busy)) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (homeFeed) {
@@ -479,6 +488,12 @@ fun BrowseScreen(
                                     }
                                 }
                             }
+                            if (vote != null) item(key = "vote-status") {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(if (voting) "投票选项" else if (votes.isEmpty()) "已结束" else "已完成")
+                                    if (voting) Text("${votes.size} / ${vote.raw.number("choice_cnt", state.items.size.toLong())}")
+                                }
+                            }
                             if (tree != null) {
                                 items(tree.rows, key = { "tree:" + it.item.id }) { node ->
                                     val toggle: (() -> Unit)? = if (node.hasChildren) ({ vm.toggleCollapse(node.item.id) }) else null
@@ -521,13 +536,18 @@ fun BrowseScreen(
                                 } else if (normalized == "whisperDetail" && item.chatShare != null) {
                                     ChatShareCard(item.chatShare, onOpen = { vm.open(item) }, coverImage = folderImage)
                                 } else if (normalized == "vote" && item.kind == BrowseKind.Vote) {
-                                    OutlinedCard(Modifier.fillMaxWidth().clickable {
+                                    OutlinedCard(Modifier.fillMaxWidth().toggleable(item.id in votes,
+                                        enabled = voting && !state.busy, role = Role.Checkbox) {
                                         val limit = state.header?.raw?.str("choice_cnt")?.toIntOrNull()
-                                        votes = toggleVoteOption(votes, item.id, limit)
+                                        choices = toggleVoteOption(choices, item.id, limit)
                                     }) {
                                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                             Checkbox(checked = item.id in votes, onCheckedChange = null)
-                                            Column { Text(item.title); Text(item.subtitle, style = MaterialTheme.typography.bodySmall) }
+                                            Text(item.title, Modifier.weight(1f))
+                                            if (totalVotes != null) {
+                                                val share = if (totalVotes == 0L) 0.0 else item.raw.number("cnt").toDouble() / totalVotes
+                                                Text("${(share * 100).roundToInt()}%")
+                                            }
                                         }
                                     }
                                 } else {
@@ -575,7 +595,7 @@ fun BrowseScreen(
                                 item(key = "more") {
                                     OutlinedButton(onClick = vm::loadMore, modifier = Modifier.fillMaxWidth()) { Text("加载更多") }
                                 }
-                            } else if (!weekly && state.items.isNotEmpty() && state.error == null) {
+                            } else if (!weekly && normalized != "vote" && state.items.isNotEmpty() && state.error == null) {
                                 item(key = "end") {
                                     Text("已经到底了", Modifier.fillMaxWidth().padding(16.dp),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -593,11 +613,28 @@ fun BrowseScreen(
                         "whisperDetail" -> TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
                             vm.perform("sendMessage", values = mapOf("message" to text))
                         }
-                        "vote" -> Button(
-                            onClick = { vm.perform("vote", values = mapOf("votes" to votes.joinToString(","))) },
-                            enabled = votes.isNotEmpty() && "vote" in vm.capabilities && !state.busy,
-                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        ) { Text("提交投票") }
+                        "vote" -> if (voting) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.toggleable(showPercentage, role = Role.Checkbox) { showPercentage = it }.heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(showPercentage, null)
+                                    Text("显示比例")
+                                }
+                                Spacer(Modifier.width(16.dp))
+                                Row(Modifier.toggleable(anonymous, enabled = !state.busy, role = Role.Checkbox) { anonymous = it }.heightIn(min = 48.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(anonymous, null, enabled = !state.busy)
+                                    Text("匿名")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { vm.perform("vote", values = mapOf(
+                                    "votes" to votes.joinToString(","), "anonymous" to anonymous.toString(),
+                                )) },
+                                enabled = votes.isNotEmpty() && "vote" in vm.capabilities && !state.busy,
+                                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                            ) { Text("投票") }
+                        }
                     }
                 }
             }

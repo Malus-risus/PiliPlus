@@ -174,6 +174,8 @@ open class BrowseViewModel(
 
     private fun beginRefresh(clear: Boolean, liveSelection: Boolean) {
         if (state.value.showThread) return
+        // A vote panel loads once per owner. Only a failed initial read can be retried.
+        if (route == "vote" && (state.value.loading || state.value.header != null)) return
         if ((route == "favoriteFolder" || route == "blacklist") && state.value.busy) return
         threadDelay?.cancel()
         resumeThreadOnRetry = false
@@ -696,6 +698,14 @@ open class BrowseViewModel(
     fun perform(name: String, item: BrowseItem? = null, values: Map<String, String> = emptyMap()) {
         if (name == "clearHistory") return clearHistory(listOf(this))
         if (mutableState.value.busy) return
+        if (name == "vote") {
+            val page = state.value
+            val header = page.header ?: return
+            if (route != "vote" || page.loading || !header.canVote(System.currentTimeMillis() / 1000)) return
+            val choices = values["votes"]?.split(',') ?: return
+            if (choices.size > header.raw.number("choice_cnt", page.items.size.toLong()) ||
+                choices.any { id -> page.items.none { it.id == id } }) return
+        }
         if (name == "deleteSystemNotice" && (item == null || item !in state.value.items || state.value.loading)) return
         val unblock = route == "blacklist" && name == "unblock"
         val removeRow = route == "history" && name == "removeHistory"
@@ -731,6 +741,10 @@ open class BrowseViewModel(
         viewModelScope.launch {
             try {
                 val result = source.perform(action)
+                result.voteResult?.let { page ->
+                    mutableState.update { it.copy(busy = false, header = page.header, items = page.items) }
+                    return@launch
+                }
                 if (historyGeneration != null && historyGeneration != generation) {
                     mutableState.update { it.copy(busy = false) }
                     return@launch

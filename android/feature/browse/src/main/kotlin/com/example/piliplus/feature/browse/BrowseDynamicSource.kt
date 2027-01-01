@@ -19,6 +19,15 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
+internal val BrowseItem.myVotes: List<String>
+    get() = (raw["my_votes"] as? JsonArray).orEmpty().mapNotNull {
+        (it as? JsonPrimitive)?.content?.toIntOrNull()?.toString()
+    }
+
+internal fun BrowseItem.canVote(nowSeconds: Long) =
+    kind == BrowseKind.Vote && myVotes.isEmpty() && raw.number("end_time") > nowSeconds &&
+        raw.number("choice_cnt", 1) > 0
+
 internal class BrowseDynamicSource(private val repository: BiliRepository) {
     val routes: Set<String> = setOf("dynamic", "dynamicDetail", "topic", "topicSearch", "vote", "dynamicEditor")
     val capabilities: Set<String> = setOf("likeDynamic", "deleteDynamic", "publishDynamic", "vote", "createVote")
@@ -178,19 +187,36 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         val voteId = firstText(args["id"].orEmpty(), args["voteId"].orEmpty(), args["vote_id"].orEmpty()).trim()
             .ifBlank { request.parameters["voteId"].orEmpty() }.trim()
         require(voteId.isNotBlank()) { "投票标识缺失" }
+        val expectedId = requireNotNull(voteId.toLongOrNull()?.takeIf { it > 0 }) { "无效的投票id" }
         val data = repository.api.get(BiliEndpoints.voteInfo, mapOf("vote_id" to voteId))
-        val voteInfo = data["vote_info"] as? JsonObject ?: throw ApiException(-32700, "无效的投票id", data)
+        val info = data["vote_info"] as? JsonObject ?: throw ApiException(-32700, "无效的投票id", data)
+        if (info.number("vote_id") != expectedId) throw ApiException(-32700, "无效的投票id", data)
+        // GET uses the outer my_votes even when vote_info has a conflicting value.
+        val selected = when (val value = data["my_votes"]) {
+            null, JsonNull -> JsonArray(emptyList())
+            is JsonArray -> value
+            else -> throw ApiException(-32700, "投票选项格式错误", data)
+        }
+        if (selected.any { (it as? JsonPrimitive)?.content?.toIntOrNull() == null }) {
+            throw ApiException(-32700, "投票选项格式错误", data)
+        }
+        return votePage(info, selected)
+    }
+
+    private fun votePage(voteInfo: JsonObject, selected: JsonArray): BrowsePage {
         val resolvedId = voteInfo.str("vote_id")
-        if (resolvedId.isBlank()) throw ApiException(-32700, "无效的投票id", data)
         val options = BrowseParsers.objects(voteInfo, "options")
         val items = options.map { voteOptionItem(it, resolvedId) }
+        if (items.any { it.id.toIntOrNull() == null } || items.distinctBy { it.id }.size != items.size) {
+            throw ApiException(-32700, "投票选项格式错误", voteInfo)
+        }
         val header = BrowseItem(
             id = resolvedId,
             title = voteInfo.str("title"),
             subtitle = voteInfo.str("desc"),
             content = voteInfo.str("desc"),
             kind = BrowseKind.Vote,
-            raw = voteInfo,
+            raw = JsonObject(voteInfo + ("my_votes" to selected)),
         )
         return BrowsePage(items = items, header = header, hasMore = false)
     }
@@ -244,9 +270,10 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 action.arguments["dynamic_id"].orEmpty()),
             "动态标识格式错误",
         ) ?: 0L
+        val selected = JsonArray(votes.map { JsonPrimitive(it) })
         val body = buildJsonObject {
             put("vote_id", JsonPrimitive(voteId))
-            put("votes", JsonArray(votes.map { JsonPrimitive(it) }))
+            put("votes", selected)
             put("voter_uid", JsonPrimitive(mid))
             put("status", JsonPrimitive(if (anonymous) 1 else 0))
             put("op_bit", JsonPrimitive(0))
@@ -256,8 +283,9 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         }
         val data = repository.api.postJson(BiliEndpoints.doVote, body, parameters = mapOf("csrf" to csrf))
         val voteInfo = data["vote_info"] as? JsonObject ?: throw ApiException(-32700, "浏览响应 vote_info 格式错误", data)
-        if (voteInfo.str("vote_id").isBlank()) throw ApiException(-32700, "浏览响应 vote_info 格式错误", data)
-        return BrowseActionResult("投票成功")
+        if (voteInfo.str("vote_id") != voteId.toString()) throw ApiException(-32700, "浏览响应 vote_info 格式错误", data)
+        // Flutter keeps the submitted groupValue even if the response omits or contradicts it.
+        return BrowseActionResult("投票成功", refresh = false, voteResult = votePage(voteInfo, selected))
     }
 
     private suspend fun createVote(action: BrowseAction): BrowseActionResult {
