@@ -4,12 +4,15 @@ import androidx.lifecycle.viewModelScope
 import com.example.piliplus.core.network.AnonymousSession
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
-import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -17,6 +20,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -43,7 +47,7 @@ class MediaQueueTest {
         server.enqueue(MockResponse.Builder().body("""{"code":0,"data":{}}""").build())
         server.start()
         Dispatchers.setMain(Dispatchers.Unconfined)
-        val model = MediaQueueViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())), initial)
+        val model = MediaQueueViewModel(initial, BiliApiClient(baseUrl = server.url("/").toString()))
         try {
             withTimeout(5000) {
                 val loaded = requireNotNull(model.state.first { it?.loading == false })
@@ -82,25 +86,47 @@ class MediaQueueTest {
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    @Test fun ownerFlagCannotRemoveFromAnotherAccountsFolder() = runBlocking {
+    @Test fun removalRequiresTheRequestedFolderAndItsOwnMidEvenWhenUpperMatches() = runBlocking {
         val server = MockWebServer()
-        for (data in listOf(
-            """{"media_list":[{"type":2,"id":1},{"type":2,"id":2}]}""",
-            """{"mid":42}""",
-            """{"info":{"id":123,"upper":{"mid":88}}}""",
-        )) server.enqueue(MockResponse.Builder().body("""{"code":0,"data":$data}""").build())
+        fun enqueue(data: String) = server.enqueue(MockResponse.Builder().body("""{"code":0,"data":$data}""").build())
+        enqueue("""{"media_list":[{"type":2,"id":1},{"type":2,"id":2}]}""")
+        val invalid = listOf(
+            """{"id":123,"mid":99,"upper":{"mid":42}}""",
+            """{"id":123,"upper":{"mid":42}}""",
+            """{"id":124,"mid":42}""",
+            """{"id":123,"mid":0}""",
+        )
+        for (info in invalid + """{"id":123,"mid":42}""") {
+            enqueue("""{"mid":42}""")
+            enqueue("""{"info":$info}""")
+        }
+        enqueue("{}")
         server.start()
         Dispatchers.setMain(Dispatchers.Unconfined)
-        val model = MediaQueueViewModel(BiliRepository(BiliApiClient(baseUrl = server.url("/").toString())),
-            initial.copy(ownedFolder = true))
+        val model = MediaQueueViewModel(initial.copy(ownedFolder = true), BiliApiClient(baseUrl = server.url("/").toString()))
         try {
             withTimeout(5000) {
                 val queue = requireNotNull(model.state.first { it?.loading == false })
+                assertTrue(server.takeRequest().requestLine.contains(BiliEndpoints.mediaList))
+                repeat(invalid.size) {
+                    model.remove(queue.entries.last())
+                    val failed = requireNotNull(model.state.first { it?.notice != null })
+                    assertEquals("无法编辑此收藏夹", failed.notice)
+                    assertEquals(queue.entries, failed.entries)
+                    assertTrue(server.takeRequest().requestLine.startsWith("GET ${BiliEndpoints.userInfo}"))
+                    assertTrue(server.takeRequest().requestLine.startsWith("GET ${BiliEndpoints.favResourceList}"))
+                    assertEquals(1 + 2 * (it + 1), server.requestCount)
+                    model.clearNotice()
+                }
                 model.remove(queue.entries.last())
-                val failed = requireNotNull(model.state.first { it?.notice != null })
-                assertEquals("无法编辑此收藏夹", failed.notice)
-                assertEquals(queue.entries, failed.entries)
-                assertEquals(3, server.requestCount)
+                val removed = requireNotNull(model.state.first { it?.notice != null })
+                assertEquals("取消收藏", removed.notice)
+                assertEquals(listOf(queue.entries.first()), removed.entries)
+                assertEquals(3, removed.count)
+                assertTrue(server.takeRequest().requestLine.startsWith("GET ${BiliEndpoints.userInfo}"))
+                assertTrue(server.takeRequest().requestLine.startsWith("GET ${BiliEndpoints.favResourceList}"))
+                assertTrue(server.takeRequest().requestLine.startsWith("POST ${BiliEndpoints.favVideo}"))
+                assertEquals(1 + 2 * invalid.size + 3, server.requestCount)
             }
         } finally {
             model.viewModelScope.cancel()
@@ -124,10 +150,9 @@ class MediaQueueTest {
             }
         }
         val api = BiliApiClient(session, baseUrl = server.url("/").toString())
-        val repository = BiliRepository(BiliApiClient(baseUrl = server.url("/").toString()))
         val later = requireNotNull(MediaQueue.from(args + ("sourceType" to "watchLater")))
         Dispatchers.setMain(Dispatchers.Unconfined)
-        val model = MediaQueueViewModel(repository, later, api)
+        val model = MediaQueueViewModel(later, api)
         try {
             withTimeout(5000) {
                 val current = requireNotNull(model.state.first { it?.loading == false })
@@ -137,7 +162,7 @@ class MediaQueueTest {
                 val refused = requireNotNull(model.state.first { it?.notice != null })
                 assertEquals("账号已切换", refused.notice)
                 assertEquals(current.entries, refused.entries)
-                assertNull(MediaQueueViewModel(repository, later).state.value)
+                assertNull(MediaQueueViewModel(later, null).state.value)
                 assertEquals(1, server.requestCount)
             }
             Unit
@@ -146,6 +171,98 @@ class MediaQueueTest {
             Dispatchers.resetMain()
             server.close()
         }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun favoriteOwnerRetiredDuringFolderCheckCannotRemoveOrAddLater() = runBlocking {
+        val server = MockWebServer()
+        for (data in listOf(
+            """{"media_list":[{"type":2,"id":1},{"type":2,"id":2,"bv_id":"BV2"}]}""",
+            """{"mid":42}""",
+            """{"info":{"id":123,"mid":42,"upper":{"mid":99}}}""",
+            """{}""",
+        )) server.enqueue(MockResponse.Builder().body("""{"code":0,"data":$data}""").build())
+        server.start()
+        val active = AtomicBoolean(true)
+        val session = object : NetworkSession by AnonymousSession {
+            override fun bind(url: String): NetworkSession {
+                if (!active.get()) throw IOException("账号已切换")
+                return AnonymousSession
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            chain.proceed(chain.request()).also {
+                if (chain.request().url.encodedPath == BiliEndpoints.favResourceList) active.set(false)
+            }
+        }.build()
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val queue = initial.copy(ownedFolder = true)
+        val model = MediaQueueViewModel(queue, BiliApiClient(session, client, server.url("/").toString()))
+        try {
+            withTimeout(5000) {
+                val loaded = requireNotNull(model.state.first { it?.loading == false })
+                val entry = loaded.entries.last()
+                model.remove(entry)
+                assertEquals("账号已切换", model.state.first { it?.notice != null }?.notice)
+                model.clearNotice()
+                model.addLater(entry)
+                assertEquals("账号已切换", model.state.first { it?.notice != null }?.notice)
+                assertEquals(loaded.entries, model.state.value?.entries)
+                model.retire()
+                model.remove(entry)
+                model.addLater(entry)
+                model.load(reverse = true)
+                assertNull(model.state.value)
+                assertNull(MediaQueueViewModel(queue, null).state.value)
+                assertEquals(3, server.requestCount)
+            }
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            server.close()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun retiredFavoriteQueueDropsLatePagesAndReverseSelections() = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            for (reverse in listOf(false, true)) MockWebServer().use { server ->
+                val waiting = CountDownLatch(1)
+                val release = CountDownLatch(1)
+                val finished = CountDownLatch(1)
+                val delayResponse = AtomicBoolean(false)
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    chain.proceed(chain.request()).also {
+                        if (delayResponse.get()) {
+                            waiting.countDown()
+                            try { check(release.await(10, TimeUnit.SECONDS)) }
+                            finally { finished.countDown() }
+                        }
+                    }
+                }.build()
+                for (id in 1..2) server.enqueue(MockResponse.Builder().body(
+                    """{"code":0,"data":{"media_list":[{"type":2,"id":$id,"bv_id":"BV$id","pages":[{"id":$id}]}]}}"""
+                ).build())
+                server.start()
+                val model = MediaQueueViewModel(initial, BiliApiClient(client = client, baseUrl = server.url("/").toString()))
+                try {
+                    withTimeout(5_000) { model.state.first { it?.loading == false } }
+                    delayResponse.set(true)
+                    model.load(reverse = reverse)
+                    assertTrue(waiting.await(5, TimeUnit.SECONDS))
+                    model.retire()
+                    release.countDown()
+                    assertTrue(finished.await(5, TimeUnit.SECONDS))
+                    withTimeout(5_000) { model.viewModelScope.coroutineContext.job.join() }
+                    assertNull(model.state.value)
+                    assertEquals(2, server.requestCount)
+                } finally {
+                    release.countDown()
+                    model.viewModelScope.cancel()
+                }
+            }
+        } finally { Dispatchers.resetMain() }
     }
 
     @Test fun initialAndAdjacentPagesUseDifferentCursors() {

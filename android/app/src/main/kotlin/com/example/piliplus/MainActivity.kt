@@ -342,7 +342,7 @@ internal fun PiliPlusApp(
         when {
             route.name == "back" -> back()
             tab != null && route.arguments.isEmpty() -> select(tab)
-            else -> route.forEntry(main?.roleKey, main?.mid)?.let { backStack.add(it) }
+            else -> route.forEntry(main?.roleKey, main?.mid, graph.sessions.guestMainKey)?.let { backStack.add(it) }
         }
     }
     val mine: () -> Unit = { navigate("profile", emptyMap()) }
@@ -355,7 +355,7 @@ internal fun PiliPlusApp(
         incoming?.let { route ->
             val tab = tabs.firstOrNull { it.route == route.name }
             if (tab != null && route.arguments.isEmpty()) select(tab)
-            else route.forEntry(main?.roleKey, main?.mid)?.let { stacks[selectedTab.id].add(it) }
+            else route.forEntry(main?.roleKey, main?.mid, graph.sessions.guestMainKey)?.let { stacks[selectedTab.id].add(it) }
             onIntentConsumed(route.instanceId)
         }
     }
@@ -599,7 +599,7 @@ private fun AppDestination(
     fun isCurrentMain() = graph.sessions.ownsPage(replyRoleKey)
     fun canNavigateFrom(page: String) = when (page) {
         "history", "historySearch" -> graph.sessions.ownsPage(replyRoleKey, historyKey)
-        "later", "laterSearch" -> isCurrentMain()
+        "later", "laterSearch", "favoriteFolder", "favSearch" -> isCurrentMain()
         else -> true
     }
     val playerPreferences = remember(preferences) {
@@ -741,8 +741,10 @@ private fun AppDestination(
                 videoDanmaku = graph.videoDanmaku,
                 onManageDanmaku = { navigate("danmakuBlock", emptyMap()) },
                 mediaArguments = args,
-                watchLaterApi = remember(graph, route.mainOwnerKey, replyRoleKey) {
-                    route.mainOwnerKey?.takeIf { it == replyRoleKey }?.let { graph.apiWhileMain(it) }
+                mediaQueueApi = remember(graph, route.mainOwnerKey, replyRoleKey) {
+                    route.mainOwnerKey?.takeIf { it == replyRoleKey }?.let {
+                        if (main == null) graph.apiWhileMain(it) else graph.apiWhileRole(AccountRole.MAIN, it)
+                    }
                 },
                 mediaCover = { raw, addLater, dismiss ->
                     com.example.piliplus.feature.browse.MediaListCoverDialog(raw, graph.api, addLater, dismiss)

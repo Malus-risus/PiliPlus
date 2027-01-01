@@ -20,7 +20,9 @@ data class AppRoute(
 
     private val requiresMain get() = name == "editProfile" || name == "followSearch" || name == "laterSearch"
 
-    internal fun forEntry(mainKey: String?, mainMid: Long? = null): AppRoute? = when {
+    internal fun forEntry(mainKey: String?, mainMid: Long? = null, guestKey: String? = null): AppRoute? = when {
+        name == "video" && mainOwnerKey == null && arguments["sourceType"] in listOf("fav", "playlist") ->
+            copy(mainOwnerKey = mainKey ?: guestKey)
         name == "video" && arguments["sourceType"] == "watchLater" && mainOwnerKey == null &&
             mainMid != null && arguments["mediaId"]?.toLongOrNull() == mainMid -> copy(mainOwnerKey = mainKey)
         !requiresMain -> this

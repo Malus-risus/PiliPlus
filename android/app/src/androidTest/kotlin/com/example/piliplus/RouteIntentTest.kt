@@ -80,6 +80,22 @@ class RouteIntentTest {
         assertEquals(listOf(entry), listOf(entry).filterNot { it.expiredForMain("other") })
     }
 
+    @Test fun favoriteAndPlaylistEntriesKeepTheOriginalOwnerAndTheVideo() {
+        for (source in listOf("fav", "playlist")) {
+            val video = routeFromTarget("/video?sourceType=$source&mediaId=7&bvid=BV11&mainOwnerKey=forged")
+            val entry = checkNotNull(video.forEntry("first", 42, "guest"))
+            assertEquals("first", entry.mainOwnerKey)
+            assertEquals(entry, entry.forEntry("renewed", 42, "guest"))
+            assertEquals(entry, entry.forEntry("other", 84, "guest"))
+            assertEquals(entry, entry.forEntry(null, null, "guest"))
+            assertTrue(!entry.expiredForMain("other"))
+            val guest = checkNotNull(video.forEntry(null, null, "guest"))
+            assertEquals("guest", guest.mainOwnerKey)
+            assertEquals(guest, guest.forEntry("first", 42, "guest"))
+        }
+        assertNull(AppRoute("video").forEntry("first", 42, "guest")?.mainOwnerKey)
+    }
+
     @Test fun savedCommentsNeverNormalizeToTheRemoteThread() {
         assertEquals("myReply", routeFromTarget("/myReply").name)
         assertEquals("reply", routeFromTarget("/mainReply?oid=42").name)

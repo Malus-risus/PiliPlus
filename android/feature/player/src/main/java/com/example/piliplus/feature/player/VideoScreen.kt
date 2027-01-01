@@ -39,6 +39,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
@@ -109,7 +110,7 @@ fun VideoScreen(
     pugv: Boolean? = null,
     mediaCover: @Composable (JsonObject, () -> Unit, () -> Unit) -> Unit,
     mediaArguments: Map<String, String> = emptyMap(),
-    watchLaterApi: BiliApiClient? = null,
+    mediaQueueApi: BiliApiClient? = null,
     onNotice: (String) -> Unit = {},
     accountId: String? = null,
     onCreateFavoriteFolder: (() -> Unit)? = null,
@@ -328,10 +329,13 @@ fun VideoScreen(
         initialPage = if (showCommentInitially) replyTab else 0,
     ) { tabLabels.size.coerceAtLeast(1) } else null
     val selectedPage = pager?.currentPage?.coerceIn(0, tabLabels.lastIndex.coerceAtLeast(0)) ?: 0
-    val queueModel: MediaQueueViewModel = viewModel(key = "media-$bvid-$aid-$episodeId-$mediaArguments-${watchLaterApi != null}") {
-        MediaQueueViewModel(repository, MediaQueue.from(mediaArguments), watchLaterApi)
+    val queueModel: MediaQueueViewModel = viewModel(key = "media-$bvid-$aid-$episodeId-$mediaArguments") {
+        MediaQueueViewModel(MediaQueue.from(mediaArguments), mediaQueueApi)
     }
-    val queue by key(queueModel) { queueModel.state.collectAsStateWithLifecycle() }
+    val queue = if (mediaQueueApi == null) {
+        if (queueModel.state.value != null) SideEffect { queueModel.retire() }
+        null
+    } else key(queueModel) { queueModel.state.collectAsStateWithLifecycle().value }
     var showQueue by rememberSaveable { mutableStateOf(false) }
     val playback = remember(queue, actionBvid, playlist, detail) {
         val parts = if (detail?.objects("pages").orEmpty().size > 1) playlist else emptyList()
@@ -581,9 +585,11 @@ fun VideoScreen(
     @Composable
     fun streamControls() {
         queue?.let { list ->
-            TextButton(onClick = {
-                if (list.entries.isEmpty()) queueModel.load() else showQueue = true
-            }) { Text(list.title) }
+            val ready = list.entries.isNotEmpty()
+            TextButton(
+                onClick = { if (ready) showQueue = true else queueModel.load() },
+                modifier = Modifier.testTag(if (ready) "media-queue-open" else "media-queue-load"),
+            ) { Text(list.title) }
         }
         Box {
             val tracks = source?.let { BiliMediaSources.videoTracks(it, quality, preferredCodecs) }.orEmpty()
