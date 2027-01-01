@@ -74,6 +74,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -326,7 +327,7 @@ class SearchArchiveRestoreTest {
                 val exported = Json.parseToJsonElement(graph.sessions.exportAccounts()).jsonObject
                 assertEquals(setOf(JsonPrimitive(AccountRole.MAIN.ordinal), JsonPrimitive(AccountRole.HEARTBEAT.ordinal)),
                     exported.getValue("100").jsonObject.getValue("type").jsonArray.toSet())
-                assertEquals(emptyList(), exported.getValue("200").jsonObject.getValue("type").jsonArray)
+                assertTrue(exported.getValue("200").jsonObject.getValue("type").jsonArray.isEmpty())
             }
             storage.withGraph { graph ->
                 assertEquals("100", graph.sessions.accountFor(AccountRole.HEARTBEAT)?.id)
