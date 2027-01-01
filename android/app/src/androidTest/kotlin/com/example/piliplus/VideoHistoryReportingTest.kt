@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
@@ -526,13 +527,16 @@ class VideoHistoryReportingTest {
         assertReports(42 to 5, 42 to -1)
     }
 
+    private data class ProgressWrite(val boundAt: Long, val startedAt: Long, val value: PlaybackPosition)
+
     @Test fun shortPlaybackResumesFromTheReceivedHeartbeatAfterRestart() {
         val phase = InstrumentationRegistry.getArguments().getString("videoHistoryPhase")
         val receipt = File(InstrumentationRegistry.getInstrumentation().targetContext.filesDir, "video-history-seconds")
         val resume = if (phase == "read") receipt.readText().toLong().also { check(it in 1L..4L) } * 1_000 else 0L
-        val samples = CopyOnWriteArrayList<PlaybackPosition>()
+        val samples = CopyOnWriteArrayList<ProgressWrite>()
         withVideo(resume, samples = samples) { player, graph ->
             assertReports()
+            var pauseRequest: Long? = null
             if (phase != "read") {
                 clickControl("播放")
                 compose.waitUntil("short playback started", 5_000) { compose.runOnUiThread { player.isPlaying } }
@@ -540,7 +544,7 @@ class VideoHistoryReportingTest {
                 compose.waitUntil("short playback before first periodic report", 10_000) {
                     compose.runOnUiThread { player.isPlaying && player.currentPosition >= 1_500 }
                 }
-                // Pause from the screen so the observing controller receives the service's position.
+                pauseRequest = SystemClock.elapsedRealtime()
                 clickControl("暂停")
                 compose.waitUntil("short playback paused", 5_000) {
                     compose.runOnUiThread { !player.isPlaying && !player.playWhenReady }
@@ -550,25 +554,36 @@ class VideoHistoryReportingTest {
                 compose.onAllNodes(hasContentDescription("返回")).fetchSemanticsNodes().size == 1
             }
             val position = compose.runOnUiThread { player.currentPosition }
+            val observed = SystemClock.elapsedRealtime()
             assertTrue("Expected a short play, got $position ms", position in 1_000L..4_999L)
             assertReports()
+            // The slider and the test observe different controllers. Neither supplies the service's pause sample.
+            val ranges = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+            val slider = compose.onAllNodes(ranges).fetchSemanticsNodes().mapNotNull {
+                it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo)
+                    ?.takeIf { range -> range.range.endInclusive == DURATION_MS.toFloat() }?.current
+            }
+            val leaving = SystemClock.elapsedRealtime()
             clickControl("返回")
             try {
                 graph.awaitSaved(42, position)
                 assertReports(42 to (position / 1_000).toInt())
-                val sample = samples.last()
+                val sample = samples.last().value
                 assertEquals(BVID, sample.bvid)
                 assertEquals(42L, sample.cid)
                 assertEquals(position, sample.positionMs)
                 assertEquals(DURATION_MS, sample.durationMs)
             } catch (failure: Throwable) {
                 val rows = graph.watchRows().first().map { "${it.accountId}/${it.cid}=${it.positionMs}/${it.durationMs}" }
-                val saves = samples.map { "${it.cid}=${it.positionMs}/${it.durationMs}" }
+                val saves = samples.map { (bound, start, value) ->
+                    "bind=$bound start=$start ${value.cid}=${value.positionMs}/${value.durationMs}"
+                }
                 val seconds = reports.map { report ->
                     val form = report.request.body as FormBody
                     (0 until form.size).find { form.name(it) == "played_time" }?.let { form.value(it) }
                 }
                 throw AssertionError("phase=$phase owner=200 cid=42 controller=$position/$DURATION_MS ms " +
+                    "pause=$pauseRequest observed=$observed slider=$slider exit=$leaving " +
                     "progress writes=$saves Room=$rows heartbeat seconds=$seconds", failure)
             }
         }
@@ -672,7 +687,7 @@ class VideoHistoryReportingTest {
     private fun withVideo(
         resume: Long = 0, failSecondPart: Boolean = false, declaredDurationMs: Long = DURATION_MS,
         background: Boolean = false, reopen: Boolean = false, finalCid: Long = 42, audioOnly: Boolean = false,
-        pugv: Boolean? = null, samples: MutableList<PlaybackPosition>? = null,
+        pugv: Boolean? = null, samples: MutableList<ProgressWrite>? = null,
         checks: suspend (MediaController, AppGraph) -> Unit,
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -689,10 +704,11 @@ class VideoHistoryReportingTest {
                     assertNull(graph.progress.read(BVID, 42))
                     val progress = if (samples == null) graph.progress else object : PlaybackProgressStore by graph.progress {
                         override fun bind(): PlaybackProgressStore {
+                            val boundAt = SystemClock.elapsedRealtime()
                             val bound = graph.progress.bind()
                             return object : PlaybackProgressStore by bound {
                                 override suspend fun write(progress: PlaybackPosition) {
-                                    samples.add(progress)
+                                    samples.add(ProgressWrite(boundAt, SystemClock.elapsedRealtime(), progress))
                                     bound.write(progress)
                                 }
                             }
