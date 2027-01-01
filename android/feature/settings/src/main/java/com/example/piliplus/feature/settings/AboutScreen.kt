@@ -861,8 +861,13 @@ private class AboutViewModel(
 
     private suspend fun validateJson(text: String): String = withContext(Dispatchers.Default) {
         require(text.toByteArray(Charsets.UTF_8).size <= JsonBackup.MAX_BYTES) { "JSON 文件超过 4 MiB" }
-        val element = Json.parseToJsonElement(text.removePrefix("\uFEFF"))
-        prettyJson.encodeToString(JsonElement.serializer(), element)
+        try {
+            val element = Json.parseToJsonElement(text.removePrefix("\uFEFF"))
+            prettyJson.encodeToString(JsonElement.serializer(), element)
+        } catch (_: IllegalArgumentException) {
+            // The parser can include clipboard contents in its diagnostic.
+            throw IllegalArgumentException("JSON 格式错误")
+        }
     }
 
     private suspend fun importJson(kind: AboutBackup, text: String, accounts: AccountRoleImportSnapshot? = null) {

@@ -501,6 +501,12 @@ class SearchArchiveRestoreTest {
                     compose.onNode(login).performClick()
                     val dialog = hasAnyAncestor(isDialog())
                     if (paste) {
+                        compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", """{"private-marker":""")) }
+                        compose.onNode(dialog and hasText("从剪贴板导入")).performClick()
+                        compose.waitUntil("invalid clipboard notice", 10_000) { notices.any { it.startsWith("导入失败") } }
+                        assertEquals("导入失败：JSON 格式错误", notices.single { it.startsWith("导入失败") })
+                        assertTrue(graph.sessions.accounts.value.isEmpty())
+                        compose.onNode(login).performClick()
                         compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", text)) }
                         compose.onNode(dialog and hasText("从剪贴板导入")).performClick()
                     } else {
