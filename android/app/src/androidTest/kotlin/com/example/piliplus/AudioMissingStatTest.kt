@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import android.content.Intent
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -38,6 +39,7 @@ class AudioMissingStatTest {
 
     private val listener = "/bilibili.app.listener.v1.Listener"
     private val item = grpcProto(1 to 3, 3 to 300, 4 to grpcVarint(300))
+    private val nextItem = grpcProto(1 to 3, 3 to 301, 4 to grpcVarint(301))
     private val playlists = AtomicInteger()
     private val writes = CopyOnWriteArrayList<Request>()
     private val routes = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
@@ -75,6 +77,26 @@ class AudioMissingStatTest {
         assertArrayEquals(grpcProto(1 to item, 2 to 1), grpcPayload(body.readByteArray()))
     }
 
+    @Test fun previousSongClicksStayRetiredAfterSwitchAndReturn() = withAudio(loggedIn = true) {
+        like("未点赞", "0").performClick()
+        val original = like("已点赞", "17")
+        val staleLike = checkNotNull(original.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val staleCoin = checkNotNull(compose.onNodeWithContentDescription("投币")
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        for (next in listOf(true, false)) {
+            compose.onNodeWithContentDescription("播放列表").performClick()
+            await(hasText(if (next) "下一曲" else "测试曲目") and hasClickAction()).performClick()
+            val current = if (next) like("未点赞", "9") else like("已点赞", "17")
+            compose.runOnUiThread { staleCoin(); staleLike() }
+            compose.onNodeWithText("同时点赞").assertDoesNotExist()
+            current.assertIsDisplayed()
+            assertTrue(writes.isEmpty())
+        }
+        like("已点赞", "17").performClick()
+        like("未点赞", "16")
+        assertEquals("$listener/ThumbUp", writes.single().url.encodedPath)
+    }
+
     private fun like(state: String, count: String) = await(
         SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state) and
             hasClickAction() and hasAnyDescendant(hasText(count))
@@ -94,12 +116,17 @@ class AudioMissingStatTest {
                     val stat = if (playlists.incrementAndGet() >= 3) grpcProto(1 to 17, 7 to 1) else null
                     val song = grpcProto(1 to item, 2 to grpcProto(2 to "测试曲目", 5 to 60), 5 to stat,
                         11 to grpcProto(3 to 42, 4 to 83))
-                    grpcFrame(grpcProto(4 to song))
+                    val next = grpcProto(1 to nextItem, 2 to grpcProto(2 to "下一曲", 5 to 60), 5 to grpcProto(1 to 9))
+                    grpcFrame(grpcProto(4 to song, 4 to next))
                 }
                 "$listener/PlayURL" -> {
                     // The share dialog needs a configured source, but no playable media.
                     val durl = grpcProto(1 to grpcProto(6 to "https://127.0.0.1:1/audio.mp3"))
-                    grpcFrame(grpcProto(4 to grpcProto(1 to 300, 2 to grpcProto(4 to durl))))
+                    val requestBody = Buffer().also { checkNotNull(request.body).writeTo(it) }
+                    val payload = grpcPayload(requestBody.readByteArray())
+                    val next = grpcProto(1 to nextItem)
+                    val id = if (payload.take(next.size) == next.toList()) 301 else 300
+                    grpcFrame(grpcProto(4 to grpcProto(1 to id, 2 to grpcProto(4 to durl))))
                 }
                 else -> {
                     writes += request

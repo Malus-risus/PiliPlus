@@ -90,23 +90,23 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun TripleLikeButton(
-    liked: Boolean, enabled: Boolean, hasTriple: Boolean,
-    onLike: () -> Unit, onTriple: () -> Unit, label: String = "点赞", onTripling: (Boolean) -> Unit,
+    model: VideoActionsViewModel, state: VideoActionsState, enabled: Boolean,
+    label: String = "点赞", onTripling: (Boolean) -> Unit,
 ) {
+    val liked = state.liked
+    val hasTriple = state.hasTriple
     var holding by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(if (holding) 1f else 0f, tween(if (holding) 1200 else 400), label = "三连")
-    val latestLike by rememberUpdatedState(onLike)
-    val latestTriple by rememberUpdatedState(onTriple)
     val latestTripling by rememberUpdatedState(onTripling)
     Column(
         Modifier.semantics {
             role = Role.Button
             stateDescription = if (liked) "已点赞" else "未点赞"
             if (!enabled) disabled() else {
-                onClick("点赞") { latestLike(); true }
-                onLongClick("一键三连") { latestTriple(); true }
+                onClick("点赞") { model.forMedia(state)?.like(); true }
+                onLongClick("一键三连") { model.forMedia(state)?.triple(); true }
             }
-        }.pointerInput(enabled, hasTriple) {
+        }.pointerInput(state.binding, enabled, hasTriple) {
             if (!enabled) return@pointerInput
             detectTapGestures(onPress = {
                 coroutineScope {
@@ -118,12 +118,12 @@ internal fun TripleLikeButton(
                             holding = true; latestTripling(true)
                             delay(1200)
                         }
-                        latestTriple()
+                        model.forMedia(state)?.triple()
                     }
                     try {
                         val released = tryAwaitRelease()
                         job.cancelAndJoin()
-                        if (released && !started) latestLike()
+                        if (released && !started) model.forMedia(state)?.like()
                     } finally {
                         job.cancel()
                         holding = false; latestTripling(false)
@@ -155,21 +155,23 @@ internal fun VideoActionsDialogs(
     onCoinWithLike: (Boolean) -> Unit,
 ) {
     var draft by rememberSaveable { mutableStateOf<FavoriteDraft?>(null) }
-    LaunchedEffect(model, folderResult, state.loading, state.busy, state.accountMid, state.resource,
+    LaunchedEffect(model, folderResult, state.loading, state.busy, state.accountMid, state.binding,
         state.folders != null, state.folderError, state.navError) {
-        if (folderResult == null || !model.ownsMain()) return@LaunchedEffect
+        if (folderResult == null || model.forMedia(state) == null) return@LaunchedEffect
         val pending = draft
         if (pending != null && !model.applyCreatedFolder(folderResult["folder"], pending)) return@LaunchedEffect
         draft = null
         onFolderResultConsumed()
     }
     fun dismissFavorites() {
+        val current = model.forMedia(state) ?: return
         draft = null
-        model.dismissFavorites()
+        current.dismissFavorites()
         if (folderResult != null) onFolderResultConsumed()
     }
+    fun dismissCoins() { model.forMedia(state)?.dismissCoins() }
     if (state.coinDialog) AlertDialog(
-        onDismissRequest = model::dismissCoins,
+        onDismissRequest = ::dismissCoins,
         title = { Text("投币") },
         text = {
             Column {
@@ -177,17 +179,17 @@ internal fun VideoActionsDialogs(
                 if (state.paidCoins > 0) Text("已投" + state.paidCoins + "枚硬币")
                 if (state.coinCounts.isEmpty()) Text("硬币不足")
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(coinWithLike, onCoinWithLike)
+                    Checkbox(coinWithLike, { if (model.forMedia(state) != null) onCoinWithLike(it) })
                     Text("同时点赞")
                 }
             }
         },
         confirmButton = {
             Row { (1..(coinLimit(state.copyright) - state.paidCoins).coerceAtLeast(0)).forEach { count ->
-                TextButton(onClick = { model.payCoin(count, coinWithLike) }, enabled = count in state.coinCounts && !state.busy) { Text("$count 枚") }
+                TextButton(onClick = { model.forMedia(state)?.payCoin(count, coinWithLike) }, enabled = count in state.coinCounts && !state.busy) { Text("$count 枚") }
             } }
         },
-        dismissButton = { TextButton(onClick = model::dismissCoins) { Text("取消") } },
+        dismissButton = { TextButton(onClick = ::dismissCoins) { Text("取消") } },
     )
     val pending = draft
     val reopening = folderResult != null && pending != null && state.folders == null &&
@@ -207,7 +209,7 @@ internal fun VideoActionsDialogs(
                     Text("添加到收藏夹", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     if (onCreateFavoriteFolder != null) {
                         TextButton(onClick = {
-                            if (!model.ownsMain()) return@TextButton
+                            if (model.forMedia(state) == null) return@TextButton
                             draft = state.favoriteDraft()
                             onCreateFavoriteFolder()
                         }, enabled = !state.busy && folderResult == null) {
@@ -221,7 +223,7 @@ internal fun VideoActionsDialogs(
                         if (folderError == null) CircularProgressIndicator()
                         else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(folderError.orEmpty())
-                            TextButton(onClick = model::retryFavorites) { Text("重试") }
+                            TextButton(onClick = { model.forMedia(state)?.retryFavorites() }) { Text("重试") }
                         }
                     }
                 } else LazyColumn(Modifier.weight(1f)) {
@@ -230,7 +232,7 @@ internal fun VideoActionsDialogs(
                         val full = !selected && favoriteFolderIsFull(folder.attr, folder.mediaCount)
                         Row(
                             Modifier.fillMaxWidth().toggleable(value = selected, enabled = !state.busy && !full,
-                                role = Role.Checkbox, onValueChange = { model.toggleFolder(folder.id) })
+                                role = Role.Checkbox, onValueChange = { model.forMedia(state)?.toggleFolder(folder.id) })
                                 .padding(start = 16.dp, end = 24.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -263,9 +265,9 @@ internal fun VideoActionsDialogs(
                         containerColor = MaterialTheme.colorScheme.inverseOnSurface, contentColor = MaterialTheme.colorScheme.outline,
                     )) { Text("取消") }
                     FilledTonalButton(onClick = {
-                        if (!model.ownsMain()) return@FilledTonalButton
+                        val current = model.forMedia(state) ?: return@FilledTonalButton
                         if (feedbackEnabled) view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
-                        model.confirmFavorites()
+                        current.confirmFavorites()
                     }, enabled = !state.busy && folderError == null && folderResult == null) { Text("完成") }
                 }
             }

@@ -89,7 +89,7 @@ fun AudioScreen(
     val actionsModel = viewModel(key = "audio-actions-$accountId-$identity") {
         VideoActionsViewModel(actionRepository, folderOwner, ownsMain)
     }
-    val actions by key(actionsModel) { actionsModel.state.collectAsStateWithLifecycle() }
+    val actions = key(actionsModel) { actionsModel.state.collectAsStateWithLifecycle() }.value
     val actionListener = remember(actionRepository, settingsRepository) {
         AudioListenerRepository(actionRepository.api, settingsRepository::deviceBuvid)
     }
@@ -329,7 +329,8 @@ fun AudioScreen(
     fun controls() {
         Column {
             if (detail != null && stat != null) Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
-                val enabled = !ui.loading && !actions.loading && !actions.busy && actions.aid == (au?.oid ?: detail.number("aid"))
+                val enabled = !ui.loading && !actions.loading && !actions.busy && actions.au == au &&
+                    actions.aid == (au?.oid ?: detail.number("aid"))
                 fun count(key: String, delta: Int = 0) = mediaCount((stat.number(key) + delta).coerceAtLeast(0))
                 fun changed(flag: String, selected: Boolean) = when {
                     au == null || actions.auStat == null || stat.flag(flag) == selected -> 0
@@ -340,23 +341,24 @@ fun AudioScreen(
                 fun RowScope.action(icon: ImageVector, label: String, text: String, active: Boolean = false,
                     longPress: (() -> Unit)? = null, click: () -> Unit) {
                     val tint = if (active) colors.primary else colors.onSurfaceVariant
-                    Column(Modifier.weight(1f).fillMaxHeight().combinedClickable(enabled = enabled, onClick = click, onLongClick = longPress),
-                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                        Icon(icon, label, tint = tint)
-                        Text(text, style = MaterialTheme.typography.labelMedium, color = tint)
+                    key(actions.binding) {
+                        Column(Modifier.weight(1f).fillMaxHeight().combinedClickable(enabled = enabled, onClick = click, onLongClick = longPress),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            Icon(icon, label, tint = tint)
+                            Text(text, style = MaterialTheme.typography.labelMedium, color = tint)
+                        }
                     }
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    TripleLikeButton(actions.liked, enabled, actions.hasTriple, actionsModel::like, actionsModel::triple,
-                        count("like", changed("hasLike", actions.liked))) {}
+                    TripleLikeButton(actionsModel, actions, enabled, count("like", changed("hasLike", actions.liked))) {}
                 }
                 action(Icons.Default.MonetizationOn, "投币", count("coin", if (au != null && !stat.flag("hasCoin")) actions.paidCoins else 0),
-                    actions.paidCoins > 0, click = actionsModel::showCoins)
+                    actions.paidCoins > 0) { actionsModel.forMedia(actions)?.showCoins() }
                 val quick = saved.bool("enableQuickFav")
                 action(if (actions.favorited) Icons.Default.Star else Icons.Outlined.StarBorder, "收藏",
                     actions.favoriteCount(stat.number("favorite"), audio = true), actions.favorited,
-                    if (quick) ({ actionsModel.showFavorites() }) else null) {
-                    actionsModel.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 },
+                    if (quick) ({ actionsModel.forMedia(actions)?.showFavorites() }) else null) {
+                    actionsModel.forMedia(actions)?.showFavorites(quick, saved.long("quickFavId").takeIf { it > 0 },
                         settings.onInvalidQuickFavorite(actionsModel.ownsMain))
                 }
                 action(Icons.Default.ChatBubbleOutline, "评论", count("reply")) {
@@ -536,7 +538,7 @@ fun AudioScreen(
                         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, Uri.parse(url)), null))
                     }
                     PlayerShareOption("分享视频") { shareDialog = false; context.sharePlayerText("${current.title} UP主: ${current.ownerName} - $url") }
-                    PlayerShareOption("分享至动态") { shareDialog = false; actionsModel.showRepost() }
+                    PlayerShareOption("分享至动态") { shareDialog = false; actionsModel.forMedia(actions)?.showRepost() }
                     if (messageContent != null) PlayerShareOption("分享至消息") {
                         shareDialog = false
                         messageShare = messageContent
@@ -546,13 +548,13 @@ fun AudioScreen(
         }
     }
     messageShare?.let { content -> shareToMessage?.invoke(content) { messageShare = null } }
-    if (actions.repost != null && current != null) ModalBottomSheet(onDismissRequest = { actionsModel.editRepost(null) }) {
+    if (actions.repost != null && current != null) ModalBottomSheet(onDismissRequest = { actionsModel.forMedia(actions)?.editRepost(null) }) {
         Column(Modifier.fillMaxWidth().padding(16.dp).imePadding(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("分享至动态", Modifier.weight(1f))
-                Button(onClick = actionsModel::repost, enabled = !actions.busy) { Text("发布") }
+                Button(onClick = { actionsModel.forMedia(actions)?.repost() }, enabled = !actions.busy) { Text("发布") }
             }
-            OutlinedTextField(actions.repost.orEmpty(), actionsModel::editRepost, Modifier.fillMaxWidth(), placeholder = { Text("说点什么吧") },
+            OutlinedTextField(actions.repost, { actionsModel.forMedia(actions)?.editRepost(it) }, Modifier.fillMaxWidth(), placeholder = { Text("说点什么吧") },
                 enabled = !actions.busy, minLines = 3)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AsyncImage(https(current.cover), null, Modifier.size(60.dp), contentScale = ContentScale.Crop)

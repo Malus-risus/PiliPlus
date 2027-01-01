@@ -232,12 +232,17 @@ class AudioListenerTest {
                 model.bind("", item.oid, 1, item, listener, auOwned = true)
                 return model.state.first { !it.loading }
             }
-            assertFalse(select(first).liked)
-            model.like()
+            val original = select(first)
+            assertFalse(original.liked)
+            checkNotNull(model.forMedia(original)).like()
             assertTrue(model.state.first { !it.busy }.liked)
+            assertEquals(model, model.forMedia(original))
             assertFalse(select(next).liked)
-            assertTrue(select(first).liked)
-            model.like()
+            assertNull(model.forMedia(original))
+            val returned = select(first)
+            assertTrue(returned.liked)
+            assertNull(model.forMedia(original))
+            checkNotNull(model.forMedia(returned)).like()
             assertFalse(model.state.first { !it.busy }.liked)
             assertEquals(listOf("ThumbUp" to 0L, "ThumbUp" to 1L), calls)
         }

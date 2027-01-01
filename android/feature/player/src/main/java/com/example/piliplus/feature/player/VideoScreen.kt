@@ -140,7 +140,7 @@ fun VideoScreen(
     val actionsModel = viewModel(key = "video-actions-$mainKey-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv") {
         VideoActionsViewModel(BiliRepository(apiWhileMain(mainKey)), folderOwner) { ownsMain(mainKey) }
     }
-    val actions by key(actionsModel) { actionsModel.state.collectAsStateWithLifecycle() }
+    val actions = key(actionsModel) { actionsModel.state.collectAsStateWithLifecycle() }.value
     val downloadModel: VideoDownloadViewModel = viewModel(key = "video-download-$bvid-$aid-$episodeId-$seasonId-$pugvAid-$pugv", factory = VideoDownloadViewModel.factory(context, repository, videoDanmaku))
     val downloadState by downloadModel.state.collectAsStateWithLifecycle()
     val ownershipToken = remember(model) { java.util.UUID.randomUUID().toString() }
@@ -689,20 +689,26 @@ fun VideoScreen(
             }
             if (!course) item {
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    TripleLikeButton(actions.liked, ugc && !actions.loading && !actions.busy, actions.hasTriple, actionsModel::like, actionsModel::triple) { tripling = it }
-                    TextButton(onClick = actionsModel::showCoins, enabled = ugc && !actions.busy) { Text("投币") }
-                    Box(Modifier.combinedClickable(
-                        enabled = (ugc && actionAid > 0 || actionEpisode != null) && !ui.loading && !actions.busy && !actions.loading &&
-                            actions.episodeId == actionEpisode && actions.aid == actionAid,
-                        onClick = { actionsModel.showFavorites(savedSettings.bool("enableQuickFav"),
-                            savedSettings.long("quickFavId").takeIf { it > 0 }, settingsModel.onInvalidQuickFavorite(actionsModel.ownsMain)) },
-                        onLongClick = if (savedSettings.bool("enableQuickFav")) ({ actionsModel.showFavorites() }) else null,
-                    ).padding(horizontal = 12.dp)) {
-                        val color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(if (actions.favorited) Icons.Filled.Star else Icons.Outlined.StarBorder, "收藏", tint = color)
-                            Text(actions.favoriteCount(detail?.obj("stat")?.number("favorite") ?: 0), color = color,
-                                style = MaterialTheme.typography.labelMedium)
+                    val ready = !ui.loading && !actions.busy && !actions.loading &&
+                        actions.episodeId == actionEpisode && actions.aid == actionAid && actions.bvid == actionBvid
+                    TripleLikeButton(actionsModel, actions, ugc && ready) { tripling = it }
+                    key(actions.binding) {
+                        TextButton(onClick = { actionsModel.forMedia(actions)?.showCoins() }, enabled = ugc && ready) { Text("投币") }
+                        val quick = savedSettings.bool("enableQuickFav")
+                        Box(Modifier.combinedClickable(
+                            enabled = (ugc && actionAid > 0 || actionEpisode != null) && ready,
+                            onClick = {
+                                actionsModel.forMedia(actions)?.showFavorites(quick, savedSettings.long("quickFavId").takeIf { it > 0 },
+                                    settingsModel.onInvalidQuickFavorite(actionsModel.ownsMain))
+                            },
+                            onLongClick = if (quick) ({ actionsModel.forMedia(actions)?.showFavorites() }) else null,
+                        ).padding(horizontal = 12.dp)) {
+                            val color = if (actions.favorited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(if (actions.favorited) Icons.Filled.Star else Icons.Outlined.StarBorder, "收藏", tint = color)
+                                Text(actions.favoriteCount(detail?.obj("stat")?.number("favorite") ?: 0), color = color,
+                                    style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                     if (share != null) Column(

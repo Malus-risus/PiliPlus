@@ -95,6 +95,8 @@ internal data class VideoActionsState(
     val auStat: JsonObject? = null,
     val episodeId: Long? = null,
     val repost: String? = null,
+    // Copies keep this binding. Returning to the same song starts a new one.
+    val binding: Any = Any(),
 ) {
     val hasTriple: Boolean get() = liked && paidCoins > 0 && favorited
     val loggedIn: Boolean get() = accountMid > 0
@@ -142,6 +144,8 @@ internal class VideoActionsViewModel(
     private var listener: AudioListenerRepository? = null
     private data class AuActions(val stat: JsonObject, val liked: Boolean, val coins: Int, val favorite: Boolean)
     private val songs = mutableMapOf<Long, AuActions?>()
+
+    fun forMedia(rendered: VideoActionsState) = takeIf { rendered.binding === state.value.binding && ownsMain() }
 
     fun bind(bvid: String, aid: Long, copyright: Int, au: AuItem? = null, audio: AudioListenerRepository? = null,
         episodeId: Long? = null, auOwned: Boolean = false) {
