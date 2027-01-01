@@ -110,12 +110,14 @@ internal fun LoadMoreAtLastRow(
 ) {
     val lastKey = state.items.lastOrNull()?.rowId ?: return
     if (!state.hasMore || state.loading) return
+    // Flutter builds hidden rows at zero height. A grid may omit them from its visible item list.
+    val visibleKey = state.items.lastOrNull { !it.hiddenDynamic }?.rowId
     val onLastRow by rememberUpdatedState(loadMore)
     // A cached row can leave and re-enter the viewport without leaving composition.
-    LaunchedEffect(vm, listState, grid, lastKey) {
+    LaunchedEffect(vm, listState, grid, lastKey, visibleKey) {
         snapshotFlow {
-            grid?.layoutInfo?.visibleItemsInfo?.any { it.key == lastKey }
-                ?: listState.layoutInfo.visibleItemsInfo.any { it.key == lastKey }
+            visibleKey == null || (grid?.layoutInfo?.visibleItemsInfo?.any { it.key == visibleKey }
+                ?: listState.layoutInfo.visibleItemsInfo.any { it.key == visibleKey })
         }.collect { visible -> if (visible) onLastRow() }
     }
 }

@@ -112,6 +112,25 @@ open class BrowseViewModel(
         mutableState.update { old -> old.copy(items = sorted + old.items.drop(sorted.size)) }
     }
 
+    internal fun unfoldDynamic(item: BrowseItem) {
+        val current = state.value
+        if (route != "dynamic" || item.kind != BrowseKind.Dynamic || item.hiddenDynamic) return
+        val modules = item.raw.obj("modules")
+        val ids = modules.obj("module_fold")["ids"] as? JsonArray ?: return
+        val index = current.items.indexOfFirst { it === item }
+        if (index < 0 || ids.size > current.items.lastIndex - index) return
+        val rows = current.items.toMutableList()
+        // Filtering or deletion can put an unrelated hidden post in the original range.
+        ids.forEachIndexed { offset, id ->
+            val position = index + 1 + offset
+            val row = rows[position]
+            if (row.kind != BrowseKind.Dynamic || row.id.isBlank() || row.id != (id as? JsonPrimitive)?.content) return
+            rows[position] = row.copy(raw = JsonObject(row.raw + ("visible" to JsonPrimitive(true))))
+        }
+        rows[index] = item.copy(raw = JsonObject(item.raw + ("modules" to JsonObject(modules - "module_fold"))))
+        mutableState.value = current.copy(items = rows)
+    }
+
     internal fun temporarilyBlockDynamic(item: BrowseItem, filters: DynamicFeedFilters) {
         val current = state.value
         if (item.kind != BrowseKind.Dynamic || current.items.none { it === item }) return

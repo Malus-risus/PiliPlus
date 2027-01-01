@@ -91,6 +91,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.modules.SerializersModule
@@ -331,6 +332,33 @@ class BrowseNavigationTest {
             assertEquals(reads[1], reads[2])
             assertTrue("fold" in reads.last())
         }
+    }
+
+    @Test fun hiddenDynamicTailLoadsTheNextPageAndOnlyAppearsAfterUnfold() {
+        val parent = BrowseItem("1", "原动态", kind = BrowseKind.Dynamic, raw = buildJsonObject {
+            put("modules", buildJsonObject { put("module_fold", buildJsonObject {
+                put("ids", JsonArray(listOf(JsonPrimitive("2"))))
+                put("statement", "展开同组动态")
+            }) })
+        })
+        val child = BrowseItem("2", "组内动态", kind = BrowseKind.Dynamic, raw = buildJsonObject { put("visible", false) })
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = if (request.page == 1) {
+                BrowsePage(listOf(parent, child), mapOf("offset" to "next"), hasMore = true)
+            } else BrowsePage(listOf(BrowseItem("3", "下一页", kind = BrowseKind.Dynamic)))
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamic", emptyMap(), { _, _ -> }, api, dataSource = source,
+                    showTopBar = false, showRouteLinks = false, dynamicsWaterfallFlow = true)
+            }
+        }
+        compose.onNodeWithText("下一页").assertIsDisplayed()
+        compose.onNodeWithText("组内动态").assertDoesNotExist()
+        compose.onNodeWithText("展开同组动态").performClick()
+        compose.onNodeWithText("组内动态").assertIsDisplayed()
+        compose.onNodeWithText("展开同组动态").assertDoesNotExist()
     }
 
     @Test fun topicRetriesEmptyAndFailedPagesUsingTheSelectedSort() {

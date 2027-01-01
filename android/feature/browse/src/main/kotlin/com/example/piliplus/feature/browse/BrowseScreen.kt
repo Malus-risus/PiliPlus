@@ -60,6 +60,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ViewComfy
 import androidx.compose.material3.HorizontalDivider
@@ -1035,6 +1036,7 @@ private fun DynamicFeedList(
         val item = state.items.getOrNull(index)
         when {
             item == null -> BrowseFeedSkeleton(false, Modifier, "dynamic")
+            item.hiddenDynamic -> Spacer(Modifier.height(0.dp))
             topic && item.isTopicFold -> {
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp).background(MaterialTheme.colorScheme.outline.copy(alpha = .05f))
                     .clickable(enabled = !state.loading && !state.loadingMore, role = Role.Button) { vm.loadTopicFold(item) }
@@ -1134,11 +1136,7 @@ private fun BrowseCard(
         !(item.kind == BrowseKind.Dynamic && route == "dynamicDetail")) Modifier.clickable {
         navigate(item.destination, item.arguments)
     } else Modifier
-    OutlinedCard(
-        Modifier.fillMaxWidth().then(clickable),
-        colors = if (highlight == null) CardDefaults.outlinedCardColors()
-            else CardDefaults.outlinedCardColors(containerColor = highlight),
-    ) {
+    val content: @Composable () -> Unit = {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (item.kind == BrowseKind.Dynamic && item.raw.obj("modules").obj("module_author").isNotEmpty()) {
                 DynamicAuthor(item, navigate, onDynamicMore)
@@ -1174,6 +1172,41 @@ private fun BrowseCard(
             }
             CardActions(item, route, currentMid, vm, navigate, prompt)
         }
+    }
+    if (item.kind == BrowseKind.Dynamic && (route == "dynamic" || route == "topic")) {
+        Column(Modifier.fillMaxWidth().then(clickable)) {
+            content()
+            val fold = item.raw.at("modules", "module_fold") as? JsonObject
+            if (fold != null) DynamicFold(fold, route == "dynamic") { vm.unfoldDynamic(item) }
+            HorizontalDivider(thickness = 8.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .05f))
+        }
+    } else OutlinedCard(
+        Modifier.fillMaxWidth().then(clickable),
+        colors = if (highlight == null) CardDefaults.outlinedCardColors()
+            else CardDefaults.outlinedCardColors(containerColor = highlight),
+    ) { content() }
+}
+
+@Composable
+private fun DynamicFold(fold: JsonObject, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    HorizontalDivider(color = colors.outlineVariant.copy(alpha = .1f))
+    val action = if (enabled) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
+    Row(Modifier.fillMaxWidth().then(action).padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        val users = fold.list("users")
+        if (users.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                users.forEach { user ->
+                    val avatar = if (users.size == 1) Modifier.size(20.4.dp) else
+                        Modifier.size(22.dp).border(1.dp, colors.surface, CircleShape).padding(.8.dp)
+                    BrowseAvatarImage(secureImage(user.str("face")), avatar)
+                }
+            }
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(fold.str("statement", "展开"), fontSize = 13.sp, lineHeight = 13.sp, color = colors.outline)
+        Icon(Icons.Outlined.KeyboardArrowDown, null, Modifier.size(19.dp), tint = colors.outline)
     }
 }
 

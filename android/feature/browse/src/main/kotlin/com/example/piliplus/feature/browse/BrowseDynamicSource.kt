@@ -173,6 +173,7 @@ internal fun Map<String, String>.topicId() =
     firstText(get("id").orEmpty(), get("topicId").orEmpty(), get("topic_id").orEmpty()).trim()
 
 internal val BrowseItem.isTopicFold get() = kind == BrowseKind.Text && raw["fold_card_item"] is JsonObject
+internal val BrowseItem.hiddenDynamic get() = kind == BrowseKind.Dynamic && raw.flag("visible") == false
 
 class DynamicFeedFilters(private val preferences: StateFlow<AppPreferences>) : ViewModel() {
     private val hiddenAuthors = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()

@@ -1234,6 +1234,34 @@ class BrowseViewModelTest {
         assertFalse(page.state.value.busy)
     }
 
+    @Test fun unfoldingRequiresTheCurrentGroupAndNeverRevealsAnUnrelatedHiddenPost() = runTest(dispatcher) {
+        val parent = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement(
+            """{"id_str":"1","modules":{"module_fold":{"ids":["2","3"]}}}""") as JsonObject)
+        fun hidden(id: String) = BrowseItem(id, "隐藏", kind = BrowseKind.Dynamic,
+            raw = JsonObject(mapOf("visible" to JsonPrimitive(false))))
+        var rows = listOf(parent, hidden("2"), hidden("4"))
+        val page = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = BrowsePage(rows, mapOf("offset" to "next"), true)
+        }, route = "dynamic")
+        runCurrent()
+        val stale = page.state.value.items.first()
+        page.unfoldDynamic(stale)
+        assertTrue(page.state.value.items.drop(1).all { it.hiddenDynamic })
+        rows = listOf(parent, hidden("2"), hidden("3"), hidden("4"))
+        page.refresh()
+        runCurrent()
+        val before = page.state.value.items
+        page.unfoldDynamic(stale)
+        assertSame(before, page.state.value.items)
+        page.unfoldDynamic(before.first())
+        val after = page.state.value
+        assertNull(after.items.first().raw.at("modules", "module_fold"))
+        assertEquals(listOf(false, false, false, true), after.items.map { it.hiddenDynamic })
+        assertEquals(before.map { it.rowId }, after.items.map { it.rowId })
+        assertTrue(before.drop(1).all { it.hiddenDynamic })
+        assertEquals("next", after.cursor["offset"])
+    }
+
     @Test fun temporaryBlockRemovesJustTheTappedFeedRowAndLeavesTheUpTabIntact() = runTest(dispatcher) {
         val filters = DynamicFeedFilters(MutableStateFlow(AppPreferences()))
         val raw = kotlinx.serialization.json.Json.parseToJsonElement("""{"modules":{"module_author":{"mid":42}}}""") as JsonObject
