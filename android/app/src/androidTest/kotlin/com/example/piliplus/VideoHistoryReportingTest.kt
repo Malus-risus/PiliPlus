@@ -22,6 +22,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
@@ -37,6 +38,7 @@ import com.example.piliplus.core.network.NetworkSession
 import com.example.piliplus.feature.player.AudioScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.PlayerPreferences
+import com.example.piliplus.feature.player.SeasonAccounts
 import com.example.piliplus.feature.player.VideoScreen
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -66,6 +68,7 @@ import org.junit.runner.RunWith
 class VideoHistoryReportingTest {
     @get:Rule val compose = createComposeRule()
     private val reports = CopyOnWriteArrayList<Request>()
+    private val seasonReaders = CopyOnWriteArrayList<String>()
     private var expireFirstReport: CountDownLatch? = null
 
     @Test fun delayedExpiryCannotMoveTheNextPartsReportsOrLocalSavesToTheOldWatchAccount() {
@@ -217,6 +220,50 @@ class VideoHistoryReportingTest {
             graph.assertHistoryStable(emptyList())
         }
         assertReports(42 to 1, owners = listOf("100"))
+    }
+
+    @Test fun pausedEpisodeReloadKeepsBothAccountsPositionsOnExit() =
+        checkPausedSeasonReload(pugv = false, seek = false)
+
+    @Test fun pausedEpisodeReloadAllowsANewOwnersSeek() =
+        checkPausedSeasonReload(pugv = false, seek = true)
+
+    @Test fun pausedCourseReloadKeepsBothAccountsPositionsOnExit() =
+        checkPausedSeasonReload(pugv = true, seek = false)
+
+    @Test fun pausedCourseReloadAllowsANewOwnersSeek() =
+        checkPausedSeasonReload(pugv = true, seek = true)
+
+    private fun checkPausedSeasonReload(pugv: Boolean, seek: Boolean) {
+        withVideo(reopen = true, pugv = pugv) { player, graph ->
+            fun tag() = compose.runOnUiThread { player.currentMediaItem?.mediaMetadata?.extras?.getString("historySession") }
+            val prior = savedRow("100", 6_000)
+            graph.database.historyDao().save(prior)
+            seekPaused(player, 42, 1_500)
+            graph.awaitRoom(42, 1_500, "200", DURATION_MS)
+            val original = graph.watchRows().first()
+            val oldTag = checkNotNull(tag())
+            graph.sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
+            compose.waitUntil("new media configured for the new season reader", 15_000) {
+                seasonReaders.lastOrNull() == "100" && tag()?.let { it != oldTag } == true
+            }
+            awaitPaused(player, 42, 1_500)
+            assertEquals(listOf("200", "100"), seasonReaders.distinct())
+            assertEquals(prior.positionMs, graph.progress.read(BVID, 42))
+            assertEquals(original, graph.watchRows().first())
+            if (seek) {
+                seekPaused(player, 42, 3_500)
+                graph.awaitRoom(42, 3_500, "100", DURATION_MS)
+            }
+            val expected = graph.watchRows().first()
+            assertEquals(original.single { it.accountId == "200" }, expected.single { it.accountId == "200" })
+            assertReports()
+            clickControl("返回")
+            compose.onNodeWithTag("player-surface").assertDoesNotExist()
+            graph.assertHistoryStable(expected)
+        }
+        // Flutter's manual exit report uses the current watch role independently of the Room sample.
+        assertReports(42 to if (seek) 3 else 1, owners = listOf("100"), pugv = pugv)
     }
 
     @Test fun retainedServiceAfterResetOnlyWritesGuestProgressForANewSeek() {
@@ -499,7 +546,9 @@ class VideoHistoryReportingTest {
         assertEquals(position, progress.read(BVID, cid))
     }
 
-    private fun assertReports(vararg expected: Pair<Int, Int>, owners: List<String> = List(expected.size) { "200" }) {
+    private fun assertReports(
+        vararg expected: Pair<Int, Int>, owners: List<String> = List(expected.size) { "200" }, pugv: Boolean? = null,
+    ) {
         compose.waitUntil("heartbeat sequence ${expected.toList()}", 10_000) { reports.size >= expected.size }
         assertEquals(expected.size, reports.size)
         val actual = reports.mapIndexed { index, request ->
@@ -510,18 +559,25 @@ class VideoHistoryReportingTest {
             assertEquals("SESSDATA=cookie-${owners[index]}", session.cookieHeader(request.url.toString())
                 ?.split("; ")?.single { it.startsWith("SESSDATA=") })
             val form = request.body as FormBody
-            assertEquals(5, form.size)
+            assertEquals(if (pugv == null) 5 else 7, form.size)
             (0 until form.size).associate { form.name(it) to form.value(it) }
         }
         assertEquals(expected.mapIndexed { index, (cid, seconds) ->
-            mapOf("bvid" to BVID, "cid" to cid.toString(), "type" to "3",
-                "played_time" to seconds.toString(), "csrf" to "csrf-${owners[index]}")
+            buildMap {
+                if (pugv == true) put("aid", "170001") else put("bvid", BVID)
+                put("cid", cid.toString())
+                put("type", when (pugv) { null -> "3"; true -> "10"; false -> "4" })
+                if (pugv != null) { put("epid", "10"); put("sid", "88") }
+                put("played_time", seconds.toString())
+                put("csrf", "csrf-${owners[index]}")
+            }
         }, actual)
     }
 
     private fun withVideo(
         resume: Long = 0, failSecondPart: Boolean = false, declaredDurationMs: Long = DURATION_MS,
         background: Boolean = false, reopen: Boolean = false, finalCid: Long = 42, audioOnly: Boolean = false,
+        pugv: Boolean? = null,
         checks: suspend (MediaController, AppGraph) -> Unit,
     ) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -549,11 +605,15 @@ class VideoHistoryReportingTest {
                         val player = session.get(10, TimeUnit.SECONDS)
                         compose.runOnUiThread { player.clearMediaItems() }
                         compose.setContent {
+                            val roles = graph.sessions.roleAccounts.collectAsStateWithLifecycle().value
                             MaterialTheme {
                                 if (show.value && audioOnly) {
                                     AudioScreen(graph.repository, graph.settings, BVID, cid = 42, progressStore = graph.progress,
                                         onBack = { show.value = false })
-                                } else if (show.value) VideoScreen(graph.repository, BVID, graph.settings, graph.videoDanmaku,
+                                } else if (show.value) VideoScreen(graph.repository, if (pugv == null) BVID else "", graph.settings, graph.videoDanmaku,
+                                    episodeId = if (pugv == null) null else 10L, seasonId = if (pugv == null) null else 88L, pugv = pugv,
+                                    seasonAccounts = SeasonAccounts(roles[AccountRole.MAIN]?.takeUnless { it.needsLogin }?.id,
+                                        roles[AccountRole.HEARTBEAT]?.takeUnless { it.needsLogin }?.id),
                                     progressStore = graph.progress, onBack = { show.value = false },
                                     preferences = PlayerPreferences(showDanmaku = false, showSeekPreview = false, controlsDurationMs = 30_000),
                                     onManageDanmaku = {}, onHome = {}, mediaCover = { _, _, _ -> },
@@ -604,6 +664,13 @@ class VideoHistoryReportingTest {
             }
             BiliEndpoints.videoIntro -> """{"aid":170001,"bvid":"$BVID","cid":42,"title":"视频上报",
                 "pages":[{"page":1,"cid":42,"part":"P1"},{"page":2,"cid":84,"part":"P2"}]}"""
+            BiliEndpoints.pgcInfo, BiliEndpoints.pugvInfo -> {
+                seasonReaders += request.tag(NetworkSession::class.java)?.accessKey.orEmpty()
+                """{"season_id":88,"title":"剧集上报","episodes":[
+                    {"id":10,"ep_id":10,"cid":42,"aid":170001,"bvid":"$BVID","title":"第一集"},
+                    {"id":20,"ep_id":20,"cid":84,"aid":170002,"bvid":"BV2","title":"第二集"}]}"""
+            }
+            BiliEndpoints.ogvUrl -> """{"video_info":{"timelength":$declaredDurationMs,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}}"""
             BiliEndpoints.ugcUrl -> if (audioOnly) {
                 """{"timelength":$declaredDurationMs,"dash":{"audio":[{"id":30280,"base_url":"$wave","mime_type":"audio/wav"}]}}"""
             } else """{"timelength":$declaredDurationMs,"last_play_time":$resume,"durl":[{"length":$DURATION_MS,"url":"$wave"}]}"""

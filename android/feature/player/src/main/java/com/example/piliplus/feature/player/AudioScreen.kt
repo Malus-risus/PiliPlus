@@ -215,7 +215,7 @@ fun AudioScreen(
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             PlaybackTransport.headers = model.audioHeaders(media, track.url)
             PlaybackTransport.offlineOnly = false
-            val history = if (oid == null) PlaybackHistory(progressStore, null) else null
+            val history = if (oid == null) PlaybackHistory(progressStore, null, player.continuingHistory(previousPosition)) else null
             PlaybackTransport.history = history
             val item = MediaItem.Builder().setMediaId(mediaId(media)).setUri(track.url)
                 .setMimeType(track.mime.takeIf { it.startsWith("audio/") })

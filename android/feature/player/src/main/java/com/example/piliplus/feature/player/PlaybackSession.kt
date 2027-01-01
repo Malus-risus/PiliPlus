@@ -65,11 +65,14 @@ internal object PlaybackTransport {
 }
 
 @UnstableApi
-internal class PlaybackHistory(private val store: PlaybackProgressStore?, val repository: BiliRepository?) {
+internal class PlaybackHistory(
+    private val store: PlaybackProgressStore?, val repository: BiliRepository?, previous: PlaybackHistory? = null,
+) {
     private val id = java.util.UUID.randomUUID().toString()
     val clock = PlaybackHeartbeat()
-    private var idleOwner = store?.bind()
-    private var idleSave: Deferred<Unit>? = null
+    // Reconfiguring the same paused position changes the media tag, not the owner of the last sample.
+    private var idleOwner: PlaybackProgressStore? = previous?.idleOwner ?: store?.bind()
+    private var idleSave: Deferred<Unit>? = previous?.idleSave
 
     fun resumeSampling() {
         idleOwner = null
@@ -92,6 +95,13 @@ internal class PlaybackHistory(private val store: PlaybackProgressStore?, val re
     }
 
     fun owns(item: MediaItem): Boolean = item.mediaMetadata.extras?.getString("historySession") == id
+}
+
+@UnstableApi
+internal fun Player.continuingHistory(previousPosition: Long?): PlaybackHistory? {
+    if (previousPosition == null || isPlaying) return null
+    val item = currentMediaItem ?: return null
+    return PlaybackTransport.history?.takeIf { it.owns(item) }
 }
 
 @UnstableApi

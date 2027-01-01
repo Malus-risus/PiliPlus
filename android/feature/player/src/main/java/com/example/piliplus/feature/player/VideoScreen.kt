@@ -505,7 +505,7 @@ fun VideoScreen(
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
             val (baseItem, headers) = withContext(Dispatchers.IO) { BiliMediaSources.mediaItem(context, repository, media, quality, audioQuality, preferredCodecs) }
             if (PlaybackTransport.ownerToken != ownershipToken) return@withContext
-            val history = PlaybackHistory(progressStore, repository.takeIf { model.reportPlayback })
+            val history = PlaybackHistory(progressStore, repository.takeIf { model.reportPlayback }, player.continuingHistory(previousPosition))
             val item = history.tag(baseItem)
             PlaybackTransport.headers = headers; PlaybackTransport.offlineOnly = false; PlaybackTransport.history = history
             PlaybackTransport.stopAtMs = 0

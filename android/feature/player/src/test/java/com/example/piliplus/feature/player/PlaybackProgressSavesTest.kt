@@ -92,11 +92,15 @@ class PlaybackProgressSavesTest {
         val failure = runCatching { history.save(paused, playing = false)?.await() }
         assertTrue(failure.exceptionOrNull() is IOException)
         fail = false
-        repeat(2) { history.save(paused, playing = false)?.await() }
+        val reloaded = PlaybackHistory(store, null, history)
+        repeat(2) { reloaded.save(paused, playing = false)?.await() }
         assertEquals(listOf(2_500L), first.writes)
         assertTrue(next.writes.isEmpty())
-        history.resumeSampling()
-        history.save(paused, playing = false)?.await()
+        val samePosition = PlaybackHistory(store, null, reloaded)
+        samePosition.save(paused, playing = false)?.await()
+        assertTrue(next.writes.isEmpty())
+        samePosition.resumeSampling()
+        samePosition.save(paused, playing = false)?.await()
         history.resumeSampling()
         history.save(position(5_000), playing = true)?.await()
         history.save(position(60_000), playing = false)?.await()
