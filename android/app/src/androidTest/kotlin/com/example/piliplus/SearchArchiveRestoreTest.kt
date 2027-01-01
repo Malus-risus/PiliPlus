@@ -49,6 +49,7 @@ import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.data.LocalHistoryRepository
 import com.example.piliplus.core.data.PiliDatabase
 import com.example.piliplus.core.data.ReplyDraft
+import com.example.piliplus.core.data.SearchHistory
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.NetworkSession
@@ -824,7 +825,12 @@ class SearchArchiveRestoreTest {
             val database = PiliDatabase.create(app, name)
             try {
                 val history = LocalHistoryRepository(database, graph.sessions, graph.settings)
-                runBlocking { withTimeout(10_000) { assertTrue(history.replaceSearches(seed)) } }
+                runBlocking {
+                    withTimeout(10_000) {
+                        database.historyDao().saveSearch(SearchHistory(seed.single(), 1))
+                        assertFalse(database.legacyImportDao().completed("historyword"))
+                    }
+                }
                 assertEquals(seed, searchTerms(database))
                 val owner = object : ViewModelStoreOwner {
                     override val viewModelStore = ViewModelStore()
@@ -913,6 +919,7 @@ class SearchArchiveRestoreTest {
             val reopened = PiliDatabase.create(app, name)
             try {
                 assertEquals(edited, searchTerms(reopened))
+                assertTrue(runBlocking { withTimeout(10_000) { reopened.legacyImportDao().completed("historyword") } })
             } finally {
                 reopened.close()
             }

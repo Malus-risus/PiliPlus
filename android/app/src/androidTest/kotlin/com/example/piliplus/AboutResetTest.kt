@@ -252,7 +252,8 @@ class AboutResetTest {
                     sessions.importAccounts("""{"100":{"cookies":{"DedeUserID":"100","SESSDATA":"fixture"},"type":[0,${AccountRole.HEARTBEAT.ordinal}]}}""")
                     assertTrue(accountsStore.data.first().contains(accountsKey))
                     assertTrue(settingsStore.data.first().contains(settingsKey))
-                    assertTrue(history.replaceSearches(listOf("old")))
+                    assertTrue(history.addSearch("old"))
+                    assertFalse(database.legacyImportDao().completed("historyword"))
                 }
             }
             val pendingArchive = history.acceptOperation()

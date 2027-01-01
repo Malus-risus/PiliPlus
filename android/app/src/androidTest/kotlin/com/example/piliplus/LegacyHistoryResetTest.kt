@@ -3,6 +3,7 @@ package com.example.piliplus
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
+import android.database.sqlite.SQLiteConstraintException
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -40,6 +41,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -251,21 +253,105 @@ class LegacyHistoryResetTest {
         }
     }
 
-    @Test fun reopeningAfterResetCannotReplaySearchOrSavedReplies() = runBlocking {
+    private fun historyContext(app: Context, files: File) = object : ContextWrapper(app) {
+        override fun getApplicationContext(): Context = this
+        override fun getFilesDir(): File = files
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+            app.getSharedPreferences("${files.name}-$name", mode)
+    }
+
+    private fun oldSearchFrame() = frame("cacheList", byteArrayOf(9) + int(1) + int(3) + "old".encodeToByteArray())
+
+    private suspend fun withHistory(
+        context: Context,
+        check: suspend (LocalHistoryRepository, LegacyHiveMigrationCoordinator, PiliDatabase) -> Unit,
+    ) {
         val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as PiliPlusApplication
         val graph = withTimeout(30_000) { app.graph.filterNotNull().first() }
+        val db = PiliDatabase.create(app, "${context.filesDir.name}.db")
+        try {
+            val history = LocalHistoryRepository(db, graph.sessions, settings)
+            check(history, LegacyHiveMigrationCoordinator(context, settings, graph.sessions, history), db)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun clearingOrReplacingSearchesPreventsReplayAfterHiveRepair() = runBlocking {
+        for (terms in listOf(emptyList(), listOf("same", "middle", "same"))) {
+            checkSearchRetry(replacement = terms) { history, _, _ ->
+                assertTrue(history.replaceSearches(terms))
+            }
+        }
+    }
+
+    @Test fun staleReplacementAfterAddingASearchStillAllowsLegacyRetry() = runBlocking {
+        checkSearchRetry { history, _, beforeAdd ->
+            assertFalse(history.replaceSearches(listOf("stale"), beforeAdd))
+        }
+    }
+
+    @Test fun failedSearchReceiptRollsBackReplacementAndAllowsLegacyRetry() = runBlocking {
+        checkSearchRetry { history, db, _ ->
+            val before = db.historyDao().listSearches()
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL(
+                """CREATE TRIGGER reject_search_receipt AFTER INSERT ON legacy_imports
+                   WHEN NEW.source = 'historyword'
+                   BEGIN SELECT RAISE(ABORT, 'search receipt blocked'); END""",
+            )
+            try {
+                history.replaceSearches(listOf("replacement"))
+                fail("Expected the historyword receipt to abort the replacement")
+            } catch (failure: SQLiteConstraintException) {
+                assertTrue(failure.message.orEmpty().contains("search receipt blocked"))
+            }
+            sql.execSQL("DROP TRIGGER reject_search_receipt")
+            assertEquals(before, db.historyDao().listSearches())
+        }
+    }
+
+    private suspend fun checkSearchRetry(
+        replacement: List<String>? = null,
+        edit: suspend (LocalHistoryRepository, PiliDatabase, LocalHistoryRepository.HistoryOperation) -> Unit,
+    ) {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
+        val fixture = "search-retry-${UUID.randomUUID()}"
+        val files = temporary.newFolder(fixture)
+        val context = historyContext(app, files)
+        val search = files.resolve("hive").apply { check(mkdir()) }.resolve("historyword.hive")
+        val old = oldSearchFrame()
+        search.writeBytes(old.copyOf(old.size - 1))
+        try {
+            withHistory(context) { history, migrator, db ->
+                assertEquals("historyword", migrator.migrate().single().box)
+                val beforeAdd = history.acceptOperation()
+                assertTrue(history.addSearch("new"))
+                assertEquals(listOf("new"), history.searches.first().map { it.term })
+                assertFalse(db.legacyImportDao().completed("historyword"))
+                edit(history, db, beforeAdd)
+                assertEquals(replacement != null, db.legacyImportDao().completed("historyword"))
+                assertEquals(replacement ?: listOf("new"), history.searches.first().map { it.term })
+            }
+            search.writeBytes(old)
+            withHistory(context) { history, migrator, db ->
+                assertTrue(migrator.migrate().isEmpty())
+                assertEquals(replacement ?: listOf("new", "old"), history.searches.first().map { it.term })
+                assertTrue(db.legacyImportDao().completed("historyword"))
+            }
+        } finally {
+            app.deleteDatabase("$fixture.db")
+            app.deleteSharedPreferences("$fixture-compose-danmaku-rules")
+        }
+    }
+
+    @Test fun reopeningAfterResetCannotReplaySearchOrSavedReplies() = runBlocking {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
         val fixture = "legacy-history-reset-${UUID.randomUUID()}"
         val files = File(app.cacheDir, fixture).apply { check(mkdir()) }
-        val context = object : ContextWrapper(app) {
-            override fun getApplicationContext(): Context = this
-            override fun getFilesDir(): File = files
-            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-                app.getSharedPreferences("$fixture-$name", mode)
-        }
+        val context = historyContext(app, files)
         val hive = File(files, "hive").apply { check(mkdir()) }
-        val search = File(hive, "historyword.hive").apply {
-            writeBytes(frame("cacheList", byteArrayOf(9) + int(1) + int(3) + "old".encodeToByteArray()))
-        }
+        val search = File(hive, "historyword.hive").apply { writeBytes(oldSearchFrame()) }
         val reply = File(hive, "reply.hive").apply {
             writeBytes(frame("42", byteArrayOf(5) + int(4) + byteArrayOf(16, 42, 80, 1)))
         }
@@ -275,30 +361,20 @@ class LegacyHistoryResetTest {
         }
         val oldArchive = archive.readText()
 
-        suspend fun withHistory(check: suspend (LocalHistoryRepository, LegacyHiveMigrationCoordinator, PiliDatabase) -> Unit) {
-            val db = PiliDatabase.create(app, "$fixture.db")
-            try {
-                val history = LocalHistoryRepository(db, graph.sessions, settings)
-                check(history, LegacyHiveMigrationCoordinator(context, settings, graph.sessions, history), db)
-            } finally {
-                db.close()
-            }
-        }
-
         try {
-            withHistory { history, migrator, db ->
+            withHistory(context) { history, migrator, db ->
                 assertTrue(migrator.migrate().isEmpty())
                 assertEquals(listOf("old"), history.searches.first().map { it.term })
                 assertEquals(listOf("52", "42"), db.localDataDao().savedReplies().map { it.storageKey })
             }
-            withHistory { history, _, db ->
+            withHistory(context) { history, _, db ->
                 assertFalse(history.replyHistoryEnabled)
                 history.clearLocalData(context)
                 assertTrue(history.searches.first().isEmpty())
                 assertEquals(listOf("52", "42"), db.localDataDao().savedReplies().map { it.storageKey })
                 assertTrue(archive.resolveSibling("reply.json.migrated").isFile)
             }
-            withHistory { history, migrator, db ->
+            withHistory(context) { history, migrator, db ->
                 assertTrue(migrator.migrate().isEmpty())
                 val beforeReset = history.acceptOperation()
                 history.clearLocalData(context)
@@ -311,7 +387,7 @@ class LegacyHistoryResetTest {
             assertTrue(File(files, "legacy-hive-v1.reply").delete())
             archive.writeText(oldArchive)
             assertTrue(search.isFile && reply.isFile)
-            withHistory { history, migrator, db ->
+            withHistory(context) { history, migrator, db ->
                 assertTrue(migrator.migrate().isEmpty())
                 assertTrue(history.searches.first().isEmpty())
                 assertTrue(db.localDataDao().savedReplies().isEmpty())

@@ -233,6 +233,7 @@ class LocalHistoryRepository(
         database.withTransaction {
             dao.clearSearch()
             if (terms.isNotEmpty()) dao.importSearches(searchRecords(terms, System.currentTimeMillis()))
+            legacy.complete(LegacyImport("historyword"))
         }
         true
     }
