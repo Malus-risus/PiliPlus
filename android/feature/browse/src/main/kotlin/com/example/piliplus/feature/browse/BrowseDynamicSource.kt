@@ -210,9 +210,10 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         require(type in DYNAMIC_TYPES) { "无效的动态类型" }
         val hostMid = if (type == "up") optionalPositiveLong(request.parameters, "hostMid", "host_mid", "mid") else null
         require(type != "up" || hostMid != null) { "UP 标识缺失" }
-        var offset = request.cursor["offset"].orEmpty()
+        var cursor = request.cursor
         val seen = mutableSetOf<String>()
         while (true) {
+            val offset = cursor["offset"]
             val data = try {
                 repository.dynamicFeed(offset = offset, type = type, hostMid = hostMid)
             } catch (error: ApiException) {
@@ -220,15 +221,15 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
                 throw error
             }
             val items = BrowseParsers.objects(data, "items").map(BrowseParsers::dynamic)
-            val previousCursor = if (offset.isBlank()) request.cursor else mapOf("offset" to offset)
-            val page = BrowsePaging.page(data, items, request.page, pageSize = 20, previousCursor = previousCursor)
+            val page = BrowsePaging.page(data, items, request.page, previousCursor = cursor)
             if (data.flag("load_next") != true || items.isNotEmpty()) {
                 val total = data.str("total").toLongOrNull()?.takeIf { it >= 0L && it <= Int.MAX_VALUE.toLong() }?.toInt()
-                return if (total == null) page else page.copy(totalResults = total)
+                return page.copy(totalResults = total, retainDuplicates = true,
+                    hasMore = page.hasMore && page.cursor["offset"]?.let { it != offset } == true)
             }
             val next = data.str("offset")
             if (next.isBlank() || next == offset || !seen.add(next)) return page.copy(hasMore = false)
-            offset = next
+            cursor = mapOf("offset" to next)
         }
     }
 

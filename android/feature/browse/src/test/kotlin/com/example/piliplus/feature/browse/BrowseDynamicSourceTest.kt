@@ -91,11 +91,12 @@ class BrowseDynamicSourceTest {
         assertEquals(2, sent.size)
         assertEquals(BiliEndpoints.followDynamic, sent.first().url.encodedPath)
         assertEquals("video", sent.first().url.queryParameter("type"))
-        assertEquals("", sent.first().url.queryParameter("offset"))
+        assertFalse("offset" in sent.first().url.queryParameterNames)
         assertEquals("empty-round", sent.last().url.queryParameter("offset"))
         assertEquals("next", page.cursor["offset"])
         assertEquals(3, page.totalResults)
         assertTrue(page.hasMore)
+        assertTrue(page.retainDuplicates)
         assertEquals("100", page.items.single().id)
     }
 
@@ -115,6 +116,8 @@ class BrowseDynamicSourceTest {
         val page = repeated.source.load("dynamic", request("dynamic", cursor = mapOf("offset" to "same")))
         assertFalse(page.hasMore)
         assertEquals("same", page.cursor["offset"])
+        val missing = Fixture("""{"code":0,"data":{"has_more":true,"items":[$DYNAMIC]}}""")
+        assertFalse(missing.source.load("dynamic", request("dynamic")).hasMore)
         val rejected = Fixture("""{"code":-403,"message":"原始错误","data":{"reason":"denied"}}""")
         val failure = runCatching { rejected.source.load("dynamic", request("dynamic")) }.exceptionOrNull() as ApiException
         assertEquals(-403, failure.code)

@@ -113,7 +113,7 @@ open class BrowseViewModel(
     internal fun insertPublishedDynamics(items: List<BrowseItem>): Boolean {
         if (route != "dynamic" || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
         mutableState.update { old ->
-            old.copy(items = (items + old.items).distinctBy { it.id }, error = null)
+            old.copy(items = items + old.items, error = null)
         }
         return true
     }

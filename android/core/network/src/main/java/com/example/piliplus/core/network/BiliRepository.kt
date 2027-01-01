@@ -165,7 +165,7 @@ class BiliRepository(
     suspend fun coinVideo(bvid: String, count: Int = 1, alsoLike: Boolean = false): JsonObject = api.post(BiliEndpoints.coinVideo,
         mapOf("bvid" to bvid, "multiply" to count, "select_like" to if (alsoLike) 1 else 0), appSigned = true)
 
-    suspend fun dynamicFeed(offset: String = "", type: String = "all", hostMid: Long? = null): JsonObject =
+    suspend fun dynamicFeed(offset: String? = null, type: String = "all", hostMid: Long? = null): JsonObject =
         api.get(BiliEndpoints.followDynamic, mapOf("offset" to offset, "features" to DYNAMIC_FEATURES) +
             if (hostMid != null) mapOf("host_mid" to hostMid) else mapOf("type" to type))
 

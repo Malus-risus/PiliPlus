@@ -1067,24 +1067,33 @@ class BrowseViewModelTest {
             override suspend fun load(request: BrowseRequest): BrowsePage {
                 if (request.page == 1) return BrowsePage(rows, cursor, hasMore = true)
                 assertEquals(cursor, request.cursor)
-                return BrowsePage(listOf(post.copy(id = "3")))
+                return BrowsePage(listOf(post.copy(id = "3")), retainDuplicates = true)
             }
             override suspend fun perform(action: BrowseAction) = BrowseActionResult("删除成功", refresh = false)
         }
         val page = vm(source, route = "dynamic")
         runCurrent()
-        page.perform("deleteDynamic", page.state.value.items.last())
+        val selected = page.state.value.items.last()
+        val posted = post.copy(title = "新动态")
+        assertTrue(page.insertPublishedDynamics(listOf(posted)))
+        page.perform("deleteDynamic", selected)
         advanceUntilIdle()
-        assertEquals(rows.take(2), page.state.value.items)
+        assertEquals(listOf(posted) + rows.take(2), page.state.value.items)
         page.loadMore()
         advanceUntilIdle()
-        assertEquals(listOf("1", "2", "3"), page.state.value.items.map { it.id })
+        assertEquals(listOf("1", "1", "2", "3"), page.state.value.items.map { it.id })
     }
 
-    @Test fun publishedDynamicsWaitForTheAllTabAndReplaceDuplicateIds() = runTest(dispatcher) {
+    @Test fun publishedDynamicsWaitForTheAllTabAndKeepRepeatedRowsThroughPaging() = runTest(dispatcher) {
+        val cursor = mapOf("offset" to "next")
+        val older = BrowseItem("2", "旧标题")
         val source = object : BrowseDataSource {
-            override suspend fun load(request: BrowseRequest) =
-                BrowsePage(listOf(BrowseItem("2", "旧标题"), BrowseItem("1", "之前的动态")))
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.page == 1) return BrowsePage(listOf(older, BrowseItem("1", "之前的动态")),
+                    cursor, hasMore = true, retainDuplicates = true)
+                assertEquals(cursor, request.cursor)
+                return BrowsePage(listOf(older), retainDuplicates = true)
+            }
         }
         val model = vm(source, route = "dynamic")
         val posted = listOf(BrowseItem("2", "新标题"))
@@ -1096,7 +1105,10 @@ class BrowseViewModelTest {
         model.filters(mapOf("type" to "all"))
         runCurrent()
         assertTrue(model.insertPublishedDynamics(posted))
-        assertEquals(listOf("新标题", "之前的动态"), model.state.value.items.map { it.title })
+        assertEquals(listOf("新标题", "旧标题", "之前的动态"), model.state.value.items.map { it.title })
+        model.loadMore()
+        advanceUntilIdle()
+        assertEquals(listOf("新标题", "旧标题", "之前的动态", "旧标题"), model.state.value.items.map { it.title })
     }
 
     @Test fun folderWritesDoNotRaceRefreshAndItemsWithTheSameIdKeepDistinctTypes() = runTest(dispatcher) {
