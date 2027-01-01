@@ -468,6 +468,8 @@ fun BrowseScreen(
                                 stickyHeader(key = "topic-sort") {
                                     Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
                                         FilterRow(state.filters["sort_by"] ?: "0", state.topicSortOptions) {
+                                            val sortIndex = if (state.topicHeader == null) 0 else 1
+                                            if (listState.firstVisibleItemIndex >= sortIndex) listState.requestScrollToItem(sortIndex)
                                             vm.filters(mapOf("sort_by" to it))
                                         }
                                     }

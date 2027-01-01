@@ -225,7 +225,9 @@ open class BrowseViewModel(
                 if (generation == requested) mutableState.update { it.copy(notice = failure.message ?: "加载失败，请重试") }
             }
         }
-        load(1, emptyMap(), append = false, liveSelection = liveSelection)
+        // Flutter starts a topic without an offset and explicitly clears it on refresh or sort.
+        val cursor = if (route == "topic" && generation > 1) mapOf("offset" to "") else emptyMap()
+        load(1, cursor, append = false, liveSelection = liveSelection)
         val request = request(1, emptyMap())
         source.sectionIds(request).forEach { id ->
             // LiveController queries the top only on refresh, retaining it during area/tag selection.

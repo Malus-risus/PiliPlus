@@ -254,13 +254,12 @@ internal class BrowseDynamicSource(private val repository: BiliRepository) {
         require(topicId.isNotBlank()) { "话题标识缺失" }
         val sortBy = request.parameters["sort_by"]?.trim().orEmpty().ifBlank { "0" }
             .toIntOrNull()?.takeIf { it >= 0 } ?: throw IllegalArgumentException("无效的排序方式")
-        val offset = request.cursor["offset"].orEmpty().trim()
         val fold = "fold" in request.cursor
         val parameters = buildMap<String, Any?> {
             put("topic_id", topicId)
             put("sort_by", sortBy)
             if (!fold) {
-                if (offset.isNotBlank()) put("offset", offset)
+                request.cursor["offset"]?.let { put("offset", it) }
                 put("page_size", 20)
                 put("source", "Web")
                 put("features", BiliRepository.DYNAMIC_FEATURES)

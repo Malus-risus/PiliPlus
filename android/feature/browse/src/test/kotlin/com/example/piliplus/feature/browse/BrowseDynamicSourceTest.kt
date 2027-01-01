@@ -175,6 +175,7 @@ class BrowseDynamicSourceTest {
         val feed = fixture.requests.last()
         assertEquals(BiliEndpoints.topicFeed, feed.url.encodedPath)
         assertEquals("1", feed.url.queryParameter("sort_by"))
+        assertFalse("offset" in feed.url.queryParameterNames)
         assertEquals("20", feed.url.queryParameter("page_size"))
         assertEquals("7", header.items.single().id)
         assertEquals("测试话题", header.items.single().title)
@@ -182,6 +183,14 @@ class BrowseDynamicSourceTest {
         assertEquals(listOf("7" to "热门", "2" to "最新"), page.topicSortOptions)
         assertEquals("topic-next", page.cursor["offset"])
         assertTrue(page.hasMore)
+    }
+
+    @Test fun topicRefreshSendsAnEmptyOffsetAndContinuationUsesTheServerValue() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{}}""", """{"code":0,"data":{}}""")
+        for (offset in listOf("", "next")) {
+            fixture.browse.load(request("topic", mapOf("id" to "7"), cursor = mapOf("offset" to offset)))
+            assertEquals(offset, fixture.requests.last().url.queryParameter("offset"))
+        }
     }
 
     @Test fun topicFoldRequestsOnlyTheTopicAndItsCurrentSortAndParsesReturnedCards() = runBlocking {
