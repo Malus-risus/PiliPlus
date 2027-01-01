@@ -84,6 +84,7 @@ internal class MediaQueueViewModel(initial: MediaQueue?, api: BiliApiClient?) : 
 
     // The video survives a change of MAIN. Its original queue must never be rebound.
     fun retire() {
+        if (mutable.value == null) return
         mutable.value = null
         viewModelScope.cancel()
     }

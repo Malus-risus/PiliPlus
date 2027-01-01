@@ -333,7 +333,7 @@ fun VideoScreen(
         MediaQueueViewModel(MediaQueue.from(mediaArguments), mediaQueueApi)
     }
     val queue = if (mediaQueueApi == null) {
-        if (queueModel.state.value != null) SideEffect { queueModel.retire() }
+        SideEffect { queueModel.retire() }
         null
     } else key(queueModel) { queueModel.state.collectAsStateWithLifecycle().value }
     var showQueue by rememberSaveable { mutableStateOf(false) }
