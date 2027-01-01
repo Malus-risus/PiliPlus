@@ -121,8 +121,8 @@ open class BrowseViewModel(
             notice = "已临时屏蔽${item.title}($mid)，重启恢复")
     }
 
-    internal fun insertPublishedDynamics(items: List<BrowseItem>): Boolean {
-        if (route != "dynamic" || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
+    internal fun insertPublishedDynamics(author: Long, items: List<BrowseItem>): Boolean {
+        if (route != "dynamic" || currentMid != author || state.value.loading || (state.value.filters["type"] ?: "all") != "all") return false
         mutableState.update { old ->
             old.copy(items = items + old.items, error = null)
         }

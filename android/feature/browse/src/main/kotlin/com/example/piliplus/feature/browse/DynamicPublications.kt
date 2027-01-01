@@ -87,7 +87,14 @@ class DynamicPublications(
         }
     }
 
-    internal fun inserted(items: List<BrowseItem>) = newItems.update { it - items.toSet() }
+    internal fun insertInto(feed: BrowseViewModel) {
+        // Both delivery and the delayed detail callbacks run on Main. Read the queue at delivery time.
+        val items = newItems.value
+        if (mid != null && items.isNotEmpty() && isCurrent() && feed.insertPublishedDynamics(mid, items)) {
+            newItems.value = emptyList()
+        }
+    }
+
     internal fun dismiss(check: DynamicCheck) = checks.update { it - check }
 }
 

@@ -251,8 +251,8 @@ fun BrowseScreen(
     }
     if (normalized == "dynamic" && publications != null) {
         val published by publications.pending.collectAsStateWithLifecycle()
-        LaunchedEffect(vm, published, state.loading, state.filters["type"]) {
-            if (published.isNotEmpty() && vm.insertPublishedDynamics(published)) publications.inserted(published)
+        LaunchedEffect(vm, publications, published, state.loading, state.filters["type"]) {
+            if (published.isNotEmpty()) publications.insertInto(vm)
         }
     }
     val pickingTopic = normalized == "topicSearch" && args["returnTo"] == "dynamicEditor"
