@@ -21,6 +21,8 @@ import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.network.AppSigner
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.account.AccountDialogAction
+import com.example.piliplus.feature.account.AccountViewModel
 import com.example.piliplus.feature.browse.BiliBrowseDataSource
 import com.example.piliplus.feature.browse.BrowseRequest
 import java.io.File
@@ -43,6 +45,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -595,6 +598,50 @@ class LegacyAccountResetTest {
                     releasePost.countDown()
                 }
             }
+        }
+    }
+
+    @Test fun remoteLogoutRetriesOnlyTheRenewedAccountAfterPartialRemoval() = runBlocking {
+        withFixture { fixture ->
+            fixture.openStores { sessions, _, _ ->
+                sessions.importAccounts(startupAccounts)
+                val started = CompletableDeferred<Unit>()
+                val release = CountDownLatch(1)
+                val calls = AtomicInteger()
+                val client = OkHttpClient.Builder().addInterceptor { chain ->
+                    if (calls.incrementAndGet() == 2) started.complete(Unit)
+                    check(release.await(20, TimeUnit.SECONDS))
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"code":0,"data":{}}""".toResponseBody()).build()
+                }.build()
+                val model = AccountViewModel(sessions, BiliRepository(BiliApiClient(session = sessions, client = client)))
+                val logout = withContext(Dispatchers.Main) {
+                    model.openAction(AccountDialogAction.LOGOUT)
+                    model.toggleLogoutAccount("100")
+                    model.toggleLogoutAccount("200")
+                    model.confirmLogoutSelection()
+                    requireNotNull(model.logoutSelected(remote = true))
+                }
+                try {
+                    withTimeout(10_000) { started.await() }
+                    sessions.checkStartupRefresh(1_700_000_000L, infoSeconds = 60) { true }
+                } finally {
+                    release.countDown()
+                }
+                withTimeout(10_000) { logout.join() }
+                assertEquals(listOf("200"), sessions.accounts.value.map { it.id })
+                assertEquals(setOf("200"), model.actions.value.logoutSelection)
+                assertEquals("账号 200 退出登录失败", model.actions.value.error)
+                assertTrue(model.actions.value.logoutConfirmation)
+                assertFalse(model.actions.value.loading)
+                assertEquals(2, calls.get())
+                val retry = withContext(Dispatchers.Main) { requireNotNull(model.logoutSelected(remote = true)) }
+                withTimeout(10_000) { retry.join() }
+                assertEquals(3, calls.get())
+                assertTrue(sessions.accounts.value.isEmpty())
+                assertNull(model.actions.value.action)
+            }
+            fixture.openStores { sessions, _, _ -> assertTrue(sessions.accounts.value.isEmpty()) }
         }
     }
 

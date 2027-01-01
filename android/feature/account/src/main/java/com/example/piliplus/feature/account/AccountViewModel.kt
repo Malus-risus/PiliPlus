@@ -18,7 +18,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -43,13 +42,15 @@ data class AccountRoleDraft(
 data class AccountActionState(
     val action: AccountDialogAction? = null,
     val roleDraft: AccountRoleDraft? = null,
-    val logoutSelection: Set<String> = emptySet(),
+    val logoutTargets: Map<String, String> = emptyMap(),
     val logoutConfirmation: Boolean = false,
     val loading: Boolean = false,
     val remoteLoading: Boolean = false,
     val error: String? = null,
     val notice: String? = null,
-)
+) {
+    val logoutSelection: Set<String> get() = logoutTargets.keys
+}
 
 class AccountViewModel(
     private val sessions: SessionRepository,
@@ -152,9 +153,11 @@ class AccountViewModel(
     fun toggleLogoutAccount(accountId: String) {
         val current = _actions.value
         if (current.action != AccountDialogAction.LOGOUT || current.loading || current.logoutConfirmation) return
-        val selected = if (accountId in current.logoutSelection) current.logoutSelection - accountId
-            else current.logoutSelection + accountId
-        _actions.value = current.copy(logoutSelection = selected, error = null)
+        val selected = if (accountId in current.logoutSelection) current.logoutTargets - accountId else {
+            val account = sessions.accounts.value.firstOrNull { it.id == accountId } ?: return
+            current.logoutTargets + (accountId to account.sessionKey)
+        }
+        _actions.value = current.copy(logoutTargets = selected, error = null)
     }
 
     fun confirmLogoutSelection() {
@@ -172,7 +175,7 @@ class AccountViewModel(
     ): Job? {
         val current = _actions.value
         if (current.action != AccountDialogAction.LOGOUT || !current.logoutConfirmation || current.loading || mutation?.isActive == true) return null
-        val selected = current.logoutSelection.toSet()
+        val selected = current.logoutSelection
         if (selected.isEmpty()) return null
         val pendingLogin = polling
         cancelPolling()
@@ -181,14 +184,21 @@ class AccountViewModel(
             try {
                 pendingLogin?.join()
                 sessions.awaitReady()
-                val existing = sessions.accounts.value.mapTo(mutableSetOf()) { it.id }
-                require(selected.all { it in existing }) { "所选账号已被移除，请重新选择" }
-                val succeededBindings = if (!remote) emptyMap() else coroutineScope {
+                val bindings = if (remote) selected.associateWith(sessions::sessionForAccount) else emptyMap()
+                val existing = sessions.accounts.value.associateBy { it.id }
+                require(current.logoutTargets.all { (id, key) -> existing[id]?.sessionKey == key }) {
+                    "所选账号已被移除，请重新选择"
+                }
+                if (!remote) {
+                    _state.value = _state.value.copy(message = null, error = null)
+                    sessions.removeAccounts(selected)
+                    return@launch
+                }
+                val succeededBindings = coroutineScope {
                     _actions.value = _actions.value.copy(remoteLoading = true)
                     try {
                         onRemoteLoading(true)
-                        selected.map { id ->
-                            val binding = sessions.sessionForAccount(id)
+                        bindings.filterKeys { existing[it]?.needsLogin == false }.map { (id, binding) ->
                             val api = BiliRepository(BiliApiClient(session = binding, client = repository.api.httpClient))
                             async {
                                 try { api.logout(); id to binding }
@@ -201,32 +211,30 @@ class AccountViewModel(
                         onRemoteLoading(false)
                     }
                 }
-                val succeeded = if (remote) succeededBindings.keys else selected
-                if (succeeded.isEmpty()) {
-                    onNotice("所选账号均退出登录失败")
-                    return@launch
+                val pending = current.logoutTargets - succeededBindings.keys
+                if (pending.isNotEmpty()) _actions.value = current.copy(logoutTargets = pending, loading = true, error = null)
+                val removed = if (succeededBindings.isEmpty()) emptySet() else {
+                    _state.value = _state.value.copy(message = null, error = null)
+                    sessions.removeBoundAccounts(succeededBindings.values)
                 }
-                val failed = selected - succeeded
-                val notice = if (failed.isEmpty()) null else "账号 ${failed.joinToString(",")} 退出登录失败"
-                _state.value = _state.value.copy(message = null, error = null)
-                _actions.value = if (failed.isEmpty()) AccountActionState(notice = notice) else current.copy(
-                    logoutSelection = failed,
-                    loading = true,
-                    error = notice,
-                )
-                supervisorScope {
-                    val removal = async(start = CoroutineStart.UNDISPATCHED) {
-                        if (remote) sessions.removeBoundAccounts(succeededBindings.values)
-                        else sessions.removeAccounts(succeeded)
-                    }
-                    notice?.let(onNotice)
-                    removal.await()
+                val failed = selected - removed
+                val notice = when {
+                    failed.isEmpty() -> null
+                    removed.isEmpty() -> "所选账号均退出登录失败"
+                    else -> "账号 ${failed.joinToString(",")} 退出登录失败"
                 }
+                // A refreshed account can be retried explicitly. A replacement login needs a new selection.
+                val remaining = sessions.accounts.value.associateBy { it.id }
+                val retry = current.logoutTargets.filter { (id, key) -> id in failed && remaining[id]?.sessionKey == key }
+                _actions.value = if (retry.isEmpty()) AccountActionState()
+                    else current.copy(logoutTargets = retry, loading = true, error = notice)
+                notice?.let(onNotice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val message = error.message ?: "退出账号失败，本机账号已保留"
-                _actions.value = _actions.value.copy(error = message)
+                val pending = _actions.value.takeIf { it.logoutSelection.size in 1 until selected.size }
+                _actions.value = (pending ?: AccountActionState()).copy(error = message)
                 onNotice(message)
             } finally {
                 _actions.value = _actions.value.copy(loading = false, remoteLoading = false)

@@ -658,18 +658,19 @@ class SessionRepository(
     }
 
     /** A response can only delete the credential generation used for its request. */
-    suspend fun removeBoundAccounts(bindings: Collection<NetworkSession>, role: AccountRole? = null) {
+    suspend fun removeBoundAccounts(bindings: Collection<NetworkSession>, role: AccountRole? = null): Set<String> {
         initialized.await()
         // Let an in-progress credential replacement commit before checking its old response.
-        mutex.withLock {
+        return mutex.withLock {
             currentCoroutineContext().ensureActive()
             val targets = changeRoles {
                 bindings.filterIsInstance<AccountBinding>()
                     .filter { bindingMatchesLocked(it, role) }
                     .mapTo(mutableSetOf()) { it.accountId }
                     .takeIf { it.isNotEmpty() && beginRemovalLocked(it) }
-            } ?: return@withLock
+            } ?: return@withLock emptySet()
             withContext(NonCancellable) { persistRemoval(targets) }
+            targets
         }
     }
 

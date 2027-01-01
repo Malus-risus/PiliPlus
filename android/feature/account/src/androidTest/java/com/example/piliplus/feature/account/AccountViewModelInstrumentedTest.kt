@@ -184,6 +184,25 @@ class AccountViewModelInstrumentedTest {
     }
 
     @Test
+    fun remoteSuccessDoesNotRemoveOrOfferToRetryAReimportedAccount() {
+        val initial = fixture.sessions.accounts.value.first { it.id == "100" }
+        val backup = fixture.sessions.exportAccounts()
+        val notices = CopyOnWriteArrayList<String>()
+        await(compose.runOnIdle {
+            selectLogout("100")
+            fixture.model.logoutSelected(remote = true, onNotice = { notices.add(it) }, onRemoteLoading = { loading ->
+                if (!loading) runBlocking { withTimeout(10_000) { fixture.sessions.importAccounts(backup) } }
+            })
+        })
+        val replacement = fixture.sessions.accounts.value.first { it.id == "100" }
+        assertTrue(initial.sessionKey != replacement.sessionKey)
+        assertEquals(listOf("所选账号均退出登录失败"), notices.toList())
+        assertNull(fixture.model.actions.value.action)
+        assertTrue(fixture.model.actions.value.logoutSelection.isEmpty())
+        assertEquals(1, fixture.server.requestCount)
+    }
+
+    @Test
     fun retryAfterPartialFailureSendsOnlyTheRemainingAccount() {
         fixture.remoteFailures = setOf("200")
         await(compose.runOnIdle {
