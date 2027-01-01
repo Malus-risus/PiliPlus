@@ -231,6 +231,15 @@ class BrowseDynamicSourceTest {
         assertEquals("100", form(delete)["dyn_id_str"])
     }
 
+    @Test fun articleVoteUsesZeroDynamicId() = runBlocking {
+        val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55}}}""")
+        fixture.source.perform(BrowseAction("vote", "vote", articleVoteArgs(55L),
+            values = mapOf("votes" to "0"), currentMid = 42L))
+        val body = json(fixture.requests.single())
+        assertEquals(55, (body["vote_id"] as JsonPrimitive).intOrNull)
+        assertEquals(0, (body["dynamic_id"] as JsonPrimitive).intOrNull)
+    }
+
     @Test fun votePostsJsonWithBoundIdentityAndValidatesSelections() = runBlocking {
         val fixture = Fixture("""{"code":0,"data":{"vote_info":{"vote_id":55,"options":[]}}}""")
         val result = fixture.source.perform(BrowseAction("vote", "vote", mapOf("id" to "55", "dynamicId" to "100"),

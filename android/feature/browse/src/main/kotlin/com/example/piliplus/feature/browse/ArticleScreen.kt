@@ -249,6 +249,8 @@ internal fun articleUrl(id: Long, type: String) =
 
 internal fun articleDynamicId(page: BrowseArticlePage): String? = page.opus?.idStr ?: page.read?.dynIdStr
 
+internal fun articleVoteArgs(voteId: Long) = mapOf("id" to voteId.toString())
+
 internal fun articleRepostMention(page: BrowseArticlePage): ReplyMention? {
     val author = page.author ?: return null
     val mid = author.mid?.takeIf { it > 0 } ?: return null
@@ -287,7 +289,7 @@ private fun ArticleBody(
     val paragraphs = page.opus?.paragraphs ?: page.read?.paragraphs
     val blocked = page.opus?.blocked
     val read = page.read
-    val openVote: (Long) -> Unit = { navigate("vote", mapOf("id" to it.toString(), "dynamicId" to page.resolvedId.toString())) }
+    val openVote: (Long) -> Unit = { navigate("vote", articleVoteArgs(it)) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
         if (paragraphs == null && blocked == null && read?.content != null && read.type == 3) {
             ArticleOpsContent(read.ops,
