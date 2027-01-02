@@ -402,8 +402,10 @@ internal fun ReplyInput(
 internal fun ToolbarButton(
     label: String, icon: ImageVector, selected: Boolean = false, panelFocus: FocusRequester? = null, click: () -> Unit,
 ) {
-    val modifier = if (selected && panelFocus != null) {
-        Modifier.focusRequester(panelFocus).focusProperties { canFocus = true }
+    val modifier = if (panelFocus != null) {
+        // Android 8 can refocus the field if the old button loses focusability before the new one takes focus.
+        val focusable = Modifier.focusProperties { canFocus = true }
+        if (selected) focusable.focusRequester(panelFocus) else focusable
     } else Modifier
     IconButton(onClick = click, modifier = modifier.size(34.dp)) {
         Icon(icon, label, Modifier.size(22.dp),

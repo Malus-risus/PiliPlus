@@ -114,6 +114,8 @@ class MainReplyScreenTest {
             awaitKeyboard(false)
             input.assertIsNotFocused()
             if (button == "更多") {
+                val backToInput = compose.onNodeWithContentDescription("输入")
+                backToInput.assertIsFocused()
                 compose.tapEditorTarget(compose.onNodeWithContentDescription("表情"), withIme = false)
                 try {
                     compose.waitUntil(5_000) { compose.onAllNodesWithText("夹具表情").fetchSemanticsNodes().isNotEmpty() }
@@ -130,16 +132,19 @@ class MainReplyScreenTest {
                         timeout,
                     )
                 }
+                awaitKeyboard(false)
+                backToInput.assertIsFocused()
                 input.assertIsNotFocused().assertTextEquals(expected)
                 scenario.moveToState(Lifecycle.State.CREATED)
                 scenario.moveToState(Lifecycle.State.RESUMED)
                 compose.onNodeWithText("夹具表情").assertIsDisplayed()
-                compose.onNodeWithContentDescription("输入").assertIsDisplayed().assertIsEnabled()
+                backToInput.assertIsDisplayed().assertIsEnabled()
                 awaitKeyboard(false)
                 input.assertIsNotFocused().assertTextEquals(expected)
                 compose.tapEditorTarget(compose.onNodeWithContentDescription("更多"), withIme = false)
                 compose.onNodeWithText(panelItem).assertIsDisplayed()
                 awaitKeyboard(false)
+                backToInput.assertIsFocused()
                 input.assertIsNotFocused().assertTextEquals(expected)
             }
             val layouts = mutableListOf<TextLayoutResult>()
