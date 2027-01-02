@@ -60,7 +60,7 @@ class BrowseMemberSourceTest {
 
     @Test fun routesAndCapabilitiesAreExact() {
         val fixture = Fixture()
-        assertEquals(setOf("member", "memberVideos", "memberDynamics", "following", "fans", "blacklist", "followGroups"),
+        assertEquals(setOf("member", "memberVideos", "memberDynamics", "memberSearch", "following", "fans", "blacklist", "followGroups"),
             fixture.source.routes)
         assertEquals(setOf("follow", "unfollow", "block", "unblock", "createGroup"), fixture.source.capabilities)
     }
