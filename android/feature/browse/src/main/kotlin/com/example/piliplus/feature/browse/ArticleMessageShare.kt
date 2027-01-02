@@ -8,10 +8,13 @@ internal val BrowseArticlePage.canShareToMessage: Boolean
     get() = commentType == 12 && stats != null && opus?.blocked == null
 
 internal suspend fun BrowseArticlePage.messageShare(
-    viewInfo: suspend (Long) -> ArticleViewInfo,
+    loadViewInfo: suspend (Long) -> ArticleViewInfo,
 ): Pair<BrowseArticlePage, JsonObject> {
     check(canShareToMessage)
-    val page = if (cover == null) copy(viewInfo = viewInfo(commentId)) else this
+    val page = if (cover == null) {
+        val info = loadViewInfo(commentId)
+        copy(viewInfo = info.copy(title = viewInfo?.title ?: info.title))
+    } else this
     val author = requireNotNull(page.author) { "专栏作者缺失" }
     return page to articleMessageShareContent(
         commentId,

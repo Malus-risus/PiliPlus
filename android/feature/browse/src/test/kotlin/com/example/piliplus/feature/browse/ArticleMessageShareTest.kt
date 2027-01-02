@@ -103,6 +103,18 @@ class ArticleMessageShareTest {
         assertEquals(JsonPrimitive("//example.invalid/fetched.jpg"), content["thumb"])
     }
 
+    @Test fun coverLookupKeepsTheFirstViewInfoTitleIncludingEmptyText() = runBlocking {
+        for (title in listOf("初始标题", "")) {
+            val page = opusPage().copy(viewInfo = ArticleViewInfo(title, null, stats))
+            val (updated, content) = page.messageShare {
+                ArticleViewInfo("返回标题", "//example.invalid/fetched.jpg", stats)
+            }
+            assertEquals(title, updated.title)
+            assertEquals(JsonPrimitive(title), content["headline"])
+            assertEquals(JsonPrimitive("//example.invalid/fetched.jpg"), content["thumb"])
+        }
+    }
+
     private val stats = OpusArticleStat(null, null, null, null)
     private val author = ArticleDetailAuthor(9007199254740995L, "作者", null, buildJsonObject {})
 

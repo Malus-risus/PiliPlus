@@ -78,7 +78,7 @@ class BrowseArticleSourceTest {
         enqueueData("""{"title":"统计标题","origin_image_urls":["//example.invalid/info.jpg"],
             "favorite":true,"stats":{"reply":0,"share":4,"like":1,"favorite":7}}""")
 
-        val page = source().load(OPUS_ID, "opus")
+        val page = source().load(OPUS_ID, "opus") { content -> assertNull(content.title) }
 
         assertEquals(42L, page.resolvedId)
         assertEquals("read", page.resolvedType)
@@ -90,7 +90,8 @@ class BrowseArticleSourceTest {
         assertEquals(JsonPrimitive("内嵌段落"), page.read?.paragraphs?.single()?.jsonObject?.get("marker"))
         assertEquals("旧作者", page.author?.name)
         assertEquals("//example.invalid/view.jpg", page.cover)
-        assertEquals("正文标题", page.title)
+        assertEquals("统计标题", page.title)
+        assertEquals(JsonPrimitive("统计标题"), page.messageShare { error("Cover already present") }.second["headline"])
         assertNotNull(page.stats)
         assertEquals(OpusArticleStat(ArticleStatCount(0L, null), ArticleStatCount(4L, null),
             ArticleStatCount(1L, true), ArticleStatCount(7L, true)), page.stats)
@@ -138,7 +139,7 @@ class BrowseArticleSourceTest {
 
         assertEquals("read", page.resolvedType)
         assertEquals("<p>原始正文</p>", page.read?.content)
-        assertEquals("正文标题", page.title)
+        assertNull(page.title)
         assertNull(page.viewInfo)
         assertNull(page.stats)
         assertHead()

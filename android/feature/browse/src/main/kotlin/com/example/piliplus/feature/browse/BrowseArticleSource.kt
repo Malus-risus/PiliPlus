@@ -26,8 +26,8 @@ internal data class BrowseArticlePage(
     val stats: OpusArticleStat? = null,
 ) {
     val author get() = read?.author ?: opus?.author
-    // Flutter prefers the content response title, then uses viewinfo as a fallback.
-    val title get() = opus?.title ?: read?.title ?: viewInfo?.title
+    // Flutter's ArticleViewData.fromJson leaves the read title unset.
+    val title get() = opus?.title ?: viewInfo?.title
     val cover get() = read?.cover ?: viewInfo?.cover
 }
 

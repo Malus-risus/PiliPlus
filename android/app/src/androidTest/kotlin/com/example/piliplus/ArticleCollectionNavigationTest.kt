@@ -2,16 +2,23 @@ package com.example.piliplus
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.espresso.Espresso.pressBack
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
@@ -29,6 +36,7 @@ import org.junit.Test
 class ArticleCollectionNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    @OptIn(ExperimentalTestApi::class)
     @Test fun opusCollectionKeepsTheBrowserPreferenceAndReturnsThroughItsOwnStack() = runBlocking {
         val collection = "9007199254740993"
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -38,7 +46,7 @@ class ArticleCollectionNavigationTest {
                 BiliEndpoints.userInfo -> """{"wbi_img":{
                     "img_url":"https://example.invalid/0123456789abcdef0123456789abcdef.png",
                     "sub_url":"https://example.invalid/fedcba9876543210fedcba9876543210.png"}}"""
-                BiliEndpoints.opusDetail -> """{"item":{
+                BiliEndpoints.opusDetail -> if (id == "90") """{"fallback":{"id":"42"}}""" else """{"item":{
                     "id_str":"$id","basic":{"comment_id_str":"$id","comment_type":12},"modules":[
                     {"module_type":"MODULE_TYPE_TITLE","module_title":{"text":"专栏正文$id"}},
                     {"module_type":"MODULE_TYPE_COLLECTION","module_collection":{
@@ -46,9 +54,12 @@ class ArticleCollectionNavigationTest {
                     {"module_type":"MODULE_TYPE_CONTENT","module_content":{"paragraphs":[]}},
                     {"module_type":"MODULE_TYPE_STAT","module_stat":{"comment":{"count":0}}}
                 ]}}"""
+                BiliEndpoints.articleView -> """{"title":"正文接口标题","author":{"mid":85,"name":"旧版作者"},
+                    "opus":{"content":{"paragraphs":[]}}}"""
+                BiliEndpoints.articleInfo -> """{"title":"回退标题$id","stats":{"share":3}}"""
                 BiliEndpoints.articleList -> """{"list":{"id":$id,"name":"文集$id","articles_count":2},
                     "author":{"mid":85,"name":"文集作者"},"articles":[
-                    {"id":1,"title":"首篇","dyn_id_str":"88"},{"id":2,"title":"续篇","dyn_id_str":"89"}]}"""
+                    {"id":1,"title":"首篇","dyn_id_str":"90"},{"id":2,"title":"续篇","dyn_id_str":"89"}]}"""
                 BiliEndpoints.memberInfo -> {
                     val mid = request.url.queryParameter("mid")
                     """{"mid":$mid,"name":"成员$mid"}"""
@@ -67,9 +78,12 @@ class ArticleCollectionNavigationTest {
                 override fun openUri(uri: String) { opened += uri }
             }
             try {
-                compose.setContent {
+                val restoration = StateRestorationTester(compose)
+                restoration.setContent {
+                    val owner = remember { object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() } }
+                    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
                     val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
-                    CompositionLocalProvider(LocalUriHandler provides browser) {
+                    CompositionLocalProvider(LocalUriHandler provides browser, LocalViewModelStoreOwner provides owner) {
                         PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
                     }
                 }
@@ -91,6 +105,18 @@ class ArticleCollectionNavigationTest {
                 pressBack()
                 awaitText("续篇").performClick()
                 awaitText("专栏正文89")
+                pressBack()
+                awaitText("文集$collection")
+                awaitText("首篇").performClick()
+                awaitText("回退标题42")
+                compose.onNodeWithText("正文接口标题").assertDoesNotExist()
+                restoration.emulateSavedInstanceStateRestore()
+                awaitText("回退标题42")
+                open.performClick()
+                compose.runOnIdle {
+                    assertEquals(3, opened.size)
+                    assertEquals("https://www.bilibili.com/read/cv42", opened.last())
+                }
                 pressBack()
                 awaitText("文集$collection")
                 pressBack()
