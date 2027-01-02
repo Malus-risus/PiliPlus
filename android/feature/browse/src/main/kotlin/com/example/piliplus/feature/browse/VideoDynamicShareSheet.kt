@@ -90,6 +90,32 @@ internal fun ArticleRepostSheet(
     }
 }
 
+@Composable
+internal fun PostRepostSheet(
+    post: BrowseItem, mid: Long, target: ShareComment?, navigate: (String, Map<String, String>) -> Unit,
+    publications: DynamicPublications, feedback: RootFeedbackState, onPublished: () -> Unit, onDismiss: () -> Unit,
+) {
+    val modules = post.raw.obj("modules")
+    val author = modules.obj("module_author")
+    val name = author.str("name").takeIf(String::isNotBlank)
+    val mention = if (name != null && author.number("mid") > 0) ReplyMention(name, author.number("mid"), post.cover) else null
+    val dynamic = modules.obj("module_dynamic")
+    val major = dynamic.obj("major")
+    val opus = major.obj("opus")
+    val picture = firstText(major.textAt("archive", "cover"), major.textAt("pgc", "cover"),
+        opus.list("pics").firstOrNull()?.str("url").orEmpty()).takeIf(String::isNotBlank)
+    val title = firstText(opus.textAt("summary", "text"), major.textAt("archive", "title"),
+        major.textAt("pgc", "title"), dynamic.textAt("desc", "text"))
+    key(post.id, post.rowId) {
+        DynamicRepostSheet(publications.repository, mid, picture, title, name, mention, navigate, publications,
+            feedback, isRepost = true, canComment = target != null, onDismiss = onDismiss,
+            onSuccess = { onDismiss(); onPublished() },
+        ) { draft, comment, published, commentFailed ->
+            repostDynamic(mid, post, draft, target.takeIf { comment }, published, commentFailed)
+        }
+    }
+}
+
 private typealias SubmitDynamicShare = suspend BrowseDynamicSource.(
     ReplyDraft, Boolean, (Result<String?>) -> Unit, suspend (Throwable) -> Unit,
 ) -> Unit
@@ -178,7 +204,12 @@ private class DynamicRepostViewModel(
 
     fun publish(feedback: RootFeedbackState, submit: SubmitDynamicShare) {
         val current = mutable.value
-        if (!viewModelScope.isActive || current.publishing || current.published || !publications.isCurrent()) return
+        if (!viewModelScope.isActive || current.publishing || current.published) return
+        if (mid <= 0) {
+            feedback.showNotice("账号未登录")
+            return
+        }
+        if (!publications.isCurrent()) return
         mutable.value = current.copy(publishing = true)
         // The optional comment can finish after the successful share closes this sheet.
         publications.viewModelScope.launch {

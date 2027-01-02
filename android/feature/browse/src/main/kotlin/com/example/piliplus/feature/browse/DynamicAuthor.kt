@@ -1,5 +1,6 @@
 package com.example.piliplus.feature.browse
 
+import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,6 +76,15 @@ internal fun DynamicAuthor(
     }
 }
 
+internal fun Context.shareDynamic(id: String, onNotice: (String) -> Unit) {
+    try {
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+            .setType("text/plain").putExtra(Intent.EXTRA_TEXT, "https://www.bilibili.com/opus/$id"), null))
+    } catch (error: RuntimeException) {
+        onNotice(error.message ?: "分享失败")
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DynamicAuthorMenu(
@@ -100,13 +110,7 @@ internal fun DynamicAuthorMenu(
         }
         DynamicMenuRow("分享动态", Icons.Outlined.Share) {
             dismiss()
-            val url = "https://www.bilibili.com/opus/" + item.id
-            try {
-                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
-                    .setType("text/plain").putExtra(Intent.EXTRA_TEXT, url), null))
-            } catch (error: RuntimeException) {
-                onNotice(error.message ?: "分享失败")
-            }
+            context.shareDynamic(item.id, onNotice)
         }
         if (onMessage != null && canShareDynamicToMessage(item.raw)) {
             DynamicMenuRow("分享至消息", Icons.Filled.ForwardToInbox) {

@@ -351,6 +351,7 @@ fun MemberSearchScreen(
     dynamicsWaterfallFlow: Boolean,
     dynamicFilters: DynamicFeedFilters,
     feedback: RootFeedbackState,
+    publications: DynamicPublications,
     shareToMessage: @Composable (JsonObject, () -> Unit) -> Unit,
     onBack: () -> Unit,
     navigate: (String, Map<String, String>) -> Unit,
@@ -457,7 +458,7 @@ fun MemberSearchScreen(
                                 dataSource = source, model = vm, showTopBar = false, showRouteLinks = false,
                                 smallCardWidth = smallCardWidth, dynamicsWaterfallFlow = dynamicsWaterfallFlow,
                                 dynamicFilters = dynamicFilters, searchFeedback = feedback, shareToMessage = shareToMessage,
-                                scrollActions = reselect, sessionKey = sessionKey)
+                                scrollActions = reselect, sessionKey = sessionKey, publications = publications)
                         }
                     }
                 }

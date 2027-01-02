@@ -43,7 +43,7 @@ internal data class DynamicCheck(val id: String, val text: String, val visible: 
 
 // These two requests must survive dismissal of the share sheet and its originating page.
 class DynamicPublications(
-    private val repository: BiliRepository, private val preferences: StateFlow<AppPreferences>, private val mid: Long?,
+    internal val repository: BiliRepository, private val preferences: StateFlow<AppPreferences>, private val mid: Long?,
     internal val isCurrent: () -> Boolean,
 ) : ViewModel() {
     // Like Get.find(tag: 'all'), deliver only to an existing tab, even when it is off screen.

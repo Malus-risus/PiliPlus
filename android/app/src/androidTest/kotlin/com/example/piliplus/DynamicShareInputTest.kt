@@ -13,12 +13,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -31,9 +35,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
+import com.example.piliplus.core.designsystem.RootFeedbackHost
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
@@ -65,6 +71,70 @@ import org.junit.Test
 
 class DynamicShareInputTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun feedAndDetailRepostKeepGuestAndMainDraftsSeparate() = runBlocking {
+        val transport = ShareTransport(allowPublish = true)
+        val id = "9007199254740993"
+        val post = BrowseItem(id, "示例作者", content = "动态内容", kind = BrowseKind.Dynamic,
+            raw = Json.parseToJsonElement("""{
+                "id_str":"$id","basic":{"comment_id_str":"123","comment_type":17},
+                "modules":{"module_author":{"mid":85,"name":"示例作者","type":"AUTHOR_TYPE_NORMAL"},
+                    "module_dynamic":{"desc":{"text":"转发摘要"}},
+                    "module_stat":{"forward":{"count":3}}}
+            }""").jsonObject)
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(if (request.route == "reply") emptyList() else listOf(post))
+        }
+        withIsolatedAppGraph(transport.client) { graph ->
+            val guest = graph.sessions.guestMainKey
+            val owner = mutableStateOf(guest)
+            val route = mutableStateOf("memberDynamics")
+            val button = hasContentDescription("转发") and hasText("3")
+            try {
+                compose.setContent {
+                    PiliPlusTheme {
+                        val feedback = rememberRootFeedbackState()
+                        val key = owner.value
+                        val mid = MID.takeUnless { key == guest }
+                        val publications = viewModel<DynamicPublications>(key = key) {
+                            DynamicPublications(graph.replyRepository(key), graph.settings.preferences, mid) {
+                                graph.sessions.ownsPage(key)
+                            }
+                        }
+                        RootFeedbackHost(feedback) {
+                            BrowseScreen(route.value, mapOf("id" to id), { name, _ -> error(name) },
+                                graph.api, currentMid = mid, dataSource = source, showTopBar = false, showRouteLinks = false,
+                                sessionKey = key, searchFeedback = feedback, publications = publications)
+                        }
+                    }
+                }
+                compose.onNode(button).performClick()
+                awaitText("立即转发")
+                compose.onNodeWithText("@示例作者").assertIsDisplayed()
+                compose.onNodeWithText("转发摘要").assertIsDisplayed()
+                compose.onNodeWithText("立即转发").performClick()
+                awaitText("账号未登录")
+                transport.assertNoWrites()
+                graph.sessions.importAccounts(MAIN_ACCOUNT)
+                val main = checkNotNull(graph.sessions.accountFor(AccountRole.MAIN))
+                compose.runOnIdle { owner.value = main.roleKey }
+                compose.onNodeWithText("转发动态").assertDoesNotExist()
+                compose.runOnIdle { route.value = "dynamicDetail" }
+                compose.onNode(button).performClick()
+                awaitText("立即转发")
+                compose.onNodeWithText("说点什么吧").performClick()
+                compose.waitUntil(10_000) { compose.onNode(hasSetTextAction() and isFocused()).isDisplayed() }
+                compose.onNodeWithText("同时评论").assertIsOff()
+                compose.onNode(hasSetTextAction()).performTextInput("仅转发")
+                compose.onNodeWithText("转发").performClick()
+                compose.waitUntil(10_000) { compose.onNode(hasContentDescription("转发") and hasText("4")).isDisplayed() }
+                transport.assertReposted(id)
+            } finally {
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
 
     @Test fun favoriteShareTouchReturnsFromEmotesToTheTouchedCaret() {
         val transport = ShareTransport()
@@ -154,9 +224,7 @@ class DynamicShareInputTest {
     @Test fun favoriteSharePublishesPastedNamesAsTextAndKeepsUncutEmoteAndMention() = runBlocking {
         val transport = ShareTransport(allowPublish = true)
         withIsolatedAppGraph(transport.client) { graph ->
-            graph.sessions.importAccounts(
-                """{"42":{"cookies":{"SESSDATA":"fixture-session","DedeUserID":"42","bili_jct":"fixture-csrf"},"type":[0]}}""",
-            )
+            graph.sessions.importAccounts(MAIN_ACCOUNT)
             val activity = compose.activity
             val clipboard = compose.runOnUiThread { checkNotNull(activity.getSystemService(ClipboardManager::class.java)) }
             val empty = ClipData.newPlainText("share clipboard", "")
@@ -335,6 +403,14 @@ class DynamicShareInputTest {
 
         fun assertNoWrites() = assertEquals(emptyList<String>(), writes.toList())
 
+        fun assertReposted(id: String) {
+            assertEquals(listOf("POST " + BiliEndpoints.createDynamic), writes.toList())
+            val body = Json.parseToJsonElement(posts.single()).jsonObject
+            assertEquals(Json.parseToJsonElement("""{"dyn_id_str":"$id"}"""), body["web_repost_src"])
+            assertEquals(Json.parseToJsonElement("""{"contents":[{"raw_text":"仅转发","type":1,"biz_id":""}]}"""),
+                body.getValue("dyn_req").jsonObject["content"])
+        }
+
         fun assertPublished(plain: String) {
             assertEquals(listOf("POST " + BiliEndpoints.createDynamic), writes.toList())
             val body = Json.parseToJsonElement(posts.single()).jsonObject
@@ -349,6 +425,7 @@ class DynamicShareInputTest {
     }
 
     private companion object {
+        const val MAIN_ACCOUNT = """{"42":{"cookies":{"SESSDATA":"fixture-session","DedeUserID":"42","bili_jct":"fixture-csrf"},"type":[0]}}"""
         const val BVID = "BV17x411w7KC"
         const val EMOTE = "夹具动态表情"
         const val IMAGE = "[分享表情]"

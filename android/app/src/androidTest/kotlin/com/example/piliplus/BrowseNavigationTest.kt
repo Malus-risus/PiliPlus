@@ -494,6 +494,51 @@ class BrowseNavigationTest {
 
     private fun detailList() = compose.onNode(hasScrollToIndexAction() and !hasAnyAncestor(hasScrollToIndexAction()))
 
+    @Test fun dynamicActionBarKeepsTheComposerWhenDisabledAndJumpsWithoutReloading() {
+        val showBar = mutableStateOf(false)
+        val post = detailPost.copy(raw = buildJsonObject {
+            put("basic", detailPost.raw.getValue("basic"))
+            put("modules", buildJsonObject {
+                put("module_stat", buildJsonObject {
+                    put("forward", buildJsonObject { put("count", 5) })
+                    put("comment", buildJsonObject { put("count", 7) })
+                })
+            })
+        })
+        var loads = 0
+        val source = object : BrowseDataSource {
+            override val capabilities = setOf("sendReply", "likeDynamic")
+            override val replySettings get() = AppPreferences(buildJsonObject { put("showDynActionBar", showBar.value) })
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "dynamicDetail") return BrowsePage(listOf(post))
+                loads++
+                return BrowsePage(emptyList(), totalResults = 0)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamicDetail", mapOf("id" to "52"), { route, _ -> error(route) }, api,
+                    dataSource = source, showTopBar = false, sessionKey = showBar.value.toString())
+            }
+        }
+        compose.onNodeWithContentDescription("评论").assertIsDisplayed()
+        compose.onNodeWithContentDescription("转发").assertDoesNotExist()
+        compose.onNodeWithContentDescription("点赞").assertDoesNotExist()
+        compose.onNodeWithText("分享").assertDoesNotExist()
+        compose.runOnIdle { showBar.value = true }
+        compose.onNode(hasContentDescription("转发") and hasText("5")).assertIsDisplayed()
+        compose.onNodeWithContentDescription("点赞").assertIsDisplayed()
+        compose.onNodeWithText("分享").assertIsDisplayed()
+        val body = compose.onNodeWithText("保留正文").assertIsDisplayed()
+        compose.onNode(hasContentDescription("评论") and hasText("7")).performClick()
+        compose.onNodeWithText("评论 0").assertIsSelected()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        if (context.resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT) body.assertIsNotDisplayed()
+        else body.assertIsDisplayed()
+        compose.runOnIdle { assertEquals(2, loads) }
+    }
+
     @Test fun dynamicTabsLoadOnSelectionRetainScrollAndOpenTheRightTargets() {
         val calls = mutableListOf<Pair<Boolean, Int>>()
         val source = object : BrowseDataSource {
@@ -1959,7 +2004,8 @@ class BrowseNavigationTest {
                 } else {
                     MemberSearchScreen(repository, args.getValue("mid").toLong(), args.getValue("uname"),
                         7L, "viewer", 240f, false, filters,
-                        com.example.piliplus.core.designsystem.rememberRootFeedbackState(),
+                        rememberRootFeedbackState(),
+                        publications = viewModel { DynamicPublications(repository, MutableStateFlow(AppPreferences()), 7L) { true } },
                         shareToMessage = { _, _ -> }, onBack = {},
                         navigate = { name, values -> destinations += name to values })
                 }

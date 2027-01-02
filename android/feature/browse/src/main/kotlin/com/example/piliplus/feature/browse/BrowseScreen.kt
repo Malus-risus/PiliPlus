@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,6 +74,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.IosShare
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Tag
 import androidx.compose.material.icons.outlined.ViewComfy
@@ -138,6 +140,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -368,6 +371,8 @@ fun BrowseScreen(
     var openDialog by rememberSaveable(vm) { mutableStateOf<String?>(null) }
     var menuItem by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     var dynamicMenu by remember(vm) { mutableStateOf<BrowseItem?>(null) }
+    var repost by remember(vm) { mutableStateOf<Long?>(null) }
+    fun openRepost(post: BrowseItem) { repost = post.rowId }
     var dynamicCover by remember(vm) { mutableStateOf<BrowseItem?>(null) }
     fun longPressDynamic(post: BrowseItem) {
         val media = post.raw.dynamicMedia()
@@ -579,7 +584,7 @@ fun BrowseScreen(
                         icon = { Icon(Icons.Outlined.Tag, null, Modifier.size(20.dp)) },
                         text = { Text("参与话题") },
                     )
-                } else if (mainReplies && "sendReply" in vm.capabilities) {
+                } else if (mainReplies && replyLayout == null && "sendReply" in vm.capabilities) {
                     val scroll = replyHeaderState?.takeIf { it.firstVisibleItemIndex == 0 } ?: listState
                     val slide by animateFloatAsState(if (scroll.lastScrolledForward) 1f else 0f,
                         tween(100), label = "reply")
@@ -607,7 +612,7 @@ fun BrowseScreen(
                     }
                 }
                 val panel: @Composable () -> Unit = {
-                    BrowseCard(post, normalized, currentMid, vm, navigate,
+                    BrowseCard(post, normalized, currentMid, vm, navigate, ::openRepost,
                         onDynamicMore = { dynamicMenu = post }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
                 }
                 var selected by rememberSaveable(tabs.id) { mutableIntStateOf(1) }
@@ -664,13 +669,37 @@ fun BrowseScreen(
                         sessionKey = sessionKey, locateMainReply = active == null, model = detailReplies,
                         replyHeaderState = header, replyLayout = layout)
                 }
-                BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                var hideActions by remember(tabs) { mutableStateOf(false) }
+                val actionScroll = remember(tabs) {
+                    object : NestedScrollConnection {
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (source == NestedScrollSource.UserInput && available.y != 0f) hideActions = available.y < 0f
+                            return Offset.Zero
+                        }
+                    }
+                }
+                BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).nestedScroll(actionScroll)) {
                     val sidePadding = (maxWidth / 2 - smallCardWidth.dp).coerceAtLeast(0.dp)
                     if (detailScroll == null || detailRatio == null) comments(Modifier.fillMaxSize().padding(horizontal = sidePadding))
                     else Row(Modifier.fillMaxSize().padding(horizontal = sidePadding / 4)) {
                         val ratio = detailRatio.value
                         Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
                         comments(Modifier.weight(1f - ratio).fillMaxHeight())
+                    }
+                    val slide by animateFloatAsState(if (hideActions) 1f else 0f, tween(100), label = "dynamic actions")
+                    val showBar = remember(vm) { vm.replySettings.bool("showDynActionBar", true) }
+                    Column(Modifier.align(Alignment.BottomEnd).graphicsLayer { translationY = size.height * slide }
+                        .navigationBarsPadding(), horizontalAlignment = Alignment.End) {
+                        if ("sendReply" in vm.capabilities) {
+                            FloatingActionButton(onClick = { detailReplies?.openReplyEditor(null) },
+                                modifier = Modifier.padding(16.dp)) {
+                                Icon(Icons.AutoMirrored.Filled.Reply, "评论")
+                            }
+                        }
+                        if (showBar) Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = .08f))
+                            DynamicActions(post, vm, ::openRepost) { header?.requestScrollToItem(1) }
+                        }
                     }
                 }
             } else {
@@ -692,7 +721,7 @@ fun BrowseScreen(
                         PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                             onRefresh = { vm.refresh() }, modifier = Modifier.weight(1f).nestedScroll(scrollConnection)) {
                             DynamicFeedList(state, vm, topicScroll, topicHeader, smallCardWidth, normalized, ::reloadDynamicList) { item ->
-                                BrowseCard(item, normalized, currentMid, vm, navigate,
+                                BrowseCard(item, normalized, currentMid, vm, navigate, ::openRepost,
                                     onDynamicMore = { dynamicMenu = item }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
                             }
                         }
@@ -715,7 +744,7 @@ fun BrowseScreen(
                                     }
                                 } else {
                                     item(key = "header") {
-                                        BrowseCard(header, normalized, currentMid, vm, navigate) { prompt = it }
+                                        BrowseCard(header, normalized, currentMid, vm, navigate, ::openRepost) { prompt = it }
                                     }
                                 }
                             }
@@ -807,7 +836,7 @@ fun BrowseScreen(
                                             "topicId" to item.arguments.getOrDefault("id", item.id), "topicName" to item.title,
                                         ))
                                     } else item
-                                    BrowseCard(displayItem, normalized, currentMid, vm, navigate,
+                                    BrowseCard(displayItem, normalized, currentMid, vm, navigate, ::openRepost,
                                         highlight = replyHighlight?.takeIf { it.first == displayItem.id.toLongOrNull() }?.second,
                                         onDynamicLongPress = ::longPressDynamic,
                                         onDynamicMore = if (displayItem.kind == BrowseKind.Dynamic &&
@@ -929,6 +958,11 @@ fun BrowseScreen(
             onNotice = { searchFeedback?.showNotice(it) ?: vm.replyNotice(it) },
             dismiss = { dynamicMenu = null },
         )
+    }
+    if (publications != null && searchFeedback != null) repost?.let { rowId ->
+        val post = state.items.firstOrNull { it.rowId == rowId } ?: return@let
+        PostRepostSheet(post, currentMid ?: 0L, post.dynamicComment(detailReplies?.arguments),
+            navigate, publications, searchFeedback, onPublished = { vm.reposted(post) }, onDismiss = { repost = null })
     }
     messageContent?.let { shareToMessage?.invoke(it) { messageContent = null } }
     if (state.threadConfirmation) AlertDialog(
@@ -1359,6 +1393,7 @@ private fun BrowseCard(
     currentMid: Long?,
     vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
+    onRepost: (BrowseItem) -> Unit,
     highlight: Color? = null,
     onDynamicMore: (() -> Unit)? = null,
     onDynamicLongPress: ((BrowseItem) -> Unit)? = null,
@@ -1419,7 +1454,7 @@ private fun BrowseCard(
                     }
                 }
             }
-            CardActions(item, route, currentMid, vm, navigate, prompt)
+            CardActions(item, route, currentMid, vm, navigate, onRepost, prompt)
         }
     }
     if (item.kind == BrowseKind.Dynamic && vm.dynamicList) {
@@ -1460,12 +1495,46 @@ private fun DynamicFold(fold: JsonObject, enabled: Boolean, onClick: () -> Unit)
 }
 
 @Composable
+private fun DynamicActions(
+    entry: BrowseItem, vm: BrowseViewModel, onRepost: (BrowseItem) -> Unit, jumpToComment: (() -> Unit)? = null,
+) {
+    val stats = entry.raw.obj("modules").obj("module_stat")
+    val liked = entry.dynamicLike.flag("status") == true
+    Row(Modifier.fillMaxWidth()) {
+        ArticleStatButton("转发", Icons.Outlined.IosShare, stats.articleStat("forward"), Modifier.weight(1f)) {
+            onRepost(entry)
+        }
+        if (jumpToComment != null) {
+            val context = LocalContext.current
+            ArticleStatButton("分享", Icons.Outlined.Share, null, Modifier.weight(1f)) {
+                context.shareDynamic(entry.id, vm::replyNotice)
+            }
+        }
+        if (jumpToComment != null || entry.id.isNotBlank()) {
+            ArticleStatButton("评论", Icons.Outlined.ChatBubbleOutline, stats.articleStat("comment"), Modifier.weight(1f)) {
+                if (jumpToComment != null) jumpToComment()
+                else vm.open(entry.copy(destination = "dynamicDetail", arguments = mapOf("id" to entry.id, "viewComment" to "true")))
+            }
+        }
+        TextButton(onClick = { vm.perform("likeDynamic", entry) }, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 4.dp), enabled = "likeDynamic" in vm.capabilities) {
+            val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+            Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
+                if (liked) "已赞" else "点赞", Modifier.size(16.dp), tint = color)
+            Spacer(Modifier.width(8.dp))
+            Text(entry.dynamicLike.str("count").toLongOrNull()?.let(::shortCount) ?: "点赞", color = color, maxLines = 1)
+        }
+    }
+}
+
+@Composable
 private fun CardActions(
     entry: BrowseItem,
     route: String,
     currentMid: Long?,
     vm: BrowseViewModel,
     navigate: (String, Map<String, String>) -> Unit,
+    onRepost: (BrowseItem) -> Unit,
     prompt: (ActionPrompt) -> Unit,
 ) {
     if (entry.kind == BrowseKind.Dynamic) {
@@ -1473,8 +1542,6 @@ private fun CardActions(
         val author = modules.obj("module_author")
         val dynamic = modules.obj("module_dynamic")
         if (route != "dynamicDetail") DynamicInteraction(modules, navigate)
-        val stats = modules.obj("module_stat")
-        val liked = entry.dynamicLike.flag("status") == true
         val voteId = dynamic.textAt("additional", "vote", "vote_id")
         if (voteId.isNotBlank()) {
             AssistChip(onClick = { navigate("vote", mapOf("id" to voteId, "dynamicId" to entry.id)) }, label = { Text("投票") })
@@ -1482,24 +1549,7 @@ private fun CardActions(
         if (author.str("type") != "AUTHOR_TYPE_NORMAL" && author.str("mid").isNotBlank()) {
             AssistChip(onClick = { navigate("member", mapOf("mid" to author.str("mid"))) }, label = { Text("UP 主") })
         }
-        Row(Modifier.fillMaxWidth()) {
-            ArticleStatButton("转发", Icons.Outlined.Share, stats.articleStat("forward"), Modifier.weight(1f)) {
-                navigate("dynamicEditor", mapOf("repostId" to entry.id))
-            }
-            if (route != "dynamicDetail" && entry.id.isNotBlank()) {
-                ArticleStatButton("评论", Icons.Outlined.ChatBubbleOutline, stats.articleStat("comment"), Modifier.weight(1f)) {
-                    vm.open(entry.copy(destination = "dynamicDetail", arguments = mapOf("id" to entry.id, "viewComment" to "true")))
-                }
-            }
-            TextButton(onClick = { vm.perform("likeDynamic", entry) }, modifier = Modifier.weight(1f),
-                enabled = "likeDynamic" in vm.capabilities) {
-                val color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                Icon(if (liked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
-                    if (liked) "已赞" else "点赞", Modifier.size(16.dp), tint = color)
-                Spacer(Modifier.width(8.dp))
-                Text(entry.dynamicLike.str("count").toLongOrNull()?.let(::shortCount) ?: "点赞", color = color, maxLines = 1)
-            }
-        }
+        if (route != "dynamicDetail") DynamicActions(entry, vm, onRepost)
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

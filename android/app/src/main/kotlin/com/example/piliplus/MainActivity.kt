@@ -1024,7 +1024,7 @@ private fun AppDestination(
                     mid = mid, uname = args["uname"].orEmpty(), currentMid = main?.mid, sessionKey = checkNotNull(dynamicKey),
                     smallCardWidth = graph.launchNavigation.dynamicCardWidth,
                     dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
-                    dynamicFilters = dynamicFilters, feedback = feedback,
+                    dynamicFilters = dynamicFilters, feedback = feedback, publications = publications,
                     shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                     onBack = onBack,
                     navigate = { target, values -> navigateFromBrowse("memberSearch", target, values) },
