@@ -33,7 +33,6 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             automation.serviceInfo = info
         }
-        var dismissedHint = false
         var previous: Triple<Int, Offset, Rect?>? = null
         // On API 26 the IME can still intercept DOWN after two identical accessibility snapshots.
         val settleMs = Resources.getSystem().getInteger(android.R.integer.config_shortAnimTime)
@@ -51,9 +50,10 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             val y = center.y.toInt()
             val imeCoversTarget = keyboard?.contains(x, y) == true
             // The API 26 image shows a first-use hint above the IME inset. Wait for it to leave before tapping.
-            if (checkHint && imeCoversTarget && !dismissedHint && ime?.root?.dismissAccessPointsHint() == true) {
-                dismissedHint = true
+            if (checkHint && imeCoversTarget && ime.root?.dismissAccessPointsHint() == true) {
                 Log.i("EditorTouch", "dismissed IME access points hint")
+                previous = null
+                return false
             }
             val covered = imeCoversTarget || (Build.VERSION.SDK_INT >= 33 && focused != null &&
                 windows.any { it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.layer > focused.layer &&
