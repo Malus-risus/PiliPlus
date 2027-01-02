@@ -707,7 +707,7 @@ private fun AppDestination(
         if (!canNavigateFrom(page)) return
         val url = values["url"]
         if (target == "webview" && values["inApp"] == "true" && url != null &&
-            page in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics", "memberSearch", "articleList")) openWeb(url)
+            page in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics", "memberSearch", "articleList", "article")) openWeb(url)
         else navigate(target, values)
     }
     val playerPreferences = remember(preferences) {
@@ -765,7 +765,7 @@ private fun AppDestination(
                 feedback = feedback,
                 currentMid = main?.mid,
                 historyApi = { graph.articleHistoryApi(page) },
-                navigate = navigate,
+                navigate = { target, values -> navigateFromBrowse("article", target, values) },
                 onBack = onBack,
                 shareToMessage = { content, dismiss -> MainAccountMessageShare(graph, feedback, content, dismiss) },
                 publications = publications,
