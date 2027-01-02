@@ -18,14 +18,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** A null [descriptionRequired] hides the field. Otherwise it is shown after selection. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReportDialog(
     reasons: Map<String, Map<Int, String>>,
     onDismiss: () -> Unit,
     onSubmit: (Int, String?, Boolean) -> Unit,
-    descriptionRequired: ((Int) -> Boolean)? = null,
+    showDescription: (Int) -> Boolean = { false },
+    descriptionRequired: (Int) -> Boolean = { false },
     showBlacklist: Boolean = false,
     onBlock: (() -> Unit)? = null,
     webAction: (@Composable () -> Unit)? = null,
@@ -34,7 +34,8 @@ fun ReportDialog(
     var description by rememberSaveable { mutableStateOf<String?>(null) }
     var blacklist by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf(false) }
-    val required = reason?.let { descriptionRequired?.invoke(it) } == true
+    val visible = reason?.let(showDescription) == true
+    val required = visible && reason?.let(descriptionRequired) == true
     val colors = MaterialTheme.colorScheme
     Dialog(onDismissRequest = onDismiss) {
         Surface(Modifier.widthIn(min = 280.dp, max = 420.dp), shape = AlertDialogDefaults.shape,
@@ -63,7 +64,7 @@ fun ReportDialog(
                             }
                         }
                     }
-                    if (descriptionRequired != null && reason != null) {
+                    if (visible) {
                         val focus = remember { FocusRequester() }
                         OutlinedTextField(description.orEmpty(), { description = it; error = false },
                             Modifier.padding(horizontal = 22.dp, vertical = 5.dp).fillMaxWidth().focusRequester(focus),
@@ -88,7 +89,7 @@ fun ReportDialog(
                         reason?.let {
                             error = required && description.isNullOrEmpty()
                             if (!error) {
-                                onSubmit(it, if (descriptionRequired != null) description else null, showBlacklist && blacklist)
+                                onSubmit(it, if (visible) description else null, showBlacklist && blacklist)
                             }
                         }
                     }) { Text("确定") }

@@ -28,6 +28,7 @@ internal fun MyReplyReport(
         reasons = reportReasons,
         onDismiss = dismiss,
         onSubmit = submit,
+        showDescription = { true },
         descriptionRequired = { it == 0 || it == 22 },
         showBlacklist = true,
         onBlock = block,
