@@ -1,11 +1,14 @@
 package com.example.piliplus
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.UiAutomation
 import android.content.res.Resources
 import android.graphics.Rect
 import android.graphics.Region
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -16,6 +19,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.matcher.ViewMatchers.isRoot
 
 // Compose can be idle while Android is still resizing the editor or its picker window.
 @OptIn(ExperimentalTestApi::class)
@@ -63,11 +70,38 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
         } catch (timeout: ComposeTimeoutException) {
             val fields = runCatching { onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size }
             Log.i("EditorTouch", "timed out $lastSample focusedFields=${fields.getOrNull()} rejectedDowns=$rejectedDowns")
+            runCatching { logEditorInsets(automation, target.fetchSemanticsNode().positionOnScreen.y) }.onFailure {
+                Log.i("EditorTouch", "insets unavailable: ${it.javaClass.simpleName}")
+            }
             throw timeout
         }
         Log.i("EditorTouch", "window, target and IME=$previous rejectedDowns=$rejectedDowns")
         waitForIdle()
     }
+
+private fun logEditorInsets(automation: UiAutomation, targetTop: Float) {
+    onView(isRoot()).check { view, error ->
+        if (error != null) throw error
+        checkNotNull(view)
+        val frame = Rect().also(view::getWindowVisibleDisplayFrame)
+        val inset = ViewCompat.getRootWindowInsets(view)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
+        Log.i("EditorTouch", "focused=${view.hasWindowFocus()} visible=$frame imeBottom=$inset")
+    }
+    // The IME's touchable region can extend above the inset given to the dialog.
+    val info = checkNotNull(automation.serviceInfo)
+    info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+    automation.serviceInfo = info
+    val keyboard = automation.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return
+    val top = Rect().also(keyboard::getBoundsInScreen).top
+    fun inspect(node: AccessibilityNodeInfo) {
+        val bounds = Rect().also(node::getBoundsInScreen)
+        if (bounds.top > targetTop || bounds.bottom <= top) return
+        val id = node.viewIdResourceName?.substringAfterLast('/')
+        Log.i("EditorTouch", "imeTop=$top view=$id bounds=$bounds clickable=${node.isClickable}")
+        for (i in 0 until node.childCount) node.getChild(i)?.let(::inspect)
+    }
+    keyboard.root?.let(::inspect)
+}
 
 internal fun ComposeTestRule.openEditorPanel(button: SemanticsNodeInteraction) {
     tapEditorTarget(button, withIme = true)
