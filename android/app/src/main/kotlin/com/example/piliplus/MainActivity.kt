@@ -707,7 +707,7 @@ private fun AppDestination(
         if (!canNavigateFrom(page)) return
         val url = values["url"]
         if (target == "webview" && values["inApp"] == "true" && url != null &&
-            page in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics", "memberSearch")) openWeb(url)
+            page in setOf("topic", "dynamic", "dynamicDetail", "memberDynamics", "memberSearch", "articleList")) openWeb(url)
         else navigate(target, values)
     }
     val playerPreferences = remember(preferences) {
@@ -1188,7 +1188,7 @@ private fun AppDestination(
                         searchHistory = graph.history,
                         searchFeedback = feedback,
                         enablePlayAll = preferences.bool("enablePlayAll", true),
-                        smallCardWidth = if (name == "dynamic" || name == "topic" || name == "dynamicDetail") graph.launchNavigation.dynamicCardWidth
+                        smallCardWidth = if (name in setOf("dynamic", "topic", "dynamicDetail", "articleList")) graph.launchNavigation.dynamicCardWidth
                             else preferences.double("smallCardWidth", 240.0).toFloat(),
                         dynamicsWaterfallFlow = graph.launchNavigation.dynamicsWaterfallFlow,
                         refreshDisplacement = preferences.double("refreshDisplacement", 20.0).toFloat(),
@@ -1203,7 +1203,7 @@ private fun AppDestination(
                         onBack = if (name == "vote") null else onBack,
                     )
                 } }
-                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "member", "dynamicDetail", "topic", "popularWeekly", "vote")) browse()
+                if ((root && name == rootName) || name in setOf("search", "searchResult", "searchTrending", "favorite", "favoriteFolder", "later", "history", "member", "dynamicDetail", "articleList", "topic", "popularWeekly", "vote")) browse()
                 else if (name == "following") key(replyRoleKey) {
                     val mid = route.followingMid(main?.mid)
                     val owner = mid != null && mid == main?.mid

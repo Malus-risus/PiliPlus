@@ -7,6 +7,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ArticleRouteTest {
+    @Test fun opusCollectionLinkOpensTheArticleListWithItsExactId() {
+        val id = "9007199254740993"
+        val target = checkNotNull(replyLink("https://www.bilibili.com/read/mobile-readlist/rl$id"))
+        assertEquals("/articleList", target.route)
+        assertEquals(mapOf("id" to id), target.arguments)
+    }
+
     @Test fun acceptsExistingReadRoutesAndOpusIdsWithoutLosingPrecision() {
         assertEquals(88L, articleRouteId(mapOf("id" to "cv88")))
         assertEquals(88L, articleRouteId(mapOf("id" to "", "cvId" to "CV88")))

@@ -335,6 +335,10 @@ fun BrowseScreen(
     )
     // Equal rows from a previous session must not replace the current model's row references.
     val state = key(vm) { vm.state.collectAsStateWithLifecycle().value }
+    if (normalized == "articleList") {
+        ArticleListScreen(state, vm, smallCardWidth, modifier, navigate, onBack ?: { navigate("back", emptyMap()) })
+        return
+    }
     if (normalized == "vote") {
         VoteDialog(state, vm, navigate, searchFeedback, onBack ?: { navigate("back", emptyMap()) })
         return

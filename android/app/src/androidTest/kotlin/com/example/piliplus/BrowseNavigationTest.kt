@@ -40,6 +40,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -185,6 +186,58 @@ class BrowseNavigationTest {
                     }
                 }
             }
+        }
+    }
+
+    @Test fun articleListSortsLocallyAndOpensTheAuthorBrowserAndBothArticleTypes() {
+        val calls = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.encodedPath == BiliEndpoints.articleList && request.url.queryParameter("id") == "7")
+            calls.incrementAndGet()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"code":0,"data":{
+                    "list":{"id":7,"name":"设备文集","articles_count":2,"words":12000,"read":321},
+                    "author":{"mid":85,"name":"文集作者"},"articles":[
+                    {"id":88,"title":"第一篇","summary":"篇目摘要","stats":{"view":123,"like":15,"reply":8}},
+                    {"id":89,"title":"第二篇","dyn_id_str":"9007199254740993"}
+                ]}}""".toResponseBody()).build()
+        }.build()
+        val api = BiliApiClient(client = client)
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("articleList", mapOf("id" to "7"), { name, args -> destinations += name to args },
+                    api, smallCardWidth = 1000f, showTopBar = false)
+            }
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText("设备文集")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("2篇专栏  |  1.2万个字  |  321次阅读").assertIsDisplayed()
+        compose.onNodeWithText("文集号: 7", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("文集作者").performClick()
+        compose.onNodeWithContentDescription("浏览器打开").performClick()
+        val first = compose.onNodeWithText("第一篇")
+        val second = compose.onNodeWithText("第二篇")
+        first.assertIsDisplayed().assertTextContains("篇目摘要").assertTextContains("123")
+            .assertTextContains("15").assertTextContains("8").performClick()
+        fun top(row: SemanticsNodeInteraction) = row.fetchSemanticsNode().boundsInRoot.top
+        assertTrue(top(first) < top(second))
+        compose.onNodeWithContentDescription("排序方式").performClick()
+        compose.onNodeWithText("倒序").performClick()
+        assertTrue(top(second) < top(first))
+        second.performClick()
+        compose.onNodeWithContentDescription("排序方式").performClick()
+        compose.onNodeWithText("正序").performClick()
+        assertTrue(top(first) < top(second))
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.runOnIdle {
+            assertEquals(1, calls.get())
+            assertEquals(listOf(
+                "member" to mapOf("mid" to "85"),
+                "webview" to mapOf("url" to "https://www.bilibili.com/read/mobile-readlist/rl7", "inApp" to "true"),
+                "article" to mapOf("id" to "88", "type" to "read"),
+                "article" to mapOf("id" to "9007199254740993", "type" to "opus"),
+                "back" to emptyMap<String, String>(),
+            ), destinations)
         }
     }
 

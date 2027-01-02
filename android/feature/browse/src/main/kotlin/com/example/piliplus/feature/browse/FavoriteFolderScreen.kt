@@ -231,6 +231,18 @@ private fun FavoriteSelectionBar(items: List<BrowseItem>, count: Int, vm: Librar
 }
 
 @Composable
+internal fun NumericOrderMenu(reverse: Boolean, label: String, onSelect: (Boolean) -> Unit) {
+    FolderOrderMenu(reverse.toString(), listOf("false" to "正序", "true" to "倒序"),
+        icon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.ArrowDownward, label, Modifier.size(18.dp))
+                Text(if (reverse) "9\n1" else "1\n9", fontSize = 10.sp, lineHeight = 10.sp)
+            }
+        },
+    ) { onSelect(it.toBoolean()) }
+}
+
+@Composable
 private fun FolderOrderMenu(
     selected: String, options: List<Pair<String, String>>, icon: @Composable () -> Unit, onSelect: (String) -> Unit,
 ) {
@@ -292,15 +304,8 @@ private fun FavoriteFolderBar(
                     }) { Icon(Icons.Filled.Share, "分享", Modifier.size(22.dp)) }
                 }
                 val reverse = state.filters["pageDesc"] == "true"
-                FolderOrderMenu(reverse.toString(), listOf("false" to "正序", "true" to "倒序"),
-                    icon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.ArrowDownward, "页码顺序", Modifier.size(18.dp))
-                            Text(if (reverse) "9\n1" else "1\n9", fontSize = 10.sp, lineHeight = 10.sp)
-                        }
-                    },
-                ) { value ->
-                    if ((state.totalResults ?: 0) > 0) onOrder("pageDesc", value)
+                NumericOrderMenu(reverse, "页码顺序") { value ->
+                    if ((state.totalResults ?: 0) > 0) onOrder("pageDesc", value.toString())
                 }
                 FolderOrderMenu(state.filters["order"] ?: "mtime",
                     listOf("mtime" to "最近收藏", "view" to "最多播放", "pubtime" to "最近投稿"),
