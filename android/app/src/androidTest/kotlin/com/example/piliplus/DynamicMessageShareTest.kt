@@ -1,5 +1,7 @@
 package com.example.piliplus
 
+import android.content.ContextWrapper
+import android.content.Intent
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -10,6 +12,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -26,6 +29,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextInputSelection
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.text.TextRange
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -55,6 +59,7 @@ class DynamicMessageShareTest {
     @get:Rule val compose = createComposeRule()
 
     private var message: JsonObject? = null
+    private val choosers = mutableListOf<Intent>()
     private val session = mutableStateOf("first")
     private val actions = mutableListOf<BrowseAction>()
     private val list = LazyListState()
@@ -88,7 +93,28 @@ class DynamicMessageShareTest {
 
         compose.onNodeWithText("分享动态").assertIsDisplayed()
         compose.onNodeWithText("分享至消息").assertDoesNotExist()
-        compose.runOnIdle { assertNull(message) }
+        compose.onNodeWithText("分享动态").performClick()
+        compose.onNodeWithText("分享动态").assertDoesNotExist()
+        assertPublicShare()
+    }
+
+    @Test fun detailSharesTheOpusUrlWithoutOpeningTheAuthorMenu() {
+        showDynamic(false, "dynamicDetail")
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("分享").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("分享").assertIsDisplayed().performClick()
+        assertPublicShare()
+    }
+
+    private fun assertPublicShare() = compose.runOnIdle {
+        val chooser = choosers.single()
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        val send = checkNotNull(IntentCompat.getParcelableExtra(chooser, Intent.EXTRA_INTENT, Intent::class.java))
+        assertEquals(Intent.ACTION_SEND, send.action)
+        assertEquals("text/plain", send.type)
+        assertEquals("https://www.bilibili.com/opus/9007199254740993", send.getStringExtra(Intent.EXTRA_TEXT))
+        assertNull(message)
+        assertNull(destination)
+        assertTrue(actions.isEmpty())
     }
 
     @Test fun ownerCanEditButCannotDeleteFromDetail() {
@@ -321,16 +347,24 @@ class DynamicMessageShareTest {
         }
         val api = BiliApiClient(baseUrl = "https://example.invalid/")
         compose.setContent {
-            MaterialTheme {
-                BrowseScreen(
-                    route, emptyMap(), { name, args -> destination = name to args }, api, listState = list,
-                    currentMid = mid, sessionKey = session.value, dataSource = source, showRouteLinks = false, showTopBar = false,
-                    dynamicFilters = filters,
-                    shareToMessage = { content, dismiss ->
-                        SideEffect { message = content }
-                        TextButton(onClick = dismiss) { Text("关闭私信分享") }
-                    },
-                )
+            val activity = LocalContext.current
+            val context = remember(activity) {
+                object : ContextWrapper(activity) {
+                    override fun startActivity(intent: Intent) { choosers += intent }
+                }
+            }
+            CompositionLocalProvider(LocalContext provides context) {
+                MaterialTheme {
+                    BrowseScreen(
+                        route, emptyMap(), { name, args -> destination = name to args }, api, listState = list,
+                        currentMid = mid, sessionKey = session.value, dataSource = source, showRouteLinks = false, showTopBar = false,
+                        dynamicFilters = filters,
+                        shareToMessage = { content, dismiss ->
+                            SideEffect { message = content }
+                            TextButton(onClick = dismiss) { Text("关闭私信分享") }
+                        },
+                    )
+                }
             }
         }
     }
