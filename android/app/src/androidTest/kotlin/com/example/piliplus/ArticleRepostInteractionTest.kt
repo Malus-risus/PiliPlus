@@ -131,9 +131,7 @@ class ArticleRepostInteractionTest {
                 awaitForwardCount("3")
                 compose.onNodeWithContentDescription("转发").assertIsDisplayed().performClick()
                 compose.onNodeWithText("转发动态").assertIsDisplayed()
-                expandEditorAndAssertCommentOff()
-                compose.onNode(hasSetTextAction() and isFocused()).performTextInput("第一次转发")
-                insertArticleAuthorMention()
+                enterRepostWithAuthor("第一次转发")
                 compose.onNodeWithText("转发").performClick()
                 awaitText("转发成功")
                 awaitForwardCount("4")
@@ -143,9 +141,7 @@ class ArticleRepostInteractionTest {
 
                 compose.onNodeWithContentDescription("转发").assertIsDisplayed().performClick()
                 compose.onNodeWithText("转发动态").assertIsDisplayed()
-                expandEditorAndAssertCommentOff()
-                compose.onNode(hasSetTextAction() and isFocused()).performTextInput("第二次转发")
-                insertArticleAuthorMention()
+                enterRepostWithAuthor("第二次转发")
                 compose.onNodeWithText("同时评论").assertIsOff().performClick().assertIsOn()
                 assertFalse(requests.any { it.url.encodedPath == BiliEndpoints.replyAdd })
                 compose.onNodeWithText("转发").performClick()
@@ -207,20 +203,16 @@ class ArticleRepostInteractionTest {
         compose.onNode(hasContentDescription("转发") and hasText(count)).isDisplayed()
     }
 
-    private fun expandEditorAndAssertCommentOff() {
-        withInteractiveWindows { automation ->
-            compose.onNodeWithText("说点什么吧").performTouchInput { click() }
-            // The editor can accept semantics input before Android has opened its IME.
-            compose.waitUntil(10_000) {
-                automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } &&
-                    compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1 &&
-                    compose.onAllNodesWithText("同时评论").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
-            }
+    private fun enterRepostWithAuthor(text: String) = withInteractiveWindows { automation ->
+        compose.onNodeWithText("说点什么吧").performTouchInput { click() }
+        // Keep observing the same IME window through text entry and the toolbar tap.
+        compose.waitUntil(10_000) {
+            automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } &&
+                compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1 &&
+                compose.onAllNodesWithText("同时评论").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
         }
         compose.onNodeWithText("同时评论").assertIsDisplayed().assertIsOff()
-    }
-
-    private fun insertArticleAuthorMention() {
+        compose.onNode(hasSetTextAction() and isFocused()).performTextInput(text)
         compose.tapEditorTarget(compose.onNodeWithContentDescription("@"), withIme = true)
         val suggestions = hasScrollToIndexAction() and hasAnyDescendant(hasText("其他用户"))
         val author = hasAnyAncestor(suggestions) and hasText("专栏作者") and hasClickAction()
