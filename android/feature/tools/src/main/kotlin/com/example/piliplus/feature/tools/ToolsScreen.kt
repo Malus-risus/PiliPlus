@@ -43,7 +43,7 @@ fun ToolsScreen(
     val context = LocalContext.current.applicationContext
     val logs = viewModel<ToolLogsViewModel> { ToolLogsViewModel(context, settings) }
     when (route.substringBefore('?')) {
-        "/webview" -> BrowserScreen(args, navigate, webViewCookies, webViewSession, onBack)
+        "/webview" -> BrowserScreen(args, navigate, webViewCookies, webViewSession, onBack, feedback::showNotice)
         "/musicDetail" -> MusicScreen(args["musicId"].orEmpty(), repository, settings, navigate, onBack)
         "/dlna" -> DlnaScreen(args, repository, settings, onBack)
         "/sponsorBlock" -> SponsorBlockScreen(args, navigate)

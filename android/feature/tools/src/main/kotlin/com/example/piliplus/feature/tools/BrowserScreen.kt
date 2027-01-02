@@ -1,9 +1,6 @@
 package com.example.piliplus.feature.tools
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
@@ -19,7 +16,6 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Box
@@ -70,7 +66,7 @@ import org.json.JSONObject
 internal fun BrowserScreen(
     args: Map<String, String>, navigate: (String, Map<String, String>) -> Unit,
     webViewCookies: (() -> List<String>)?, webViewSession: Pair<String, Long>?,
-    onBack: (() -> Unit)?,
+    onBack: (() -> Unit)?, onNotice: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -79,7 +75,8 @@ internal fun BrowserScreen(
     val initial = remember(args["url"]) { runCatching { browserInitialUrl(args["url"] ?: "https://www.bilibili.com") } }
     val history = rememberSaveable(args["url"]) { Bundle() }
     var address by rememberSaveable(args["url"]) { mutableStateOf(initial.getOrDefault(args["url"].orEmpty())) }
-    var title by remember(args["pageTitle"], address) { mutableStateOf(args["pageTitle"]?.takeIf(String::isNotBlank) ?: address) }
+    // The WebChromeClient created once in AndroidView must keep writing to the toolbar's state after navigation.
+    var title by remember { mutableStateOf(args["pageTitle"]?.takeIf(String::isNotBlank) ?: address) }
     var progress by remember { mutableStateOf(100) }
     var error by remember { mutableStateOf(initial.exceptionOrNull()?.message.orEmpty()) }
     var external by remember { mutableStateOf<String?>(null) }
@@ -116,7 +113,7 @@ internal fun BrowserScreen(
         runCatching {
             require(browserCanOpenExternally(url)) { "无法打开此链接" }
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-        }.onFailure { Toast.makeText(context, it.message ?: "没有能够打开此链接的应用", Toast.LENGTH_SHORT).show() }
+        }.onFailure { onNotice(it.message ?: "没有能够打开此链接的应用") }
     }
     fun openNative(url: String): Boolean {
         if (args["inApp"] == "true") return false
@@ -154,17 +151,16 @@ internal fun BrowserScreen(
                                 menu = false
                                 when (index) {
                                     0 -> view?.reload()
-                                    1 -> {
-                                        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(title, view?.url ?: address))
-                                        Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+                                    1 -> view?.url?.let { url ->
+                                        if (context.copyToolText(url, toast = false)) onNotice("已复制")
                                     }
-                                    2 -> launchExternal(view?.url ?: address)
+                                    2 -> view?.url?.let(::launchExternal)
                                     3 -> runCatching { view?.clearCache(true); view?.clearHistory() }
-                                        .onSuccess { Toast.makeText(context, "已清理", Toast.LENGTH_SHORT).show() }
-                                        .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
+                                        .onSuccess { onNotice("已清理") }
+                                        .onFailure { onNotice(it.message ?: it.toString()) }
                                     4 -> runCatching { synchronizeCookies() }
-                                        .onSuccess { Toast.makeText(context, "设置成功，刷新或重新打开网页", Toast.LENGTH_SHORT).show() }
-                                        .onFailure { Toast.makeText(context, it.message, Toast.LENGTH_SHORT).show() }
+                                        .onSuccess { onNotice("设置成功，刷新或重新打开网页") }
+                                        .onFailure { onNotice(it.message ?: it.toString()) }
                                     5 -> if (view?.canGoBack() == true) view?.goBack() else { closing = true }
                                 }
                             })

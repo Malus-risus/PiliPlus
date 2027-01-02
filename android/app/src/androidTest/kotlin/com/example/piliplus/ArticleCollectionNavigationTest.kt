@@ -1,5 +1,8 @@
 package com.example.piliplus
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -20,7 +23,9 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
 import kotlinx.coroutines.runBlocking
@@ -129,8 +134,34 @@ class ArticleCollectionNavigationTest {
                 }
                 awaitText("about:blank")
                 compose.onNodeWithTag("page-frame-title").assertDoesNotExist()
-                compose.onNodeWithContentDescription("显示菜单").performClick()
-                awaitText("返回").performClick()
+                fun menu(action: String) {
+                    compose.onNodeWithContentDescription("显示菜单").performClick()
+                    awaitText(action).performClick()
+                }
+                val clipboard = checkNotNull(compose.activity.getSystemService(ClipboardManager::class.java))
+                fun copied() = compose.runOnIdle { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
+                try {
+                    compose.runOnIdle { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", "保留")) }
+                    menu("复制链接")
+                    assertEquals("保留", copied())
+                    compose.onNodeWithText("已复制").assertDoesNotExist()
+
+                    // Supply a local document to the actual WebView without loading a remote site.
+                    val url = "https://example.invalid/article/88"
+                    onView(isAssignableFrom(WebView::class.java)).check { view, error ->
+                        if (error != null) throw error
+                        (view as WebView).loadDataWithBaseURL(url, "<title>本地文章</title>", "text/html", "UTF-8", url)
+                    }
+                    awaitText("本地文章")
+                    menu("复制链接")
+                    awaitText("已复制")
+                    assertEquals(url, copied())
+                } finally {
+                    compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("fixture", "")) }
+                }
+                menu("清除缓存")
+                awaitText("已清理")
+                menu("返回")
                 awaitText("专栏正文88")
             } finally {
                 compose.activityRule.scenario.close()
