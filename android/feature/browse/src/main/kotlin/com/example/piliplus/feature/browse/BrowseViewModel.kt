@@ -723,13 +723,10 @@ open class BrowseViewModel(
             detailTabs?.retire()
             detailTabs = post?.let { DynamicDetailTabs(it, source, viewModelScope) }
         }
-        val basic = post?.raw?.obj("basic")
-        val oid = basic?.number("comment_id_str") ?: 0L
-        val type = basic?.str("comment_type")?.toIntOrNull() ?: 0
-        val args = if (oid > 0 && type > 0) {
+        val args = post?.dynamicComment()?.let { subject ->
             arguments.filterKeys { it in setOf("rootRpId", "secondRpId", "comment_root_id", "comment_secondary_id", "anchor") } +
-                mapOf("oid" to oid.toString(), "type" to type.toString())
-        } else null
+                mapOf("oid" to subject.oid.toString(), "type" to subject.type.toString())
+        }
         val current = dynamicReplies
         if (!changedPost && current?.arguments == args) {
             if (refresh) current?.refresh()

@@ -72,6 +72,15 @@ private object DynamicDetailHandoff {
 
 internal val BrowseItem.dynamicLike get() = raw.obj("modules").obj("module_stat").obj("like")
 
+internal data class ShareComment(val oid: Long, val type: Int, val missingIdMessage: String)
+
+internal fun BrowseItem.dynamicComment(resolved: Map<String, String>? = null): ShareComment? {
+    val basic = raw.obj("basic")
+    val oid = (resolved?.get("oid") ?: basic.str("comment_id_str")).toLongOrNull() ?: return null
+    val type = (resolved?.get("type") ?: basic.str("comment_type")).toIntOrNull() ?: return null
+    return if (oid > 0 && type > 0) ShareComment(oid, type, "动态评论标识无效") else null
+}
+
 internal fun JsonObject.dynamicMedia(): JsonObject? {
     val major = obj("modules").obj("module_dynamic").obj("major")
     return when (str("type")) {
@@ -211,7 +220,9 @@ internal val ReplyDraft.vote get() = blocks.firstOrNull { it.voteId != null }
 internal fun ReplyDraft.insertVote(id: String, title: String) =
     insert("我发起了一个投票").insert(" $title ", title, voteId = id)
 
-internal fun ReplyDraft.dynamicContents(voteId: String = "", voteTitle: String = ""): List<JsonObject> = buildList {
+internal fun ReplyDraft.dynamicContents(
+    voteId: String = "", voteTitle: String = "", repost: BrowseItem? = null,
+): List<JsonObject> = buildList {
     fun part(text: String, type: Int = 1, id: String = "") {
         add(buildJsonObject { put("raw_text", text); put("type", type); put("biz_id", id) })
     }
@@ -231,6 +242,25 @@ internal fun ReplyDraft.dynamicContents(voteId: String = "", voteTitle: String =
     if (voteId.isNotBlank()) {
         part(voteTitle, 4, voteId)
         part(" ")
+    }
+    // Reposting a repost quotes the visible author's nodes, never the nested original or the comment draft.
+    if (repost == null || repost.raw["orig"] !is JsonObject) return@buildList
+    val modules = repost.raw.obj("modules")
+    val author = modules["module_author"] as? JsonObject ?: return@buildList
+    if (author.str("name").isBlank() || author.number("mid") <= 0) return@buildList
+    val nodes = modules.at("module_dynamic", "desc", "rich_text_nodes") as? JsonArray ?: return@buildList
+    if (nodes.any { it !is JsonObject || (it["orig_text"] as? JsonPrimitive)?.isString != true }) return@buildList
+    part("//")
+    part("@${author.str("name")}", 2, author.str("mid"))
+    part(":")
+    for (node in nodes) {
+        node as JsonObject
+        val text = node.str("orig_text")
+        when (node.str("type")) {
+            "RICH_TEXT_NODE_TYPE_EMOJI" -> part(text, 9)
+            "RICH_TEXT_NODE_TYPE_AT" -> part(text, 2, node.str("rid"))
+            else -> part(text)
+        }
     }
 }
 
@@ -719,11 +749,19 @@ internal class BrowseDynamicSource(
         mapOf("repostId" to id)
     }
 
-    private data class ShareComment(val oid: Long, val type: Int, val missingIdMessage: String)
+    suspend fun repostDynamic(
+        mid: Long, post: BrowseItem, draft: ReplyDraft, comment: ShareComment?,
+        onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
+    ) = share(mid, draft, comment, onPublished, onCommentFailure, post) {
+        require(post.kind == BrowseKind.Dynamic && post.id.isNotBlank() &&
+            post.id == post.raw.str("id_str", post.id)) { "动态标识无效" }
+        mapOf("repostId" to post.id)
+    }
 
     private suspend fun share(
         mid: Long, draft: ReplyDraft, commentTarget: ShareComment?,
         onPublished: (Result<String?>) -> Unit, onCommentFailure: suspend (Throwable) -> Unit,
+        post: BrowseItem? = null,
         sourceValues: () -> Map<String, String>,
     ): Unit = coroutineScope {
         var comment: Deferred<Result<JsonObject>>? = null
@@ -737,7 +775,7 @@ internal class BrowseDynamicSource(
                     shareResult { repository.submitReply { bound.commentOnShare(mid, commentTarget, draft) } }
                 }
             }
-            bound.publishShare(mid, draft, values)
+            bound.publishShare(mid, draft, values, post)
         }
         onPublished(publication)
         // Report the publication before waiting for the optional comment.
@@ -766,8 +804,8 @@ internal class BrowseDynamicSource(
     private suspend fun shareByRid(mid: Long, rid: Long, dynType: Int, draft: ReplyDraft): String? =
         publishShare(mid, draft, mapOf("rid" to rid.toString(), "dynType" to dynType.toString()))
 
-    private suspend fun publishShare(mid: Long, draft: ReplyDraft, values: Map<String, String>): String? {
-        val action = BrowseAction("publishDynamic", "", emptyMap(), values = values, currentMid = mid)
+    private suspend fun publishShare(mid: Long, draft: ReplyDraft, values: Map<String, String>, post: BrowseItem? = null): String? {
+        val action = BrowseAction("publishDynamic", "", emptyMap(), item = post, values = values, currentMid = mid)
         return publishDynamic(action, draft).str("dyn_id").takeIf { it.isNotBlank() }
     }
 
@@ -807,7 +845,7 @@ internal class BrowseDynamicSource(
         }
         val uploadId = "${if (editId == null && rid != null) 0 else mid}_" +
             "${System.currentTimeMillis() / 1000}_${ThreadLocalRandom.current().nextInt(1000, 10000)}"
-        val contents = share?.dynamicContents() ?: action.dynamicContents.ifEmpty {
+        val contents = share?.dynamicContents(repost = action.item) ?: action.dynamicContents.ifEmpty {
             ReplyDraft(value = TextFieldValue(text)).dynamicContents(voteId, voteTitle)
         }
         val body = dynamicRequestBody(

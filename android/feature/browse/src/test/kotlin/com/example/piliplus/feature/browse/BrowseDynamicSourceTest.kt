@@ -29,6 +29,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -949,6 +950,48 @@ class BrowseDynamicSourceTest {
         assertEquals(listOf(1L, 2L, 1L, 9L, 1L), contents.map { it.number("type") })
         assertEquals(listOf(" 前 ", "@用户", " ", "[笑]", " 后 "), contents.map { it.str("raw_text") })
         assertEquals(listOf("", "85", "", "", ""), contents.map { it.str("biz_id") })
+    }
+
+    @Test fun repostQuotesOnlyTheVisiblePostAndCommentsWithOnlyTheDraft() = runBlocking {
+        val post = BrowseParsers.dynamic(Json.parseToJsonElement("""{
+            "id_str":"9007199254740993","orig":{"id_str":"7"},
+            "modules":{"module_author":{"name":"转发者","mid":85},"module_dynamic":{"desc":{"rich_text_nodes":[
+                {"orig_text":"原文","type":"RICH_TEXT_NODE_TYPE_TEXT"},
+                {"orig_text":"@作者","type":"RICH_TEXT_NODE_TYPE_AT","rid":"9007199254740995"},
+                {"orig_text":"[笑]","type":"RICH_TEXT_NODE_TYPE_EMOJI"}
+            ]}}}
+        }""").jsonObject)
+        val fixture = Fixture(routeCommentAsGuest = true) { request ->
+            when (request.url.encodedPath) {
+                BiliEndpoints.createDynamic -> """{"code":0,"data":{"dyn_id":"789"}}"""
+                BiliEndpoints.replyAdd -> """{"code":0,"data":{"rpid":123}}"""
+                else -> error("Unexpected endpoint")
+            }
+        }
+        assertNull(post.dynamicComment())
+        val subject = post.dynamicComment(mapOf("oid" to "9007199254740997", "type" to "17"))
+        fixture.source.repostDynamic(42, post, ReplyDraft().insert(" 我的话 "), subject,
+            { assertEquals("789", it.getOrThrow()) }, { throw it })
+        val publish = fixture.requests.single { it.url.encodedPath == BiliEndpoints.createDynamic }
+        val body = json(publish)
+        assertEquals(post.id, body.textAt("web_repost_src", "dyn_id_str"))
+        assertEquals(4L, body.obj("dyn_req").number("scene"))
+        val parts = body.obj("dyn_req").obj("content").list("contents")
+        assertEquals(listOf(" 我的话 ", "//", "@转发者", ":", "原文", "@作者", "[笑]"), parts.map { it.str("raw_text") })
+        assertEquals(listOf(1L, 1L, 2L, 1L, 1L, 2L, 9L), parts.map { it.number("type") })
+        assertEquals(listOf("", "", "85", "", "", "9007199254740995", ""), parts.map { it.str("biz_id") })
+        val reply = fixture.requests.single { it.url.encodedPath == BiliEndpoints.replyAdd }
+        assertEquals(publish.header("Cookie"), reply.header("Cookie"))
+        assertEquals(mapOf("oid" to "9007199254740997", "type" to "17", "message" to " 我的话 ", "csrf" to "main-csrf"),
+            form(reply))
+        fixture.source.repostDynamic(42, post, ReplyDraft(), subject, { it.getOrThrow() }, { throw it })
+        assertEquals(3, fixture.requests.size)
+        assertEquals("", json(fixture.requests.last()).obj("dyn_req").obj("content").list("contents").first().str("raw_text"))
+        for (invalid in listOf(post.copy(id = "7"), post.copy(id = ""))) {
+            fixture.source.repostDynamic(42, invalid, ReplyDraft().insert("拒绝"), subject,
+                { assertTrue(it.isFailure) }, { throw it })
+        }
+        assertEquals(3, fixture.requests.size)
     }
 
     @Test fun quickVideoShareUsesNumericRepostSourceAndSkipsCommentForEmptyOrUncheckedDraft() = runBlocking {
