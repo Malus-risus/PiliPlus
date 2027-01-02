@@ -11,6 +11,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -77,15 +79,19 @@ internal fun VoteDialog(
             vm.clearNotice()
         }
     }
+    // The vote entry survives a member visit, but the dialog window and its saveable registry do not.
+    val ballot = rememberSaveableStateHolder()
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.padding(horizontal = 40.dp, vertical = 24.dp).widthIn(max = 648.dp),
             shape = MaterialTheme.shapes.extraLarge, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
             // Only change placement on rotation. Recreating the ballot resets the anonymous choice.
             Layout(modifier = Modifier.padding(24.dp), content = {
-                Column {
-                    VoteHeader(header, state) { navigate("member", mapOf("mid" to it)) }
+                ballot.SaveableStateProvider(header.id) {
+                    Column {
+                        VoteHeader(header, state) { navigate("member", mapOf("mid" to it)) }
+                    }
+                    VoteOptions(header, state, vm)
                 }
-                VoteOptions(header, state, vm)
             }) { children, bounds ->
                 val width = bounds.maxWidth
                 val wide = width >= 600.dp.roundToPx() && bounds.maxHeight < 600.dp.roundToPx()
@@ -141,11 +147,13 @@ private fun VoteHeader(header: BrowseItem, state: BrowseState, member: (String) 
             Text("人参与")
         }
     }
-    if (showFriends && friends.isNotEmpty()) Dialog(onDismissRequest = { showFriends = false }) {
+    if (!showFriends || friends.isEmpty()) return
+    val friendsList = rememberLazyListState()
+    Dialog(onDismissRequest = { showFriends = false }) {
         Surface(shape = MaterialTheme.shapes.extraLarge, color = PiliPlusTheme.surfaces.dialogBackgroundColor) {
             Column(Modifier.padding(bottom = 12.dp)) {
                 Text("关注的人的投票", Modifier.padding(20.dp, 20.dp, 20.dp, 10.dp), style = MaterialTheme.typography.titleLarge)
-                LazyColumn {
+                LazyColumn(state = friendsList) {
                     items(friends) { friend ->
                         Row(Modifier.fillMaxWidth().clickable { member(friend.id) }.padding(16.dp, 8.dp),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {

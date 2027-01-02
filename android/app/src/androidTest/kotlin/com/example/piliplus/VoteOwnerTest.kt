@@ -80,6 +80,46 @@ class VoteOwnerTest {
         choice.assert(hasAnyAncestor(isDialog())).performTouchInput { longClick() }
         compose.onNodeWithContentDescription("图片 1/2").assertIsDisplayed().performClick()
         choice.assertIsOff()
+        openMemberFromAnonymousBallot()
+        pressBack()
+        compose.waitUntil("return to followees", 10_000) { compose.onNodeWithText("关注用户").isDisplayed() }
+        compose.onNodeWithText("选项2、选项1").assertIsDisplayed()
+        pressBack()
+        compose.onNodeWithText("关注用户").assertDoesNotExist()
+        choice.assertIsOn()
+        compose.onNodeWithText("匿名").assertIsOn()
+        compose.onNodeWithText("显示比例").assertIsOn()
+        compose.onNodeWithText("1 / 1").assertIsDisplayed()
+        submit.assertIsEnabled()
+        compose.onNodeWithText("25%").assertIsDisplayed()
+        compose.onNodeWithText("75%").assertIsDisplayed()
+        submit.performClick()
+        awaitCompleted()
+        choice.performTouchInput { longClick() }
+        compose.onNodeWithContentDescription("图片 1/2").assertIsDisplayed().performClick()
+        pressBack()
+        compose.waitUntil("back to caller", 10_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
+        assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
+        assertEquals(listOf(100L), voters.toList())
+    }
+
+    @Test fun memberReturnAfterSwitchingMainBackDiscardsTheSavedBallot() = withVote(pictures = true) { graph ->
+        openMemberFromAnonymousBallot()
+        graph.sessions.selectTemporarily("200", AccountRole.MAIN)
+        graph.sessions.selectTemporarily("100", AccountRole.MAIN)
+        pressBack()
+        compose.waitUntil("followees for the new MAIN session", 10_000) {
+            compose.onNodeWithContentDescription("关注的人的投票").isDisplayed()
+        }
+        compose.onNodeWithText("关注用户").assertDoesNotExist()
+        compose.onNodeWithText("选项1").assertIsOff()
+        compose.onNodeWithText("匿名").assertIsOff()
+        compose.onNodeWithText("显示比例").assertIsOff()
+        submit.assertIsNotEnabled()
+        assertEquals(listOf("GET:a", "GET:a"), calls.toList())
+    }
+
+    private fun openMemberFromAnonymousBallot() {
         select("选项1")
         compose.onNodeWithText("匿名").performClick().assertIsOn()
         compose.onNodeWithText("显示比例").performClick()
@@ -94,22 +134,6 @@ class VoteOwnerTest {
             compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() &&
                 compose.onNodeWithText("成员300").isDisplayed()
         }
-        pressBack()
-        compose.waitUntil("return to followees", 10_000) { compose.onNodeWithText("关注用户").isDisplayed() }
-        pressBack()
-        choice.assertIsOn()
-        compose.onNodeWithText("匿名").assertIsOn()
-        compose.onNodeWithText("显示比例").assertIsOn()
-        compose.onNodeWithText("1 / 1").assertIsDisplayed()
-        submit.assertIsEnabled()
-        compose.onNodeWithText("25%").assertIsDisplayed()
-        submit.performClick()
-        awaitCompleted()
-        choice.performTouchInput { longClick() }
-        compose.onNodeWithContentDescription("图片 1/2").assertIsDisplayed().performClick()
-        pressBack()
-        compose.waitUntil("back to caller", 10_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
-        assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
     }
 
     @Test fun failureKeepsChoiceAndAllowsRetry() = withVote(firstCode = -400) {
