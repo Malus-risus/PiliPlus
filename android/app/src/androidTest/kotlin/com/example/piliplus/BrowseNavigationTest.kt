@@ -545,10 +545,43 @@ class BrowseNavigationTest {
         compose.onNodeWithText("评论 0").performClick()
         compose.onNodeWithText("还没有评论").assertIsDisplayed()
         compose.runOnIdle {
-            assertEquals(listOf(false to 1, false to 2, true to 1, true to 1, true to 1), calls)
+            assertEquals(listOf(false to 1, false to 2, true to 1, true to 1, true to 1, false to 1), calls)
             assertEquals(listOf("member" to mapOf("mid" to "1"), "member" to mapOf("mid" to "72"),
                 "dynamicDetail" to mapOf("id" to "77"), "dynamicDetail" to mapOf("id" to "77")), destinations.toList())
         }
+    }
+
+    @Test fun landscapeReselectReturnsToTheFirstVisibleRepostWithoutRefetchingHiddenPages() {
+        val offsets = mutableListOf<String?>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(if (request.route == "dynamicDetail") listOf(detailPost) else emptyList())
+
+            override suspend fun dynamicList(id: String, reposts: Boolean, page: Int, uidOffset: Long?, offset: String?): DynamicListPage {
+                assertTrue(reposts)
+                offsets += offset
+                if (page == 1) return DynamicListPage(emptyList(), 41, true, "hidden")
+                return DynamicListPage(List(40) { DynamicListRow(it + 1L, "作者$it", "", repostId = "$it") }, 41, false)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            val config = Configuration(LocalConfiguration.current).apply { orientation = Configuration.ORIENTATION_LANDSCAPE }
+            CompositionLocalProvider(LocalConfiguration provides config) {
+                MaterialTheme {
+                    BrowseScreen("dynamicDetail", mapOf("id" to "52"), { _, _ -> }, api, dataSource = source, showTopBar = false)
+                }
+            }
+        }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false) and hasText("转发")).performClick()
+        compose.onNodeWithText("作者0").assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(39)
+        compose.onNodeWithText("作者39").assertIsDisplayed()
+        val tab = compose.onNodeWithText("转发 41")
+        tab.assertIsSelected().performClick()
+        compose.onNodeWithText("作者0").assertIsDisplayed()
+        tab.performClick()
+        compose.runOnIdle { assertEquals(listOf(null, "hidden"), offsets) }
     }
 
     @Test fun pendingCommentSubjectKeepsLikesAcrossResolutionAndRetriesTheLastRowAfterRefresh() {

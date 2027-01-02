@@ -639,8 +639,11 @@ fun BrowseScreen(
                             Column(bodyArea) {
                                 DynamicTabBar(tabs, comments?.totalResults, selected) { index ->
                                     if (index != selected) selected = index
-                                    else if (scroll.canScrollBackward) scroll.requestScrollToItem(0)
-                                    else refreshTab()
+                                    else {
+                                        // Flutter attaches the nested header in portrait and both panes in landscape.
+                                        if (header == null || !header.canScrollForward) scroll.requestScrollToItem(0)
+                                        if (header != null) refreshTab()
+                                    }
                                 }
                                 if (active != null && page != null) key(active) {
                                     DynamicList(active, page, scroll, navigate)
