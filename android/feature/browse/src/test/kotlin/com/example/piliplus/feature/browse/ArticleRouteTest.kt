@@ -54,6 +54,12 @@ class ArticleRouteTest {
         )
     }
 
+    @Test fun articleListTitleAppearsAsTheHeaderCollapses() {
+        assertEquals(0f, articleListTitleAlpha(0, 127, 56), 0f)
+        assertEquals(.5f, articleListTitleAlpha(99, 127, 56), .001f)
+        assertEquals(1f, articleListTitleAlpha(127, 127, 56), 0f)
+    }
+
     @Test fun articleRepostPanelOffersItsAuthorAsTheTopMention() {
         val page = BrowseArticlePage(88L, "read", 88L, 12,
             read = ReadArticleDetail(null,

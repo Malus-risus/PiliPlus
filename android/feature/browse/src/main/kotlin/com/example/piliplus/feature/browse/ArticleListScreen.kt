@@ -20,17 +20,26 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlin.math.ceil
+import kotlin.math.min
 import kotlinx.serialization.json.JsonPrimitive
+
+internal fun articleListTitleAlpha(scrollPx: Int, headerPx: Int, toolbarPx: Int): Float {
+    val fadeStart = (headerPx - toolbarPx).coerceAtLeast(0)
+    return ((scrollPx - fadeStart).toFloat() / toolbarPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,13 +49,26 @@ internal fun ArticleListScreen(
 ) {
     val header = state.header
     val grid = rememberLazyGridState()
-    val collapsed by remember(grid) { derivedStateOf { grid.firstVisibleItemIndex > 0 } }
+    val density = LocalDensity.current
+    val headerHeight = 127.dp
+    val toolbarHeight = 56.dp
+    val headerPx = with(density) { headerHeight.roundToPx() }
+    val toolbarPx = with(density) { toolbarHeight.roundToPx() }
+    val scrollPx by remember(grid, header) {
+        derivedStateOf {
+            if (header == null) 0 else {
+                val first = grid.layoutInfo.visibleItemsInfo.firstOrNull()
+                (headerPx - (first?.offset?.y ?: headerPx)).coerceAtLeast(0)
+            }
+        }
+    }
+    val titleAlpha = articleListTitleAlpha(scrollPx, headerPx, toolbarPx)
     var reverse by rememberSaveable(vm.arguments) { mutableStateOf(false) }
     Scaffold(modifier = modifier, topBar = {
         if (header != null) TopAppBar(
             expandedHeight = 56.dp,
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-            title = { if (collapsed) Text(header.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(header.title, Modifier.graphicsLayer { alpha = titleAlpha }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             actions = {
                 NumericOrderMenu(reverse, "排序方式") { reverse = it }
                 IconButton(onClick = {
@@ -59,13 +81,11 @@ internal fun ArticleListScreen(
     }) { padding ->
         PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(), onRefresh = { vm.refresh() },
             modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                 val columns = ceil(maxWidth.value / (2 * smallCardWidth.coerceAtLeast(1f))).toInt().coerceAtLeast(1)
                 LazyVerticalGrid(GridCells.Fixed(columns), state = grid, modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(top = if (header == null) 176.dp else headerHeight),
                     verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (header != null) item(span = { GridItemSpan(maxLineSpan) }) {
-                        ArticleListHeader(header, navigate)
-                    }
                     when {
                         state.items.isNotEmpty() -> items(state.items.size) { index ->
                             val row = state.items[if (reverse) state.items.lastIndex - index else index]
@@ -80,17 +100,25 @@ internal fun ArticleListScreen(
                         }
                     }
                 }
+                if (header != null) {
+                    ArticleListHeader(header, navigate, Modifier.fillMaxWidth().graphicsLayer {
+                        translationY = -min(scrollPx, headerPx) * .75f
+                        alpha = 1f - titleAlpha
+                    })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ArticleListHeader(header: BrowseItem, navigate: (String, Map<String, String>) -> Unit) {
+private fun ArticleListHeader(
+    header: BrowseItem, navigate: (String, Map<String, String>) -> Unit, modifier: Modifier = Modifier,
+) {
     val info = header.raw
     val author = info.obj("author")
     val colors = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 7.dp).height(120.dp),
+    Row(modifier.padding(horizontal = 12.dp).padding(bottom = 7.dp).height(120.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (header.cover.isNotEmpty()) AsyncImage(header.cover, null,
             Modifier.size(91.dp, 120.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
