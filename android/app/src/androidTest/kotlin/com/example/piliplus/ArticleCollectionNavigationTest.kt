@@ -2,6 +2,7 @@ package com.example.piliplus
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.webkit.CookieManager
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -25,7 +26,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.Espresso.pressBack
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
 import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
 import kotlinx.coroutines.runBlocking
@@ -36,11 +39,82 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
 class ArticleCollectionNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun awaitText(text: String) = compose.onNodeWithText(text).also { node ->
+        compose.waitUntil(10_000) { node.isDisplayed() }
+    }
+
+    private fun menu(action: String) {
+        compose.onNodeWithContentDescription("显示菜单").performClick()
+        awaitText(action).performClick()
+    }
+
+    private fun showDocument(url: String, title: String) {
+        onView(isAssignableFrom(WebView::class.java)).check { view, error ->
+            if (error != null) throw error
+            (view as WebView).loadDataWithBaseURL(url, "<title>$title</title>", "text/html", "UTF-8", url)
+        }
+        awaitText(title)
+    }
+
+    @Test fun openBrowserKeepsHistoryWhileMainChangesAndSystemBackLeavesThePage() = runBlocking {
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"code":0,"data":{}}""".toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            graph.settings.setAll(mapOf("navBarSort" to JsonArray(listOf(JsonPrimitive(2))),
+                "mineTabs" to JsonArray(emptyList())))
+            val sessions = graph.sessions
+            val incoming = mutableStateOf<AppRoute?>(AppRoute("webview", mapOf("url" to "about:blank", "inApp" to "true")))
+            fun awaitMain(marker: String?) = compose.waitUntil(10_000) {
+                val fields = CookieManager.getInstance().getCookie("https://www.bilibili.com").orEmpty().split("; ")
+                fields.filter { it.startsWith("SESSDATA=") } == listOfNotNull(marker?.let { "SESSDATA=cookie-$it" })
+            }
+            try {
+                compose.setContent {
+                    val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
+                    PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
+                }
+                awaitText("about:blank")
+                val first = "https://example.invalid/article/88"
+                val second = "https://example.invalid/article/89"
+                showDocument(first, "网页甲")
+                showDocument(second, "网页乙")
+                try {
+                    sessions.importAccounts(roleAccountFixture(100, "a", AccountRole.MAIN))
+                    sessions.importAccounts(roleAccountFixture(200, "b", AccountRole.HEARTBEAT))
+                    awaitMain("a")
+                    sessions.select("200")
+                    awaitMain("b")
+                    sessions.importAccounts(roleAccountFixture(200, "renewed", AccountRole.MAIN))
+                    awaitMain("renewed")
+                } finally {
+                    sessions.select(null)
+                    awaitMain(null)
+                }
+                awaitText("网页乙")
+                menu("返回")
+                awaitText("网页甲")
+                showDocument(second, "网页乙")
+                onView(isAssignableFrom(WebView::class.java)).check { view, error ->
+                    if (error != null) throw error
+                    assertTrue((view as WebView).canGoBack())
+                }
+                pressBack()
+                compose.waitForIdle()
+                onView(isAssignableFrom(WebView::class.java)).check(doesNotExist())
+            } finally {
+                compose.activityRule.scenario.close()
+            }
+        }
+    }
 
     @OptIn(ExperimentalTestApi::class)
     @Test fun opusCollectionKeepsTheBrowserPreferenceAndReturnsThroughItsOwnStack() = runBlocking {
@@ -93,9 +167,6 @@ class ArticleCollectionNavigationTest {
                         PiliPlusTheme { PiliPlusApp(graph, preferences, incoming.value) { incoming.value = null } }
                     }
                 }
-                fun awaitText(text: String) = compose.onNodeWithText(text).also { node ->
-                    compose.waitUntil(10_000) { node.isDisplayed() }
-                }
                 val open = compose.onNodeWithContentDescription("浏览器打开")
                 awaitText("专栏正文88")
                 open.performClick()
@@ -134,10 +205,6 @@ class ArticleCollectionNavigationTest {
                 }
                 awaitText("about:blank")
                 compose.onNodeWithTag("page-frame-title").assertDoesNotExist()
-                fun menu(action: String) {
-                    compose.onNodeWithContentDescription("显示菜单").performClick()
-                    awaitText(action).performClick()
-                }
                 val clipboard = checkNotNull(compose.activity.getSystemService(ClipboardManager::class.java))
                 fun copied() = compose.runOnIdle { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }
                 try {
@@ -148,11 +215,7 @@ class ArticleCollectionNavigationTest {
 
                     // Supply a local document to the actual WebView without loading a remote site.
                     val url = "https://example.invalid/article/88"
-                    onView(isAssignableFrom(WebView::class.java)).check { view, error ->
-                        if (error != null) throw error
-                        (view as WebView).loadDataWithBaseURL(url, "<title>本地文章</title>", "text/html", "UTF-8", url)
-                    }
-                    awaitText("本地文章")
+                    showDocument(url, "本地文章")
                     menu("复制链接")
                     awaitText("已复制")
                     assertEquals(url, copied())
