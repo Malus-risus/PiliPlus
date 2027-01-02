@@ -50,7 +50,6 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
-import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -88,13 +87,10 @@ fun ArticleScreen(
     val page = state.page
     val url = id?.let { articleUrl(page?.resolvedId ?: it, page?.resolvedType ?: type) }
     val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
-    val portraitReplies = rememberLazyListState()
-    val landscapeReplies = rememberLazyListState()
-    val listState = if (portrait) portraitReplies else landscapeReplies
-    val bodyScroll = rememberScrollState()
-    val scope = rememberCoroutineScope()
-    var titleAboveBody by remember(page?.title, portrait) { mutableStateOf(false) }
-    var bodyTop by remember { mutableFloatStateOf(0f) }
+    val jumpToComments = "viewComment" in args || "rootRpId" in args || "comment_root_id" in args
+    val headerState = rememberLazyListState(if (portrait && jumpToComments) 1 else 0)
+    val listState = key(portrait) { rememberLazyListState() }
+    var titleHidden by remember(page?.title, portrait) { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var showRatio by rememberSaveable { mutableStateOf(false) }
     var ratio by rememberSaveable { mutableFloatStateOf(preferences.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)) }
@@ -107,13 +103,9 @@ fun ArticleScreen(
     LaunchedEffect(state.notice) {
         state.notice?.let { feedback.showNotice(it); vm?.clearNotice() }
     }
-    val jumpToComments = "viewComment" in args || "rootRpId" in args || "comment_root_id" in args
-    var openedAtComments by rememberSaveable(id, type) { mutableStateOf(false) }
-    LaunchedEffect(page?.commentId, portrait, jumpToComments) {
-        if (page != null && portrait && jumpToComments && !openedAtComments) {
-            listState.requestScrollToItem(1)
-            openedAtComments = true
-        }
+    LaunchedEffect(portrait) {
+        // Flutter clears the comment center when the two panes separate.
+        if (!portrait) headerState.requestScrollToItem(0)
     }
 
     Scaffold(
@@ -121,8 +113,10 @@ fun ArticleScreen(
             TopAppBar(
                 expandedHeight = 56.dp,
                 title = {
-                    val show = titleAboveBody || portrait && listState.firstVisibleItemIndex > 0
-                    if (show) page?.title?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    val show = titleHidden || portrait && headerState.firstVisibleItemIndex > 0
+                    if (show && page != null && !page.usesOps) {
+                        page.title?.let { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
                 actions = {
@@ -172,7 +166,10 @@ fun ArticleScreen(
                             ArticleStatButton("收藏", if (stats.favorite?.status == true) Icons.Filled.Star else Icons.Outlined.StarBorder,
                                 stats.favorite, Modifier.weight(1f), !state.favoritePending) { vm?.toggleFavorite() }
                             ArticleStatButton("评论", Icons.Outlined.ChatBubbleOutline, stats.comment, Modifier.weight(1f)) {
-                                if (portrait) scope.launch { listState.scrollToItem(1) }
+                                if (portrait) {
+                                    headerState.requestScrollToItem(1)
+                                    listState.requestScrollToItem(0)
+                                }
                             }
                             ArticleStatButton("点赞", if (stats.like?.status == true) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
                                 stats.like, Modifier.weight(1f), !state.likePending) { vm?.toggleLike() }
@@ -182,8 +179,7 @@ fun ArticleScreen(
             }
         },
     ) { padding ->
-        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
-            .onGloballyPositioned { bodyTop = it.boundsInWindow().top }) {
+        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             if (page == null) {
                 val error = state.error
                 if (error == null) CircularProgressIndicator(Modifier.align(Alignment.Center))
@@ -200,7 +196,7 @@ fun ArticleScreen(
                 }
                 val body: @Composable () -> Unit = {
                     CompositionLocalProvider(LocalArticleImageQuality provides preferences.int("defaultPicQa", 10)) {
-                        ArticleBody(page, onTitlePosition = { titleAboveBody = it <= bodyTop }, openLink = openLink,
+                        ArticleBody(page, onTitleHidden = { titleHidden = it }, openLink = openLink,
                             openImage = { images, index -> preview = images to index }, navigate = navigate)
                     }
                 }
@@ -213,14 +209,16 @@ fun ArticleScreen(
                         listState = listState, searchSettings = settings, searchFeedback = feedback,
                         replyPreamble = if (portrait) ({
                             body()
-                            HorizontalDivider(thickness = 8.dp, color = MaterialTheme.colorScheme.outline.copy(alpha = .05f))
+                            HorizontalDivider(Modifier.padding(vertical = 4.dp), thickness = 8.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = .05f))
                         }) else null,
+                        replyHeaderState = headerState.takeIf { portrait },
                         locateMainReply = true,
                     )
                 }
                 if (portrait) replies(Modifier.fillMaxSize().padding(horizontal = sidePadding))
                 else Row(Modifier.fillMaxSize().padding(horizontal = sidePadding / 4)) {
-                    Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(bodyScroll)) { body() }
+                    Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(rememberScrollState())) { body() }
                     replies(Modifier.weight(1f - ratio).fillMaxHeight())
                 }
             }
@@ -278,10 +276,13 @@ internal fun articleReplyArgs(args: Map<String, String>, page: BrowseArticlePage
     put("enterUri", articleUrl(page.resolvedId, page.resolvedType))
 }
 
+private val BrowseArticlePage.usesOps get() =
+    opus?.paragraphs == null && read?.paragraphs == null && opus?.blocked == null && read?.content != null && read.type == 3
+
 @Composable
 private fun ArticleBody(
     page: BrowseArticlePage,
-    onTitlePosition: (Float) -> Unit,
+    onTitleHidden: (Boolean) -> Unit,
     openLink: (String) -> Unit,
     openImage: (List<String>, Int) -> Unit,
     navigate: (String, Map<String, String>) -> Unit,
@@ -291,15 +292,15 @@ private fun ArticleBody(
     val read = page.read
     val openVote: (Long) -> Unit = { navigate("vote", articleVoteArgs(it)) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-        if (paragraphs == null && blocked == null && read?.content != null && read.type == 3) {
-            ArticleOpsContent(read.ops,
+        if (page.usesOps) {
+            ArticleOpsContent(read?.ops,
                 openArticle = { navigate("article", mapOf("id" to it, "type" to "read")) },
                 openVideo = { openLink("https://www.bilibili.com/video/$it") }, openVote = openVote)
         } else {
             ArticleOpusTop(page.opus?.topPics, openImage)
             page.title?.let { title ->
                 SelectionContainer {
-                    Text(title, Modifier.onGloballyPositioned { onTitlePosition(it.boundsInWindow().bottom) },
+                    Text(title, Modifier.onGloballyPositioned { onTitleHidden(it.boundsInWindow().isEmpty) },
                         fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 }
             }

@@ -229,7 +229,7 @@ fun BrowseScreen(
     replyPreamble: (@Composable () -> Unit)? = null,
     locateMainReply: Boolean = videoReplies,
     model: BrowseViewModel? = null,
-    dynamicHeader: LazyListState? = null,
+    replyHeaderState: LazyListState? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -405,7 +405,6 @@ fun BrowseScreen(
         onOpenVideoThread?.invoke(target) ?: navigate("replyDetail", target)
     }
     val articleReplies = mainReplies && locateMainReply && !videoReplies
-    val hasReplyPreamble = mainReplies && replyPreamble != null && dynamicHeader == null
     val rootTarget = if (mainReplies && locateMainReply) args["rootRpId"] ?: args["comment_root_id"] else null
     val childTarget = args["secondRpId"] ?: args["comment_secondary_id"] ?: args["anchor"]
     val pageActive = LocalBrowsePageActive.current
@@ -430,8 +429,7 @@ fun BrowseScreen(
     var parentTarget by remember(vm, state.showThread) { mutableStateOf<String?>(null) }
     val replyHighlight = if (detail || rootTarget != null && childTarget == null) {
         replyHighlight(if (mainReplies) rootTarget else childTarget.takeIf { thread }, vm, state, listState,
-            hasSortHeader = thread || mainReplies, main = mainReplies, parentTarget = parentTarget,
-            preambleItems = if (hasReplyPreamble) 1 else 0) { parentTarget = null }
+            hasSortHeader = thread || mainReplies, main = mainReplies, parentTarget = parentTarget) { parentTarget = null }
     } else null
     if (vm.opensPosts && pageActive) {
         DisposableEffect(vm) { onDispose { vm.cancelOpen() } }
@@ -571,7 +569,8 @@ fun BrowseScreen(
                         text = { Text("参与话题") },
                     )
                 } else if (mainReplies && "sendReply" in vm.capabilities) {
-                    val slide by animateFloatAsState(if (listState.lastScrolledForward) 1f else 0f,
+                    val scroll = replyHeaderState?.takeIf { it.firstVisibleItemIndex == 0 } ?: listState
+                    val slide by animateFloatAsState(if (scroll.lastScrolledForward) 1f else 0f,
                         tween(100), label = "reply")
                     FloatingActionButton(onClick = { vm.openReplyEditor(null) },
                         modifier = Modifier.graphicsLayer { translationY = size.height * slide }) {
@@ -605,7 +604,7 @@ fun BrowseScreen(
                         showTopBar = false, showRouteLinks = false, showRefreshControl = false,
                         listState = listState, searchSettings = searchSettings, searchFeedback = searchFeedback,
                         sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
-                        locateMainReply = true, model = detailReplies, dynamicHeader = postScroll.takeIf { portrait })
+                        locateMainReply = true, model = detailReplies, replyHeaderState = postScroll.takeIf { portrait })
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val sidePadding = (maxWidth / 2 - smallCardWidth.dp).coerceAtLeast(0.dp)
@@ -640,7 +639,7 @@ fun BrowseScreen(
                             }
                         }
                     } else {
-                        val list: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
+                        val rows: @Composable (Modifier) -> Unit = { listModifier -> LazyColumn(
                             modifier = listModifier.nestedScroll(scrollConnection),
                             state = listState,
                             contentPadding = PaddingValues(if (replies || normalized == "whisper") 0.dp else 12.dp),
@@ -649,7 +648,6 @@ fun BrowseScreen(
                             if (normalized == "whisper") item(key = "inbox-feeds") {
                                 InboxFeeds(state.feedUnread, vm, navigate)
                             }
-                            if (hasReplyPreamble) item(key = "reply-preamble") { replyPreamble?.invoke() }
                             state.header?.let { header ->
                                 if (weekly) {
                                     if (!state.loading && state.error == null && header.raw.obj("config").isNotEmpty()) {
@@ -800,27 +798,30 @@ fun BrowseScreen(
                                 }
                             }
                         } }
+                        val list: @Composable (Modifier) -> Unit = { pane ->
+                            if (replyHeaderState != null && replyPreamble != null) {
+                                // The body must collapse even when there are too few replies to scroll.
+                                val collapse = remember(replyHeaderState) {
+                                    object : NestedScrollConnection {
+                                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                            if (available.y >= 0) return Offset.Zero
+                                            return Offset(0f, -replyHeaderState.dispatchRawDelta(-available.y))
+                                        }
+                                    }
+                                }
+                                LazyColumn(pane.fillMaxSize(), state = replyHeaderState) {
+                                    item(key = "post") { replyPreamble() }
+                                    item(key = "comments") { rows(Modifier.fillParentMaxSize().nestedScroll(collapse)) }
+                                }
+                            } else rows(pane)
+                        }
                         val dynamicComments = mainReplies && model != null
                         if (weekly || normalized == "whisper" || dynamicComments ||
-                            replies && !state.showThread && !(articleReplies && hasReplyPreamble)) {
+                            replies && !state.showThread && replyPreamble == null) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
                                 onRefresh = { if (!dynamicComments || !state.loading && !state.loadingMore) vm.refresh() },
                                 modifier = Modifier.weight(1f)) {
-                                if (dynamicHeader != null && replyPreamble != null) {
-                                    // The post collapses independently even when replies cannot scroll.
-                                    val collapse = remember(dynamicHeader) {
-                                        object : NestedScrollConnection {
-                                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                                if (available.y >= 0) return Offset.Zero
-                                                return Offset(0f, -dynamicHeader.dispatchRawDelta(-available.y))
-                                            }
-                                        }
-                                    }
-                                    LazyColumn(Modifier.fillMaxSize(), state = dynamicHeader) {
-                                        item(key = "post") { replyPreamble() }
-                                        item(key = "comments") { list(Modifier.fillParentMaxSize().nestedScroll(collapse)) }
-                                    }
-                                } else list(Modifier.fillMaxSize())
+                                list(Modifier.fillMaxSize())
                             }
                         } else list(Modifier.weight(1f))
                     }
@@ -945,7 +946,7 @@ private fun ReplySheetHeader(title: String, modifier: Modifier = Modifier, dismi
 @Composable
 private fun replyHighlight(
     initial: String?, vm: BrowseViewModel, state: BrowseState, list: LazyListState, hasSortHeader: Boolean, main: Boolean,
-    parentTarget: String?, preambleItems: Int, onParentShown: () -> Unit,
+    parentTarget: String?, onParentShown: () -> Unit,
 ): Pair<Long, Color>? {
     val target = (parentTarget ?: initial)
         ?.toLongOrNull()?.takeIf { it > 0 } ?: return null
@@ -959,7 +960,7 @@ private fun replyHighlight(
             it.kind == BrowseKind.Reply && it.id.toLongOrNull() == target && (main || it.arguments["root"]?.toLongOrNull() != target)
         }
     }
-    val position = preambleItems + index + (if (state.header != null) 1 else 0) + (if (hasSortHeader) 1 else 0)
+    val position = index + (if (state.header != null) 1 else 0) + (if (hasSortHeader) 1 else 0)
     LaunchedEffect(list, vm, parentTarget, position, state.loading, state.error) {
         if (index < 0) {
             if (parentTarget != null) onParentShown()

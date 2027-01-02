@@ -3,6 +3,7 @@ package com.example.piliplus
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
+import android.content.res.Configuration
 import android.net.Uri
 import android.util.Log
 import android.view.KeyEvent
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -72,9 +74,11 @@ import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AppPreferences
 import com.example.piliplus.core.data.grpcFrame
+import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.browse.ArticleScreen
 import com.example.piliplus.feature.browse.BrowseAction
 import com.example.piliplus.feature.browse.BrowseActionResult
 import com.example.piliplus.feature.browse.BrowseDataSource
@@ -87,6 +91,7 @@ import com.example.piliplus.feature.browse.BrowseScreen
 import com.example.piliplus.feature.browse.BrowseSection
 import com.example.piliplus.feature.browse.CreateFavScreen
 import com.example.piliplus.feature.browse.DynamicFeedFilters
+import com.example.piliplus.feature.browse.DynamicPublications
 import com.example.piliplus.feature.browse.LocalBrowsePageActive
 import com.example.piliplus.feature.browse.MemberSearchScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
@@ -475,6 +480,128 @@ class BrowseNavigationTest {
         })
 
     private fun detailList() = compose.onNode(hasScrollToIndexAction() and !hasAnyAncestor(hasScrollToIndexAction()))
+
+    private val articleOrientation = mutableStateOf(Configuration.ORIENTATION_PORTRAIT)
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun withArticle(
+        args: Map<String, String>, paragraphs: Int = 1, replies: () -> BrowsePage,
+        verify: (StateRestorationTester) -> Unit,
+    ) = runBlocking {
+        val content = (1..paragraphs).joinToString(",") {
+            """{"para_type":1,"text":{"nodes":[{"word":{"words":"专栏正文 $it"}}]}}"""
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = when (request.url.encodedPath) {
+                BiliEndpoints.userInfo -> """{"code":0,"data":{"wbi_img":{
+                    "img_url":"https://example.invalid/0123456789abcdef0123456789abcdef.png",
+                    "sub_url":"https://example.invalid/fedcba9876543210fedcba9876543210.png"}}}"""
+                BiliEndpoints.opusDetail -> """{"code":0,"data":{"item":{
+                    "id_str":"88","basic":{"comment_id_str":"123","comment_type":12},"modules":[
+                    {"module_type":"MODULE_TYPE_TITLE","module_title":{"text":"专栏标题"}},
+                    {"module_type":"MODULE_TYPE_AUTHOR","module_author":{"name":"专栏作者"}},
+                    {"module_type":"MODULE_TYPE_CONTENT","module_content":{"paragraphs":[$content]}},
+                    {"module_type":"MODULE_TYPE_STAT","module_stat":{"comment":{"count":7}}}
+                ]}}}"""
+                else -> error("Unexpected article request")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(body.toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            val key = graph.sessions.guestMainKey
+            val page = graph.replyRepository(key)
+            val publications = DynamicPublications(page, graph.settings.preferences, null) { true }
+            val source = object : BrowseDataSource {
+                override suspend fun load(request: BrowseRequest) = replies()
+            }
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent {
+                val config = Configuration(LocalConfiguration.current).apply { orientation = articleOrientation.value }
+                CompositionLocalProvider(LocalConfiguration provides config) {
+                    MaterialTheme {
+                        ArticleScreen(page, graph.api, mapOf("id" to "88", "type" to "opus") + args, source,
+                            key, graph.settings, rememberRootFeedbackState(), null, historyApi = { null },
+                            navigate = { route, params -> destinations += route to params }, onBack = {},
+                            shareToMessage = { _, _ -> error("Unexpected share") }, publications = publications)
+                    }
+                }
+            }
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasContentDescription("评论") and hasText("7")).fetchSemanticsNodes().isNotEmpty()
+            }
+            verify(restoration)
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun articleCommentEntryStaysAtTheHeaderAcrossRetryEmptyAndShortReplies() {
+        var loads = 0
+        withArticle(mapOf("viewComment" to "false"), replies = {
+            when (++loads) {
+                1 -> error("专栏评论加载失败")
+                2 -> BrowsePage(emptyList())
+                else -> BrowsePage(listOf(BrowseItem("45", "读者", content = "一条留言", kind = BrowseKind.Reply)))
+            }
+        }) { restoration ->
+            val author = compose.onNodeWithText("专栏作者")
+            val barTitle = compose.onNode(hasText("专栏标题") and !hasAnyAncestor(hasScrollToIndexAction()))
+            fun atComments(text: String) {
+                author.assertIsNotDisplayed()
+                barTitle.assertIsDisplayed()
+                compose.onNodeWithText(text).assertIsDisplayed()
+            }
+            atComments("专栏评论加载失败")
+            compose.onNodeWithText("重试").performClick()
+            atComments("还没有评论")
+            compose.onNodeWithText("刷新").performClick()
+            atComments("一条留言")
+            detailList().performScrollToIndex(0)
+            author.assertIsDisplayed()
+            barTitle.assertDoesNotExist()
+            restoration.emulateSavedInstanceStateRestore()
+            author.assertIsDisplayed()
+            compose.onNodeWithContentDescription("评论").performClick()
+            atComments("一条留言")
+            compose.runOnIdle { assertEquals(3, loads) }
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun articleCommentButtonCollapsesLongContentAndLandscapeClearsTheCenter() {
+        withArticle(emptyMap(), paragraphs = 80, replies = { BrowsePage(emptyList()) }) {
+            val body = compose.onNodeWithText("专栏正文 1")
+            val comments = compose.onNodeWithContentDescription("评论")
+            body.assertIsDisplayed()
+            comments.performClick()
+            body.assertIsNotDisplayed()
+            compose.onNodeWithText("还没有评论").assertIsDisplayed()
+            compose.runOnIdle { articleOrientation.value = Configuration.ORIENTATION_LANDSCAPE }
+            comments.performClick()
+            body.assertIsDisplayed()
+            compose.onNodeWithText("还没有评论").assertIsDisplayed()
+            compose.runOnIdle { articleOrientation.value = Configuration.ORIENTATION_PORTRAIT }
+            body.assertIsDisplayed()
+            compose.onNodeWithText("还没有评论").assertIsNotDisplayed()
+        }
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    @Test fun articleRootAnchorAndCommentButtonUseSeparateScrollPositions() {
+        withArticle(mapOf("rootRpId" to "26"), replies = {
+            BrowsePage(List(40) {
+                BrowseItem((it + 1).toString(), "读者", content = "专栏留言 $it", kind = BrowseKind.Reply)
+            }, totalResults = 40)
+        }) {
+            compose.onNodeWithText("专栏留言 25").assertIsDisplayed()
+            compose.onNodeWithText("专栏作者").assertIsNotDisplayed()
+            compose.onNodeWithContentDescription("评论").performClick()
+            compose.onNodeWithText("专栏留言 0").assertIsDisplayed()
+            compose.onNodeWithText("专栏作者").assertIsNotDisplayed()
+            compose.runOnIdle { assertTrue(destinations.isEmpty()) }
+        }
+    }
 
     @OptIn(ExperimentalTestApi::class)
     @Test fun dynamicCommentEntryKeepsThePostCollapsedThroughErrorEmptyAndShortPages() {
