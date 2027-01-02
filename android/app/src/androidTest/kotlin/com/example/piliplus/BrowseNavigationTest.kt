@@ -527,8 +527,12 @@ class BrowseNavigationTest {
         compose.runOnIdle { assertTrue(calls.isEmpty()) }
         compose.onNodeWithText("赞").performClick()
         compose.onNodeWithText("读者0").performClick()
-        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("读者0")) and
-            !hasAnyDescendant(hasScrollToIndexAction())).performScrollToIndex(49)
+        val likes = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("读者", substring = true)) and
+            !hasAnyDescendant(hasScrollToIndexAction()))
+        likes.performScrollToIndex(49)
+        compose.runOnIdle { assertEquals(listOf(false to 1, false to 2), calls) }
+        // The appended row can still be outside the lazy list's composed viewport.
+        likes.performScrollToIndex(50)
         compose.onNodeWithText("最后一位").performScrollTo().assertIsDisplayed()
         compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false) and hasText("转发")).performClick()
         compose.onNodeWithText("转发读取失败").performScrollTo().assertIsDisplayed()
