@@ -1,0 +1,397 @@
+name: Compose Android
+
+on:
+  workflow_call:
+    inputs:
+      emulator:
+        type: boolean
+        default: true
+  push:
+    branches: ["main", "dev", "compose/**"]
+    paths:
+      - "android/**"
+      - ".github/workflows/compose-android.yml"
+      - ".github/workflows/build.yml"
+      - "docs/compose-migration/**"
+      - "AGENTS.md"
+  pull_request:
+    paths:
+      - "android/**"
+      - ".github/workflows/compose-android.yml"
+      - ".github/workflows/build.yml"
+      - "docs/compose-migration/**"
+      - "AGENTS.md"
+  workflow_dispatch:
+    inputs:
+      emulator:
+        description: "Also run Android emulator instrumentation tests"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # Only a same-repository push and its PR should compete for the same branch.
+  group: compose-${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && 'manual' || github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_VERSION: "9.8.1"
+  APK_BUILD_JVM_ARGS: "-Xmx6g -Dfile.encoding=UTF-8"
+
+jobs:
+  verify:
+    name: Build, unit tests and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      build_time: ${{ steps.build_info.outputs.build_time }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - &record_checkout
+        name: Record and verify checked-out commit
+        id: checkout_info
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          # A shallow checkout hides parents from git log, but the commit object retains them.
+          parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p' | paste -sd ' ' -)
+          printf '%s\n' "$sha" > android/checkout-sha.txt
+          {
+            printf 'Checked-out commit: `%s`\n' "$sha"
+            printf 'Parents: `%s`\n' "$parents"
+            printf 'Run %s, attempt %s, job %s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB"
+          } | tee android/checkout-details.txt
+          cat android/checkout-details.txt >> "$GITHUB_STEP_SUMMARY"
+          test "$sha" = "$GITHUB_SHA"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # The PR event can report the merge base instead of the target branch tip.
+            target=$(git ls-remote --exit-code --refs origin "refs/heads/$GITHUB_BASE_REF")
+            base=$(cut -f1 <<< "$target")
+            printf 'Target %s: %s, PR head: %s\n' "$GITHUB_BASE_REF" "$base" "$PR_HEAD" | tee -a android/checkout-details.txt "$GITHUB_STEP_SUMMARY"
+            if [[ "$parents" != "$base $PR_HEAD" ]]; then
+              echo '::error::Merge parents differ from the live target and PR head. Verify a fresh merge before accepting results.'
+              exit 1
+            fi
+            echo "target=$base" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@4c125117fe7c5aed11272ec4213f602f012f89f2 # v5
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          # Share cacheable assembly tasks with the two pre-boot builds. JVM, lintDebug
+          # and connected checks run with --no-build-cache and always produce fresh reports.
+          # Seed the PR's own cache even when its duplicate push run is cancelled.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools platforms;android-37.2 build-tools;37.0.0"
+          log-accepted-android-sdk-licenses: false
+      - name: Record runner memory and build time
+        id: build_info
+        run: |
+          free -h
+          # One timestamp for About, logs and archives across every Gradle invocation.
+          epoch=$(date +%s)
+          echo "PILI_BUILD_TIME=$epoch" >> "$GITHUB_ENV"
+          echo "build_time=$epoch" >> "$GITHUB_OUTPUT"
+      # Compile with caching before the uncached checks make the same tasks up-to-date.
+      # Keep packaging in a separate process to avoid sharing the test and lint heap.
+      - name: Assemble debug APK
+        id: debug_apk
+        timeout-minutes: 25
+        run: >-
+          gradle --no-daemon --build-cache -p android --stacktrace --no-parallel --max-workers=2
+          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:assembleDebug
+      - name: Run JVM tests and lint
+        id: checks
+        if: ${{ !cancelled() && steps.debug_apk.outcome != 'skipped' }}
+        # Collect fresh results from independent modules even when one check fails.
+        run: gradle --no-daemon --no-build-cache -p android --stacktrace --continue testDebugUnitTest lintDebug
+      - name: Require JVM test and lint XML reports
+        if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          import xml.etree.ElementTree as ET
+
+          modules = (
+              'app', 'core/network', 'core/data', 'core/designsystem',
+              'feature/account', 'feature/settings', 'feature/browse',
+              'feature/player', 'feature/download', 'feature/tools',
+          )
+          def check_lint(build):
+              lint_report = build / 'reports/lint-results-debug.xml'
+              lint = ET.parse(lint_report).getroot()
+              if lint.tag != 'issues' or any(
+                  issue.get('severity', '').lower() in ('error', 'fatal') for issue in lint.iter('issue')
+              ):
+                  raise ValueError(f'{lint_report}: expected a lint report without Error/Fatal issues')
+              return 'passed'
+
+          def check_jvm(build):
+              reports = sorted((build / 'test-results/testDebugUnitTest').glob('TEST-*.xml'))
+              # Account currently has instrumentation tests only.
+              if not reports:
+                  if build == Path('android/feature/account/build'):
+                      return 'instrumentation only'
+                  raise FileNotFoundError(f'{build}: missing JVM test XML')
+              seen = set()
+              for report in reports:
+                  suite = ET.parse(report).getroot()
+                  cases = suite.findall('testcase')
+                  if suite.tag != 'testsuite' or not cases or suite.get('tests') != str(len(cases)):
+                      raise ValueError(f'{report}: expected a nonempty JVM suite with matching test count')
+                  for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
+                      if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
+                          raise ValueError(f'{report}: expected zero {field} in declaration and cases')
+                  for case in cases:
+                      key = (case.get('classname'), case.get('name'))
+                      if not all(key) or key in seen:
+                          raise ValueError(f'{report}: missing or duplicate JVM test identity {key}')
+                      seen.add(key)
+              return f'{len(seen)} tests passed in {len(reports)} suites'
+
+          problems = []
+          summary = ['| Module | JVM XML | Lint XML |', '| --- | --- | --- |']
+          for module in modules:
+              row = [module]
+              for check in (check_jvm, check_lint):
+                  try:
+                      row.append(check(Path('android', module, 'build')))
+                  except (OSError, ET.ParseError, ValueError) as error:
+                      problems.append(str(error))
+                      row.append('missing' if isinstance(error, FileNotFoundError) else 'failed')
+              summary.append('| ' + ' | '.join(row) + ' |')
+          print(*summary, sep='\n')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              print(*summary, sep='\n', file=output)
+          if problems:
+              raise SystemExit('\n'.join(problems))
+      - name: Upload installable debug APK
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: PiliPlus-Compose-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+      - name: Assemble unsigned release APK
+        timeout-minutes: 30
+        run: >-
+          gradle --no-daemon -p android --stacktrace --no-parallel --max-workers=2
+          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:assembleRelease
+      - name: Upload optimized release APK
+        if: success()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: PiliPlus-Compose-release-unsigned
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+      - &recheck_target
+        name: Check for a target branch update during the job
+        if: ${{ !cancelled() && steps.checkout_info.outputs.target != '' }}
+        env:
+          START_TIP: ${{ steps.checkout_info.outputs.target }}
+        run: |
+          target=$(git ls-remote --exit-code --refs origin "refs/heads/$GITHUB_BASE_REF")
+          tip=$(cut -f1 <<< "$target")
+          printf 'Final target %s: %s\n' "$GITHUB_BASE_REF" "$tip" | tee -a android/checkout-details.txt "$GITHUB_STEP_SUMMARY"
+          if [[ "$tip" != "$START_TIP" ]]; then
+            echo '::error::Target changed during the job. Discard this run and verify a fresh merge.'
+            exit 1
+          fi
+      - name: Upload verification reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compose-verification-reports
+          path: |
+            android/checkout-sha.txt
+            android/checkout-details.txt
+            android/**/build/reports/
+            android/**/build/test-results/
+          if-no-files-found: warn
+
+  emulator:
+    name: Android ${{ matrix.api }} smoke tests
+    needs: verify
+    env:
+      PILI_BUILD_TIME: ${{ needs.verify.outputs.build_time }}
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || inputs.emulator
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, "37.2"]
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *record_checkout
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@4c125117fe7c5aed11272ec4213f602f012f89f2 # v5
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+          # Both matrix jobs can reuse the cache saved by verify on this ref.
+          cache-read-only: true
+      - name: Set up Android SDK and emulator
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: "platform-tools emulator platforms;android-37.2 build-tools;37.0.0"
+          log-accepted-android-sdk-licenses: false
+      - name: Build app and instrumentation APKs before boot
+        timeout-minutes: 20
+        run: >-
+          gradle --no-daemon --build-cache -p android --stacktrace --no-parallel --max-workers=2
+          "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS"
+          :app:assembleDebug :app:assembleDebugAndroidTest :feature:account:assembleDebugAndroidTest
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run emulator tests
+        id: instrumentation
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          # The runner starts a new shell per line. Keep both exit codes in one shell so a
+          # connected assertion failure still yields independent restart evidence.
+          script: >-
+            connected=0;
+            gradle --no-daemon --no-build-cache -p android --stacktrace --continue --no-parallel --max-workers=2
+            "-Dorg.gradle.jvmargs=$APK_BUILD_JVM_ARGS" :app:connectedDebugAndroidTest :feature:account:connectedDebugAndroidTest
+            || connected=$?;
+            restart=0;
+            bash android/ci/verify-offline-restart.sh || restart=$?;
+            echo "Connected exit $connected, restart exit $restart";
+            test "$connected" -eq 0 && test "$restart" -eq 0
+      - name: Check both instrumentation reports and all restart pairs
+        if: ${{ !cancelled() && steps.instrumentation.outcome != 'skipped' }}
+        shell: python
+        run: |
+          from pathlib import Path
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          problems = []
+          summary = []
+          failures = []
+
+          def test_locations(suite, trace):
+              frames = re.findall(r'\(([\w.]+\.(?:kt|java):\d+)\)', trace)
+              return list(dict.fromkeys(f for f in frames if f.startswith(suite + '.')))[:3]
+
+          assert test_locations('NoticeTest', 'at wait(Rule.kt:10) at check(NoticeTest.kt:83)') == ['NoticeTest.kt:83']
+          for module in ('app', 'feature/account'):
+              results = Path('android', module, 'build/outputs/androidTest-results/connected/debug')
+              exit_file = results / 'test-result-exit-code.txt'
+              exit_code = exit_file.read_text().strip() if exit_file.is_file() else 'missing'
+              if exit_code != '0':
+                  problems.append(f'{module}: instrumentation exit code {exit_code!r}, expected 0')
+                  summary.append(f'- {module} instrumentation exit code {exit_code!r}')
+              seen = set()
+              passed = 0
+              for report in sorted(results.glob('TEST-*.xml')):
+                  try:
+                      root = ET.parse(report).getroot()
+                  except (OSError, ET.ParseError) as error:
+                      problems.append(f'{report}: {error}')
+                      continue
+                  suites = root.findall('testsuite')
+                  if root.tag != 'testsuites' or not suites:
+                      problems.append(f'{report}: missing device test suites')
+                  for suite in (root, *suites):
+                      name = suite.get('name', suite.tag)
+                      cases = suite.findall('testsuite/testcase' if suite is root else 'testcase')
+                      if not cases or suite.get('tests') != str(len(cases)):
+                          problems.append(f'{report}: {name} declares {suite.get("tests")} tests, found {len(cases)}')
+                      for field, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped')):
+                          if suite.get(field) != '0' or suite.find(f'.//{tag}') is not None:
+                              problems.append(f'{report}: {name} must have zero {field} in declaration and cases')
+                  for case in root.findall('testsuite/testcase'):
+                      key = (case.get('classname'), case.get('name'))
+                      if not all(key) or key in seen:
+                          problems.append(f'{report}: missing or duplicate device test identity {key}')
+                          continue
+                      seen.add(key)
+                      issue = next((child for child in case if child.tag in ('failure', 'error', 'skipped')), None)
+                      if issue is None:
+                          passed += 1
+                      else:
+                          problems.append(f'{report}: {key} did not pass')
+                          # Limit the summary to identifiers and locations. Exception text can include request data.
+                          suite = key[0].rsplit('.', 1)[-1]
+                          label = re.sub(r'[^\w.$-]', '_', f'{suite}.{key[1]}')[:200]
+                          locations = test_locations(suite, issue.text or '')
+                          where = ' at ' + ', '.join(locations) if locations else ''
+                          failures.append(f'- {module} {issue.tag} `{label}`{where}')
+              print(f'{module}: {len(seen)} cases reported')
+              summary.append(f'- {module} passed {passed} of {len(seen)} reported tests' if seen else f'- {module} has no results')
+              if not seen:
+                  problems.append(f'{module}: missing or empty device test results')
+
+          summary.extend(failures[:20])
+          if len(failures) > 20:
+              summary.append(f'- See the XML reports for {len(failures) - 20} additional cases.')
+          status = Path('android/app/build/outputs/offline-restart/status.txt')
+          pairs = status.read_text().splitlines() if status.is_file() else []
+          print(f'Restarts: {len(pairs)} pairs reported')
+          expected = {'cache', 'multipart', 'multipart_cancel', 'reset', 'restore',
+                      'profile_reset', 'queue_complete', 'queue_remove', 'video_history'}
+          reported = {line.partition(' ')[0] for line in pairs}
+          if len(pairs) != len(expected) or reported != expected:
+              problems.append(f'Restart pairs missing {expected - reported}, unexpected {reported - expected} or duplicated')
+          passed_pairs = set()
+          for line in pairs:
+              name = line.partition(' ')[0]
+              phases = re.fullmatch(r'\w+ \S+ (write=(?:passed|failed|not-run) read=(?:passed|failed|not-run))', line)
+              if phases and phases[1] == 'write=passed read=passed':
+                  passed_pairs.add(name)
+              else:
+                  problems.append(line)
+                  if name in expected and phases:
+                      summary.append(f'- {name} {phases[1]}')
+          summary.append(f'- Restart pairs passed {len(expected & passed_pairs)} of {len(expected)}')
+          if expected - passed_pairs:
+              summary.append('- Failed or missing pairs include ' + ', '.join(sorted(expected - passed_pairs)))
+          if problems:
+              summary.append('- Report validation failed. See the instrumentation report check for details.')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as output:
+              print(*summary, sep='\n', file=output)
+          if problems:
+              raise SystemExit('\n'.join(problems))
+      - *recheck_target
+      - name: Upload emulator reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: compose-emulator-api-${{ matrix.api }}
+          path: |
+            android/checkout-sha.txt
+            android/checkout-details.txt
+            android/app/build/reports/androidTests/
+            android/app/build/outputs/androidTest-results/
+            android/app/build/outputs/offline-restart/
+            android/feature/account/build/reports/androidTests/
+            android/feature/account/build/outputs/androidTest-results/
+          if-no-files-found: warn
