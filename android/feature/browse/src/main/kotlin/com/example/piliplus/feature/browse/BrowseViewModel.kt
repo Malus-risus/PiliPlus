@@ -738,9 +738,12 @@ open class BrowseViewModel(
         }
     }
 
-    // Likes and reposts can finish in either order on the same row, even with duplicate post IDs.
+    // A completed action can replace a row's stats while another request for that row is pending.
+    private fun BrowseItem.sameDynamicRow(other: BrowseItem) =
+        rowId != null && rowId == other.rowId && id == other.id
+
     private fun BrowseState.withDynamicStat(item: BrowseItem, key: String): BrowseState {
-        val index = items.indexOfFirst { item.rowId != null && it.rowId == item.rowId && it.id == item.id }
+        val index = items.indexOfFirst { it.sameDynamicRow(item) }
         if (index < 0) return this
         return copy(items = items.toMutableList().apply { this[index] = this[index].updateDynamicStat(key) })
     }
@@ -1071,7 +1074,9 @@ open class BrowseViewModel(
                 if (deleteDynamic && item != null) {
                     // The feed removes the tapped row. Member pages also remove other copies of the same post.
                     mutableState.update { old ->
-                        old.copy(items = old.items.filterNot { if (route == "memberDynamics") it.id == item.id else it === item })
+                        old.copy(items = old.items.filterNot {
+                            if (route == "memberDynamics") it.id == item.id else it.sameDynamicRow(item)
+                        })
                     }
                 } else if (item != null && (name == "removeFavorite" || name == "deleteSystemNotice" || unblock || removeRow)) {
                     discardItems(setOf(item))

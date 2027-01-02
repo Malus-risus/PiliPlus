@@ -1547,7 +1547,10 @@ class BrowseViewModelTest {
 
     @Test fun feedDeletionKeepsTheOtherIdenticalRowAndTheNextPageCursor() = runTest(dispatcher) {
         val post = BrowseItem("1", "动态", kind = BrowseKind.Dynamic, raw = JsonObject(mapOf(
-            "modules" to JsonObject(mapOf("module_author" to JsonObject(mapOf("mid" to JsonPrimitive(42)))))
+            "modules" to JsonObject(mapOf(
+                "module_author" to JsonObject(mapOf("mid" to JsonPrimitive(42))),
+                "module_stat" to JsonObject(mapOf("forward" to JsonObject(emptyMap()))),
+            ))
         )))
         val rows = listOf(post, post.copy(id = "2"), post)
         val cursor = mapOf("offset" to "next")
@@ -1558,7 +1561,10 @@ class BrowseViewModelTest {
                 assertEquals(cursor, request.cursor)
                 return BrowsePage(listOf(post.copy(id = "3")), retainDuplicates = true)
             }
-            override suspend fun perform(action: BrowseAction) = BrowseActionResult("删除成功", refresh = false)
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                delay(100)
+                return BrowseActionResult("删除成功", refresh = false)
+            }
         }
         val page = vm(source, route = "dynamic")
         runCurrent()
@@ -1566,6 +1572,9 @@ class BrowseViewModelTest {
         val posted = post.copy(title = "新动态")
         page.insertPublishedDynamic(42L, posted)
         page.perform("deleteDynamic", selected)
+        runCurrent()
+        page.reposted(selected)
+        assertEquals("1", page.state.value.items.last().raw.textAt("modules", "module_stat", "forward", "count"))
         advanceUntilIdle()
         assertEquals(listOf(posted) + rows.take(2), page.state.value.items.map { it.copy(rowId = null) })
         page.loadMore()
