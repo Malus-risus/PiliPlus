@@ -181,7 +181,10 @@ class BrowseMessageSourceTest {
         val fixture = Fixture(
             """{"code":0,"data":{"cursor":{"is_end":false,"pagination_reply":{"next_offset":"next"}},"top_replies":[{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"置顶"},"like":1,"rcount":2}],"replies":[{"rpid_str":"11","member":{"uname":"乙"},"content":{"message":"评论"},"like":0,"rcount":0}]}}""",
             """{"code":0,"data":{"page":{"count":3},"root":{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"根"}},"replies":[{"rpid_str":"12","root_str":"10","member":{"uname":"丙"},"content":{"message":"子评论"},"like":0,"rcount":0}]}}""",
-            """{"code":0,"data":{"list":{"id":7,"name":"文集"},"articles":[{"id":88,"title":"篇一","summary":"摘要","image_urls":["//i/b.jpg"]}]}}""",
+            """{"code":0,"data":{"list":{"id":7,"name":"文集"},"articles":[
+                {"id":88,"title":"篇一","summary":"摘要","image_urls":["//i/b.jpg"]},
+                {"id":89,"title":"篇二","dyn_id_str":"9007199254740993"}
+            ]}}""",
         )
         val page = fixture.source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1"), filters = mapOf("sort" to "0")))
         val detail = fixture.source.load("replyDetail", request("replyDetail", mapOf("oid" to "123", "type" to "1", "root" to "10")))
@@ -190,9 +193,14 @@ class BrowseMessageSourceTest {
         assertEquals("/x/v2/reply", sent[0].url.encodedPath); assertEquals("0", sent[0].url.queryParameter("sort"))
         assertEquals("/x/v2/reply/reply", sent[1].url.encodedPath); assertEquals("10", sent[1].url.queryParameter("root"))
         assertEquals("/x/article/list/web/articles", sent[2].url.encodedPath)
+        assertEquals("7", sent[2].url.queryParameter("id"))
         assertEquals(listOf("10", "11"), page.items.map { it.id }); assertEquals("next", page.cursor["offset"]); assertTrue(page.hasMore)
         assertEquals(listOf("10", "12"), detail.items.map { it.id }); assertEquals("10", detail.items.last().arguments["root"])
-        assertEquals("篇一", list.items.single().title); assertEquals("88", list.items.single().arguments["id"])
+        assertEquals(listOf("篇一", "篇二"), list.items.map { it.title })
+        assertEquals("https://i/b.jpg", list.items.first().cover)
+        assertEquals(listOf("article", "article"), list.items.map { it.destination })
+        assertEquals(mapOf("id" to "88", "type" to "read"), list.items.first().arguments)
+        assertEquals(mapOf("id" to "9007199254740993", "type" to "opus"), list.items.last().arguments)
     }
 
     @Test fun threadSortIsIndependentFromParentAndUsesPerPageOverrides() = runBlocking {

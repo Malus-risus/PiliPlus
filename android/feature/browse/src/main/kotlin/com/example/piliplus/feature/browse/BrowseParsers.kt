@@ -481,7 +481,9 @@ internal object BrowseParsers {
         content = plainText(firstText(item.str("content"), item.str("summary"))),
         kind = BrowseKind.Article,
         destination = "article",
-        arguments = mapOf("id" to firstText(item.str("id"), item.str("cvid"))),
+        arguments = (item["dyn_id_str"] as? JsonPrimitive)?.takeIf { it.isString }?.let {
+            mapOf("id" to it.content, "type" to "opus")
+        } ?: mapOf("id" to firstText(item.str("id"), item.str("cvid")), "type" to "read"),
         raw = item,
     )
 

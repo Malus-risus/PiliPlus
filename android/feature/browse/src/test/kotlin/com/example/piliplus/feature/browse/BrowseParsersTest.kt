@@ -66,10 +66,11 @@ class BrowseParsersTest {
 
     @Test fun searchArticleUsesFirstImageAndLiveExcludesBlockedStreamers() {
         val article = searchItem(json("""
-            {"id":3,"title":"<em>标题</em>","banner_url":"//example.org/banner","image_urls":["//example.org/article"]}
+            {"id":3,"dyn_id_str":"9007199254740993","title":"<em>标题</em>","banner_url":"//example.org/banner","image_urls":["//example.org/article"]}
         """), "article")
         assertEquals("标题", article.title)
         assertEquals("https://example.org/article", article.cover)
+        assertEquals("3", article.arguments["id"])
         assertEquals("read", article.arguments["type"])
         assertEquals("", searchItem(json("""{"id":4,"banner_url":"//example.org/banner"}"""), "article").cover)
         val live = searchResultPage(json("""
