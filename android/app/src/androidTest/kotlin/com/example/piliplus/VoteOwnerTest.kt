@@ -1,5 +1,7 @@
 package com.example.piliplus
 
+import android.view.KeyEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -8,6 +10,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.espresso.Espresso.pressBack
+import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
 import com.example.piliplus.core.network.BiliEndpoints
@@ -95,9 +98,19 @@ class VoteOwnerTest {
         compose.onNodeWithText("75%").assertIsDisplayed()
         submit.performClick()
         awaitCompleted()
-        choice.performTouchInput { longClick() }
-        compose.onNodeWithContentDescription("图片 1/2").assertIsDisplayed().performClick()
-        pressBack()
+        withInteractiveWindows { automation ->
+            fun focusedWindow() = automation.windows.firstOrNull {
+                it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused
+            }?.id
+            compose.waitUntil("completed ballot focused", 5_000) { focusedWindow() != null }
+            val ballot = checkNotNull(focusedWindow())
+            choice.performTouchInput { longClick() }
+            val preview = compose.onNodeWithContentDescription("图片 1/2")
+            preview.assertIsDisplayed().performClick()
+            preview.assertDoesNotExist()
+            compose.waitUntil("preview returned focus to ballot", 5_000) { focusedWindow() == ballot }
+            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        }
         compose.waitUntil("back to caller", 10_000) { compose.onAllNodes(isDialog()).fetchSemanticsNodes().isEmpty() }
         assertEquals(listOf("GET:a", "POST:a:1"), calls.toList())
         assertEquals(listOf(100L), voters.toList())
