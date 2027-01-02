@@ -56,7 +56,9 @@ class BrowseMessageSourceTest {
 
     @Test fun routesAndCapabilitiesAreExact() {
         val fixture = Fixture()
-        assertEquals(setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList"), fixture.source.routes)
+        assertEquals(setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "articleList"), fixture.source.routes)
+        assertTrue("articleList" in BrowseRoutes.supported)
+        assertFalse("article" in BrowseRoutes.supported)
         assertEquals(setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession", "deleteSystemNotice"), fixture.source.capabilities)
     }
 
@@ -175,24 +177,21 @@ class BrowseMessageSourceTest {
         assertEquals(mapOf("max_seqno" to "3"), detail.cursor); assertTrue(detail.hasMore)
     }
 
-    @Test fun replyAndArticleRoutesUseBaselineParsersAndEndpoints() = runBlocking {
+    @Test fun replyAndArticleListRoutesUseBaselineParsersAndEndpoints() = runBlocking {
         val fixture = Fixture(
             """{"code":0,"data":{"cursor":{"is_end":false,"pagination_reply":{"next_offset":"next"}},"top_replies":[{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"置顶"},"like":1,"rcount":2}],"replies":[{"rpid_str":"11","member":{"uname":"乙"},"content":{"message":"评论"},"like":0,"rcount":0}]}}""",
             """{"code":0,"data":{"page":{"count":3},"root":{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"根"}},"replies":[{"rpid_str":"12","root_str":"10","member":{"uname":"丙"},"content":{"message":"子评论"},"like":0,"rcount":0}]}}""",
-            """{"code":0,"data":{"title":"专栏标题","origin_image_urls":["//i/a.jpg"],"content":"正文"}}""",
             """{"code":0,"data":{"list":{"id":7,"name":"文集"},"articles":[{"id":88,"title":"篇一","summary":"摘要","image_urls":["//i/b.jpg"]}]}}""",
         )
         val page = fixture.source.load("reply", request("reply", mapOf("oid" to "123", "type" to "1"), filters = mapOf("sort" to "0")))
         val detail = fixture.source.load("replyDetail", request("replyDetail", mapOf("oid" to "123", "type" to "1", "root" to "10")))
-        val article = fixture.source.load("article", request("article", mapOf("id" to "cv88")))
         val list = fixture.source.load("articleList", request("articleList", mapOf("id" to "rl7")))
         val sent = fixture.api()
         assertEquals("/x/v2/reply", sent[0].url.encodedPath); assertEquals("0", sent[0].url.queryParameter("sort"))
         assertEquals("/x/v2/reply/reply", sent[1].url.encodedPath); assertEquals("10", sent[1].url.queryParameter("root"))
-        assertEquals("/x/article/viewinfo", sent[2].url.encodedPath); assertEquals("/x/article/list/web/articles", sent[3].url.encodedPath)
+        assertEquals("/x/article/list/web/articles", sent[2].url.encodedPath)
         assertEquals(listOf("10", "11"), page.items.map { it.id }); assertEquals("next", page.cursor["offset"]); assertTrue(page.hasMore)
         assertEquals(listOf("10", "12"), detail.items.map { it.id }); assertEquals("10", detail.items.last().arguments["root"])
-        assertEquals("专栏标题", article.items.single().title); assertEquals("https://i/a.jpg", article.items.single().cover)
         assertEquals("篇一", list.items.single().title); assertEquals("88", list.items.single().arguments["id"])
     }
 
@@ -442,6 +441,8 @@ class BrowseMessageSourceTest {
         val fixture = Fixture()
         assertTrue(runCatching { fixture.source.load("articleList", request("articleList")) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { fixture.source.load("home", request("home")) }.exceptionOrNull() is UnsupportedOperationException)
+        assertTrue(runCatching { fixture.source.load("article", request("article", mapOf("id" to "cv88"))) }
+            .exceptionOrNull() is UnsupportedOperationException)
         assertTrue(runCatching { fixture.source.perform(BrowseAction("sendReply", "reply", mapOf("oid" to "1"), values = mapOf("message" to " "))) }.exceptionOrNull() is IllegalArgumentException)
         assertTrue(runCatching { fixture.source.perform(BrowseAction("delete", "reply", emptyMap())) }.exceptionOrNull() is UnsupportedOperationException)
         assertTrue(fixture.requests.isEmpty())

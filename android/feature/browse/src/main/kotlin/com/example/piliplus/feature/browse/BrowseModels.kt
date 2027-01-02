@@ -141,7 +141,7 @@ object BrowseRoutes {
         "dynamic", "dynamicDetail", "dynamicEditor", "topic", "topicSearch", "vote",
         "member", "memberVideos", "memberDynamics", "following", "fans", "blacklist",
         "followGroups", "favorite", "favoriteFolder", "later", "history", "message",
-        "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList",
+        "whisper", "whisperDetail", "reply", "replyDetail", "articleList",
         "subscription", "subscriptionDetail",
     )
     fun normalize(route: String) = when (val name = route.removePrefix("/")) {
@@ -186,7 +186,7 @@ object BrowseRoutes {
         "whisperDetail" -> "私信会话"
         "reply" -> "查看评论"
         "replyDetail" -> "评论详情"
-        "article", "articleList" -> "专栏"
+        "articleList" -> "专栏"
         "subscription", "subscriptionDetail" -> "订阅合集"
         else -> "浏览"
     }

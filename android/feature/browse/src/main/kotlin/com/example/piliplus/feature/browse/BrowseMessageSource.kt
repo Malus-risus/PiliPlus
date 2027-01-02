@@ -5,7 +5,6 @@ import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import java.util.UUID
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -16,7 +15,7 @@ internal class BrowseMessageSource(
     private val grpc: com.example.piliplus.core.data.ReplyGrpc? = null,
     private val context: android.content.Context? = null,
 ) {
-    val routes: Set<String> = setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "article", "articleList")
+    val routes: Set<String> = setOf("message", "whisper", "whisperDetail", "reply", "replyDetail", "articleList")
     val capabilities: Set<String> = setOf("sendReply", "likeReply", "deleteReply", "sendMessage", "deleteSession", "deleteSystemNotice")
     suspend fun load(route: String, request: BrowseRequest): BrowsePage {
         require(request.page > 0) { "页码无效" }
@@ -26,7 +25,6 @@ internal class BrowseMessageSource(
             "whisperDetail" -> loadWhisperDetail(request)
             "reply" -> loadReply(request, detail = false)
             "replyDetail" -> loadReply(request, detail = true)
-            "article" -> loadArticle(request)
             "articleList" -> loadArticleList(request)
             else -> throw UnsupportedOperationException("此内容尚未迁移")
         }
@@ -144,37 +142,10 @@ internal class BrowseMessageSource(
             inputDisabled = page.inputDisabled, rootText = page.rootText, replyTitle = page.replyTitle,
             replyUpperMid = page.upperMid)
     }
-    private suspend fun loadArticle(request: BrowseRequest): BrowsePage {
-        val id = articleId(firstText(request.arguments["id"].orEmpty(), request.arguments["cvid"].orEmpty(),
-            request.arguments["cvId"].orEmpty(), request.filters["id"].orEmpty(), request.filters["cvid"].orEmpty()), "cv", "专栏标识缺失")
-        val type = firstText(request.parameters["type"].orEmpty(), "read").trim().lowercase()
-        val item = when (type) {
-            "read" -> {
-                val data = repository.api.get(BiliEndpoints.articleInfo,
-                    mapOf("id" to id, "mobi_app" to "pc", "from" to "web", "gaia_source" to "main_web"), wbi = true)
-                val cover = (data["origin_image_urls"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.content }.orEmpty()
-                BrowseParsers.article(JsonObject(data + mapOf("id" to JsonPrimitive(id), "cvid" to JsonPrimitive(id),
-                    "banner_url" to JsonPrimitive(firstText(data.str("banner_url"), cover)))))
-            }
-            "opus" -> {
-                val data = repository.api.get(BiliEndpoints.opusDetail,
-                    mapOf("timezone_offset" to "-480", "features" to OPUS_FEATURES, "id" to id), wbi = true)
-                val detail = (data["item"] as? JsonObject) ?: data
-                val modules = detail.obj("modules"); val author = modules.obj("module_author")
-                val opus = modules.obj("module_dynamic").obj("major").obj("opus")
-                BrowseParsers.article(JsonObject(detail + mapOf("id" to JsonPrimitive(id),
-                    "title" to JsonPrimitive(firstText(modules.obj("module_tag").str("text"), opus.str("title"), author.str("name"), "专栏")),
-                    "author" to author, "banner_url" to JsonPrimitive(opus.list("pics").firstOrNull()?.str("url").orEmpty()),
-                    "content" to JsonPrimitive(firstText(opus.textAt("summary", "text"), modules.obj("module_dynamic").textAt("desc", "text"))))))
-            }
-            else -> throw IllegalArgumentException("专栏类型无效")
-        }
-        return BrowsePage(listOf(item.copy(destination = "article", arguments = mapOf("id" to id.toString(), "type" to type))),
-            hasMore = false, advancePage = false)
-    }
     private suspend fun loadArticleList(request: BrowseRequest): BrowsePage {
-        val id = articleId(firstText(request.arguments["id"].orEmpty(), request.arguments["listId"].orEmpty(),
-            request.arguments["rlId"].orEmpty(), request.filters["id"].orEmpty()), "rl", "文集标识缺失")
+        val raw = firstText(request.arguments["id"].orEmpty(), request.arguments["listId"].orEmpty(),
+            request.arguments["rlId"].orEmpty(), request.filters["id"].orEmpty()).trim()
+        val id = positiveId(if (raw.startsWith("rl", ignoreCase = true)) raw.drop(2) else raw, "文集标识缺失")
         val data = repository.api.get(BiliEndpoints.articleList, mapOf("id" to id, "web_location" to 333.1400))
         return BrowsePage(BrowseParsers.objects(data, "articles").map(BrowseParsers::article), hasMore = false, advancePage = false)
     }
@@ -292,9 +263,3 @@ internal class BrowseMessageSource(
 }
 private fun positiveId(value: String, message: String): Long =
     value.trim().toLongOrNull()?.takeIf { it > 0 } ?: throw IllegalArgumentException(message)
-private fun articleId(value: String, prefix: String, message: String): Long {
-    val raw = value.trim()
-    return positiveId(if (raw.startsWith(prefix, ignoreCase = true)) raw.drop(prefix.length) else raw, message)
-}
-
-private const val OPUS_FEATURES = "onlyfansVote,onlyfansAssetsV2,onlyfansOpusCard,decorationCard,htmlNewStyle,ugcDelete,editable,opusPrivateVisible,opusTribeeApprovedThread,opusTribeeRejectThread,opusTribeeFeatured,opusTribeeModifyCategory,opusTribeeRemoveThread,opusTribeeCoin,tribeeEdit,avatarAutoTheme,avatarTypeOpus,sunflowerStyle,articleEnhance,cardsEnhance,eva3CardOpus,eva3CardVideo,eva3CardComment,eva3CardVote,eva3CardUser"
