@@ -20,12 +20,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -38,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -52,11 +52,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.network.BiliApiClient
@@ -72,6 +70,7 @@ import org.json.JSONObject
 internal fun BrowserScreen(
     args: Map<String, String>, navigate: (String, Map<String, String>) -> Unit,
     webViewCookies: (() -> List<String>)?, webViewSession: Pair<String, Long>?,
+    onBack: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
@@ -130,7 +129,6 @@ internal fun BrowserScreen(
         }
         return true
     }
-    BackHandler(!closing && view?.canGoBack() == true) { view?.goBack() }
     LaunchedEffect(closing) {
         if (closing) {
             dispatcher?.onBackPressed()
@@ -142,10 +140,11 @@ internal fun BrowserScreen(
         if (snackbar.showSnackbar("当前网页将要打开外部链接，是否打开", actionLabel = "打开", withDismissAction = true, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) launchExternal(url)
         external = null
     }
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(title.ifEmpty { address }, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+    Scaffold(topBar = {
+        Column {
+            ToolBar(onBack, title = {
+                Text(title.ifEmpty { address }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }) {
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "显示菜单") }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
@@ -174,6 +173,9 @@ internal fun BrowserScreen(
                 }
             }
             if (progress < 100) LinearProgressIndicator(progress = { progress / 100f }, modifier = Modifier.fillMaxWidth())
+        }
+    }, snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
             if (error.isNotBlank()) ToolMessage(error, error = true)
             AndroidView(
                 factory = { ctx -> WebView(ctx).apply {
@@ -246,7 +248,6 @@ internal fun BrowserScreen(
                 onRelease = { webView -> webView.saveState(history); webView.stopLoading(); webView.removeJavascriptInterface("PiliPlus"); webView.webChromeClient = null; webView.destroy(); view = null },
             )
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
     }
     download?.let { file ->
         AlertDialog(

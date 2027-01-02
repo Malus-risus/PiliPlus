@@ -1098,7 +1098,7 @@ private fun AppDestination(
             else BubbleScreen(graph.repository, id, onBack, navigate, onNotice = feedback::showNotice)
         }
         "fansMedal" -> FansMedalScreen(graph.repository, onBack, navigate, onNotice = feedback::showNotice)
-        "musicDetail", "dlna", "logs" -> ToolsScreen(
+        "musicDetail", "dlna", "logs", "webview" -> ToolsScreen(
             route = "/" + route.name,
             args = args,
             navigate = navigate,
@@ -1106,12 +1106,13 @@ private fun AppDestination(
             operationScope = graph.operationScope,
             cookieHeader = graph.sessions::cookieHeader,
             webViewCookies = { graph.sessions.webViewCookies() },
+            webViewSession = main?.let { it.roleKey to it.credentialRevision },
             wbiQuery = { graph.api.signWbi(it) },
             repository = graph.repository,
             settings = graph.settings,
             onBack = onBack,
         )
-        "tools", "webview", "sponsorBlock", "danmakuBlock", "liveDmBlockPage" ->
+        "tools", "sponsorBlock", "danmakuBlock", "liveDmBlockPage" ->
             PageFrame(if (route.name == "tools") "工具" else toolTitle(route.name), onBack) {
                 ToolsScreen(
                     route = "/" + route.name,
@@ -1121,7 +1122,6 @@ private fun AppDestination(
                     operationScope = graph.operationScope,
                     cookieHeader = graph.sessions::cookieHeader,
                     webViewCookies = { graph.sessions.webViewCookies() },
-                    webViewSession = main?.let { it.roleKey to it.credentialRevision },
                     wbiQuery = { graph.api.signWbi(it) },
                     repository = graph.repository,
                     settings = graph.settings,
@@ -1300,7 +1300,6 @@ private fun StartupScreen(error: String?, retry: () -> Unit) {
 }
 
 private fun toolTitle(route: String) = when (route) {
-    "webview" -> "网页"
     "dlna" -> "投屏"
     "sponsorBlock" -> "SponsorBlock"
     "danmakuBlock" -> "弹幕屏蔽"

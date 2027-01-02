@@ -13,6 +13,7 @@ import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelStore
@@ -120,6 +121,16 @@ class ArticleCollectionNavigationTest {
                 pressBack()
                 awaitText("文集$collection")
                 pressBack()
+                awaitText("专栏正文88")
+
+                // A rejected initial URL exercises the app's browser chrome without contacting a website.
+                compose.runOnIdle {
+                    incoming.value = AppRoute("webview", mapOf("url" to "about:blank", "inApp" to "true"))
+                }
+                awaitText("about:blank")
+                compose.onNodeWithTag("page-frame-title").assertDoesNotExist()
+                compose.onNodeWithContentDescription("显示菜单").performClick()
+                awaitText("返回").performClick()
                 awaitText("专栏正文88")
             } finally {
                 compose.activityRule.scenario.close()
