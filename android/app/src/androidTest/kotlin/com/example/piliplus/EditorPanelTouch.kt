@@ -26,7 +26,8 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
         val settleMs = Resources.getSystem().getInteger(android.R.integer.config_shortAnimTime)
         var unchangedSince = 0L
         var lastSample = ""
-        fun stableTarget(): Boolean {
+        var rejectedDowns = 0
+        fun tapWhenStable(): Boolean {
             val node = target.fetchSemanticsNode()
             val center = node.positionOnScreen + (node.boundsInRoot.center - node.positionInRoot)
             val windows = automation.windows
@@ -48,21 +49,23 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             val app = focused?.let { window -> Rect().also(window::getBoundsInScreen) }
             lastSample = "focused=${focused?.id} app=$app target=$center bounds=${node.boundsInRoot} " +
                 "ime=$keyboard covered=$covered stableMs=${if (current == null) 0L else now - unchangedSince}"
-            return stable
+            if (!stable) return false
+            target.assertIsDisplayed()
+            if (tryScreenTap(center.x, center.y)) return true
+            // Android 8 can still route DOWN to the IME despite stable accessibility bounds.
+            rejectedDowns++
+            previous = null
+            return false
         }
         try {
             // Android 13+ can keep the clipboard preview over the toolbar for six seconds.
-            waitUntil("stable unobstructed editor target with IME visible=$withIme", 10_000, ::stableTarget)
+            waitUntil("stable unobstructed editor tap with IME visible=$withIme", 10_000, ::tapWhenStable)
         } catch (timeout: ComposeTimeoutException) {
             val fields = runCatching { onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size }
-            Log.i("EditorTouch", "timed out $lastSample focusedFields=${fields.getOrNull()}")
+            Log.i("EditorTouch", "timed out $lastSample focusedFields=${fields.getOrNull()} rejectedDowns=$rejectedDowns")
             throw timeout
         }
-        Log.i("EditorTouch", "window, target and IME=$previous")
-        target.assertIsDisplayed()
-        // Dispatch through the same Android window and touch mode as a physical tap.
-        val center = checkNotNull(previous).second
-        sendScreenTap(center.x, center.y)
+        Log.i("EditorTouch", "window, target and IME=$previous rejectedDowns=$rejectedDowns")
         waitForIdle()
     }
 

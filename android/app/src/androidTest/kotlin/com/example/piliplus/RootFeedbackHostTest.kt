@@ -555,7 +555,7 @@ class RootFeedbackHostTest {
 
     private fun tapThroughWindowManager(node: SemanticsNodeInteraction, ownerView: View) {
         val point = screenCenter(node, ownerView)
-        sendScreenTap(point.x.toFloat(), point.y.toFloat())
+        assertTrue("Android rejected the touch down", tryScreenTap(point.x.toFloat(), point.y.toFloat()))
         compose.waitForIdle()
     }
 
@@ -638,7 +638,7 @@ class RootFeedbackHostTest {
     }
 }
 
-internal fun sendScreenTap(x: Float, y: Float) {
+internal fun tryScreenTap(x: Float, y: Float): Boolean {
     val now = SystemClock.uptimeMillis()
     val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
     val up = MotionEvent.obtain(now, now + 10, MotionEvent.ACTION_UP, x, y, 0)
@@ -646,8 +646,14 @@ internal fun sendScreenTap(x: Float, y: Float) {
     up.source = InputDevice.SOURCE_TOUCHSCREEN
     try {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        instrumentation.sendPointerSync(down)
+        // Only a rejected DOWN guarantees the app has not started handling a gesture.
+        try {
+            instrumentation.sendPointerSync(down)
+        } catch (_: SecurityException) {
+            return false
+        }
         instrumentation.sendPointerSync(up)
+        return true
     } finally {
         down.recycle()
         up.recycle()
