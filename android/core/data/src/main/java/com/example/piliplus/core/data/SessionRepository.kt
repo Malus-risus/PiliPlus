@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.JsonReader
 import android.util.JsonToken
+import android.webkit.CookieManager
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -23,6 +24,8 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +66,7 @@ import okhttp3.OkHttpClient
 
 private val Context.piliSessions by preferencesDataStore("pili_sessions")
 internal const val PROFILE_CLEANUP_ERROR = "账号资料缓存清理失败"
+private const val SESSION_UPDATE_ERROR = "无法保存账号会话更新"
 
 @Serializable
 enum class AccountRole(val title: String) {
@@ -417,7 +421,7 @@ class SessionRepository(
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
-                        _storageError.value = "无法保存账号会话更新"
+                        _storageError.value = SESSION_UPDATE_ERROR
                     }
                 }
             }
@@ -726,6 +730,7 @@ class SessionRepository(
             )
         }
         persistSessions(next, targets)
+        val previousMain = currentAccount.value
         changeRoles {
             state = withoutDeletedRoles(next, accountTokens)
             accountTokens.keys.retainAll(state.accounts.mapTo(mutableSetOf()) { it.id })
@@ -734,7 +739,24 @@ class SessionRepository(
             publish()
         }
         _storageError.value = null
+        finishMainLogout(previousMain)
         finishProfileDeletes()
+    }
+
+    // Role invalidation precedes the write. Clear the browser only when the visible MAIN logout commits.
+    private suspend fun finishMainLogout(previous: Account?) {
+        if (previous == null || currentAccount.value != null) return
+        try {
+            withContext(NonCancellable + Dispatchers.Main.immediate) {
+                val manager = CookieManager.getInstance()
+                suspendCoroutine<Unit> { done -> manager.removeAllCookies { done.resume(Unit) } }
+                withContext(ioDispatcher) { manager.flush() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            _storageError.value = SESSION_UPDATE_ERROR
+        }
     }
 
     private fun readProfileDeletes(prefs: Preferences): Set<String>? = try {
@@ -1175,6 +1197,7 @@ class SessionRepository(
             }
         }
         val hasFreshToken = proposedTokens.any { (id, token) -> snapshot.tokens[id]?.token !== token }
+        val visibleBefore = currentAccount.value
         if (snapshot.loaded && next == snapshot.state && !hasFreshToken) {
             if (publishMainSelection || refreshMainLogin || clearTemporaryRoles.isNotEmpty() ||
                 clearTemporaryRolesAfterImport.isNotEmpty()) {
@@ -1196,6 +1219,7 @@ class SessionRepository(
                     }
                     publish(refreshMainLogin)
                 }
+                finishMainLogout(visibleBefore)
             }
             return _accounts.value
         }
@@ -1242,6 +1266,7 @@ class SessionRepository(
                 _accounts.value
             }
             _storageError.value = null
+            finishMainLogout(visibleBefore)
             finishProfileDeletes()
             committed
         }

@@ -1,5 +1,6 @@
 package com.example.piliplus
 
+import android.webkit.CookieManager
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -93,6 +94,10 @@ class SessionDeletionOrderTest {
     @Test
     fun removalPublishesUiAfterPersistenceAndReimportDoesNotReviveTheOldSession() = runBlocking {
         importAccountWithAllRoles()
+        markBrowser()
+        repository.select(null, AccountRole.HEARTBEAT)
+        assertTrue(browserMarked())
+        repository.select(ACCOUNT_ID, AccountRole.HEARTBEAT)
         val oldSession = repository.sessionForAccount(ACCOUNT_ID)
         assertFixtureSession(oldSession)
         val beforeAccounts = repository.accounts.value.toList()
@@ -108,11 +113,13 @@ class SessionDeletionOrderTest {
             assertInvalidSession(oldSession)
             assertEquals(beforeAccounts, repository.accounts.value)
             assertEquals(beforeMain, repository.currentAccount.value)
+            assertTrue(browserMarked())
             assertTrue("Persistence has not committed while gated", beforePreferences == realStore.data.first())
         } finally {
             gate.release.complete(Unit)
         }
         withTimeout(TIMEOUT_MS) { deletion.await() }
+        assertFalse(browserMarked())
         assertTrue(repository.accounts.value.isEmpty())
         assertNull(repository.currentAccount.value)
         assertAnonymousRoles()
@@ -121,6 +128,10 @@ class SessionDeletionOrderTest {
         assertFixtureSession(repository.sessionForAccount(ACCOUNT_ID))
         assertInvalidSession(oldSession)
         assertStaleCookiesAreIgnored(oldSession)
+        markBrowser()
+        repository.select(null)
+        assertFalse(browserMarked())
+        assertFixtureSession(repository.sessionForAccount(ACCOUNT_ID))
     }
 
     @Test
@@ -174,6 +185,7 @@ class SessionDeletionOrderTest {
     @Test
     fun failedPersistenceKeepsAnonymousRolesAndThePreviousVisibleAccount() = runBlocking {
         importAccountWithAllRoles()
+        markBrowser()
         val oldSession = repository.sessionForAccount(ACCOUNT_ID)
         assertFixtureSession(oldSession)
         val beforeAccounts = repository.accounts.value.toList()
@@ -193,8 +205,10 @@ class SessionDeletionOrderTest {
         assertStaleCookiesAreIgnored(oldSession)
         assertTrue("Late cookies leave real preferences unchanged", beforePreferences == realStore.data.first())
         // MAIN is already anonymous; an explicit no-op selection must clear the retained visible login.
+        assertTrue(browserMarked())
         repository.select(null)
         assertNull(repository.currentAccount.value)
+        assertFalse(browserMarked())
         assertInvalidSession(oldSession)
     }
 
@@ -242,6 +256,13 @@ class SessionDeletionOrderTest {
         assertInvalidSession(oldSession)
         assertStaleCookiesAreIgnored(oldSession)
     }
+
+    private fun markBrowser() {
+        CookieManager.getInstance().setCookie(BROWSER_URL, "theme=dark; Path=/")
+        assertTrue(browserMarked())
+    }
+
+    private fun browserMarked() = CookieManager.getInstance().getCookie(BROWSER_URL).orEmpty().contains("theme=dark")
 
     private suspend fun importAccountWithAllRoles() {
         withTimeout(TIMEOUT_MS) {
@@ -344,6 +365,7 @@ class SessionDeletionOrderTest {
     }
 
     private companion object {
+        const val BROWSER_URL = "https://logout.invalid/"
         const val ACCOUNT_ID = "100"
         const val TRUSTED_URL = "https://api.bilibili.com/x/web-interface/nav"
         const val TIMEOUT_MS = 30_000L

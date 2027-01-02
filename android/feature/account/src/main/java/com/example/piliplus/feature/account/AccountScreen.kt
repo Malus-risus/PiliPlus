@@ -125,13 +125,14 @@ fun AccountScreen(
     var exporting by remember { mutableStateOf(false) }
     var fileMessage by remember { mutableStateOf<String?>(null) }
     var webLoginGeneration by remember { mutableIntStateOf(0) }
-    var previousMain by remember { mutableStateOf(roles[AccountRole.MAIN]?.id) }
-    LaunchedEffect(roles[AccountRole.MAIN]?.id) {
-        val id = roles[AccountRole.MAIN]?.id
+    val main by sessions.currentAccount.collectAsStateWithLifecycle()
+    var previousMain by remember { mutableStateOf(main?.id) }
+    LaunchedEffect(main?.id) {
+        val id = main?.id
         if (previousMain != id) {
             previousMain = id
             webLoginGeneration++
-            if (method != LoginMethod.WEB) restoreMainCookies(sessions)
+            if (id != null && method != LoginMethod.WEB) restoreMainCookies(sessions)
         }
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -226,20 +227,23 @@ fun AccountActionDialog(
 ) {
     val model = rememberAccountModel(sessions, repository)
     val accounts by sessions.accounts.collectAsStateWithLifecycle()
-    val roles by sessions.roleAccounts.collectAsStateWithLifecycle()
+    val main by sessions.currentAccount.collectAsStateWithLifecycle()
     val ready by sessions.ready.collectAsStateWithLifecycle()
     val state by model.actions.collectAsStateWithLifecycle()
     var opened by remember(action) { mutableStateOf(false) }
-    var previousMain by remember { mutableStateOf(roles[AccountRole.MAIN]?.id) }
+    var previousMain by remember { mutableStateOf(main?.id) }
     LaunchedEffect(ready, action) {
         if (ready && !opened) {
             model.openAction(action)
             opened = true
         }
     }
-    LaunchedEffect(roles[AccountRole.MAIN]?.id) {
-        val id = roles[AccountRole.MAIN]?.id
-        if (previousMain != id) { previousMain = id; restoreMainCookies(sessions) }
+    LaunchedEffect(main?.id) {
+        val id = main?.id
+        if (previousMain != id) {
+            previousMain = id
+            if (id != null) restoreMainCookies(sessions)
+        }
     }
     LaunchedEffect(opened, state.action) {
         if (opened && model.actions.value.action == null) {
