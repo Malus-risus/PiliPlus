@@ -15,12 +15,39 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BiliGrpcTest {
+    @Test fun dynamicListsKeepTheirOwnCursorFieldsAndRejectUnrelatedRequests() = runBlocking {
+        val calls = mutableListOf<Pair<String, ByteArray>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            val body = Buffer().also { request.body!!.writeTo(it) }
+            calls += request.url.encodedPath to grpcPayload(body.readByteArray())
+            Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200).message("OK")
+                .header("grpc-status", "0").body(grpcFrame(byteArrayOf()).toResponseBody()).build()
+        }.build()
+        val lists = DynamicListGrpc(BiliApiClient(client = client)) { "test-device" }
+        val id = "9007199254740993"
+        val last = 9007199254740995L
+        lists.load(id, false, 1, null, null)
+        lists.load(id, false, 2, last, "ignored")
+        lists.load(id, true, 1, null, null)
+        lists.load(id, true, 2, last, "next")
+        assertEquals(listOf("LikeList", "LikeList", "RepostList", "RepostList").map {
+            "/bilibili.app.dynamic.v2.Dynamic/$it"
+        }, calls.map { it.first })
+        assertArrayEquals(grpcProto(1 to id, 5 to 1), calls[0].second)
+        assertArrayEquals(grpcProto(1 to id, 4 to last, 5 to 2), calls[1].second)
+        assertArrayEquals(grpcProto(1 to id, 6 to 1), calls[2].second)
+        assertArrayEquals(grpcProto(1 to id, 4 to "next", 6 to 1), calls[3].second)
+    }
+
     @Test fun cancellingReplyLoadCancelsTheInFlightCallBeforeItReturns() = runBlocking {
         val started = CompletableDeferred<Call>()
         val release = CountDownLatch(1)
@@ -48,6 +75,9 @@ class BiliGrpcTest {
             "bilibili.im.interface.v1.ImInterface" to "RemoveSession",
             "bilibili.im.interface.v1.Other" to "SendMsg",
             "bilibili.community.service.dm.v1.DM" to "DmView",
+            "bilibili.app.dynamic.v2.Dynamic" to "DynSpace",
+            "bilibili.app.dynamic.v2.Dynamic" to "LikeListExtra",
+            "bilibili.app.dynamic.v2.Other" to "RepostList",
         )) {
             assertThrows(IllegalArgumentException::class.java) {
                 runBlocking { grpc.request(service, method, byteArrayOf()) }
