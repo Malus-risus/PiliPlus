@@ -6,8 +6,14 @@ import com.example.piliplus.core.network.NetworkSession
 import com.google.protobuf.UnknownFieldSet
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.OkHttpClient
@@ -149,13 +155,28 @@ class ShareGrpcTest {
         assertEquals(2, calls)
     }
 
-    @Test fun cancellationPropagatesAndStopsTheShare() {
+    @Test fun cancellationPropagatesAndStopsTheShare() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
         var calls = 0
-        val api = client("SendMsg") { _, _ ->
+        val api = client("SendMsg") { request, bytes ->
             calls++
-            throw CancellationException()
+            assertSend(bytes, 14, live.toString())
+            started.complete(Unit)
+            release.await(10, TimeUnit.SECONDS)
+            request.reply()
         }
-        assertThrows(CancellationException::class.java) { runBlocking { api.share(sender, receiver, live, "附言") } }
-        assertEquals(1, calls)
+        val result = CompletableDeferred<Throwable?>()
+        val sending = launch {
+            result.complete(runCatching { api.share(sender, receiver, live, "附言") }.exceptionOrNull())
+        }
+        try {
+            withTimeout(5_000) { started.await() }
+            withTimeout(2_000) { sending.cancelAndJoin() }
+            assertTrue(result.await() is CancellationException)
+            assertEquals(1, calls)
+        } finally {
+            release.countDown()
+        }
     }
 }

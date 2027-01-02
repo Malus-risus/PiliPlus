@@ -246,7 +246,7 @@ private fun VoteOptions(header: BrowseItem, state: BrowseState, vm: BrowseViewMo
 
 @Composable
 private fun VoteCheck(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.toggleable(checked, enabled, Role.Checkbox, onChange).heightIn(min = 48.dp),
+    Row(Modifier.toggleable(checked, enabled, Role.Checkbox, onValueChange = onChange).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, null, enabled = enabled)
         Text(label)
