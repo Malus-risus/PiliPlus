@@ -102,14 +102,18 @@ internal fun JsonObject.dynamicMedia(): JsonObject? {
     }
 }
 
-internal fun BrowseItem.toggleDynamicLike(): BrowseItem {
+internal fun BrowseItem.updateDynamicStat(key: String): BrowseItem {
     val modules = raw.obj("modules")
     val stat = modules.obj("module_stat")
-    val like = dynamicLike
-    val liked = like.flag("status") != true
-    val count = like.number("count") + if (liked) 1 else -1
-    val updated = JsonObject(like + mapOf("status" to JsonPrimitive(liked), "count" to JsonPrimitive(count.coerceAtLeast(0))))
-    val next = JsonObject(stat + ("like" to updated))
+    if (key == "forward" && stat[key] !is JsonObject) return this
+    val current = stat.obj(key)
+    val increment = key == "forward" || current.flag("status") != true
+    val count = current.number("count") + if (increment) 1 else -1
+    val updated = JsonObject(current + buildJsonObject {
+        if (key == "like") put("status", increment)
+        put("count", count.coerceAtLeast(0))
+    })
+    val next = JsonObject(stat + (key to updated))
     return copy(raw = JsonObject(raw + ("modules" to JsonObject(modules + ("module_stat" to next)))))
 }
 

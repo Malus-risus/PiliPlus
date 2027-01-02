@@ -393,7 +393,7 @@ open class BrowseViewModel(
                         route == "message" || route == "blacklist" || route == "following")
                 val incoming = result.items.map { item ->
                     val row = snapshotRow(item)
-                    if (keyed) row.copy(rowId = ++nextRowId) else row
+                    if (keyed || row.kind == BrowseKind.Dynamic) row.copy(rowId = ++nextRowId) else row
                 }
                 if (topicFold) {
                     // Pagination may already have put more cards after the tapped fold.
@@ -738,6 +738,15 @@ open class BrowseViewModel(
         }
     }
 
+    // Likes and reposts can finish in either order on the same row, even with duplicate post IDs.
+    private fun BrowseState.withDynamicStat(item: BrowseItem, key: String): BrowseState {
+        val index = items.indexOfFirst { item.rowId != null && it.rowId == item.rowId && it.id == item.id }
+        if (index < 0) return this
+        return copy(items = items.toMutableList().apply { this[index] = this[index].updateDynamicStat(key) })
+    }
+
+    internal fun reposted(item: BrowseItem) = mutableState.update { it.withDynamicStat(item, "forward") }
+
     internal fun editDynamic(item: BrowseItem) {
         val page = state.value
         if (route != "dynamicDetail" || !item.ownedDynamic(currentMid) || page.loading || page.busy ||
@@ -770,7 +779,7 @@ open class BrowseViewModel(
             if (version != generation || state.value.items.singleOrNull() !== post) return@launch
             bindDynamicReplies(updated, refresh = false)
             mutableState.update { page ->
-                page.copy(items = listOf(snapshotRow(updated)))
+                page.copy(items = listOf(snapshotRow(updated).copy(rowId = ++nextRowId)))
             }
         }
     }
@@ -1048,10 +1057,9 @@ open class BrowseViewModel(
                 }
                 if (likeDynamic && item != null) {
                     mutableState.update { old ->
-                        val index = old.items.indexOfFirst { it === item }
-                        if (index < 0) old.copy(busy = false)
-                        else old.copy(busy = false, notice = result.message,
-                            items = old.items.toMutableList().apply { this[index] = item.toggleDynamicLike() })
+                        val updated = old.withDynamicStat(item, "like")
+                        if (updated === old) old.copy(busy = false)
+                        else updated.copy(busy = false, notice = result.message)
                     }
                     return@launch
                 }

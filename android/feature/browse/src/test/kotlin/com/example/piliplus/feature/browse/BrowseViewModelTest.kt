@@ -1432,6 +1432,35 @@ class BrowseViewModelTest {
         assertEquals(listOf(raw), DynamicFeedFilters(MutableStateFlow(AppPreferences())).visible(listOf(raw), "all"))
     }
 
+    @Test fun aRepostAndPendingLikeUpdateOnlyTheirRowAndIgnoreItsReplacement() = runTest(dispatcher) {
+        val post = BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
+            {"id_str":"52","modules":{"module_stat":{"forward":{"count":3}}}}
+        """) as JsonObject)
+        val page = vm(object : BrowseDataSource {
+            override val capabilities = setOf("likeDynamic")
+            override suspend fun load(request: BrowseRequest) = BrowsePage(listOf(post, post), retainDuplicates = true)
+            override suspend fun perform(action: BrowseAction): BrowseActionResult {
+                delay(100)
+                return BrowseActionResult("成功", refresh = false)
+            }
+        }, route = "dynamic")
+        fun counts() = page.state.value.items.map { it.raw.textAt("modules", "module_stat", "forward", "count") }
+        runCurrent()
+        val tapped = page.state.value.items.last()
+        page.perform("likeDynamic", tapped)
+        runCurrent()
+        page.reposted(tapped)
+        advanceUntilIdle()
+        assertEquals(listOf("3", "4"), counts())
+        assertEquals(true, page.state.value.items.last().dynamicLike.flag("status"))
+        page.reposted(tapped)
+        assertEquals(listOf("3", "5"), counts())
+        page.refresh()
+        advanceUntilIdle()
+        page.reposted(tapped)
+        assertEquals(listOf("3", "3"), counts())
+    }
+
     @Test fun dynamicLikesUpdateOnlyTheTappedOccurrenceAndIgnoreErrorsAndStaleResults() = runTest(dispatcher) {
         val post = BrowseItem("100", "动态", kind = BrowseKind.Dynamic)
         val cursor = mapOf("offset" to "next")
