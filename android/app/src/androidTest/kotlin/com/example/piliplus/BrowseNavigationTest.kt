@@ -234,7 +234,7 @@ class BrowseNavigationTest {
             assertEquals("webview", destinations.last().first)
             assertEquals("true", destinations.last().second["inApp"])
         }
-        compose.onNodeWithText("参与话题").performClick()
+        compose.onNodeWithText("参与话题", useUnmergedTree = true).assertIsDisplayed().performClick()
         compose.runOnIdle {
             assertEquals("dynamicEditor" to mapOf("topicId" to "7", "topicName" to "新话题"), destinations.last())
         }
@@ -329,7 +329,7 @@ class BrowseNavigationTest {
                     return BrowsePage(List(99) { row("前页$it") } + fold, mapOf("offset" to "next"), hasMore = true)
                 }
                 if (reads.size == 2) error("续页失败")
-                return BrowsePage(listOf(row("后页")), retainDuplicates = true)
+                return BrowsePage(List(9) { row("续页$it") } + row("后页"), retainDuplicates = true)
             }
         }
         val api = BiliApiClient()
@@ -346,7 +346,11 @@ class BrowseNavigationTest {
         grid.performScrollToIndex(0)
         compose.onNodeWithText("前页0").assertIsDisplayed()
         grid.performScrollToIndex(99)
-        compose.onNodeWithText("展开话题").performClick()
+        compose.runOnIdle { assertEquals(3, reads.size) }
+        // Scroll into the appended page so the topic FAB cannot intercept the fold tap.
+        grid.performScrollToIndex(100)
+        compose.onNodeWithText("后页").assertIsDisplayed()
+        compose.onNodeWithText("展开话题").assertIsDisplayed().assertIsEnabled().performClick()
         compose.onNodeWithText("已展开").assertIsDisplayed()
         compose.onNodeWithText("后页").assertIsDisplayed()
         compose.runOnIdle {
@@ -1891,6 +1895,7 @@ class BrowseNavigationTest {
             val data = when (request.url.encodedPath) {
                 BiliEndpoints.dynSearch -> """{"total":1,"has_more":false,"items":[{
                   "id_str":"900","type":"DYNAMIC_TYPE_LIVE","modules":{"module_author":{"name":"示例作者"},
+                  "module_stat":{"forward":{"count":0},"comment":{"count":1},"like":{"count":0}},
                   "module_dynamic":{"desc":{"text":"直播预告"},"major":{"live":{"id":123}}}}
                 }]}"""
                 "/x/web-interface/nav" -> """{"wbi_img":{"img_url":"https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png","sub_url":"https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png"}}"""
