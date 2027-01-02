@@ -1,10 +1,12 @@
 package com.example.piliplus
 
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
@@ -20,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.data.AccountRole
 import com.example.piliplus.core.designsystem.PiliPlusTheme
@@ -205,10 +208,14 @@ class ArticleRepostInteractionTest {
     }
 
     private fun expandEditorAndAssertCommentOff() {
-        compose.onNodeWithText("说点什么吧").performClick()
-        compose.waitUntil(10_000) {
-            compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1 &&
-                compose.onAllNodesWithText("同时评论").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+        withInteractiveWindows { automation ->
+            compose.onNodeWithText("说点什么吧").performTouchInput { click() }
+            // The editor can accept semantics input before Android has opened its IME.
+            compose.waitUntil(10_000) {
+                automation.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } &&
+                    compose.onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size == 1 &&
+                    compose.onAllNodesWithText("同时评论").fetchSemanticsNodes(atLeastOneRootRequired = false).isNotEmpty()
+            }
         }
         compose.onNodeWithText("同时评论").assertIsDisplayed().assertIsOff()
     }
