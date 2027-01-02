@@ -189,6 +189,26 @@ class BrowseNavigationTest {
         }
     }
 
+    @Test fun articleListHeaderCollapsesOnlyAfterScrollingAndReturnsAtTheTop() {
+        show("articleList", mapOf("id" to "7")) {
+            BrowsePage(List(60) { BrowseItem(it.toString(), "篇目$it", kind = BrowseKind.Article) },
+                header = BrowseItem("7", "滚动文集", raw = buildJsonObject {
+                    put("author", buildJsonObject { put("mid", 85); put("name", "文集作者") })
+                }))
+        }
+        val grid = compose.onNode(hasScrollToIndexAction())
+        val author = compose.onNodeWithText("文集作者")
+        val title = compose.onNodeWithText("滚动文集")
+        author.assertIsDisplayed()
+        val expandedTop = title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top
+        grid.performScrollToIndex(30)
+        author.assertIsNotDisplayed()
+        assertTrue(title.assertIsDisplayed().fetchSemanticsNode().boundsInRoot.top < expandedTop)
+        grid.performScrollToIndex(0)
+        author.assertIsDisplayed().performClick()
+        assertEquals("member" to mapOf("mid" to "85"), destination)
+    }
+
     @Test fun articleListSortsLocallyAndOpensTheAuthorBrowserAndBothArticleTypes() {
         val calls = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor { chain ->

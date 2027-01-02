@@ -33,7 +33,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
 import kotlin.math.ceil
-import kotlin.math.min
 import kotlinx.serialization.json.JsonPrimitive
 
 internal fun articleListTitleAlpha(scrollPx: Int, headerPx: Int, toolbarPx: Int): Float {
@@ -51,15 +50,12 @@ internal fun ArticleListScreen(
     val grid = rememberLazyGridState()
     val density = LocalDensity.current
     val headerHeight = 127.dp
-    val toolbarHeight = 56.dp
+    val rowSpacing = 2.dp
     val headerPx = with(density) { headerHeight.roundToPx() }
-    val toolbarPx = with(density) { toolbarHeight.roundToPx() }
-    val scrollPx by remember(grid, header) {
+    val toolbarPx = with(density) { 56.dp.roundToPx() }
+    val scrollPx by remember(grid, headerPx) {
         derivedStateOf {
-            if (header == null) 0 else {
-                val first = grid.layoutInfo.visibleItemsInfo.firstOrNull()
-                (headerPx - (first?.offset?.y ?: headerPx)).coerceAtLeast(0)
-            }
+            if (grid.firstVisibleItemIndex == 0) grid.firstVisibleItemScrollOffset else headerPx
         }
     }
     val titleAlpha = articleListTitleAlpha(scrollPx, headerPx, toolbarPx)
@@ -68,7 +64,10 @@ internal fun ArticleListScreen(
         if (header != null) TopAppBar(
             expandedHeight = 56.dp,
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
-            title = { Text(header.title, Modifier.graphicsLayer { alpha = titleAlpha }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = {
+                if (titleAlpha > 0f) Text(header.title, Modifier.graphicsLayer { alpha = titleAlpha },
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
             actions = {
                 NumericOrderMenu(reverse, "排序方式") { reverse = it }
                 IconButton(onClick = {
@@ -84,27 +83,29 @@ internal fun ArticleListScreen(
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                 val columns = ceil(maxWidth.value / (2 * smallCardWidth.coerceAtLeast(1f))).toInt().coerceAtLeast(1)
                 LazyVerticalGrid(GridCells.Fixed(columns), state = grid, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = if (header == null) 176.dp else headerHeight),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    contentPadding = PaddingValues(top = if (header == null && state.loading) 176.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(rowSpacing)) {
+                    if (header != null) item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.height(headerHeight - rowSpacing).clipToBounds()) {
+                            ArticleListHeader(header, navigate, Modifier.fillMaxWidth().graphicsLayer {
+                                // The grid already scrolls the header. Keep Flutter's quarter-speed parallax.
+                                translationY = scrollPx * .75f
+                                alpha = 1f - titleAlpha
+                            })
+                        }
+                    }
                     when {
                         state.items.isNotEmpty() -> items(state.items.size) { index ->
                             val row = state.items[if (reverse) state.items.lastIndex - index else index]
                             ArticleListRow(row) { navigate("article", row.arguments) }
                         }
                         state.loading -> {
-                            item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(176.dp)) }
                             items(10) { BrowseFeedSkeleton(true, Modifier.fillMaxWidth().height(110.dp)) }
                         }
                         else -> item(span = { GridItemSpan(maxLineSpan) }) {
                             BrowseFeedError(state.error, includeNavigationBar = false, onRetry = vm::retry)
                         }
                     }
-                }
-                if (header != null) {
-                    ArticleListHeader(header, navigate, Modifier.fillMaxWidth().graphicsLayer {
-                        translationY = -min(scrollPx, headerPx) * .75f
-                        alpha = 1f - titleAlpha
-                    })
                 }
             }
         }
@@ -118,7 +119,7 @@ private fun ArticleListHeader(
     val info = header.raw
     val author = info.obj("author")
     val colors = MaterialTheme.colorScheme
-    Row(modifier.padding(horizontal = 12.dp).padding(bottom = 7.dp).height(120.dp),
+    Row(modifier.padding(horizontal = 12.dp).height(120.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         if (header.cover.isNotEmpty()) AsyncImage(header.cover, null,
             Modifier.size(91.dp, 120.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop)
