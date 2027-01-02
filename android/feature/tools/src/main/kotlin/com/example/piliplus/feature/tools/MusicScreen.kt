@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.ThumbUp
-import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -57,7 +56,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.example.piliplus.core.data.SettingsRepository
-import com.example.piliplus.core.designsystem.Dialog
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
 import java.time.Instant
@@ -81,9 +79,9 @@ internal fun MusicScreen(
     ToolEvents(model.videos) { navigate("/videoV", it) }
     val item = state.detail
     var related by rememberSaveable(id) { mutableStateOf(false) }
-    var ratioDialog by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<String?>(null) }
     val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
+    val ratio = if (portrait) null else rememberDetailRatio(settings)
     val scroll = rememberLazyListState()
     val threshold = with(LocalDensity.current) { 45.dp.roundToPx() }
     val showTitle by remember(scroll, threshold) {
@@ -103,8 +101,9 @@ internal fun MusicScreen(
                 Text(item.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }) {
-            if (!portrait) IconButton(onClick = { ratioDialog = true }) {
-                Icon(Icons.Outlined.ViewColumn, "页面比例调节", Modifier.size(19.dp))
+            if (ratio != null) {
+                DetailRatioButton(ratio)
+                Spacer(Modifier.width(10.dp))
             }
         }
     }) { insets ->
@@ -119,7 +118,7 @@ internal fun MusicScreen(
                 MusicCard(item, navigate, openCover = { preview = it }, related = { related = true })
             }
             Row(Modifier.fillMaxSize()) {
-                if (!portrait) LazyColumn(Modifier.fillMaxWidth(state.ratio).fillMaxHeight()) {
+                if (ratio != null) LazyColumn(Modifier.fillMaxWidth(ratio.value).fillMaxHeight()) {
                     item { card() }
                     item { HeatChart(item.heat) }
                 }
@@ -192,10 +191,6 @@ internal fun MusicScreen(
             if (state.composer) MusicComposer(state, model)
             preview?.let { MusicPreview(it) { preview = null } }
         }
-    }
-    if (ratioDialog) Dialog(onDismissRequest = { ratioDialog = false }) {
-        Slider(value = state.ratio, onValueChange = { model.ratio(it) }, valueRange = 0.1f..0.9f, steps = 79,
-            onValueChangeFinished = { model.ratio(model.state.value.ratio, save = true) })
     }
 }
 

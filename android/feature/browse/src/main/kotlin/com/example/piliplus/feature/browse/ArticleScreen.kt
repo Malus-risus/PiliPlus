@@ -22,10 +22,8 @@ import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbUp
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,10 +44,11 @@ import com.example.piliplus.core.data.SettingsRepository
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.tools.DetailRatioButton
+import com.example.piliplus.feature.tools.rememberDetailRatio
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import kotlin.math.roundToInt
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -81,7 +80,7 @@ fun ArticleScreen(
             historyApi = historyApi)
     }
     val vm = if (id != null && type in setOf("read", "opus")) {
-        viewModel<ArticleViewModel>(key = "article:$type:$id:$sessionKey") { ArticleViewModel(source, id, type, settings) }
+        viewModel<ArticleViewModel>(key = "article:$type:$id:$sessionKey") { ArticleViewModel(source, id, type) }
     } else null
     val state = vm?.state?.collectAsStateWithLifecycle()?.value ?: ArticleState(error = "专栏链接无效")
     val page = state.page
@@ -92,8 +91,7 @@ fun ArticleScreen(
     val listState = key(portrait) { rememberLazyListState() }
     var titleHidden by remember(page?.title, portrait) { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
-    var showRatio by rememberSaveable { mutableStateOf(false) }
-    var ratio by rememberSaveable { mutableFloatStateOf(preferences.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)) }
+    val ratio = if (portrait) null else rememberDetailRatio(settings)
     var preview by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
     var repost by remember { mutableStateOf(false) }
     val openLink: (String) -> Unit = { value ->
@@ -120,9 +118,7 @@ fun ArticleScreen(
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回") } },
                 actions = {
-                    if (!portrait) IconButton(onClick = { showRatio = true }) {
-                        Icon(Icons.Filled.Tune, "页面比例调节", Modifier.size(19.dp))
-                    }
+                    if (ratio != null) DetailRatioButton(ratio)
                     if (url != null) {
                         IconButton(onClick = { navigate("webview", mapOf("url" to url, "inApp" to "true")) }) {
                             Icon(Icons.Outlined.OpenInBrowser, "浏览器打开", Modifier.size(19.dp))
@@ -216,19 +212,12 @@ fun ArticleScreen(
                         locateMainReply = true,
                     )
                 }
-                if (portrait) replies(Modifier.fillMaxSize().padding(horizontal = sidePadding))
+                if (ratio == null) replies(Modifier.fillMaxSize().padding(horizontal = sidePadding))
                 else Row(Modifier.fillMaxSize().padding(horizontal = sidePadding / 4)) {
-                    Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(rememberScrollState())) { body() }
-                    replies(Modifier.weight(1f - ratio).fillMaxHeight())
+                    Column(Modifier.weight(ratio.value).fillMaxHeight().verticalScroll(rememberScrollState())) { body() }
+                    replies(Modifier.weight(1f - ratio.value).fillMaxHeight())
                 }
             }
-        }
-        if (showRatio && !portrait) Box(Modifier.fillMaxSize().padding(padding)) {
-            Box(Modifier.matchParentSize().clickable(indication = null, interactionSource = null) { showRatio = false })
-            Slider(value = ratio, onValueChange = { ratio = (it * 100).roundToInt() / 100f },
-                modifier = Modifier.align(Alignment.TopEnd).padding(end = 16.dp).fillMaxWidth(.25f).height(32.dp),
-                valueRange = 0.1f..0.9f, steps = 79, onValueChangeFinished = { vm?.saveRatio(ratio) })
-            androidx.activity.compose.BackHandler { showRatio = false }
         }
     }
     state.message?.let { message -> shareToMessage(message) { vm?.dismissMessage() } }

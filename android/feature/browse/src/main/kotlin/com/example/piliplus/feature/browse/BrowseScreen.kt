@@ -158,6 +158,8 @@ import coil3.compose.AsyncImage
 import com.example.piliplus.core.designsystem.AlertDialog
 import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliRepository
+import com.example.piliplus.feature.tools.DetailRatioButton
+import com.example.piliplus.feature.tools.rememberDetailRatio
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.channels.BufferOverflow
@@ -393,7 +395,8 @@ fun BrowseScreen(
         val jump = args["viewComment"] == "true" || "rootRpId" in args || "comment_root_id" in args
         rememberLazyListState(if (portrait && jump) 1 else 0)
     } else null
-    val detailScroll = if (detailReplies != null && !portrait) rememberScrollState() else null
+    val detailRatio = if (dynamicDetail && !portrait) rememberDetailRatio(searchSettings, vm.replySettings) else null
+    val detailScroll = if (detailReplies != null && detailRatio != null) rememberScrollState() else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
     fun openThread(item: BrowseItem, child: String?) {
         val target = buildMap {
@@ -536,6 +539,12 @@ fun BrowseScreen(
                     },
                 ) else if (dynamicDetail && onBack != null) TopAppBar(
                     expandedHeight = 56.dp,
+                    actions = {
+                        if (detailRatio != null) {
+                            DetailRatioButton(detailRatio)
+                            Spacer(Modifier.width(16.dp))
+                        }
+                    },
                     title = {
                         val threshold = with(LocalDensity.current) { 55.dp.toPx() }
                         val scroll = postScroll.takeIf { detailReplies != null } ?: listState
@@ -608,9 +617,9 @@ fun BrowseScreen(
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val sidePadding = (maxWidth / 2 - smallCardWidth.dp).coerceAtLeast(0.dp)
-                    if (detailScroll == null) comments(Modifier.fillMaxSize().padding(horizontal = sidePadding))
+                    if (detailScroll == null || detailRatio == null) comments(Modifier.fillMaxSize().padding(horizontal = sidePadding))
                     else Row(Modifier.fillMaxSize().padding(horizontal = sidePadding / 4)) {
-                        val ratio = vm.replySettings.double("dynamicDetailRatioV2", .6).toFloat().coerceIn(.1f, .9f)
+                        val ratio = detailRatio.value
                         Column(Modifier.weight(ratio).fillMaxHeight().verticalScroll(detailScroll)) { panel() }
                         comments(Modifier.weight(1f - ratio).fillMaxHeight())
                     }

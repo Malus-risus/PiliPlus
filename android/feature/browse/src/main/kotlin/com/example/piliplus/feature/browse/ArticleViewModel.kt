@@ -2,8 +2,6 @@ package com.example.piliplus.feature.browse
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.piliplus.core.data.SettingsRepository
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,7 +9,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 internal data class ArticleState(
     val page: BrowseArticlePage? = null,
@@ -27,7 +24,6 @@ internal class ArticleViewModel(
     private val source: BrowseArticleSource,
     private val id: Long,
     private val type: String,
-    private val settings: SettingsRepository,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(ArticleState())
     val state = mutableState.asStateFlow()
@@ -115,12 +111,6 @@ internal class ArticleViewModel(
             } finally {
                 mutableState.update { if (favorite) it.copy(favoritePending = false) else it.copy(likePending = false) }
             }
-        }
-    }
-
-    fun saveRatio(ratio: Float) {
-        viewModelScope.launch {
-            settings.set("dynamicDetailRatioV2", JsonPrimitive((ratio * 100).roundToInt() / 100.0))
         }
     }
 

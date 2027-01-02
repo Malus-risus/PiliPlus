@@ -56,8 +56,10 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -96,6 +98,7 @@ import com.example.piliplus.feature.browse.LocalBrowsePageActive
 import com.example.piliplus.feature.browse.MemberSearchScreen
 import com.example.piliplus.feature.player.PiliPlaybackService
 import com.example.piliplus.feature.player.VideoScreen
+import com.example.piliplus.feature.tools.ToolsScreen
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -483,15 +486,11 @@ class BrowseNavigationTest {
 
     private val articleOrientation = mutableStateOf(Configuration.ORIENTATION_PORTRAIT)
 
-    @OptIn(ExperimentalTestApi::class)
-    private fun withArticle(
-        args: Map<String, String>, paragraphs: Int = 1, replies: () -> BrowsePage,
-        verify: (StateRestorationTester) -> Unit,
-    ) = runBlocking {
+    private fun detailClient(paragraphs: Int): OkHttpClient {
         val content = (1..paragraphs).joinToString(",") {
             """{"para_type":1,"text":{"nodes":[{"word":{"words":"专栏正文 $it"}}]}}"""
         }
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
+        return OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val body = when (request.url.encodedPath) {
                 BiliEndpoints.userInfo -> """{"code":0,"data":{"wbi_img":{
@@ -504,12 +503,20 @@ class BrowseNavigationTest {
                     {"module_type":"MODULE_TYPE_CONTENT","module_content":{"paragraphs":[$content]}},
                     {"module_type":"MODULE_TYPE_STAT","module_stat":{"comment":{"count":7}}}
                 ]}}}"""
-                else -> error("Unexpected article request")
+                BiliEndpoints.bgmDetail -> """{"code":0,"data":{"music_title":"分栏歌曲"}}"""
+                else -> error("Unexpected detail request")
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200)
                 .message("OK").body(body.toResponseBody()).build()
         }.build()
-        withIsolatedAppGraph(client) { graph ->
+    }
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun withArticle(
+        args: Map<String, String>, paragraphs: Int = 1, replies: () -> BrowsePage,
+        verify: (StateRestorationTester) -> Unit,
+    ) = runBlocking {
+        withIsolatedAppGraph(detailClient(paragraphs)) { graph ->
             val key = graph.sessions.guestMainKey
             val page = graph.replyRepository(key)
             val publications = DynamicPublications(page, graph.settings.preferences, null) { true }
@@ -565,6 +572,84 @@ class BrowseNavigationTest {
             compose.onNodeWithContentDescription("评论").performClick()
             atComments("一条留言")
             compose.runOnIdle { assertEquals(3, loads) }
+        }
+    }
+
+    @Test fun landscapeDetailsShareTheSavedRatioAndResetAnOpenSlider() = runBlocking {
+        val mounted = mutableStateOf<Pair<AppGraph, String>?>(null)
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) =
+                BrowsePage(if (request.route == "dynamicDetail") listOf(detailPost) else emptyList())
+        }
+        compose.setContent {
+            val (graph, screen) = mounted.value ?: return@setContent
+            val config = Configuration(LocalConfiguration.current).apply { orientation = Configuration.ORIENTATION_LANDSCAPE }
+            CompositionLocalProvider(LocalConfiguration provides config) {
+                MaterialTheme {
+                    val feedback = rememberRootFeedbackState()
+                    when (screen) {
+                        "dynamicDetail" -> BrowseScreen(screen, mapOf("id" to "52"), { _, _ -> }, graph.api,
+                            dataSource = source, searchSettings = graph.settings, showTopBar = false, onBack = {})
+                        "article" -> {
+                            val key = graph.sessions.guestMainKey
+                            val page = remember { graph.replyRepository(key) }
+                            val publications = viewModel<DynamicPublications> {
+                                DynamicPublications(page, graph.settings.preferences, null) { true }
+                            }
+                            ArticleScreen(page, graph.api, mapOf("id" to "88", "type" to "opus"), source,
+                                key, graph.settings, feedback, null, historyApi = { null }, navigate = { _, _ -> },
+                                onBack = {}, shareToMessage = { _, _ -> }, publications = publications)
+                        }
+                        "musicDetail" -> ToolsScreen("/musicDetail", mapOf("musicId" to "MA88"), { _, _ -> },
+                            feedback, graph.operationScope, repository = graph.repository, settings = graph.settings)
+                        else -> error("Unexpected detail route")
+                    }
+                }
+            }
+        }
+        val slider = compose.onNodeWithContentDescription("页面比例")
+        fun open(expected: Float) {
+            compose.onNodeWithContentDescription("页面比例调节").performClick()
+            val range = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo]
+            assertEquals(expected, range.current, .001f)
+            assertEquals(0.1f..0.9f, range.range)
+            assertEquals(79, range.steps)
+        }
+        fun save(graph: AppGraph, value: Double) {
+            slider.performSemanticsAction(SemanticsActions.SetProgress) { it(value.toFloat()) }
+            compose.waitUntil(10_000) {
+                graph.settings.preferences.value.double("dynamicDetailRatioV2") == value
+            }
+            pressBack()
+            slider.assertDoesNotExist()
+        }
+        withIsolatedAppGraphStorage(detailClient(1)) { storage ->
+            storage.withGraph { graph ->
+                compose.runOnIdle { mounted.value = graph to "dynamicDetail" }
+                compose.onNodeWithText("保留正文").assertIsDisplayed()
+                val width = detailList().fetchSemanticsNode().boundsInRoot.width
+                open(.6f)
+                save(graph, .35)
+                assertTrue(detailList().fetchSemanticsNode().boundsInRoot.width > width)
+                compose.runOnIdle { mounted.value = graph to "article" }
+                compose.waitUntil(10_000) { compose.onAllNodes(hasText("专栏作者")).fetchSemanticsNodes().isNotEmpty() }
+                open(.35f)
+                save(graph, .72)
+                compose.runOnIdle { mounted.value = null }
+                compose.waitForIdle()
+            }
+            storage.withGraph { graph ->
+                assertEquals(.72, graph.settings.preferences.value.double("dynamicDetailRatioV2"), 0.0)
+                compose.runOnIdle { mounted.value = graph to "musicDetail" }
+                compose.waitUntil(10_000) { compose.onAllNodes(hasText("分栏歌曲")).fetchSemanticsNodes().isNotEmpty() }
+                open(.72f)
+                graph.settings.resetSettings()
+                slider.assertDoesNotExist()
+                open(.6f)
+                save(graph, .4)
+                compose.runOnIdle { mounted.value = null }
+                compose.waitForIdle()
+            }
         }
     }
 

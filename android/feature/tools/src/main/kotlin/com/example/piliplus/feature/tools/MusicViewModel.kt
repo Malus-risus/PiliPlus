@@ -14,14 +14,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.serialization.json.JsonPrimitive
 
 internal data class MusicUiState(
     val loading: Boolean = true,
     val error: String? = null,
     val detail: MusicDetail? = null,
     val showBar: Boolean = true,
-    val ratio: Float = .6f,
     val hot: Boolean = true,
     val replies: List<MusicReply> = emptyList(),
     val replyLoading: Boolean = false,
@@ -64,20 +62,10 @@ internal class MusicViewModel(
                 val item = repo.detail(id)
                 mutable.update { it.copy(detail = item, loading = false,
                     hot = prefs?.int("replySortType", 1) != 0,
-                    ratio = prefs?.double("dynamicDetailRatioV2", .6)?.toFloat()?.coerceIn(.1f, .9f) ?: .6f,
                     showBar = prefs?.bool("showDynActionBar", true) ?: true) }
                 replies(refresh = true)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (e: Exception) { mutable.update { it.copy(loading = false, error = e.toolError()) } }
-        }
-    }
-
-    fun ratio(value: Float, save: Boolean = false) {
-        mutable.update { it.copy(ratio = value) }
-        if (save && settings != null) viewModelScope.launch {
-            try { settings.set("dynamicDetailRatioV2", JsonPrimitive(value)) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) { notices.send("保存失败") }
         }
     }
 
