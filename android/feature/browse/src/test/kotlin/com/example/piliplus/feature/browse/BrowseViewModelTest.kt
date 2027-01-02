@@ -464,6 +464,29 @@ class BrowseViewModelTest {
         assertEquals("原文", detail.state.value.items.single().title)
     }
 
+    @Test fun articleListRefreshFailureReplacesRowsButKeepsTheCollectionUntilRetry() = runTest(dispatcher) {
+        val header = BrowseItem("7", "文集", kind = BrowseKind.Article)
+        var loads = 0
+        val page = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                assertEquals(1, request.page)
+                if (++loads == 2) error("文集读取失败")
+                return BrowsePage(listOf(BrowseItem("8", "篇目$loads", kind = BrowseKind.Article)), header = header)
+            }
+        }, mapOf("id" to "7"), "articleList")
+        advanceUntilIdle()
+        assertEquals("篇目1", page.state.value.items.single().title)
+        page.refresh()
+        advanceUntilIdle()
+        assertEquals("文集读取失败", page.state.value.error)
+        assertEquals(header, page.state.value.header)
+        assertTrue(page.state.value.items.isEmpty())
+        page.retry()
+        advanceUntilIdle()
+        assertEquals("篇目3", page.state.value.items.single().title)
+        assertNull(page.state.value.error)
+    }
+
     @Test fun dynamicRepliesFollowTheSubjectAndKeepAnchorsForNonAuthors() = runTest(dispatcher) {
         val requests = mutableListOf<BrowseRequest>()
         var subject = "9007199254740993"

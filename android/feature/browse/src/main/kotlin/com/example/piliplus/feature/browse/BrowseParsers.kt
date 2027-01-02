@@ -472,12 +472,20 @@ internal object BrowseParsers {
         )
     }
 
+    fun articleList(data: JsonObject, id: Long): BrowsePage {
+        val header = optionalObject(data, "list")?.let { list ->
+            val author = optionalObject(data, "author")
+            BrowseItem(id.toString(), text(list, "name"), cover = secureImage(text(list, "image_url")),
+                kind = BrowseKind.Article, raw = if (author == null) list else JsonObject(list + ("author" to author)))
+        }
+        return BrowsePage(objects(data, "articles").map(::article), header = header, advancePage = false)
+    }
+
     fun article(item: JsonObject) = BrowseItem(
         id = firstText(item.str("id"), item.str("cvid")),
         title = plainText(firstText(item.str("title"), item.str("name"), "专栏")),
         subtitle = firstText(item.textAt("author", "name"), item.str("desc")),
-        cover = secureImage(firstText(item.str("banner_url"),
-            (item["image_urls"] as? JsonArray)?.firstOrNull()?.let { (it as? JsonPrimitive)?.content }.orEmpty())),
+        cover = secureImage(((item["image_urls"] as? JsonArray)?.firstOrNull() as? JsonPrimitive)?.contentOrNull.orEmpty()),
         content = plainText(firstText(item.str("content"), item.str("summary"))),
         kind = BrowseKind.Article,
         destination = "article",

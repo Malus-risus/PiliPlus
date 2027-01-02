@@ -147,7 +147,7 @@ internal class BrowseMessageSource(
             request.arguments["rlId"].orEmpty(), request.filters["id"].orEmpty()).trim()
         val id = positiveId(if (raw.startsWith("rl", ignoreCase = true)) raw.drop(2) else raw, "文集标识缺失")
         val data = repository.api.get(BiliEndpoints.articleList, mapOf("id" to id, "web_location" to 333.1400))
-        return BrowsePage(BrowseParsers.objects(data, "articles").map(BrowseParsers::article), hasMore = false, advancePage = false)
+        return BrowseParsers.articleList(data, id)
     }
     private suspend fun sendReply(action: BrowseAction): BrowseActionResult {
         val message = action.values["message"] ?: action.arguments["message"].orEmpty()

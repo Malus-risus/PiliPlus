@@ -523,7 +523,7 @@ open class BrowseViewModel(
                         it.copy(loading = false, loadingMore = false, fetchingThread = false, threadConfirmation = false,
                             inputDisabled = disabled || it.inputDisabled,
                             rootText = if (disabled) failure.message else it.rootText,
-                            items = if (replaceList || folder) emptyList() else it.items,
+                            items = if (replaceList || folder || route == "articleList") emptyList() else it.items,
                             hasMore = !folder && route != "liveHome" && !dynamicList && it.hasMore,
                             sections = if (route == "liveHome") it.sections.filterNot { section -> section.id == "liveTags" } else it.sections,
                             liveSelectionVersion = it.liveSelectionVersion + if (liveSelection) 1 else 0,

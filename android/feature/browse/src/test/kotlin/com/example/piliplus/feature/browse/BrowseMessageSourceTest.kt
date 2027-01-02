@@ -181,8 +181,9 @@ class BrowseMessageSourceTest {
         val fixture = Fixture(
             """{"code":0,"data":{"cursor":{"is_end":false,"pagination_reply":{"next_offset":"next"}},"top_replies":[{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"置顶"},"like":1,"rcount":2}],"replies":[{"rpid_str":"11","member":{"uname":"乙"},"content":{"message":"评论"},"like":0,"rcount":0}]}}""",
             """{"code":0,"data":{"page":{"count":3},"root":{"rpid_str":"10","member":{"uname":"甲"},"content":{"message":"根"}},"replies":[{"rpid_str":"12","root_str":"10","member":{"uname":"丙"},"content":{"message":"子评论"},"like":0,"rcount":0}]}}""",
-            """{"code":0,"data":{"list":{"id":7,"name":"文集"},"articles":[
-                {"id":88,"title":"篇一","summary":"摘要","image_urls":["//i/b.jpg"]},
+            """{"code":0,"data":{"list":{"id":7,"name":"文集","image_url":"//i/list.jpg","words":12345},
+                "author":{"mid":85,"name":"作者"},"articles":[
+                {"id":88,"title":"篇一","summary":"摘要","banner_url":"//i/banner","image_urls":["//i/b.jpg"],"stats":{"reply":12}},
                 {"id":89,"title":"篇二","dyn_id_str":"9007199254740993"}
             ]}}""",
         )
@@ -194,6 +195,15 @@ class BrowseMessageSourceTest {
         assertEquals("/x/v2/reply/reply", sent[1].url.encodedPath); assertEquals("10", sent[1].url.queryParameter("root"))
         assertEquals("/x/article/list/web/articles", sent[2].url.encodedPath)
         assertEquals("7", sent[2].url.queryParameter("id"))
+        assertEquals("333.14", sent[2].url.queryParameter("web_location"))
+        val header = checkNotNull(list.header)
+        assertEquals("7", header.id)
+        assertEquals("文集", header.title)
+        assertEquals("https://i/list.jpg", header.cover)
+        assertEquals(12345L, header.raw.number("words"))
+        assertEquals("85", header.raw.textAt("author", "mid"))
+        assertEquals("12", list.items.first().raw.textAt("stats", "reply"))
+        assertFalse(list.hasMore)
         assertEquals(listOf("10", "11"), page.items.map { it.id }); assertEquals("next", page.cursor["offset"]); assertTrue(page.hasMore)
         assertEquals(listOf("10", "12"), detail.items.map { it.id }); assertEquals("10", detail.items.last().arguments["root"])
         assertEquals(listOf("篇一", "篇二"), list.items.map { it.title })
