@@ -191,7 +191,11 @@ class AudioMissingStatTest {
                 checks()
             } finally {
                 compose.activityRule.scenario.close()
-                context.stopService(Intent(context, PiliPlaybackService::class.java))
+                // Media3 can start the service again while processing the last controller's pause.
+                val service = Intent(context, PiliPlaybackService::class.java)
+                compose.waitUntil("audio fixture service stopped", 5_000) {
+                    compose.runOnUiThread { !context.stopService(service) }
+                }
             }
         }
     }
