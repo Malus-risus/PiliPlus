@@ -33,6 +33,7 @@ import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliRepository
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -126,7 +127,12 @@ private fun DynamicRepostSheet(
             DynamicShareEditor(
                 picture = picture?.let(::secureImage), title = title, author = author, draft = state.draft,
                 api = repository.api, navigate = navigate, busy = busy,
-                update = model::edit, publish = { model.publish(feedback, submit) }, onDismiss = onDismiss, topMention = topMention,
+                update = model::edit, publish = { model.publish(feedback, submit) }, topMention = topMention,
+                onDismiss = {
+                    // Reject queued submits before the sheet leaves composition on the next frame.
+                    model.viewModelScope.cancel()
+                    onDismiss()
+                },
                 isRepost = isRepost,
                 toolbarEnd = if (!canComment) null else (@Composable {
                     val color = if (state.comment) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline

@@ -86,15 +86,21 @@ class AudioMissingStatTest {
         like("未点赞", "0")
         compose.onNodeWithContentDescription("分享").performClick()
         await(hasText("分享至动态") and hasClickAction()).performClick()
-        val publish = await(hasText("立即发布") and hasClickAction())
-        val stalePublish = checkNotNull(publish.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        await(hasText("立即发布") and hasClickAction())
         assertEquals(VideoDynamicShare(300, 256, "", "测试曲目", "", null, null), shared)
         compose.onNodeWithText("说点什么吧").performClick()
         await(hasSetTextAction()).performTextInput("草稿")
         compose.onNodeWithText("同时评论").assertDoesNotExist()
-        compose.onNode(hasContentDescription("返回") and hasAnySibling(hasText("分享至动态"))).performClick()
+        val publish = await(hasText("发布") and hasClickAction())
+        val stalePublish = checkNotNull(publish.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNode(hasContentDescription("返回") and hasAnySibling(hasText("分享至动态"))).performClick()
+            compose.runOnUiThread { assertTrue(stalePublish()) }
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
         compose.waitUntil(5_000) { compose.onAllNodesWithText("分享至动态").fetchSemanticsNodes().isEmpty() }
-        compose.runOnIdle { stalePublish() }
         compose.waitForIdle()
         assertEquals(2, playlists.get())
         assertTrue(writes.isEmpty())
@@ -104,13 +110,13 @@ class AudioMissingStatTest {
         like("未点赞", "0").performClick()
         val original = like("已点赞", "17")
         val staleLike = checkNotNull(original.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
-        val staleCoin = checkNotNull(compose.onNodeWithContentDescription("投币")
-            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
         for (next in listOf(true, false)) {
-            compose.onNodeWithContentDescription("播放列表").performClick()
+            compose.onNodeWithContentDescription("投币").performTouchInput { down(center) }
+            compose.onNodeWithContentDescription("播放列表").performSemanticsAction(SemanticsActions.OnClick)
             await(hasText(if (next) "下一曲" else "测试曲目") and hasClickAction()).performClick()
             val current = if (next) like("未点赞", "9") else like("已点赞", "17")
-            compose.runOnUiThread { staleCoin(); staleLike() }
+            current.performTouchInput { up() }
+            compose.runOnUiThread { assertTrue(staleLike()) }
             compose.onNodeWithText("同时点赞").assertDoesNotExist()
             current.assertIsDisplayed()
             assertTrue(writes.isEmpty())
