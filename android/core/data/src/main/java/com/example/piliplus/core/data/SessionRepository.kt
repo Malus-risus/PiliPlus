@@ -842,10 +842,14 @@ class SessionRepository(
         _profileCleanupError.value = PROFILE_CLEANUP_ERROR.takeIf { hasPendingProfileDeletes() }
     }
 
+    // Flutter's BiliCookieJar.toList and toJson both read only the domain jar at the root path.
+    private fun StoredAccount.flutterCookies() = cookies.mapNotNull(::restoreCookie).filter {
+        !it.hostOnly && it.domain == "bilibili.com" && it.path == "/"
+    }
+
     fun webViewCookies(role: AccountRole = AccountRole.MAIN): List<String> = synchronized(lock) {
         val id = accountFor(role)?.takeUnless { it.needsLogin }?.id ?: return emptyList()
-        state.accounts.firstOrNull { it.id == id }?.cookies.orEmpty()
-            .mapNotNull(::restoreCookie).map(Cookie::toString)
+        state.accounts.firstOrNull { it.id == id }?.flutterCookies().orEmpty().map(Cookie::toString)
     }
 
     /** Explicit account backup uses the existing Flutter account JSON shape. */
@@ -853,7 +857,9 @@ class SessionRepository(
         buildJsonObject {
             state.accounts.forEach { account ->
                 put(account.id, buildJsonObject {
-                    put("cookies", JsonObject(account.cookies.mapNotNull(::restoreCookie).associate { it.name to JsonPrimitive(it.value) }))
+                    val cookies = account.flutterCookies()
+                    cookies.verifiedMid(account.id)
+                    put("cookies", JsonObject(cookies.associate { it.name to JsonPrimitive(it.value) }))
                     account.accessKey?.let { put("accessKey", it) }
                     account.refresh?.let { put("refresh", it) }
                     account.expiresIn?.let { put("expires_in", it) }

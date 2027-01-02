@@ -139,7 +139,8 @@ fun AccountScreen(
         if (uri != null) scope.launch {
             fileMessage = runCatching {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(sessions.exportAccounts()) }
+                    val text = sessions.exportAccounts()
+                    context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(text) }
                         ?: error("无法写入所选文件")
                 }
                 "已导出账号"

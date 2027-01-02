@@ -175,6 +175,18 @@ class SessionDeletionOrderTest {
         assertEquals("renewed-access", current.accessKey)
         assertTrue(repository.isCurrent(current, AccountRole.MAIN))
 
+        val browser = repository.webViewCookies()
+        val backup = repository.exportAccounts()
+        current.onCookies(TRUSTED_URL, listOf(
+            Cookie.Builder().name("theme").value("dark").hostOnlyDomain("api.bilibili.com").build(),
+            Cookie.Builder().name("layout").value("compact").domain("bilibili.com").path("/reader").build(),
+        ))
+        repository.select(ACCOUNT_ID)
+        val scoped = repository.sessionFor(AccountRole.MAIN).cookieHeader("https://api.bilibili.com/reader").orEmpty()
+        assertTrue("theme=dark" in scoped && "layout=compact" in scoped)
+        assertTrue(repository.webViewCookies() == browser)
+        assertTrue(repository.exportAccounts() == backup)
+
         repository.select(null, AccountRole.MAIN)
         repository.removeBoundAccounts(listOf(current), AccountRole.MAIN)
         assertEquals(listOf(ACCOUNT_ID), repository.accounts.value.map { it.id })
