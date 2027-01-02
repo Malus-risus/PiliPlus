@@ -11,12 +11,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -84,8 +86,10 @@ class ReplyReportNavigationTest {
 
     @Test fun retainedDynamicEntriesReleaseRepliesAndReportsWhenTheirRolesChange() = runBlocking {
         val replies = CopyOnWriteArrayList<Call>()
+        val lists = CopyOnWriteArrayList<Call>()
         val details = CopyOnWriteArrayList<String?>()
         val release = CountDownLatch(1)
+        val answered = CountDownLatch(2)
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val response = Response.Builder().request(request).code(200).message("OK")
@@ -94,6 +98,13 @@ class ReplyReportNavigationTest {
                     details.add(checkNotNull(request.tag(NetworkSession::class.java)).accessKey)
                     """{"code":0,"data":{"item":{"id_str":"52","basic":{"comment_type":1,"comment_id_str":"123"},
                         "modules":{"module_author":{"mid":300,"name":"作者"},"module_dynamic":{"desc":{"text":"动态正文"}}}}}}"""
+                }
+                "/bilibili.app.dynamic.v2.Dynamic/LikeList", "/bilibili.app.dynamic.v2.Dynamic/RepostList" -> {
+                    lists.add(chain.call())
+                    if (!release.await(60, TimeUnit.SECONDS)) throw IOException("List timeout")
+                    val total = if (path.endsWith("/LikeList")) 3 else 4
+                    return@addInterceptor response.protocol(Protocol.HTTP_2).header("grpc-status", "0")
+                        .body(grpcFrame(grpcProto(total to 86)).toResponseBody()).build().also { answered.countDown() }
                 }
                 MAIN_LIST -> {
                     replies.add(chain.call())
@@ -129,11 +140,23 @@ class ReplyReportNavigationTest {
                 compose.runOnIdle { incoming.value = entry() }
                 awaitText(COMMENT + 2)
                 compose.waitForIdle()
+                for ((index, label) in listOf("赞", "转发").withIndex()) {
+                    compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false) and hasText(label))
+                        .performClick()
+                    compose.waitUntil(10_000) { lists.size == index + 1 }
+                }
+                assertEquals(listOf("LikeList", "RepostList"), lists.map { it.request().url.pathSegments.last() })
+                assertEquals(List(2) { replies.last().request().header("authorization") },
+                    lists.map { it.request().header("authorization") })
+                assertEquals(false, lists.any { it.isCanceled() })
                 assertEquals(false, replies.first().isCanceled())
                 sessions.selectTemporarily("100", AccountRole.HEARTBEAT)
-                compose.waitUntil(10_000) { replies.first().isCanceled() }
+                compose.waitUntil(10_000) { replies.first().isCanceled() && lists.all { it.isCanceled() } }
                 release.countDown()
+                check(answered.await(10, TimeUnit.SECONDS))
                 awaitText(COMMENT + 3)
+                compose.onNodeWithText("赞 86").assertDoesNotExist()
+                compose.onNodeWithText("转发 86").assertDoesNotExist()
                 assertEquals(listOf(null, null, "fixture-report-original"), details.toList())
                 assertEquals(List(3) { "identify_v1 fixture-report-original" },
                     replies.map { it.request().header("authorization") })
