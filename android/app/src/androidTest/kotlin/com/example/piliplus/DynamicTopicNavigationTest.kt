@@ -191,10 +191,15 @@ class DynamicTopicNavigationTest {
                 compose.onNodeWithContentDescription("点赞").performClick()
                 assertTrue(started.await(10, TimeUnit.SECONDS))
                 val owner = graph.sessions.accountFor(AccountRole.MAIN)?.roleKey
-                graph.sessions.importAccounts(account("second"))
-                assertNotEquals(owner, graph.sessions.accountFor(AccountRole.MAIN)?.roleKey)
+                compose.mainClock.autoAdvance = false
+                try {
+                    graph.sessions.importAccounts(account("second"))
+                    assertNotEquals(owner, graph.sessions.accountFor(AccountRole.MAIN)?.roleKey)
+                    compose.runOnUiThread { assertTrue(stale()) }
+                } finally {
+                    compose.mainClock.autoAdvance = true
+                }
                 awaitText("话题页2")
-                compose.runOnIdle { stale() }
                 release.countDown()
                 assertTrue(answered.await(10, TimeUnit.SECONDS))
                 compose.onNodeWithContentDescription("收藏").performClick()
