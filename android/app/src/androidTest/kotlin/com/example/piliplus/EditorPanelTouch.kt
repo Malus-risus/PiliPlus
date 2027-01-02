@@ -1,7 +1,6 @@
 package com.example.piliplus
 
 import android.accessibilityservice.AccessibilityServiceInfo
-import android.app.UiAutomation
 import android.content.res.Resources
 import android.graphics.Rect
 import android.graphics.Region
@@ -28,6 +27,13 @@ import androidx.test.espresso.matcher.ViewMatchers.isRoot
 @OptIn(ExperimentalTestApi::class)
 internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, withIme: Boolean) =
     withInteractiveWindows { automation ->
+        val checkHint = withIme && Build.VERSION.SDK_INT == 26
+        if (checkHint) {
+            val info = checkNotNull(automation.serviceInfo)
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+            automation.serviceInfo = info
+        }
+        var dismissedHint = false
         var previous: Triple<Int, Offset, Rect?>? = null
         // On API 26 the IME can still intercept DOWN after two identical accessibility snapshots.
         val settleMs = Resources.getSystem().getInteger(android.R.integer.config_shortAnimTime)
@@ -39,11 +45,17 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             val center = node.positionOnScreen + (node.boundsInRoot.center - node.positionInRoot)
             val windows = automation.windows
             val focused = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isFocused }
-            val keyboard = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-                ?.let { window -> Rect().also(window::getBoundsInScreen) }
+            val ime = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            val keyboard = ime?.let { window -> Rect().also(window::getBoundsInScreen) }
             val x = center.x.toInt()
             val y = center.y.toInt()
-            val covered = keyboard?.contains(x, y) == true || (Build.VERSION.SDK_INT >= 33 && focused != null &&
+            val imeCoversTarget = keyboard?.contains(x, y) == true
+            // The API 26 image shows a first-use hint above the IME inset. Wait for it to leave before tapping.
+            if (checkHint && imeCoversTarget && !dismissedHint && ime?.root?.dismissAccessPointsHint() == true) {
+                dismissedHint = true
+                Log.i("EditorTouch", "dismissed IME access points hint")
+            }
+            val covered = imeCoversTarget || (Build.VERSION.SDK_INT >= 33 && focused != null &&
                 windows.any { it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.layer > focused.layer &&
                     Region().also(it::getRegionInScreen).contains(x, y) })
             val current = if (focused != null && !node.boundsInRoot.isEmpty && (keyboard != null) == withIme && !covered) {
@@ -70,7 +82,7 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
         } catch (timeout: ComposeTimeoutException) {
             val fields = runCatching { onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size }
             Log.i("EditorTouch", "timed out $lastSample focusedFields=${fields.getOrNull()} rejectedDowns=$rejectedDowns")
-            runCatching { logEditorInsets(automation, target.fetchSemanticsNode().positionOnScreen.y) }.onFailure {
+            runCatching { logEditorInsets() }.onFailure {
                 Log.i("EditorTouch", "insets unavailable: ${it.javaClass.simpleName}")
             }
             throw timeout
@@ -79,7 +91,15 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
         waitForIdle()
     }
 
-private fun logEditorInsets(automation: UiAutomation, targetTop: Float) {
+private fun AccessibilityNodeInfo.dismissAccessPointsHint(): Boolean {
+    if (viewIdResourceName?.substringAfterLast('/') == "access_points_hint_close_button" &&
+        isVisibleToUser && isEnabled && isClickable) {
+        return performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+    return (0 until childCount).any { getChild(it)?.dismissAccessPointsHint() == true }
+}
+
+private fun logEditorInsets() {
     onView(isRoot()).check { view, error ->
         if (error != null) throw error
         checkNotNull(view)
@@ -87,20 +107,6 @@ private fun logEditorInsets(automation: UiAutomation, targetTop: Float) {
         val inset = ViewCompat.getRootWindowInsets(view)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
         Log.i("EditorTouch", "focused=${view.hasWindowFocus()} visible=$frame imeBottom=$inset")
     }
-    // The IME's touchable region can extend above the inset given to the dialog.
-    val info = checkNotNull(automation.serviceInfo)
-    info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-    automation.serviceInfo = info
-    val keyboard = automation.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return
-    val top = Rect().also(keyboard::getBoundsInScreen).top
-    fun inspect(node: AccessibilityNodeInfo) {
-        val bounds = Rect().also(node::getBoundsInScreen)
-        if (bounds.top > targetTop || bounds.bottom <= top) return
-        val id = node.viewIdResourceName?.substringAfterLast('/')
-        Log.i("EditorTouch", "imeTop=$top view=$id bounds=$bounds clickable=${node.isClickable}")
-        for (i in 0 until node.childCount) node.getChild(i)?.let(::inspect)
-    }
-    keyboard.root?.let(::inspect)
 }
 
 internal fun ComposeTestRule.openEditorPanel(button: SemanticsNodeInteraction) {
