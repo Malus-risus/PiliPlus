@@ -33,6 +33,7 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             info.flags = info.flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
             automation.serviceInfo = info
         }
+        var dismissedHintWindow: Int? = null
         var previous: Triple<Int, Offset, Rect?>? = null
         // On API 26 the IME can still intercept DOWN after two identical accessibility snapshots.
         val settleMs = Resources.getSystem().getInteger(android.R.integer.config_shortAnimTime)
@@ -49,13 +50,20 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             val x = center.x.toInt()
             val y = center.y.toInt()
             val imeCoversTarget = keyboard?.contains(x, y) == true
-            // The API 26 image shows a first-use hint above the IME inset. Wait for it to leave before tapping.
-            if (checkHint && imeCoversTarget && ime.root?.dismissAccessPointsHint() == true) {
-                Log.i("EditorTouch", "dismissed IME access points hint")
+            val imeRoot = if (checkHint && imeCoversTarget) ime.root else null
+            val close = imeRoot?.accessPointsHintCloseButton()
+            if (close != null) {
+                if (close.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                    dismissedHintWindow = close.windowId
+                    Log.i("EditorTouch", "dismissed IME access points hint")
+                }
                 previous = null
                 return false
             }
-            val covered = imeCoversTarget || (Build.VERSION.SDK_INT >= 33 && focused != null &&
+            // API 26 can retain the hint's window bounds after the control disappears.
+            val insideEditor = imeRoot != null && imeRoot.windowId == dismissedHintWindow &&
+                focusedEditorFrame()?.contains(x, y) == true
+            val covered = (imeCoversTarget && !insideEditor) || (Build.VERSION.SDK_INT >= 33 && focused != null &&
                 windows.any { it.type == AccessibilityWindowInfo.TYPE_SYSTEM && it.layer > focused.layer &&
                     Region().also(it::getRegionInScreen).contains(x, y) })
             val current = if (focused != null && !node.boundsInRoot.isEmpty && (keyboard != null) == withIme && !covered) {
@@ -67,7 +75,7 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
             previous = current
             val app = focused?.let { window -> Rect().also(window::getBoundsInScreen) }
             lastSample = "focused=${focused?.id} app=$app target=$center bounds=${node.boundsInRoot} " +
-                "ime=$keyboard covered=$covered stableMs=${if (current == null) 0L else now - unchangedSince}"
+                "ime=$keyboard covered=$covered insideEditor=$insideEditor stableMs=${if (current == null) 0L else now - unchangedSince}"
             if (!stable) return false
             target.assertIsDisplayed()
             if (tryScreenTap(center.x, center.y)) return true
@@ -82,7 +90,7 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
         } catch (timeout: ComposeTimeoutException) {
             val fields = runCatching { onAllNodes(hasSetTextAction() and isFocused()).fetchSemanticsNodes().size }
             Log.i("EditorTouch", "timed out $lastSample focusedFields=${fields.getOrNull()} rejectedDowns=$rejectedDowns")
-            runCatching { logEditorInsets() }.onFailure {
+            runCatching { focusedEditorFrame(log = true) }.onFailure {
                 Log.i("EditorTouch", "insets unavailable: ${it.javaClass.simpleName}")
             }
             throw timeout
@@ -91,22 +99,25 @@ internal fun ComposeTestRule.tapEditorTarget(target: SemanticsNodeInteraction, w
         waitForIdle()
     }
 
-private fun AccessibilityNodeInfo.dismissAccessPointsHint(): Boolean {
+private fun AccessibilityNodeInfo.accessPointsHintCloseButton(): AccessibilityNodeInfo? {
     if (viewIdResourceName?.substringAfterLast('/') == "access_points_hint_close_button" &&
         isVisibleToUser && isEnabled && isClickable) {
-        return performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        return this
     }
-    return (0 until childCount).any { getChild(it)?.dismissAccessPointsHint() == true }
+    return (0 until childCount).firstNotNullOfOrNull { getChild(it)?.accessPointsHintCloseButton() }
 }
 
-private fun logEditorInsets() {
+private fun focusedEditorFrame(log: Boolean = false): Rect? {
+    var visible: Rect? = null
     onView(isRoot()).check { view, error ->
         if (error != null) throw error
         checkNotNull(view)
         val frame = Rect().also(view::getWindowVisibleDisplayFrame)
         val inset = ViewCompat.getRootWindowInsets(view)?.getInsets(WindowInsetsCompat.Type.ime())?.bottom
-        Log.i("EditorTouch", "focused=${view.hasWindowFocus()} visible=$frame imeBottom=$inset")
+        if (view.hasWindowFocus() && (inset ?: 0) > 0) visible = frame
+        if (log) Log.i("EditorTouch", "focused=${view.hasWindowFocus()} visible=$frame imeBottom=$inset")
     }
+    return visible
 }
 
 internal fun ComposeTestRule.openEditorPanel(button: SemanticsNodeInteraction) {
