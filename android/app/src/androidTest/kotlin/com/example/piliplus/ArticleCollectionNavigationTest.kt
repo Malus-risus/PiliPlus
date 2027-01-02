@@ -73,10 +73,12 @@ class ArticleCollectionNavigationTest {
                 "mineTabs" to JsonArray(emptyList())))
             val sessions = graph.sessions
             val incoming = mutableStateOf<AppRoute?>(AppRoute("webview", mapOf("url" to "about:blank", "inApp" to "true")))
-            fun awaitMain(marker: String?) = compose.waitUntil(10_000) {
+            fun awaitSession(expected: String?) = compose.waitUntil(10_000) {
                 val fields = CookieManager.getInstance().getCookie("https://www.bilibili.com").orEmpty().split("; ")
-                fields.filter { it.startsWith("SESSDATA=") } == listOfNotNull(marker?.let { "SESSDATA=cookie-$it" })
+                fields.filter { it.startsWith("SESSDATA=") } == listOfNotNull(expected)
             }
+            fun awaitMain(marker: String?) = awaitSession(marker?.let { "SESSDATA=cookie-$it" })
+            fun storedSession() = sessions.webViewCookies().single { it.startsWith("SESSDATA=") }.substringBefore(';')
             try {
                 compose.setContent {
                     val preferences by graph.settings.preferences.collectAsStateWithLifecycle()
@@ -87,6 +89,11 @@ class ArticleCollectionNavigationTest {
                 val second = "https://example.invalid/article/89"
                 showDocument(first, "网页甲")
                 showDocument(second, "网页乙")
+                var originalView: WebView? = null
+                onView(isAssignableFrom(WebView::class.java)).check { view, error ->
+                    if (error != null) throw error
+                    originalView = view as WebView
+                }
                 try {
                     sessions.importAccounts(roleAccountFixture(100, "a", AccountRole.MAIN))
                     sessions.importAccounts(roleAccountFixture(200, "b", AccountRole.HEARTBEAT))
@@ -95,6 +102,19 @@ class ArticleCollectionNavigationTest {
                     awaitMain("b")
                     sessions.importAccounts(roleAccountFixture(200, "renewed", AccountRole.MAIN))
                     awaitMain("renewed")
+
+                    sessions.importAccounts(startupAccounts)
+                    sessions.select(requireNotNull(sessions.accountFor(AccountRole.VIDEO)).id)
+                    val owner = requireNotNull(sessions.accountFor(AccountRole.MAIN))
+                    val original = storedSession()
+                    awaitSession(original)
+                    sessions.checkStartupRefresh(1_700_000_000L, infoSeconds = 60) { true }
+                    val refreshed = requireNotNull(sessions.accountFor(AccountRole.MAIN))
+                    assertTrue(owner.roleKey == refreshed.roleKey)
+                    assertEquals(owner.credentialRevision + 1, refreshed.credentialRevision)
+                    val renewed = storedSession()
+                    assertTrue(renewed != original)
+                    awaitSession(renewed)
                 } finally {
                     sessions.select(null)
                     awaitMain(null)
@@ -105,6 +125,7 @@ class ArticleCollectionNavigationTest {
                 showDocument(second, "网页乙")
                 onView(isAssignableFrom(WebView::class.java)).check { view, error ->
                     if (error != null) throw error
+                    assertTrue(view === originalView)
                     assertTrue((view as WebView).canGoBack())
                 }
                 pressBack()

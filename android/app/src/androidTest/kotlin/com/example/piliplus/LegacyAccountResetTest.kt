@@ -77,6 +77,57 @@ internal suspend fun LocalHistoryRepository.blockProfileDelete() {
     }
 }
 
+internal val startupAccounts = """{
+    "100":{"cookies":{"SESSDATA":"main"},"accessKey":"main-key","refresh":"main-refresh","type":[0],"expires_in":4102444800},
+    "200":{"cookies":{"SESSDATA":"video"},"accessKey":"video-key","refresh":"video-refresh","type":[3]}
+}"""
+
+internal suspend fun SessionRepository.checkStartupRefresh(
+    now: Long,
+    infoSeconds: Int? = null,
+    confirm: (() -> Boolean)? = null,
+) {
+    val paths = buildList {
+        if (infoSeconds != null) add("/info")
+        if (confirm != null) addAll(listOf("/refresh_token", "/confirm/refresh"))
+    }
+    val calls = AtomicInteger()
+    val invalid = AtomicBoolean()
+    val client = OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request()
+        val url = request.url
+        val path = paths.getOrNull(calls.getAndIncrement())
+        val info = path == "/info"
+        val unsigned = url.queryParameterNames.filterNot { it in setOf("appkey", "ts", "sign") }
+            .associateWith(url::queryParameter)
+        if (AppSigner.sign(unsigned, now) != url.queryParameterNames.associateWith(url::queryParameter) ||
+            (!info && request.body?.contentLength() != 0L)) invalid.set(true)
+        val confirming = path == "/confirm/refresh"
+        if (path == null || !url.encodedPath.endsWith(path) ||
+            request.method != (if (info) "GET" else "POST") ||
+            url.queryParameter("access_key") != "video-key" ||
+            url.queryParameter("refresh_token") != (if (info) null else "video-refresh") ||
+            url.queryParameter("mid") != (if (confirming) "200" else null) ||
+            url.queryParameter("session") != (if (confirming) "renewed" else null)
+        ) {
+            invalid.set(true)
+            throw IOException("Unexpected startup refresh request")
+        }
+        val body = when (path) {
+            "/info" -> """{"code":0,"data":{"expires_in":$infoSeconds}}"""
+            "/refresh_token" -> """{"code":0,"data":{"status":0,
+                "cookie_info":{"cookies":[{"name":"SESSDATA","value":"renewed"},{"name":"DedeUserID","value":"200"}]},
+                "token_info":{"mid":200,"access_token":"renewed-key","refresh_token":"renewed-refresh","expires_in":864000}}}"""
+            else -> if (confirm!!()) """{"code":0}""" else """{"code":-1,"message":"rejected"}"""
+        }
+        Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+            .body(body.toResponseBody()).build()
+    }.build()
+    refreshStoredAccounts(client) { now }
+    assertFalse("Unexpected startup refresh method, path or parameters", invalid.get())
+    assertEquals(paths.size, calls.get())
+}
+
 @RunWith(AndroidJUnit4::class)
 class LegacyAccountResetTest {
     @Test fun removedMainProfileCannotReappearAfterImportingTheSameId() = runBlocking {
@@ -840,52 +891,6 @@ class LegacyAccountResetTest {
         assertTrue(sessionFor(AccountRole.MAIN).accessKey == "main-key")
     }
 
-    private suspend fun SessionRepository.checkStartupRefresh(
-        now: Long,
-        infoSeconds: Int? = null,
-        confirm: (() -> Boolean)? = null,
-    ) {
-        val paths = buildList {
-            if (infoSeconds != null) add("/info")
-            if (confirm != null) addAll(listOf("/refresh_token", "/confirm/refresh"))
-        }
-        val calls = AtomicInteger()
-        val invalid = AtomicBoolean()
-        val client = OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request()
-            val url = request.url
-            val path = paths.getOrNull(calls.getAndIncrement())
-            val info = path == "/info"
-            val unsigned = url.queryParameterNames.filterNot { it in setOf("appkey", "ts", "sign") }
-                .associateWith(url::queryParameter)
-            if (AppSigner.sign(unsigned, now) != url.queryParameterNames.associateWith(url::queryParameter) ||
-                (!info && request.body?.contentLength() != 0L)) invalid.set(true)
-            val confirming = path == "/confirm/refresh"
-            if (path == null || !url.encodedPath.endsWith(path) ||
-                request.method != (if (info) "GET" else "POST") ||
-                url.queryParameter("access_key") != "video-key" ||
-                url.queryParameter("refresh_token") != (if (info) null else "video-refresh") ||
-                url.queryParameter("mid") != (if (confirming) "200" else null) ||
-                url.queryParameter("session") != (if (confirming) "renewed" else null)
-            ) {
-                invalid.set(true)
-                throw IOException("Unexpected startup refresh request")
-            }
-            val body = when (path) {
-                "/info" -> """{"code":0,"data":{"expires_in":$infoSeconds}}"""
-                "/refresh_token" -> """{"code":0,"data":{"status":0,
-                    "cookie_info":{"cookies":[{"name":"SESSDATA","value":"renewed"},{"name":"DedeUserID","value":"200"}]},
-                    "token_info":{"mid":200,"access_token":"renewed-key","refresh_token":"renewed-refresh","expires_in":864000}}}"""
-                else -> if (confirm!!()) """{"code":0}""" else """{"code":-1,"message":"rejected"}"""
-            }
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body(body.toResponseBody()).build()
-        }.build()
-        refreshStoredAccounts(client) { now }
-        assertFalse("Unexpected startup refresh method, path or parameters", invalid.get())
-        assertEquals(paths.size, calls.get())
-    }
-
     @Test fun invalidAccountBatchAndConflictingLoginKeepTheOldIdentityAcrossReopen() = runBlocking {
         withFixture { fixture ->
             fixture.open { sessions, _, _ ->
@@ -1385,11 +1390,6 @@ class LegacyAccountResetTest {
 
     private companion object {
         const val URL = "https://api.bilibili.com/"
-
-        val startupAccounts = """{
-            "100":{"cookies":{"SESSDATA":"main"},"accessKey":"main-key","refresh":"main-refresh","type":[0],"expires_in":4102444800},
-            "200":{"cookies":{"SESSDATA":"video"},"accessKey":"video-key","refresh":"video-refresh","type":[3]}
-        }"""
 
         val mixedBackup = """{
             "100":{"cookies":{"SESSDATA":"stale"},"type":[0]},
