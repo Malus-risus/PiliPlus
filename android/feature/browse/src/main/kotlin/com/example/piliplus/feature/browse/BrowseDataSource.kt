@@ -1,6 +1,7 @@
 package com.example.piliplus.feature.browse
 
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.DynamicListPage
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -14,6 +15,8 @@ interface BrowseDataSource {
     val replySettings: AppPreferences get() = AppPreferences()
     val dynamicSettings: AppPreferences get() = replySettings
     suspend fun load(request: BrowseRequest): BrowsePage
+    suspend fun dynamicList(id: String, reposts: Boolean, page: Int, uidOffset: Long?, offset: String?): DynamicListPage =
+        throw UnsupportedOperationException("动态列表不可用")
     suspend fun resolveDestination(item: BrowseItem, currentMid: Long?): Pair<String, Map<String, String>>? =
         item.destination?.let { it to item.arguments }
     suspend fun feedUnread(): Map<String, Long> = emptyMap()

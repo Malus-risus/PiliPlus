@@ -232,6 +232,7 @@ fun BrowseScreen(
     locateMainReply: Boolean = videoReplies,
     model: BrowseViewModel? = null,
     replyHeaderState: LazyListState? = null,
+    replyLayout: (@Composable (Modifier, @Composable (Modifier) -> Unit) -> Unit)? = null,
 ) {
     val normalized = BrowseRoutes.normalize(route)
     if (normalized == "search" || normalized == "searchResult" || normalized == "searchTrending") {
@@ -390,13 +391,14 @@ fun BrowseScreen(
     val weekly = normalized == "popularWeekly"
     val detailAuthor = if (dynamicDetail) state.items.firstOrNull { it.kind == BrowseKind.Dynamic } else null
     val detailReplies = if (detailAuthor != null) vm.dynamicReplies else null
+    val tabs = vm.detailTabs
     val portrait = LocalConfiguration.current.orientation != Configuration.ORIENTATION_LANDSCAPE
     val postScroll = if (dynamicDetail) key(args) {
         val jump = args["viewComment"] == "true" || "rootRpId" in args || "comment_root_id" in args
         rememberLazyListState(if (portrait && jump) 1 else 0)
     } else null
     val detailRatio = if (dynamicDetail && !portrait) rememberDetailRatio(searchSettings, vm.replySettings) else null
-    val detailScroll = if (detailReplies != null && detailRatio != null) rememberScrollState() else null
+    val detailScroll = if (tabs != null && detailRatio != null) rememberScrollState() else null
     val showMenu: ((BrowseItem) -> Unit)? = if (searchSettings != null && !state.busy) ({ menuItem = it }) else null
     fun openThread(item: BrowseItem, child: String?) {
         val target = buildMap {
@@ -547,7 +549,7 @@ fun BrowseScreen(
                     },
                     title = {
                         val threshold = with(LocalDensity.current) { 55.dp.toPx() }
-                        val scroll = postScroll.takeIf { detailReplies != null } ?: listState
+                        val scroll = postScroll.takeIf { tabs != null } ?: listState
                         val showAuthor by remember(scroll, detailScroll, threshold) {
                             derivedStateOf {
                                 if (detailScroll != null) detailScroll.value > threshold
@@ -594,10 +596,10 @@ fun BrowseScreen(
             } else if (normalized == "dynamicEditor") {
                 DynamicEditor(args, state, vm, navigate, publications, pickerResult, onPickerResultConsumed,
                     showTopBar, Modifier.padding(padding).consumeWindowInsets(padding))
-            } else if (detailAuthor != null && detailReplies != null) {
+            } else if (detailAuthor != null && tabs != null) {
                 val post = detailAuthor
                 val author = post.raw.obj("modules").obj("module_author")
-                val replyArgs = detailReplies.arguments.toMutableMap().apply {
+                val replyArgs = detailReplies?.arguments.orEmpty().toMutableMap().apply {
                     if (author.number("mid") > 0) {
                         put("uploaderMid", author.str("mid"))
                         put("uploaderName", author.str("name"))
@@ -608,12 +610,56 @@ fun BrowseScreen(
                     BrowseCard(post, normalized, currentMid, vm, navigate,
                         onDynamicMore = { dynamicMenu = post }, onDynamicLongPress = ::longPressDynamic) { prompt = it }
                 }
+                var selected by rememberSaveable(tabs.id) { mutableIntStateOf(1) }
+                val repostScroll = key(tabs.id, 0) { rememberLazyListState() }
+                val likeScroll = key(tabs.id, 2) { rememberLazyListState() }
+                val active = when (selected) {
+                    0 -> tabs.reposts
+                    2 -> tabs.likes
+                    else -> null
+                }
+                val scroll = when (selected) {
+                    0 -> repostScroll
+                    2 -> likeScroll
+                    else -> listState
+                }
+                val header = postScroll.takeIf { portrait }
+                val layout: @Composable (Modifier, @Composable (Modifier) -> Unit) -> Unit = { area, repliesContent ->
+                    val comments = detailReplies?.let { key(it) { it.state.collectAsStateWithLifecycle().value } }
+                    val page = active?.let { key(it) { it.state.collectAsStateWithLifecycle().value } }
+                    fun refreshTab() {
+                        if (active != null) active.load(refresh = true)
+                        else if (detailReplies == null) {
+                            if (!state.loading) vm.refresh()
+                        } else if (comments?.loading == false && !comments.loadingMore) detailReplies.refresh()
+                    }
+                    PullToRefreshBox(isRefreshing = page?.refreshing ?: (comments?.loading == true && comments.items.isNotEmpty()),
+                        onRefresh = ::refreshTab, modifier = area) {
+                        PostAndReplies(Modifier.fillMaxSize(), header, panel) { bodyArea ->
+                            Column(bodyArea) {
+                                DynamicTabBar(tabs, comments?.totalResults, selected) { index ->
+                                    if (index != selected) selected = index
+                                    else if (scroll.canScrollBackward) scroll.requestScrollToItem(0)
+                                    else refreshTab()
+                                }
+                                if (active != null && page != null) key(active) {
+                                    DynamicList(active, page, scroll, navigate)
+                                } else repliesContent(Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
                 val comments: @Composable (Modifier) -> Unit = { pane ->
-                    BrowseScreen("reply", replyArgs, navigate, api, currentMid, pane, source,
+                    if (detailReplies == null) {
+                        layout(pane) { area ->
+                            LazyColumn(area, state = listState) { items(12) { VideoReplySkeleton() } }
+                        }
+                    } else BrowseScreen("reply", replyArgs, navigate, api, currentMid, pane, source,
                         showTopBar = false, showRouteLinks = false, showRefreshControl = false,
-                        listState = listState, searchSettings = searchSettings, searchFeedback = searchFeedback,
-                        sessionKey = sessionKey, replyPreamble = if (portrait) panel else null,
-                        locateMainReply = true, model = detailReplies, replyHeaderState = postScroll.takeIf { portrait })
+                        listState = scroll,
+                        searchSettings = searchSettings, searchFeedback = searchFeedback,
+                        sessionKey = sessionKey, locateMainReply = active == null, model = detailReplies,
+                        replyHeaderState = header, replyLayout = layout)
                 }
                 BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                     val sidePadding = (maxWidth / 2 - smallCardWidth.dp).coerceAtLeast(0.dp)
@@ -686,7 +732,7 @@ fun BrowseScreen(
                                 ReplySortHeader(state, vm, detail = true)
                             }
                             if (articleReplies) stickyHeader(key = "reply-sort") {
-                                ReplySortHeader(state, vm, detail = false)
+                                ReplySortHeader(state, vm, detail = false, dynamicReplies = replyLayout != null)
                             } else if (mainReplies) item(key = "reply-sort") {
                                 ReplySortHeader(state, vm, detail = false, videoReplies = videoReplies)
                             }
@@ -807,32 +853,15 @@ fun BrowseScreen(
                                 }
                             }
                         } }
-                        val list: @Composable (Modifier) -> Unit = { pane ->
-                            if (replyHeaderState != null && replyPreamble != null) {
-                                // The body must collapse even when there are too few replies to scroll.
-                                val collapse = remember(replyHeaderState) {
-                                    object : NestedScrollConnection {
-                                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                            if (available.y >= 0) return Offset.Zero
-                                            return Offset(0f, -replyHeaderState.dispatchRawDelta(-available.y))
-                                        }
-                                    }
-                                }
-                                LazyColumn(pane.fillMaxSize(), state = replyHeaderState) {
-                                    item(key = "post") { replyPreamble() }
-                                    item(key = "comments") { rows(Modifier.fillParentMaxSize().nestedScroll(collapse)) }
-                                }
-                            } else rows(pane)
-                        }
-                        val dynamicComments = mainReplies && model != null
-                        if (weekly || normalized == "whisper" || dynamicComments ||
+                        if (replyLayout != null) replyLayout(Modifier.weight(1f), rows)
+                        else if (weekly || normalized == "whisper" ||
                             replies && !state.showThread && replyPreamble == null) {
                             PullToRefreshBox(isRefreshing = state.loading && state.items.isNotEmpty(),
-                                onRefresh = { if (!dynamicComments || !state.loading && !state.loadingMore) vm.refresh() },
+                                onRefresh = { vm.refresh() },
                                 modifier = Modifier.weight(1f)) {
-                                list(Modifier.fillMaxSize())
+                                rows(Modifier.fillMaxSize())
                             }
-                        } else list(Modifier.weight(1f))
+                        } else PostAndReplies(Modifier.weight(1f), replyHeaderState, replyPreamble, rows)
                     }
                     if (normalized == "whisperDetail") {
                         TextComposer("发送私信", state.busy, "sendMessage" in vm.capabilities) { text ->
@@ -953,6 +982,30 @@ private fun ReplySheetHeader(title: String, modifier: Modifier = Modifier, dismi
 }
 
 @Composable
+private fun PostAndReplies(
+    modifier: Modifier, header: LazyListState?, post: (@Composable () -> Unit)?,
+    content: @Composable (Modifier) -> Unit,
+) {
+    if (header == null || post == null) {
+        content(modifier)
+        return
+    }
+    // The body must collapse even when there are too few replies to scroll.
+    val collapse = remember(header) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y >= 0) return Offset.Zero
+                return Offset(0f, -header.dispatchRawDelta(-available.y))
+            }
+        }
+    }
+    LazyColumn(modifier.fillMaxSize(), state = header) {
+        item(key = "post") { post() }
+        item(key = "comments") { content(Modifier.fillParentMaxSize().nestedScroll(collapse)) }
+    }
+}
+
+@Composable
 private fun replyHighlight(
     initial: String?, vm: BrowseViewModel, state: BrowseState, list: LazyListState, hasSortHeader: Boolean, main: Boolean,
     parentTarget: String?, onParentShown: () -> Unit,
@@ -1036,7 +1089,10 @@ private fun ThreadRow(
 }
 
 @Composable
-private fun ReplySortHeader(state: BrowseState, vm: BrowseViewModel, detail: Boolean, videoReplies: Boolean = false) {
+private fun ReplySortHeader(
+    state: BrowseState, vm: BrowseViewModel, detail: Boolean,
+    videoReplies: Boolean = false, dynamicReplies: Boolean = false,
+) {
     val key = if (detail) "threadSort" else "sort"
     val hot = state.filters[key]?.let { it == "1" } ?: !detail
     val secondary = MaterialTheme.colorScheme.secondary
@@ -1045,7 +1101,7 @@ private fun ReplySortHeader(state: BrowseState, vm: BrowseViewModel, detail: Boo
         verticalAlignment = Alignment.CenterVertically) {
         val title = when {
             detail -> state.totalResults?.let { "相关回复共${shortCount(it.toLong())}条" }.orEmpty()
-            !videoReplies -> "${shortCount(state.totalResults?.toLong() ?: 0L)}条回复"
+            !videoReplies && !dynamicReplies -> "${shortCount(state.totalResults?.toLong() ?: 0L)}条回复"
             state.featuredReplies -> "精选评论"
             hot -> "最热评论"
             else -> "最新评论"

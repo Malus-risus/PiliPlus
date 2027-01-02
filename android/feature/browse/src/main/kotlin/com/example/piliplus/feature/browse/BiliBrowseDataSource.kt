@@ -35,6 +35,7 @@ class BiliBrowseDataSource(
     historyRepository: BiliRepository = repository,
     private val dynamicFilters: DynamicFeedFilters? = null,
     dynamicDetailOwner: String? = null,
+    private val dynamicLists: com.example.piliplus.core.data.DynamicListGrpc? = null,
 ) : BrowseDataSource {
     private val reader = BrowseHttpReader(repository.api, clockSeconds)
     internal val replyApi get() = repository.api
@@ -46,6 +47,8 @@ class BiliBrowseDataSource(
     private var seriesList: List<JsonObject>? = null
     private var selectedNumber: Long? = null
     override suspend fun feedUnread(): Map<String, Long> = inbox?.feedUnread().orEmpty()
+    override suspend fun dynamicList(id: String, reposts: Boolean, page: Int, uidOffset: Long?, offset: String?) =
+        checkNotNull(dynamicLists).load(id, reposts, page, uidOffset, offset)
     override val preferences: BrowsePreferences get() = preferenceProvider()
     override val replySettings: AppPreferences get() = replyPreferences()
     override val dynamicSettings: AppPreferences get() = dynamicFilters?.settings ?: replySettings

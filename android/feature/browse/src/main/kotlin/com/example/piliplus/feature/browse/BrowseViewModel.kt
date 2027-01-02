@@ -80,6 +80,8 @@ open class BrowseViewModel(
     private val replyStore = if (route == "dynamicDetail") ViewModelStore() else null
     internal var dynamicReplies: BrowseViewModel? = null
         private set
+    internal var detailTabs: DynamicDetailTabs? = null
+        private set
     private var subjectClosed = false
     private val mutableNavigation = MutableStateFlow<Pair<String, Map<String, String>>?>(null)
     val navigation: StateFlow<Pair<String, Map<String, String>>?> = mutableNavigation.asStateFlow()
@@ -716,6 +718,11 @@ open class BrowseViewModel(
 
     private fun bindDynamicReplies(post: BrowseItem?, refresh: Boolean = true) {
         val store = replyStore ?: return
+        val changedPost = detailTabs?.id != post?.id
+        if (changedPost) {
+            detailTabs?.retire()
+            detailTabs = post?.let { DynamicDetailTabs(it, source, viewModelScope) }
+        }
         val basic = post?.raw?.obj("basic")
         val oid = basic?.number("comment_id_str") ?: 0L
         val type = basic?.str("comment_type")?.toIntOrNull() ?: 0
@@ -724,7 +731,7 @@ open class BrowseViewModel(
                 mapOf("oid" to oid.toString(), "type" to type.toString())
         } else null
         val current = dynamicReplies
-        if (current?.arguments == args) {
+        if (!changedPost && current?.arguments == args) {
             if (refresh) current?.refresh()
             return
         }

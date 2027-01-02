@@ -3,6 +3,8 @@ package com.example.piliplus.feature.browse
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelProvider
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.DynamicListPage
+import com.example.piliplus.core.data.DynamicListRow
 import com.example.piliplus.core.network.ApiException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -444,8 +446,11 @@ class BrowseViewModelTest {
         runCurrent()
         assertEquals("原文", detail.state.value.items.single().title)
         assertNull(detail.dynamicReplies)
+        val tabs = checkNotNull(detail.detailTabs)
+        assertEquals("52", tabs.id)
         advanceUntilIdle()
         val replies = checkNotNull(detail.dynamicReplies)
+        assertSame(tabs, detail.detailTabs)
         assertEquals("原文", detail.state.value.items.single().title)
         detail.refresh()
         advanceUntilIdle()
@@ -488,6 +493,76 @@ class BrowseViewModelTest {
         advanceUntilIdle()
         assertNull(detail.dynamicReplies)
         assertEquals(2, requests.size)
+    }
+
+    @Test fun dynamicTabsKeepIndependentCursorsAndDiscardLatePagesAtRefreshOrRetirement() = runTest(dispatcher) {
+        val calls = mutableListOf<String>()
+        var id = "52"
+        var fail = true
+        var slow = false
+        val detail = vm(object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "reply") return BrowsePage(emptyList())
+                return BrowsePage(listOf(BrowseParsers.dynamic(kotlinx.serialization.json.Json.parseToJsonElement("""
+                    {"id_str":"$id","basic":{"comment_id_str":"123","comment_type":17},
+                     "modules":{"module_stat":{"forward":{"count":4},"like":{"count":0}}}}
+                """) as JsonObject)))
+            }
+            override suspend fun dynamicList(id: String, reposts: Boolean, page: Int, uidOffset: Long?, offset: String?): DynamicListPage {
+                calls += "$id/$reposts/$page/$uidOffset/$offset"
+                if (slow) {
+                    withContext(NonCancellable) { delay(500) }
+                    return DynamicListPage(emptyList(), 99, false)
+                }
+                if (!reposts && page == 2 && fail) error("翻页失败")
+                val row = DynamicListRow(9007199254740993L, "甲", "")
+                return DynamicListPage(listOf(row), 8, page == 1, if (reposts) "next" else null)
+            }
+        }, route = "dynamicDetail")
+        runCurrent()
+        val tabs = checkNotNull(detail.detailTabs)
+        assertTrue(calls.isEmpty())
+        assertEquals(-1L, tabs.comments)
+        assertEquals(0L, tabs.likes.state.value.data.total)
+        assertEquals(4L, tabs.reposts.state.value.data.total)
+        tabs.likes.load()
+        tabs.likes.load()
+        tabs.reposts.load()
+        runCurrent()
+        tabs.likes.load()
+        tabs.reposts.load()
+        runCurrent()
+        assertEquals("翻页失败", tabs.likes.state.value.error)
+        assertEquals(1, tabs.likes.state.value.data.rows.size)
+        assertEquals(2, tabs.reposts.state.value.data.rows.size)
+        fail = false
+        tabs.likes.load()
+        tabs.reposts.load()
+        runCurrent()
+        assertEquals(listOf("52/false/1/null/null", "52/true/1/null/null",
+            "52/false/2/9007199254740993/null", "52/true/2/null/next", "52/false/2/9007199254740993/null"), calls)
+        assertEquals(2, tabs.likes.state.value.data.rows.size)
+        slow = true
+        tabs.likes.load(refresh = true)
+        tabs.reposts.load(refresh = true)
+        runCurrent()
+        assertEquals(calls.take(2), calls.takeLast(2))
+        slow = false
+        tabs.likes.load(refresh = true)
+        runCurrent()
+        id = "53"
+        detail.refresh()
+        advanceUntilIdle()
+        assertEquals(8L, tabs.likes.state.value.data.total)
+        assertEquals(1, tabs.likes.state.value.data.rows.size)
+        assertEquals(8L, tabs.reposts.state.value.data.total)
+        assertEquals("53", detail.detailTabs?.id)
+        assertTrue(checkNotNull(detail.detailTabs).likes.state.value.data.rows.isEmpty())
+        val retiredCalls = calls.size
+        tabs.likes.load(refresh = true)
+        tabs.reposts.load(refresh = true)
+        advanceUntilIdle()
+        assertEquals(retiredCalls, calls.size)
     }
 
     @Test fun pendingAndSupersededCommentReadsDoNotRewriteAnEditor() = runTest(dispatcher) {

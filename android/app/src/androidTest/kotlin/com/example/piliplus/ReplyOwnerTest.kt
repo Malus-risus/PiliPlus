@@ -1,6 +1,8 @@
 package com.example.piliplus
 
 import com.example.piliplus.core.data.AccountRole
+import com.example.piliplus.core.data.DynamicListGrpc
+import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
@@ -53,6 +55,40 @@ class ReplyOwnerTest {
         }
     }
 
+    @Test fun dynamicListsBindGuestOrMainAndRefuseTheRetiredPage() = runBlocking {
+        val headers = CopyOnWriteArrayList<Pair<String?, String?>>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            headers += request.header("authorization") to request.header("Cookie")
+            Response.Builder().request(request).protocol(Protocol.HTTP_2).code(200).message("OK")
+                .header("grpc-status", "0").body(grpcFrame(byteArrayOf()).toResponseBody()).build()
+        }.build()
+        withIsolatedAppGraph(client) { graph ->
+            val sessions = graph.sessions
+            fun page(): BiliBrowseDataSource {
+                val main = sessions.accountFor(AccountRole.MAIN)?.roleKey ?: sessions.guestMainKey
+                val repo = graph.replyRepository(main, sessions.dynamicPageKey.value)
+                return BiliBrowseDataSource(repo, dynamicLists = DynamicListGrpc(repo.api, graph.settings::deviceBuvid))
+            }
+            suspend fun load(source: BiliBrowseDataSource) {
+                for (reposts in listOf(false, true)) source.dynamicList("52", reposts, 1, null, null)
+            }
+            val guest = page()
+            load(guest)
+            sessions.importAccounts(account(100, "main", 0))
+            sessions.importAccounts(account(200, "watch", 1))
+            sessions.importAccounts(account(300, "recommend", 2))
+            assertEquals("账号已切换", runCatching { load(guest) }.exceptionOrNull()?.message)
+            val current = page()
+            load(current)
+            sessions.importAccounts(account(100, "new", 0))
+            assertEquals("账号已切换", runCatching { load(current) }.exceptionOrNull()?.message)
+            load(page())
+            val expected = listOf(null, "identify_v1 fixture-main", "identify_v1 fixture-new")
+            assertEquals(expected.flatMap { listOf(it to null, it to null) }, headers.toList())
+        }
+    }
+
     @Test fun dynamicPageBindsEachEndpointOnlyWhileAllThreeRolesStillMatch() = runBlocking {
         withIsolatedAppGraph(OkHttpClient.Builder().addInterceptor { error("Unexpected request") }.build()) { graph ->
             val sessions = graph.sessions
@@ -64,7 +100,8 @@ class ReplyOwnerTest {
                 sessions.dynamicPageKey.value,
             ).api.session
             fun rejected(old: NetworkSession) {
-                for (url in listOf(detail, topic, replies)) {
+                val service = "https://app.bilibili.com/bilibili.app.dynamic.v2.Dynamic"
+                for (url in listOf(detail, topic, replies, "$service/LikeList", "$service/RepostList")) {
                     assertEquals("账号已切换", runCatching { old.bind(url) }.exceptionOrNull()?.message)
                 }
             }

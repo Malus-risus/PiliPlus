@@ -641,6 +641,7 @@ internal fun rememberReplySource(graph: AppGraph, roleKey: String, dynamicKey: S
         val repository = graph.replyRepository(roleKey, dynamicKey)
         BiliBrowseDataSource(repository,
             replyGrpc = com.example.piliplus.core.data.ReplyGrpc(repository.api, graph.settings::deviceBuvid),
+            dynamicLists = com.example.piliplus.core.data.DynamicListGrpc(repository.api, graph.settings::deviceBuvid),
             replyContext = context,
             replyPreferences = { graph.settings.preferences.value },
             dynamicDetailOwner = dynamicKey)

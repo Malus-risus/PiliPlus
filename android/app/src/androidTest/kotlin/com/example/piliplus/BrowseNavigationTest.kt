@@ -27,6 +27,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -75,6 +77,9 @@ import androidx.savedstate.serialization.SavedStateConfiguration
 import androidx.test.espresso.Espresso.pressBack
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.piliplus.core.data.AppPreferences
+import com.example.piliplus.core.data.DynamicListNode
+import com.example.piliplus.core.data.DynamicListPage
+import com.example.piliplus.core.data.DynamicListRow
 import com.example.piliplus.core.data.grpcFrame
 import com.example.piliplus.core.designsystem.rememberRootFeedbackState
 import com.example.piliplus.core.network.BiliApiClient
@@ -123,6 +128,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -483,6 +489,101 @@ class BrowseNavigationTest {
         })
 
     private fun detailList() = compose.onNode(hasScrollToIndexAction() and !hasAnyAncestor(hasScrollToIndexAction()))
+
+    @Test fun dynamicTabsLoadOnSelectionRetainScrollAndOpenTheRightTargets() {
+        val calls = mutableListOf<Pair<Boolean, Int>>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest) = if (request.route == "dynamicDetail") {
+                BrowsePage(listOf(detailPost))
+            } else BrowsePage(emptyList(), totalResults = 0)
+
+            override suspend fun dynamicList(id: String, reposts: Boolean, page: Int, uidOffset: Long?, offset: String?): DynamicListPage {
+                assertEquals("52", id)
+                calls += reposts to page
+                if (reposts) return when (calls.count { it.first }) {
+                    1 -> error("转发读取失败")
+                    2 -> DynamicListPage(emptyList(), 0, false)
+                    else -> DynamicListPage(listOf(DynamicListRow(72, "转发作者", "", repostId = "77",
+                        time = "转发时间", content = listOf(DynamicListNode("转发正文")))), 1, false)
+                }
+                if (page == 1) return DynamicListPage(List(50) { DynamicListRow(it + 1L, "读者$it", "") }, 51, true)
+                assertEquals(50L, uidOffset)
+                return DynamicListPage(listOf(DynamicListRow(99, "最后一位", "")), 51, false)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamicDetail", mapOf("id" to "52", "viewComment" to "true"),
+                    { route, args -> destinations += route to args }, api, dataSource = source, showTopBar = false)
+            }
+        }
+        compose.onNodeWithText("评论 0").assertIsSelected()
+        compose.onNodeWithText("最热评论").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        compose.onNodeWithText("赞").performClick()
+        compose.onNodeWithText("读者0").performClick()
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("读者0")) and
+            !hasAnyDescendant(hasScrollToIndexAction())).performScrollToIndex(49)
+        compose.onNodeWithText("最后一位").performScrollTo().assertIsDisplayed()
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Selected, false) and hasText("转发")).performClick()
+        compose.onNodeWithText("转发读取失败").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("点击重试").performScrollTo().performClick()
+        compose.onNodeWithText("转发 0").assertIsSelected()
+        compose.onNodeWithText("点击重试").performScrollTo().performClick()
+        compose.onNodeWithText("转发作者", useUnmergedTree = true).performTouchInput { click() }
+        compose.onNodeWithText("转发时间", useUnmergedTree = true).performTouchInput { click() }
+        compose.onNodeWithText("转发正文", useUnmergedTree = true).performTouchInput { click() }
+        compose.onNodeWithText("赞 51").performClick()
+        compose.onNodeWithText("最后一位").assertIsDisplayed()
+        compose.onNodeWithText("赞 51").performClick()
+        compose.onNodeWithText("读者0").assertIsDisplayed()
+        compose.onNodeWithText("评论 0").performClick()
+        compose.onNodeWithText("还没有评论").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf(false to 1, false to 2, true to 1, true to 1, true to 1), calls)
+            assertEquals(listOf("member" to mapOf("mid" to "1"), "member" to mapOf("mid" to "72"),
+                "dynamicDetail" to mapOf("id" to "77"), "dynamicDetail" to mapOf("id" to "77")), destinations.toList())
+        }
+    }
+
+    @Test fun pendingCommentSubjectKeepsLikesAcrossResolutionAndRetriesTheLastRowAfterRefresh() {
+        val subject = CompletableDeferred<Unit>()
+        val pages = mutableListOf<Int>()
+        val source = object : BrowseDataSource {
+            override suspend fun load(request: BrowseRequest): BrowsePage {
+                if (request.route == "reply") return BrowsePage(emptyList(), totalResults = 3)
+                if ("detailToken" in request.arguments) return BrowsePage(
+                    listOf(detailPost.copy(raw = buildJsonObject {})), suppliedDynamic = true)
+                subject.await()
+                return BrowsePage(listOf(detailPost))
+            }
+
+            override suspend fun dynamicList(id: String, reposts: Boolean, page: Int, uidOffset: Long?, offset: String?): DynamicListPage {
+                assertFalse(reposts)
+                pages += page
+                if (page == 2 && pages.size == 2) error("翻页失败")
+                return DynamicListPage(listOf(DynamicListRow(page.toLong(), "用户$page", "")), 2, page == 1)
+            }
+        }
+        val api = BiliApiClient()
+        compose.setContent {
+            MaterialTheme {
+                BrowseScreen("dynamicDetail", mapOf("id" to "52", "detailToken" to "fixture", "viewComment" to "true"),
+                    { _, _ -> }, api, dataSource = source, showTopBar = false)
+            }
+        }
+        compose.onNodeWithText("赞").performClick()
+        compose.onNodeWithText("用户1").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(1, 2), pages) }
+        compose.onNodeWithText("赞 2").assertIsSelected().performClick()
+        compose.onNodeWithText("用户2").assertIsDisplayed()
+        compose.runOnIdle { subject.complete(Unit) }
+        compose.onNodeWithText("评论 3").assertExists()
+        compose.onNodeWithText("赞 2").assertIsSelected()
+        compose.onNodeWithText("用户2").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(1, 2, 1, 2), pages) }
+    }
 
     private val articleOrientation = mutableStateOf(Configuration.ORIENTATION_PORTRAIT)
 
