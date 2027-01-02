@@ -15,10 +15,9 @@ import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -768,22 +767,21 @@ internal class BrowseDynamicSource(
         post: BrowseItem? = null,
         sourceValues: () -> Map<String, String>,
     ): Unit = coroutineScope {
-        var comment: Deferred<Result<JsonObject>>? = null
         val publication = shareResult {
             val values = sourceValues()
             val api = repository.api.boundTo(BiliEndpoints.createDynamic)
             dynamicCsrf(api.session, BiliHttp.apiBaseUrl + BiliEndpoints.createDynamic, mid)
             val bound = BrowseDynamicSource(BiliRepository(api))
             if (commentTarget != null && draft.value.text.isNotEmpty()) {
-                comment = async(start = CoroutineStart.UNDISPATCHED) {
+                // Flutter starts the comment first and reports each response as it arrives.
+                launch(start = CoroutineStart.UNDISPATCHED) {
                     shareResult { repository.submitReply { bound.commentOnShare(mid, commentTarget, draft) } }
+                        .onFailure { onCommentFailure(it) }
                 }
             }
             bound.publishShare(mid, draft, values, post)
         }
         onPublished(publication)
-        // Report the publication before waiting for the optional comment.
-        comment?.await()?.exceptionOrNull()?.let { onCommentFailure(it) }
     }
 
     private suspend fun commentOnShare(mid: Long, target: ShareComment, draft: ReplyDraft): JsonObject {

@@ -5,7 +5,10 @@ import com.example.piliplus.core.network.BiliApiClient
 import com.example.piliplus.core.network.BiliEndpoints
 import com.example.piliplus.core.network.BiliRepository
 import com.example.piliplus.core.network.NetworkSession
+import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
@@ -26,13 +29,17 @@ import org.junit.Test
 class ArticleRepostRequestTest {
     @Test fun repostUsesTheDynamicIdAndCommentsOnTheArticleTarget() = runBlocking {
         for ((page, dynId) in listOf(readPage() to "9007199254740993", opusPage() to "9007199254740997")) {
-            val fixture = Fixture()
+            val commentFailed = CountDownLatch(1)
+            val fixture = Fixture {
+                if (!commentFailed.await(5, TimeUnit.SECONDS)) throw IOException("Comment failure was held until publication")
+            }
             val draft = ReplyDraft().insertMentions(listOf(ReplyMention("作者", 85L)), typedAt = false).insert("正文")
             val callbacks = mutableListOf<String?>()
             fixture.source.repostArticle(42L, page, draft, comment = true,
-                onPublished = { callbacks += it.getOrThrow() }, onCommentFailure = { callbacks += it.message })
+                onPublished = { callbacks += it.getOrThrow() },
+                onCommentFailure = { callbacks += it.message; commentFailed.countDown() })
 
-            assertEquals(listOf("789", "评论被拒绝"), callbacks)
+            assertEquals(listOf("评论被拒绝", "789"), callbacks)
             val publish = fixture.requests.single { it.url.encodedPath == BiliEndpoints.createDynamic }
             val body = Json.parseToJsonElement(Buffer().also { publish.body!!.writeTo(it) }.readUtf8()).jsonObject
             assertEquals(Json.parseToJsonElement("""{"dyn_id_str":"$dynId"}"""), body["web_repost_src"])
@@ -87,7 +94,10 @@ class ArticleRepostRequestTest {
             "item":{"id_str":"9007199254740997","basic":{"rid_str":"444","comment_id_str":"333","comment_type":17}}
         }""").jsonObject))
 
-    private class Fixture(private val publishResponse: String = """{"code":0,"data":{"dyn_id":"789"}}""") {
+    private class Fixture(
+        private val publishResponse: String = """{"code":0,"data":{"dyn_id":"789"}}""",
+        private val beforePublishResponse: () -> Unit = {},
+    ) {
         val requests: MutableList<Request> = Collections.synchronizedList(mutableListOf())
         private val session = object : NetworkSession by AnonymousSession {
             override fun bind(url: String): NetworkSession = this
@@ -99,7 +109,10 @@ class ArticleRepostRequestTest {
             val request = chain.request()
             requests += request
             val json = when (request.url.encodedPath) {
-                BiliEndpoints.createDynamic -> publishResponse
+                BiliEndpoints.createDynamic -> {
+                    beforePublishResponse()
+                    publishResponse
+                }
                 BiliEndpoints.replyAdd -> """{"code":-403,"message":"评论被拒绝"}"""
                 else -> error("Unexpected request: ${request.url}")
             }

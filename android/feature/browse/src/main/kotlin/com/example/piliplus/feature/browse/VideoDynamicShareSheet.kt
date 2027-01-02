@@ -31,10 +31,7 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.piliplus.core.designsystem.RootFeedbackState
 import com.example.piliplus.core.network.BiliRepository
-import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.TimeSource
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
@@ -214,12 +211,11 @@ private class DynamicRepostViewModel(
         // The optional comment can finish after the successful share closes this sheet.
         publications.viewModelScope.launch {
             val finishLoading = feedback.beginRemoteLoading()
-            var noticeTime: TimeSource.Monotonic.ValueTimeMark? = null
             try {
                 submit(source, current.draft, current.comment,
                     published@{ result ->
-                        if (!publications.isCurrent()) return@published
                         finishLoading()
+                        if (!publications.isCurrent()) return@published
                         if (result.isSuccess) {
                             feedback.showNotice("转发成功")
                             mutable.value = current.copy(published = true)
@@ -228,15 +224,12 @@ private class DynamicRepostViewModel(
                             feedback.showNotice(result.exceptionOrNull()?.message ?: "转发失败")
                             mutable.value = current
                         }
-                        noticeTime = TimeSource.Monotonic.markNow()
                     },
                     { error ->
-                        // Root feedback replaces the active toast. Let the publish result finish first.
-                        noticeTime?.let { delay((2_300.milliseconds - it.elapsedNow()).coerceAtLeast(0.milliseconds)) }
                         if (publications.isCurrent()) feedback.showNotice("评论失败: ${error.message ?: "请求失败"}")
                     })
             } finally {
-                if (noticeTime == null) finishLoading()
+                finishLoading()
             }
         }
     }
